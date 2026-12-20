@@ -16,7 +16,11 @@ public sealed partial class Workspace
             if (!File.Exists(Path.Combine(folder, ".sanukite-bench"))) throw new IOException("Missing fixture marker");
             string root = Path.GetFullPath(folder);
             await RestoreFirst(Path.Combine(Directory.GetParent(root)!.FullName, "fallback"));
-            if (current?.Path != FixturePath || Editor.IsReadOnly) throw new IOException("Fixture not ready");
+            var workload = Environment.GetEnvironmentVariable("SANUKITE_MEASURE_WORKLOAD");
+            bool empty = workload == "memory" && !File.Exists(Path.Combine(folder, FixturePath));
+            if (current == null || Editor.IsReadOnly || vault.Root != root ||
+                (empty ? current.Version.Length != 0 : current.Path != FixturePath))
+                throw new IOException("Fixture not ready");
             var original = Source();
             Insert("あ");
             autosave.Stop();
@@ -29,8 +33,8 @@ public sealed partial class Workspace
                 ["xamlMs"] = (loaded-App.RuntimeReady).TotalMilliseconds, ["openMs"] = (ready-loaded).TotalMilliseconds,
                 ["workingSet"] = process.WorkingSet64, ["privateBytes"] = process.PrivateMemorySize64
             };
-            if (Environment.GetEnvironmentVariable("SANUKITE_MEASURE_WORKLOAD") == "1")
-                await MeasureWorkload(report, process, current);
+            if (workload is "1" or "memory")
+                await MeasureWorkload(report, process, current, workload == "memory");
             File.WriteAllText(output, report.ToJsonString());
             Environment.Exit(0);
         }
@@ -41,17 +45,20 @@ public sealed partial class Workspace
         }
     }
 
-    private async Task MeasureWorkload(JsonObject report, Process process, Note fixture)
+    private async Task MeasureWorkload(JsonObject report, Process process, Note fixture, bool memoryOnly)
     {
         LoadNote(fixture);
         long refreshStart = Stopwatch.GetTimestamp();
         await Refresh();
         report["refreshMs"] = Stopwatch.GetElapsedTime(refreshStart).TotalMilliseconds;
-        if (files.Length != 10000) throw new IOException("Incomplete test Vault");
         await Task.Delay(500);
         process.Refresh();
+        report["noteCount"] = files.Length;
         report["workingSetAfterIndex"] = process.WorkingSet64;
         report["privateBytesAfterIndex"] = process.PrivateMemorySize64;
+        report["managedHeapAfterIndex"] = GC.GetTotalMemory(false);
+        if (memoryOnly) return;
+        if (files.Length != 10000) throw new IOException("Incomplete test Vault");
         string[] words = ["会議の決定", "次回の予定", "設計と試作", "作業記録", "日本語の検索"];
         var times = new double[20];
         for (int i = 0; i < times.Length; i++)

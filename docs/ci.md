@@ -7,7 +7,7 @@
 | 定義 | ランナー | 確認する内容 |
 | --- | --- | --- |
 | [Rust と PC](../.github/workflows/desktop.yml) | Ubuntu 24.04、Windows Server 2025、macOS 26 | ワークスペースのテスト、TLS と同期、外部プロバイダーの模擬応答、CLI・コア・拡張ホスト・単体 Server の Release ビルドと Server の起動引数 |
-| 同上 | Windows | .NET 10 と WinUI の ReadyToRun 版と Native AOT 版の発行、両方で一時 Vault のスモークテスト。通常版では初回同期、AI の模擬 CLI 3 種、外部拡張 2 種と権限取り消しも確認 |
+| 同上 | Windows | .NET 10 と WinUI の ReadyToRun 版と Native AOT 版の発行、両方で一時 Vault のスモークテスト。両方で初回同期を確認し、同じ Vault で索引更新後のメモリを比較。通常版で AI の模擬 CLI 3 種、外部拡張 2 種と権限取り消しも確認 |
 | 同上 | Ubuntu | GTK 4 と GtkSourceView 5 をリンクし、拡張ホストを同じディレクトリに配置。Xvfb 上で GTK の入力と再起動、ローカル Server との同期を確認 |
 | [モバイルと Mac](../.github/workflows/mobile.yml) | Ubuntu | JDK 21、Android SDK 36、NDK 28.2、cargo-ndk 4.1.2。Kotlin バインディングと arm64-v8a・x86_64 用ライブラリ、単体テスト、デバッグ APK、端末テスト用 APK |
 | 同上 | macOS 26 | Swift バインディング、端末用とシミュレータ用ライブラリ、Mac のユニバーサルバイナリ、XcodeGen。配布署名をせず macOS・iOS アプリをビルドし、iPhone シミュレータで BridgeTests を実行 |

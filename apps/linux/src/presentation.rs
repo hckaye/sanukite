@@ -609,17 +609,11 @@ impl Ui {
             return;
         }
         let margin = (area.height() / 3).max(100);
-        let edge = |y| {
-            widget
-                .iter_at_location(widget.left_margin() + 1, y)
-                .unwrap_or_else(|| widget.line_at_y(y).0)
-        };
-        let mut lo = edge((area.y() - margin).max(0));
-        widget.backward_display_line_start(&mut lo);
-        let mut hi = edge(area.y() + area.height() + margin);
-        if !widget.forward_display_line(&mut hi) {
-            hi = buffer.end_iter();
-        }
+        // Keep both edges on logical lines. Wrapped display indices can change
+        // as Markdown delimiters become invisible, even without a text edit.
+        let (lo, _) = widget.line_at_y((area.y() - margin).max(0));
+        let (mut hi, _) = widget.line_at_y(area.y() + area.height() + margin);
+        hi.forward_line();
         let (start, end) = (lo.offset(), hi.offset());
         let mut view = self.display.borrow_mut();
         let old = view.visible.replace((start, end));

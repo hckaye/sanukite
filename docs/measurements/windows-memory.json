@@ -1,0 +1,50 @@
+[
+  {
+    "build": "windows-mem",
+    "sample": {
+      "readyMs": 512.917,
+      "runtimeMs": 203.7285,
+      "xamlMs": 262.8235,
+      "openMs": 46.365,
+      "workingSet": 124190720,
+      "privateBytes": 72290304,
+      "refreshMs": 164.6577,
+      "noteCount": 0,
+      "workingSetAfterIndex": 144576512,
+      "privateBytesAfterIndex": 92217344,
+      "managedHeapAfterIndex": 1718624
+    }
+  },
+  {
+    "build": "windows-mem",
+    "sample": {
+      "readyMs": 509.2256,
+      "runtimeMs": 194.1277,
+      "xamlMs": 295.8191,
+      "openMs": 19.2788,
+      "workingSet": 126607360,
+      "privateBytes": 71204864,
+      "refreshMs": 304.1749,
+      "noteCount": 1,
+      "workingSetAfterIndex": 153362432,
+      "privateBytesAfterIndex": 101511168,
+      "managedHeapAfterIndex": 2377560
+    }
+  },
+  {
+    "build": "windows-mem",
+    "sample": {
+      "readyMs": 497.8089,
+      "runtimeMs": 192.4009,
+      "xamlMs": 298.3967,
+      "openMs": 7.0113,
+      "workingSet": 126406656,
+      "privateBytes": 70832128,
+      "refreshMs": 395.4593,
+      "noteCount": 10000,
+      "workingSetAfterIndex": 159023104,
+      "privateBytesAfterIndex": 107024384,
+      "managedHeapAfterIndex": 5844536
+    }
+  }
+]

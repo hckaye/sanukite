@@ -229,7 +229,8 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
                 File.Exists(System.IO.Path.Combine(fixture, ".sanukite-bench")))
             {
                 root = System.IO.Path.GetFullPath(fixture);
-                settings.Select(root).Active = Workspace.FixturePath;
+                if (File.Exists(Path.Combine(root, Workspace.FixturePath)))
+                    settings.Select(root).Active = Workspace.FixturePath;
             }
         }
         else if (args.Length > 1) root = System.IO.Path.GetFullPath(args[1]);

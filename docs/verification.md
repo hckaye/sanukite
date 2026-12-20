@@ -11,8 +11,8 @@
 | JavaScript 拡張 | Windows の Release 版 CLI と隔離ワーカーを `scripts/test-plugins.ps1` で接続。読み取り専用の一覧と編集提案の 2 種をそれぞれ外部拡張として導入。未許可の実行と、権限取り消し後の再実行・提案の承認を拒否し、本文を保持した | Linux・Mac での隔離と権限取り消しの実行試験、各 OS のメモリと初回起動の測定 |
 | AI 専用パネル | `scripts/test-ai.ps1` がテスト用の 3 種の CLI で起動、標準入出力、応答の解釈、2 ターン目への継続を確認。さらに実際の Gemini CLI 0.74.1 でテスト用 Vault への MCP 接続を確認。Gemini CLI と Codex CLI 0.179.0-alpha.5.1 の両方で、Windows DLL からローカル模擬 API への 2 往復を確認 | 実アカウントの Codex・Claude Code・Gemini CLI への送信、許可設定と停止の実地確認 |
 | Linux | Debian 12 x86_64 の仮想環境で Release 版を起動。Xvfb 上の GTK で、クリックと Ctrl+Enter でのタスク切替、未完了タスクの一覧と本文の保持、各 1 回の Undo、コードブロックの保護、保存直後の検索、202 件の 5 ページ目を開いて同じ候補への復帰、カーソルの復元、分割と閲覧での編集制御、再起動後の復帰を確認。試験用の認証情報保管先で初回承認の保留と再起動を確認。CLI と QuickJS ワーカーも起動し、2 つの Vault で Server 経由の TLS 同期 3 件（ノート 2 件と PNG 1 件）、残り 0 件、競合 0 件を確認。1 MiB、4,096 行の日本語・絵文字・結合文字と CRLF を含む文書で最後のタスクを切り替え、Undo と分割編集の結果をバイト単位で照合。GTK 4.8 で分割編集中に GtkGizmo の割り当てに関する警告が 1 回出た。ブラウザー認証は GIO のループバック応答を含む模擬試験 3 件に合格 | 実機、Wayland、IME、キーリング、外部プラグイン隔離、一括承認の画面操作 |
-| Android | Compose コンパイラ、AndroidX、Android API のホスト用スタブで Kotlin をコンパイル。UTF-8 範囲と外部フォルダーの照合、添付のバイナリ転送と異常時の保持、タスクの切替、検索のページ移動、同期の確認、長文で変更した範囲の取得、旧版の破棄、2 万件の装飾の絞り込みを含む JUnit 18 件に合格。別途、実機試験用コード 4 件の Context を一時保存先に差し替え、生成 Kotlin バインディングから Windows DLL を経由して編集・提案の承認と添付の更新・旧版拒否、1～2 文字の検索でのページ移動、未完了タスクの一覧取得・本文の保持を確認 | Android SDK／NDK での APK、SAF、IME、課金・復元、QR 読取、実機 |
-| iPhone・iPad・Mac | iOS・macOS の Swift の構文検査のみ。Files の復帰と再接続、101 件の検索、未完了タスクの一覧、長文の UTF-16 編集、表示範囲の装飾、本文取得前の保存と外部変更の XCTest を追加 | Xcode での型検査とビルド、Files／iCloud、StoreKit、実機、署名 |
+| Android | Compose コンパイラ、AndroidX、Android API のホスト用スタブで Kotlin をコンパイル。UTF-8 範囲と外部フォルダーの照合、添付のバイナリ転送と異常時の保持、タスクの切替、検索のページ移動、同期の確認、長文で変更した範囲の取得、旧版の破棄、2 万件の装飾の絞り込みを含む JUnit 18 件に合格。別途、実機試験用コード 4 件の Context を一時保存先に差し替え、生成 Kotlin バインディングから Windows DLL を経由して編集・提案の承認と添付の更新・旧版拒否、1～2 文字の検索でのページ移動、未完了タスクの一覧取得・本文の保持を確認。さらに [Ubuntu の CI](https://github.com/hckaye/sanukite/actions/runs/50645399259) で SDK 36 と NDK 28.2 を使って arm64・x86_64 のライブラリを生成し、単体テストと両デバッグ APK のビルドに成功 | エミュレータ、SAF、IME、課金・復元、QR 読取、実機 |
+| iPhone・iPad・Mac | ローカルでは Swift 構文検査。初回 CI ではネイティブライブラリの生成に成功し、Swift の型検査で停止。Files の復帰と再接続、101 件の検索、未完了タスクの一覧、長文の UTF-16 編集、表示範囲の装飾、本文取得前の保存と外部変更の XCTest を追加 | Xcode での型検査とビルド、Files／iCloud、StoreKit、実機、署名 |
 | 公式同期 | Node.js 24 の 23 件と Wrangler dry-run に合格。テナント間の分離、利用者別と全体の操作枠、復旧枠、残り 1 枠の同時購入、予約の期限切れ、販売停止後の復元と返金、販売時の採算判定、履歴、失効、バックアップ、隔離復元、決済照合、人数別の収支判定を確認。ローカルの workerd と模擬の認証・決済・バックアップ先を使用 | 事業者アカウント、実ストアの審査と購入・返金、実費、予算管理、障害復旧、暗号化と運用の独立レビュー |
 
 ## Windows から Linux への移行
@@ -55,7 +55,9 @@ Windows 11 Home（10.0.26300）、Ryzen 7 8840U、電源設定「バランス」
 
 読み込み済みの本文を編集欄に設定してレイアウトを更新するまでの時間は、各 1 回で約 10 KiB が 48 ms、約 1 MiB が **2,004 ms**。[初回同期確認を追加した版](measurements/windows-paged.json)の長文は 4,841 ms、[読み込み変更後](measurements/windows-import.json)は 2,175 ms。日本語長文の文字を数値でエスケープして RichEditBox に渡し、元の本文と一致しない場合は読み込み方法を切り替える。別の比較用ビルドでは TextBox に切り替えると 3,982 ms で、途中への挿入にも 645 ms かかったため、RichEditBox を維持した。
 
-[Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 用に JSON の型情報をビルド時に生成するよう変更した。試験版はネイティブオブジェクトまで生成できたが、Microsoft C++ のリンク用ライブラリがこの環境になく、実行・計測には至っていない。配布物は ReadyToRun 版。WinUI に必要なコンポーネントを選び、.NET の部分トリミングを適用した。`Microsoft.Windows.SDK.NET` と `WinRT.Runtime` にトリミングの警告 IL2104 が残る。起動と操作試験は通ったが、実サービス用の認証や OS のダイアログなど、未試験の経路も配布前に確認する。
+[Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 用に JSON の型情報をビルド時に生成するよう変更した。試験版はネイティブオブジェクトまで生成できたが、Microsoft C++ のリンク用ライブラリがこの環境にない。初回の [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50645399222) でリンクに成功したが、ノート一覧の構築で停止した。[C#/WinRT の生成設定](https://github.com/microsoft/CsWinRT/blob/master/docs/aot-trimming.md)を変更し再試験する。配布物は ReadyToRun 版。WinUI に必要なコンポーネントを選び、.NET の部分トリミングを適用した。`Microsoft.Windows.SDK.NET` と `WinRT.Runtime` にトリミングの警告 IL2104 が残る。起動と操作試験は通ったが、実サービス用の認証や OS のダイアログなど、未試験の経路も配布前に確認する。
+
+[メモリ比較用の追加測定](measurements/windows-memory.json)では、通常の配布設定に計測処理を加え、各条件 1 回ずつ索引更新の 500 ms 後に測った。空の Vault は 144.6 MB、1 件で 153.4 MB、1 万件で 159.0 MB。1 万件の .NET 管理ヒープの概算は 5.8 MB。空でも予算を超えるため、一覧の件数に依存しない部分の削減が必要。`./scripts/measure-windows.ps1 -CompareMemory` で再現できる。GPU や共有メモリの内訳は未分離。
 
 ### Linux 仮想環境の参考値
 

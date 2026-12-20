@@ -11,6 +11,7 @@ on:
       - 'apps/linux/**'
       - 'scripts/linux-smoke.sh'
       - 'scripts/build-windows.ps1'
+      - 'scripts/measure-windows.ps1'
       - 'scripts/test-plugins.ps1'
       - 'scripts/test-ai.ps1'
       - '.github/workflows/desktop.yml'
@@ -65,7 +66,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Copy-Item -LiteralPath target/release/sanukite-server.exe -Destination dist/windows-x64
+          Copy-Item -LiteralPath target/release/sanukite-server.exe,target/release/sanukite.exe -Destination dist/windows-x64
           ./apps/windows/Smoke.ps1 -Desktop dist/windows-x64/desktop
           ./scripts/test-ai.ps1 -Lib dist/windows-x64/desktop/sanukite.dll
           ./scripts/test-plugins.ps1 -Cli target/release/sanukite.exe
@@ -75,7 +76,12 @@ jobs:
         run: |
           dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishAot=true -p:OptimizationPreference=Speed -o dist/windows-x64-aot/desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath target/release/sanukite-server.exe -Destination dist/windows-x64-aot
           ./apps/windows/Smoke.ps1 -Desktop dist/windows-x64-aot/desktop
+      - name: Compare WinUI memory on the same Vault
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64/desktop,dist/windows-x64-aot/desktop
 
       - name: Install GTK development packages
         if: runner.os == 'Linux'

@@ -705,7 +705,7 @@ private struct VaultSnapshot {
         guard panel == .commands, canRunCommand else { return }
         let session = panelSession, current = core, generation = revision, region = selection
         transition {
-            func selected() -> Bool {
+            @MainActor func selected() -> Bool {
                 self.panelSession == session && self.core.root == current.root &&
                     self.revision == generation && self.selection == region && !self.composing
             }

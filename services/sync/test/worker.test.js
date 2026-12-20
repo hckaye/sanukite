@@ -18,8 +18,9 @@ async function fixture(t,overrides={}) {
   const { privateKey, publicKey } = await generateKeyPair('ES256')
   const play = await generateKeyPair('RS256',{extractable:true})
   const jwk = { ...await exportJWK(publicKey), kid: 'fixture', alg: 'ES256' }
-  const token = name => new SignJWT({}).setIssuer(issuer).setSubject(name)
-    .setAudience(audience).setIssuedAt().setExpirationTime('10m')
+  const token = (name, options = {}) => new SignJWT(options.claims ?? {})
+    .setIssuer(options.issuer ?? issuer).setSubject(name)
+    .setAudience(options.audience ?? audience).setIssuedAt().setExpirationTime(options.expires ?? '10m')
     .setProtectedHeader({ alg: 'ES256', kid: jwk.kid }).sign(privateKey)
   const [alice, bob] = await Promise.all([token('alice'), token('bob')])
   const receipts = new Map()
@@ -117,6 +118,24 @@ async function fixture(t,overrides={}) {
   }
   return {send,expect,token,receipts,subscriptions,backups,alice,bob,refundedInvoices}
 }
+
+test('browser and device grants for the same OIDC subject share an account and subscription', async t => {
+  const {send, expect, token, alice} = await fixture(t)
+  const browser = await expect(send(alice, '/account'))
+  const order = await expect(send(alice, '/checkout', {period:'month'}))
+  await expect(send(alice, '/subscription', {source:'stripe', reference:order.reference}))
+  const claims = {azp:'mobile', email:'alias@example.invalid'}
+  const device = await token('alice', {claims, audience:[audience, issuer + '/userinfo']})
+  const account = await expect(send(device, '/account'))
+  assert.equal(account.account, browser.account)
+  assert.equal(account.active, true)
+  const other = await expect(send(await token('other', {claims}), '/account'))
+  assert.notEqual(other.account, account.account)
+  assert.equal(other.active, false)
+  for (const options of [{issuer:'https://other.example'}, {audience:'another-api'}, {expires:1}]) {
+    await expect(send(await token('alice', options), '/account'), 401)
+  }
+})
 
 test('sales pause blocks new orders but not a paid receipt or its subsequent cancellation',async t=>{
   const {send,expect,subscriptions,receipts,alice,refundedInvoices}=await fixture(t,{SALES:'off',COST_PLAN:''})

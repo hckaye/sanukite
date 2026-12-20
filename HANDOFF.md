@@ -6,6 +6,8 @@
 
 ## 直近の変更
 
+- 認証追加後の [PC](https://github.com/hckaye/sanukite/actions/runs/50649783376) と [モバイル・Mac](https://github.com/hckaye/sanukite/actions/runs/50649783435) は CI 実行中。手元では Windows 版を再発行し、Linux の Release 版と双方向 TLS 同期を再確認した。公式 Worker はブラウザ・QR に相当する 2 組の模擬トークンで同一アカウントの契約を共有し、別アカウントと区別する試験が通った。
+
 - [自前 Server](docs/server-run.md#登録方法を選ぶ) は初回 QR のみ。`--auth qr,pin,oidc --oidc-config ./oidc.json` で併用、`--auth pin` で PIN のみにできる。DB v2 に設定を保持する。変更時は未使用の招待を無効にする。登録済み端末は個別に失効する。自前 OIDC は管理端末でログインし、UserInfo の `sub` を Vault ごとに照合して招待を発行する方式。
 - [公式 Sync](docs/official-sync-run.md#公式アカウントとqrログイン) は認証基盤のブラウザログインと QR を併用できる。5 OS に QR 表示・承認待ちと自前 PIN 欄を追加。Windows の Rust 試験 34 件で PIN・登録方法の制限・Vault 別許可・認証基盤の模擬応答などが通過。Google と Apple は認証基盤への登録が必要。実アカウント、カメラ、UI のキャンセルは未検証。
 - [直前の PC 3 OS](https://github.com/hckaye/sanukite/actions/runs/50648285792) が全件合格。[Apple の再実行](https://github.com/hckaye/sanukite/actions/runs/50647023521) はシミュレータの 9 件中 8 件が合格。長文のリンク下線が別のブロックの太字より先に描画された。短いノートと同じく下線を最後に適用するよう修正した。認証変更後の各 OS の CI を確認する。
@@ -48,9 +50,9 @@ Windows では PowerShell 7.4 以降から次を実行する。
 
 | 範囲 | 入口と確認状況 |
 | --- | --- |
-| Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 31 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
+| Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 34 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
 | ネイティブ UI | [Windows](apps/windows) は WinUI で 44 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件と DLL 経由の 4 件に加えて CI で APK ビルド済み。[Apple](apps/apple) は Xcode での修正を検証中。 |
 | 外部同期 | [接続コード](crates/providers) と [登録手順](docs/providers.md)。GitHub・Dropbox・OneDrive・Google Drive・Box は実アカウント未検証。Box は認可中継が必要。iCloud は OS のフォルダー連携が使える環境に限る。 |
 | AI と拡張 | PC は AI 専用パネルで Codex・Claude Code・Gemini CLI を選ぶ。3 種の代替 CLI で 2 往復を確認。実アカウントでの許可、停止、送信は未検証。[外部 MCP](docs/clients.md) と [JavaScript 拡張](docs/plugins.md)。Windows は 2 種の外部拡張と権限取り消しを確認。 |
-| 公式 Sync と広告削除 | [サービス](services/sync) はローカル 23 件と dry-run を確認。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |
+| 公式 Sync と広告削除 | [サービス](services/sync) はローカル 23 件と dry-run が通り、その後に公式アカウントの照合試験を 1 件追加。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |
 | 権利と配布 | [LICENSE](LICENSE) に適用範囲を記載。共通コア・PC・Server は Apache-2.0。モバイル固有コードは [ストア配布許可制の案](LICENSE-MOBILE)。権利者、損害請求の条件、依存物、プライバシー表示、署名、審査は [配布方針](docs/distribution.md) に沿って確認する。 |

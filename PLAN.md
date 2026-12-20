@@ -1,8 +1,8 @@
 # Sanukite 技術選定と実装計画
 
-2026-12-20 改訂版 · 実装中　[ビルド手順と検証状況](README.md)
+2026-12-21 改訂版 · 実装中　[ビルド手順と検証状況](README.md)
 
-**Windows・iPhone・Android・Linux の 4 環境で、最初の試作から並行開発する。** 既存の Markdown フォルダを開き、圏外でもすぐに書けて、自分で選んだ場所に同期できるメモアプリを作る。UI、編集、プレビュー、AI パネルの描画はすべてネイティブとし、WebView は使わない。プラグイン言語は **JavaScript** に統一する。
+**Windows・iPhone・Android・Linux の 4 環境で、最初の試作から並行開発する。** 既存の Markdown フォルダを開き、圏外でもすぐに書けて、自分で選んだ場所に同期できるメモアプリを作る。アプリの UI、編集、Markdown プレビュー、AI パネルは各 OS のネイティブ部品で描画する。プラグイン言語は **JavaScript** に統一する。将来の [Vault 内の HTML アプリ](docs/vault-apps.md) に限り、HTML を表示するタブで OS の WebView を使う。
 
 [クライアント・性能・AI 連携](docs/clients.md) ｜ [保存・同期・Server](docs/sync.md) ｜ [公式同期の料金と採算](docs/official-sync.md) ｜ [プラグイン SDK](docs/plugins.md) ｜ [課金と配布ライセンス](docs/distribution.md)
 
@@ -76,6 +76,7 @@ UI とテキスト入力を各 OS が担い、Markdown の意味、同期、検�
 | P4　同期先・拡張の拡充 | GitHub・OneDrive・Google Drive・Box を順次追加し、CloudKit の可否を判定。PC にプラグイン SDK v1、AI 専用パネル、複数ノートの変更管理、分割表示を追加。 | サービス別の接続・競合試験を通す。Windows と Linux で同じプラグインをビルド不要で導入できる。PC で Codex・Claude Code・Gemini CLI の対話操作を確認する。 |
 | P5　Apple 端末の拡充 | macOS 版と iPad 向け UI を追加。共通の同期先と、配布形態に応じた拡張機能を移植。 | 先行版と同じ Vault を使って編集、同期、復元を確認。macOS は PC、iPad はモバイルの公開基準を適用し、権限、操作、読み上げ、iPad の購入復元を確認。 |
 | P6　安定版 | 署名、移行、復元、配布審査、対応表、運用・ビルド手順を整える。 | 公開対象の OS・サービスごとに動作実績と制限を明記し、許諾範囲を明示したソースと署名済み配布物を公開できる。 |
+| P7　[Vault 内の HTML アプリ](docs/vault-apps.md) | HTML を既定で描画し、ソース編集に切り替える。自作・AI 生成の JavaScript ツールから同じ Vault の Markdown を許可範囲内で読み書きする。 | 実行権限の分離、同期後の再確認、競合・Undo、OS 別の配布条件を検証する。通常の起動・Markdown 編集で WebView を起動せず、既存の性能と操作性の基準を維持する。 |
 
 グラフビュー、Canvas 対応、大規模なテーマ配布は、上記の編集・同期・拡張が実用になった後で優先度を決める。既存の Obsidian プラグインの直接実行は対象外とする。
 

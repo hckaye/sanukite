@@ -6,6 +6,7 @@
 
 ## 直近の変更
 
+- [Vault 内の HTML アプリ](docs/vault-apps.md) を P7 に追加した。現段階は設計のみ。通常の起動・Markdown 編集に WebView を導入しない。HTML・JS・CSS は既存の添付許可リストに含めず、WebView に汎用ブリッジを直接渡さない。将来は HTML を表示モードで開き、ソース切替、個別の実行許可と同一 Vault 内のノートへの版付き変更提案を扱う。
 - [公式 Sync の 2 回目](https://github.com/hckaye/sanukite/actions/runs/50646269489) は合格。pnpm で esbuild と workerd のインストール時スクリプトを無効にし、ロックファイル内の OS 別バイナリを使用した。Windows の空ディレクトリと Ubuntu の CI でテストと dry-run が通った。
 - [Android と Apple の初回](https://github.com/hckaye/sanukite/actions/runs/50645399259) で Android の arm64・x86_64 ライブラリ、単体テスト、デバッグ APK・端末テスト用 APK が通った。Apple では Rust ライブラリの生成後に Swift の型検査が失敗した。拡張実行時の選択範囲の再確認を明示的に `@MainActor` にした。
 - [PC の初回](https://github.com/hckaye/sanukite/actions/runs/50645399222) で 3 OS の Rust テスト、Windows の通常版、AI と外部拡張の試験が通った。Native AOT はリンク後、一覧表示で失敗。C#/WinRT がコレクションの受け渡しに必要なコードを生成する設定を有効にし、生成物に `List<Row>`、`Row[]` と `string[]` が含まれることを確認した。

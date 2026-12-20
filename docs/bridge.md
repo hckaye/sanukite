@@ -1,5 +1,7 @@
 # Native bridge
 
+This interface is for trusted native clients. Keep it private when adding [HTML apps](vault-apps.md). Web content must receive only the approved note operations for its current document and session. Never forward arbitrary operations, absolute paths or credentials.
+
 UTF-8 JSON request `{op,root,...}` (absolute local Vault directory). Response `{ok:true,data:...}` or `{ok:false,error:string}`. IDs and versions are strings. Run calls off the UI thread. Keep root outside app data. Optional request field `stateDir` must be the app-private writable absolute state directory outside the Vault (mandatory on Android and iOS). Always pass the same stateDir across calls. Slash-separated relative paths. All text is normalized to LF at the boundary. All operations below list request fields and the returned data.
 
 - `list` → string[] (Markdown paths). Pass `includeAttachments:true` to include supported binary attachments. `attachmentTypes` returns lowercase extensions without a dot and needs no Vault. `index` → {count} (background scan, perform after first display).

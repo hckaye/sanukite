@@ -40,22 +40,25 @@ Windows 11 Home（10.0.26300）、Ryzen 7 8840U、電源設定「バランス」
 | 長文の読み込み変更（Linux 版の作業と一部並行） | 561 ms | 876 ms | 126.2 MB |
 | 確定後すぐに検索する配布版 | 514 ms | 536 ms | 126.3 MB |
 | さらに複合 ReadyToRun で TieredPGO を無効化 | 478 ms | 533 ms | 125.8 MB |
+| 認証設定・同一ノートの部分更新を追加 | 507 ms | 557 ms | 126.4 MB |
 | PC 目標 | 500 ms 以下 | 750 ms 以下 | 関連プロセス合計 100 MB 以下 |
 
-[今回の 20 回分](measurements/windows-runtime.json)では、ランタイム等が平均 180 ms、画面構築までが 298 ms、ノートの表示準備と挿入が 6 ms。起動時のプライベートバイトは平均 71.0 MB。配布ビルドでは [TieredPGO](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation#profile-guided-optimization) を無効にした。比較対象は[直前の配布版](measurements/windows-editing.json)。今回は非表示での起動時間が数値目標に収まった。別の試作では新しい実行ファイルの初回起動に約 4.1 秒かかっており、実際の表示と入力を含む判定は保留する。
+[TieredPGO 変更時の 20 回分](measurements/windows-runtime.json)では、ランタイム等が平均 180 ms、画面構築までが 298 ms、ノートの表示準備と挿入が 6 ms。起動時のプライベートバイトは平均 71.0 MB。配布ビルドでは [TieredPGO](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/compilation#profile-guided-optimization) を無効にした。比較対象は[直前の配布版](measurements/windows-editing.json)。この時点では非表示での起動時間が数値目標に収まった。別の試作では新しい実行ファイルの初回起動に約 4.1 秒かかっており、実際の表示と入力を含む判定は保留する。
 
-20 回目の起動後、索引の差分確認と一覧の更新に 370 ms。1 タブ、AI と外部プラグインを閉じた状態でさらに 500 ms 待った。アプリ単独のワーキングセットが **161.0 MB**、プライベートバイトが 109.5 MB。関連プロセス合計 100 MB 以内というメモリ目標は未達。
+[認証と部分更新を含む版の 20 回分](measurements/windows-updates.json)では起動中央値が 507 ms で目標を 7 ms 上回った。ランタイム等が平均 188 ms、画面構築まで 307 ms、ノートの表示準備と挿入が 16 ms。起動時間の差を個別の変更に帰属できる条件ではない。20 回目の起動後、索引の差分確認と一覧の更新に 419 ms。1 タブ、AI と外部プラグインを閉じた状態でさらに 500 ms 待った。アプリ単独のワーキングセットが **161.0 MB**、プライベートバイトが 107.7 MB。関連プロセス合計 100 MB 以内というメモリ目標は未達。
 
 | 追加の診断項目 | 20 回の p95 |
 | --- | ---: |
-| 日本語の検索を確定し先頭の結果を含むリストのレイアウトを更新 | 62.96 ms |
-| 約 10 KiB のノートの先頭に「あ」を挿入して編集欄のレイアウトを更新 | 1.12 ms |
-| 約 1 MiB のノートの先頭で同じ操作 | 1.77 ms |
-| 同じ長文の中央付近で同じ操作 | 4.42 ms |
+| 日本語の検索を確定し先頭の結果を含むリストのレイアウトを更新 | 65.40 ms |
+| 約 10 KiB のノートの先頭に「あ」を挿入して編集欄のレイアウトを更新 | 2.55 ms |
+| 約 1 MiB のノートの先頭で同じ操作 | 3.45 ms |
+| 同じ長文の中央付近で同じ操作 | 7.05 ms |
 
 検索欄に 3 文字以上の日本語 5 語を交互に設定し、Enter と同じ検索確定処理を実行した。文字の挿入には編集欄の標準 API を使い、長文では全挿入後に本文全体を照合した。時間は非表示のウィンドウで `UpdateLayout` が戻るまで。画面への表示、実キーボード、IME、スクロール、同期や索引更新中の性能は未判定。
 
-読み込み済みの本文を編集欄に設定してレイアウトを更新するまでの時間は、各 1 回で約 10 KiB が 48 ms、約 1 MiB が **2,004 ms**。[初回同期確認を追加した版](measurements/windows-paged.json)の長文は 4,841 ms、[読み込み変更後](measurements/windows-import.json)は 2,175 ms。日本語長文の文字を数値でエスケープして RichEditBox に渡し、元の本文と一致しない場合は読み込み方法を切り替える。別の比較用ビルドでは TextBox に切り替えると 3,982 ms で、途中への挿入にも 645 ms かかったため、RichEditBox を維持した。
+読み込み済みの本文を編集欄に設定してレイアウトを更新するまでの時間は、各 1 回で約 10 KiB が 23 ms、約 1 MiB が **1,733 ms**。同じ長文の中央付近に「追記🍀」と改行が入った版を受け取った場合は **508 ms**、同じ内容を再度表示したときは **4.4 ms**。同期やファイルの読込にかかる時間は含まない。部分更新は前後の一致を UTF-16 で調べ、サロゲートペアを分断せず、置換後の本文を照合する。新しい内容を取り込んだら Undo 履歴を分け、同じ内容への復帰では維持する。
+
+[前回](measurements/windows-runtime.json)の約 1 MiB の初回表示は 2,004 ms。[初回同期確認を追加した版](measurements/windows-paged.json)の長文は 4,841 ms、[読み込み変更後](measurements/windows-import.json)は 2,175 ms。日本語長文の文字を数値でエスケープして RichEditBox に渡し、元の本文と一致しない場合は読み込み方法を切り替える。別の比較用ビルドでは TextBox に切り替えると 3,982 ms で、途中への挿入にも 645 ms かかったため、RichEditBox を維持した。
 
 [Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 用に JSON の型情報をビルド時に生成するよう変更した。試験版はネイティブオブジェクトまで生成できたが、Microsoft C++ のリンク用ライブラリがこの環境にない。初回の [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50645399222) でリンクに成功したが、ノート一覧の構築で停止した。[C#/WinRT の生成設定](https://github.com/microsoft/CsWinRT/blob/master/docs/aot-trimming.md)を変更し、[2 回目の Windows CI](https://github.com/hckaye/sanukite/actions/runs/50647023593/job/156279833295) で通常版と Native AOT 版ともに初回同期を含む操作試験が通った。配布物は ReadyToRun 版。WinUI に必要なコンポーネントを選び、.NET の部分トリミングを適用した。`Microsoft.Windows.SDK.NET` と `WinRT.Runtime` にトリミングの警告 IL2104 が残る。起動と操作試験は通ったが、実サービス用の認証や OS のダイアログなど、未試験の経路も配布前に確認する。
 

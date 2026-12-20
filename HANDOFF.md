@@ -20,8 +20,8 @@
 ## 次の作業順
 
 1. **[モバイルと PC の同期試験](https://github.com/hckaye/sanukite/actions/runs/50695973707) を確認する。** `scripts/mobile-sync.sh` から Android 35 のエミュレータと Linux、iPhone シミュレータと macOS を接続する試験を追加した。Android Keystore・Keychain、再オープン後の承認待ち、改行の保持、双方向の転送を確認する。物理端末のカメラ、IME、SAF、オフライン復帰は別途確認する。
-2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。CI で 1 万件の通常版 122.7 MB に対し Native AOT は 96.4 MB。実機での再評価を優先する。約 1 MiB の本文を開く処理は約 2 秒。計測用ビルドでは本文の取り込みだけで約 1.6〜1.8 秒、レイアウト更新は 0〜16 ms。描画の一括更新では大きな差がなく、採用していない。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
-3. **実際の画面と実機で操作を試す。** Windows の非表示起動は中央値 478 ms、p95 533 ms。表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
+2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。CI で 1 万件の通常版 122.7 MB に対し Native AOT は 96.4 MB。実機での再評価を優先する。約 1 MiB の初回表示は 1,733 ms、中央の追記反映は 508 ms、同じ内容への復帰は 4.4 ms。計測用ビルドでは本文の取り込みだけで約 1.6〜1.8 秒、レイアウト更新は 0〜16 ms。描画の一括更新では大きな差がなく、採用していない。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
+3. **実際の画面と実機で操作を試す。** Windows の非表示起動は前回の中央値 478 ms、p95 533 ms に対して今回 507 ms、557 ms。中央値は今回未達。表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
 4. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。PC 1 台内の OS 間試験は通過。実ネットワークと物理端末は未確認。
 5. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。
 
@@ -42,7 +42,7 @@ Windows では PowerShell 7.4 以降から次を実行する。
 ./scripts/measure-windows.ps1 > windows-local.json
 ```
 
-計測は使い捨ての Vault と新規プロセス 20 回を使う。比較用に [今回の生データ](docs/measurements/windows-runtime.json) を残した。Linux は [ビルドと仮想環境の手順](docs/linux.md) に従う。公式同期は Node.js 24 と pnpm で `services/sync` に移動し、`pnpm install --frozen-lockfile`、`pnpm test`、`pnpm run check` の順で試す。最後のコマンドは dry-run。
+計測は使い捨ての Vault と新規プロセス 20 回を使う。比較用に [今回の生データ](docs/measurements/windows-updates.json) を残した。Linux は [ビルドと仮想環境の手順](docs/linux.md) に従う。公式同期は Node.js 24 と pnpm で `services/sync` に移動し、`pnpm install --frozen-lockfile`、`pnpm test`、`pnpm run check` の順で試す。最後のコマンドは dry-run。
 
 ## 実装の所在と確認範囲
 

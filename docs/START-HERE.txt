@@ -12,6 +12,10 @@ AI パネルは別途インストール・認証した Codex、Claude Code、Gem
 
 自前同期は PowerShell でこのフォルダーを開いて .\sanukite-server.exe を実行します。
 同じ LAN 内で、表示された招待をアプリに貼り付けてください。招待は第三者と共有しないでください。
+PIN を必須にする場合は .\sanukite-server.exe --auth pin で起動し、
+別の PowerShell で .\sanukite-server.exe pair --method pin を実行します。
+招待文字列と設定した PIN の両方をアプリに入力してください。
+OIDC や複数方式の併用、登録端末を失効させる手順は server-run.md にあります。
 送受信を始める前に同期先と件数を確認します。「後で」を選ぶと再起動後も保留します。
 Server の実行にはこの単体ファイルだけが必要です。バックアップは server-run.md を参照してください。
 CLI は .\sanukite.exe --help で確認できます。

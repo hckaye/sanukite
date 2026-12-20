@@ -1,0 +1,8 @@
+id = "example.task-list"
+version = "1.0.0"
+api_version = 1
+permissions = ["selection.read"]
+
+[[commands]]
+id = "taskList"
+title = "選択範囲の未完了タスク"

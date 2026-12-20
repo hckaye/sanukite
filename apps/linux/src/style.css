@@ -1,0 +1,21 @@
+.rail { background-color:#182322; color:#dbe9e5; padding:12px; min-width:210px; }
+.rail list, .rail button { color:#dbe9e5; background:transparent; }
+.rail button:hover, .rail list row:hover { background:#253b36; }
+.rail row { padding:3px 9px; border-radius:7px; }
+.rail row:selected { background:#31524a; color:white; }
+.rail button.create { background:#a1f3cd; color:#172823; font-weight:bold; font-size:19px; }
+.rail .pages button { padding:4px 6px; min-width:30px; }
+.pages label { font-size:12px; }
+.brand { font-size:21px; font-weight:700; color:#a1f3cd; padding:8px; }
+.toolbar, .status { background:alpha(currentColor,0.045); padding:6px 10px; }
+.section { font-size:12px; font-weight:600; opacity:0.8; padding:14px 7px 6px; }
+.inspector { border-left:1px solid alpha(currentColor,0.12); padding:8px 12px; }
+.inspector button, .toolbar button { padding:5px 8px; }
+button.active { background:#ceefdf; color:#164c38; }
+.breadcrumb { padding:12px 22px 4px 36px; }
+.manuscript { font:17px "Noto Sans CJK JP", sans-serif; }
+.chat { padding:10px 17px; background:alpha(currentColor,0.04); border-top:1px solid alpha(currentColor,0.12); }
+.banner { padding:9px 18px; background:#fff1ce; color:#805521; }
+.status { font-size:12px; }
+.result-row { padding:7px 9px; }
+.sync-summary { background:alpha(currentColor,0.045); border-radius:9px; padding:10px 13px; }

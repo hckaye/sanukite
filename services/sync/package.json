@@ -1,0 +1,22 @@
+{
+  "name": "sanukite-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "wrangler deploy --dry-run --outdir build"
+  },
+  "dependencies": {
+    "@peculiar/asn1-schema": "^3.1.1",
+    "@peculiar/asn1-x509": "^3.1.1",
+    "aws4fetch": "^1.0.20",
+    "jose": "^6.1.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.50.0"
+  }
+}

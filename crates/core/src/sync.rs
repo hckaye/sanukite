@@ -1,0 +1,654 @@
+use crate::cloud::{Official, Remote};
+use crate::{
+    vault::{note_path, rev, text_of},
+    *,
+};
+use rusqlite::{OptionalExtension, params};
+use sanukite_providers as providers;
+use sanukite_transport::{Change, Client, Error};
+use std::fs::File;
+mod review;
+const EXTERNAL: &str = "sanukite-provider-v1:";
+
+type Body = Option<Vec<u8>>;
+fn merge(path: &str, base: &Body, local: &Body, remote: &Body) -> Option<Body> {
+    if local == remote || local == base {
+        return Some(remote.clone());
+    }
+    if remote == base {
+        return Some(local.clone());
+    }
+    if !note_path(path) {
+        return None;
+    }
+    let decode = |x: &Body| String::from_utf8(x.clone()?).ok();
+    let merged = diffy::merge(&decode(base)?, &decode(local)?, &decode(remote)?).ok()?;
+    Some(Some(merged.into_bytes()))
+}
+
+impl Vault {
+    fn sync_lock(&self) -> Result<File> {
+        let f = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.state.join("sync.lock"))?;
+        f.try_lock().context("同期を実行中です")?;
+        Ok(f)
+    }
+    fn require_binding(&self, vault: &str) -> Result<()> {
+        ensure!(
+            self.db
+                .prepare("SELECT 1 FROM sync_meta WHERE vault=?")?
+                .exists([vault])?,
+            "同期先が変わりました。接続を確認してください"
+        );
+        Ok(())
+    }
+    fn bind(&self, vault: &str, review: bool) -> Result<()> {
+        let current = self
+            .db
+            .query_row("SELECT vault FROM sync_meta", [], |r| r.get::<_, String>(0))
+            .optional()?;
+        if let Some(current) = current {
+            ensure!(
+                vault == current,
+                "別の同期先に接続されています。先に接続を解除してください"
+            );
+            // Explicit re-pairing also invalidates an old approval or abandoned preview.
+            // Refreshing existing credentials without a new setup must not change this gate.
+            if review {
+                self.db.execute(
+                    "INSERT OR REPLACE INTO sync_review(vault) VALUES(?)",
+                    [vault],
+                )?;
+            }
+        } else {
+            let tx = self.db.unchecked_transaction()?;
+            tx.execute("INSERT INTO sync_meta VALUES(?,0)", [vault])?;
+            // A deletion recorded against a different destination has no baseline here.
+            tx.execute("DELETE FROM outbox WHERE body IS NULL", [])?;
+            if review {
+                tx.execute("INSERT INTO sync_review(vault) VALUES(?)", [vault])?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
+    }
+    fn status(&self) -> Result<Value> {
+        let (pending,conflicts,linked,review)=self.db.query_row(
+            "SELECT (SELECT count(*) FROM outbox),(SELECT count(*) FROM conflicts),EXISTS(SELECT 1 FROM sync_meta),EXISTS(SELECT 1 FROM sync_review)",
+            [],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?)))?;
+        Ok(
+            json!({"pending":if linked {pending}else{0},"conflicts":conflicts,"linked":linked,"review":review}),
+        )
+    }
+    fn scan_local(&self) -> Result<()> {
+        // Absence during a scan isn't a deletion. Only an explicit delete produces a tombstone.
+        let files = self.inventory(false)?;
+        self.db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS scanned(path TEXT PRIMARY KEY,stamp TEXT)",
+        )?;
+        let mut stamps = self
+            .db
+            .prepare("SELECT path,stamp FROM scanned")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        let mut known = self
+            .db
+            .prepare("SELECT path FROM shadow WHERE body IS NOT NULL")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        // Use size and modification time only to skip unmodified scans. Always compare actual bytes
+        // for a pending send or incoming write, including when another process changes a file.
+        let mut changed = vec![];
+        for (path, stamp) in files {
+            known.remove(&path);
+            if stamps.remove(&path).as_deref() != Some(stamp.as_str()) {
+                changed.push((path, stamp));
+            }
+        }
+        for chunk in changed.chunks(16) {
+            let _lock = self.lock()?;
+            let tx = self.db.unchecked_transaction()?;
+            for (path, stamp) in chunk {
+                let data = self
+                    .bytes(path)?
+                    .context("ファイルへのアクセスを確認してください")?;
+                let unchanged=tx.query_row("SELECT EXISTS(SELECT 1 FROM outbox WHERE path=?1 AND body IS ?2)
+                    OR (NOT EXISTS(SELECT 1 FROM outbox WHERE path=?1) AND EXISTS(SELECT 1 FROM shadow WHERE path=?1 AND body IS ?2))",params![path,data],|r|r.get::<_,bool>(0))?;
+                if !unchanged {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",
+                        params![path, id(), data],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT OR REPLACE INTO scanned VALUES(?,?)",
+                    params![path, stamp],
+                )?;
+            }
+            tx.commit()?;
+        }
+        if !stamps.is_empty() {
+            let tx = self.db.unchecked_transaction()?;
+            for path in stamps.keys() {
+                tx.execute("DELETE FROM scanned WHERE path=?", [path])?;
+            }
+            tx.commit()?;
+        }
+        for path in known {
+            if !self.db.prepare("SELECT 1 FROM outbox WHERE path=? AND body IS NULL UNION SELECT 1 FROM conflicts WHERE path=?1")?.exists([&path])? {
+                bail!("未確認のファイルがあります。再接続または復旧してください。{path}");
+            }
+        }
+        Ok(())
+    }
+    fn receive(&self, change: Change) -> Result<()> {
+        let _lock = self.lock()?;
+        let Change {
+            seq,
+            path,
+            data: remote,
+            ..
+        } = change;
+        let (base_seq, base) = self
+            .db
+            .query_row("SELECT seq,body FROM shadow WHERE path=?", [&path], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Body>(1)?))
+            })
+            .optional()?
+            .unwrap_or_default();
+        if base_seq >= seq {
+            self.db.execute("UPDATE sync_meta SET cursor=?", [seq])?;
+            return Ok(());
+        }
+        let local = self.bytes(&path)?;
+        let blocked = self
+            .db
+            .prepare(
+                "SELECT 1 FROM drafts WHERE path=?1 UNION SELECT 1 FROM conflicts WHERE path=?1",
+            )?
+            .exists([&path])?;
+        let merged = if blocked && remote != local {
+            None
+        } else {
+            merge(&path, &base, &local, &remote)
+        };
+        if let Some(body) = &merged
+            && body != &local
+        {
+            self.commit(&path, &rev(local.as_deref()), body.as_deref(), false)?;
+        }
+        let tx = self.db.unchecked_transaction()?;
+        if let Some(body) = merged {
+            if body == remote {
+                tx.execute("DELETE FROM outbox WHERE path=?", [&path])?;
+            } else {
+                tx.execute(
+                    "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",
+                    params![path, id(), body],
+                )?;
+            }
+        } else {
+            // Preserve each superseded remote version even if the user is still deciding.
+            if let Some(bytes) = &base {
+                tx.execute(
+                    "INSERT INTO history VALUES(?,?,?,?)",
+                    params![id(), path, rev(Some(bytes)), bytes],
+                )?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO conflicts VALUES(?,?,?,?)",
+                params![id(), path, local, remote],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO shadow VALUES(?,?,?)",
+            params![path, seq, remote],
+        )?;
+        tx.execute("UPDATE sync_meta SET cursor=?", [seq])?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn pending_paths(&self) -> Result<Vec<String>> {
+        Ok(self.db.prepare("SELECT path FROM outbox WHERE path NOT IN (SELECT path FROM conflicts UNION SELECT path FROM drafts)")?
+            .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    fn ack(&self, path: &str, seq: i64, body: Option<&[u8]>, change: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO shadow VALUES(?,?,?)",
+            params![path, seq, body],
+        )?;
+        tx.execute("DELETE FROM outbox WHERE id=?", [change])?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn sync(&self, client: impl Remote) -> Result<Value> {
+        self.require_binding(client.vault_id())?;
+        self.scan_local()?;
+        let mut received = 0;
+        let mut sent = 0;
+        for _round in 0..3 {
+            loop {
+                let cursor = self
+                    .db
+                    .query_row("SELECT cursor FROM sync_meta", [], |r| r.get(0))?;
+                let page = client.changes(cursor)?;
+                if page.is_empty() {
+                    break;
+                }
+                for change in page {
+                    self.receive(change)?;
+                    received += 1;
+                }
+            }
+            let mut stale = false;
+            for path in self.pending_paths()? {
+                let Some((change,body,base))=self.db.query_row(
+                    "SELECT id,outbox.body,COALESCE(seq,0) FROM outbox LEFT JOIN shadow USING(path) WHERE path=?",
+                    [&path],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Body>(1)?,r.get::<_,i64>(2)?))).optional()? else{continue};
+                if self.bytes(&path)? != body {
+                    continue;
+                }
+                match client.push(&change, &path, base, body.as_deref()) {
+                    Ok(seq) => {
+                        self.ack(&path, seq, body.as_deref(), &change)?;
+                        sent += 1;
+                    }
+                    Err(e) if matches!(e.downcast_ref::<Error>(), Some(Error::Conflict(_))) => {
+                        stale = true;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if !stale {
+                break;
+            }
+        }
+        let mut status = self.status()?;
+        status["sent"] = json!(sent);
+        status["received"] = json!(received);
+        Ok(status)
+    }
+    fn provider_sync(&self, credentials: &str) -> Result<Value> {
+        use std::collections::BTreeMap;
+        let client = providers::Client::connect(credentials)?;
+        self.db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS provider_state(vault TEXT PRIMARY KEY, listing TEXT)",
+        )?;
+        let previous = self
+            .db
+            .query_row(
+                "SELECT listing FROM provider_state WHERE vault=(SELECT vault FROM sync_meta)",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|s| serde_json::from_str::<providers::Snapshot>(&s))
+            .transpose()?;
+        let mut snapshot = match previous.as_ref() {
+            Some(prev) => client.changes(prev)?,
+            None => client.snapshot()?,
+        };
+        let name = format!("{EXTERNAL}{}", snapshot.id);
+        self.require_binding(&name)?;
+        self.scan_local()?;
+        let mut remote: BTreeMap<String, providers::Entry> = snapshot
+            .entries
+            .drain(..)
+            .map(|e| (e.path.clone(), e))
+            .collect();
+        let mut old: BTreeMap<_, _> = previous
+            .into_iter()
+            .flat_map(|s| s.entries)
+            .map(|e| (e.path.clone(), e))
+            .collect();
+        let mut received = 0;
+        let mut sent = 0;
+        let mut cursor = self
+            .db
+            .query_row("SELECT cursor FROM sync_meta", [], |r| r.get::<_, i64>(0))?;
+        // Snapshot and change-log providers share the same local version and conflict rules.
+        for (path, entry) in &remote {
+            if old.remove(path).as_ref() == Some(entry) {
+                continue;
+            }
+            let data = Some(client.read(entry)?);
+            cursor += 1;
+            self.receive(Change {
+                seq: cursor,
+                id: id(),
+                path: path.clone(),
+                data,
+            })?;
+            received += 1;
+        }
+        for (path, _) in old {
+            // A disappearing folder can mean lost access. Require confirmation per path.
+            let _lock = self.lock()?;
+            let local = self.bytes(&path)?;
+            if local.is_some() {
+                self.db.execute(
+                    "INSERT OR REPLACE INTO conflicts VALUES(?,?,?,NULL)",
+                    params![id(), path, local],
+                )?;
+            }
+            self.db.execute(
+                "INSERT OR REPLACE INTO shadow VALUES(?,?,NULL)",
+                params![path, cursor],
+            )?;
+            received += 1;
+        }
+        let persist = |listing: &BTreeMap<String, providers::Entry>| -> Result<()> {
+            let state = providers::Snapshot {
+                id: snapshot.id.clone(),
+                entries: listing.values().cloned().collect(),
+                cursor: snapshot.cursor.clone(),
+            };
+            self.db.execute(
+                "INSERT OR REPLACE INTO provider_state VALUES(?,?)",
+                params![name, serde_json::to_string(&state)?],
+            )?;
+            Ok(())
+        };
+        persist(&remote)?;
+        let mut pending = self.pending_paths()?.into_iter().peekable();
+        while let Some(path) = pending.next() {
+            let Some((change, body)) = self
+                .db
+                .query_row("SELECT id,body FROM outbox WHERE path=?", [&path], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Body>(1)?))
+                })
+                .optional()?
+            else {
+                continue;
+            };
+            if self.bytes(&path)? != body {
+                continue;
+            }
+            if snapshot.id.starts_with("github:") && (body.is_some() || remote.contains_key(&path))
+            {
+                // Group small notes into one optimistic commit. Bound both RAM and request sizes.
+                let mut length = body.as_ref().map_or(0, Vec::len);
+                let mut batch = vec![(path, change, body)];
+                while batch.len() < 64 && length < 4_000_000 {
+                    let Some(next) = pending.peek() else { break };
+                    let Some((change,data))=self.db.query_row(
+                        "SELECT id,body FROM outbox WHERE path=? AND COALESCE(length(body),0)<=?",
+                        params![next,4_000_000-length],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Body>(1)?))).optional()? else{break};
+                    if data.is_none() && !remote.contains_key(next) || self.bytes(next)? != data {
+                        break;
+                    }
+                    length += data.as_ref().map_or(0, Vec::len);
+                    batch.push((pending.next().unwrap(), change, data));
+                }
+                let edits: Vec<_> = batch
+                    .iter()
+                    .map(|(path, _, data)| providers::Edit {
+                        path,
+                        base: remote.get(path),
+                        data: data.as_deref(),
+                    })
+                    .collect();
+                let updated = client.github_commit(&edits)?;
+                remote = updated
+                    .entries
+                    .into_iter()
+                    .map(|e| (e.path.clone(), e))
+                    .collect();
+                for (path, change, data) in batch {
+                    self.ack(&path, cursor, data.as_deref(), &change)?;
+                    sent += 1;
+                }
+                persist(&remote)?;
+                continue;
+            }
+            let saved = match client.write(&path, remote.get(&path), body.as_deref()) {
+                Err(providers::Error::Manual) if remote.contains_key(&path) => {
+                    let other = client.read(&remote[&path])?;
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO conflicts VALUES(?,?,?,?)",
+                        params![format!("copy-{}", id()), path, body, other],
+                    )?;
+                    continue;
+                }
+                result => result?,
+            };
+            match saved {
+                Some(entry) => {
+                    remote.insert(path.clone(), entry);
+                }
+                None => {
+                    remote.remove(&path);
+                }
+            }
+            self.ack(&path, cursor, body.as_deref(), &change)?;
+            sent += 1;
+        }
+        persist(&remote)?;
+        let mut status = self.status()?;
+        status["sent"] = json!(sent);
+        status["received"] = json!(received);
+        Ok(status)
+    }
+    fn resolve_conflict(&self, r: &Value) -> Result<Value> {
+        let _sync = self.sync_lock()?;
+        let _lock = self.lock()?;
+        let entry = field(r, "id")?;
+        let (path, local, remote) = self.db.query_row(
+            "SELECT path,local,remote FROM conflicts WHERE id=?",
+            [entry],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Body>(1)?,
+                    row.get::<_, Body>(2)?,
+                ))
+            },
+        )?;
+        let current = self.bytes(&path)?;
+        if current != local {
+            self.db.execute(
+                "UPDATE conflicts SET id=?,local=? WHERE id=?",
+                params![id(), current, entry],
+            )?;
+            bail!("編集中に変更されました。最新の差分を確認してください");
+        }
+        ensure!(
+            !self
+                .db
+                .prepare("SELECT 1 FROM drafts WHERE path=?")?
+                .exists([&path])?,
+            "先に下書きを確認してください"
+        );
+        let choice = field(r, "choice")?;
+        if entry.starts_with("copy-") {
+            ensure!(
+                matches!(choice, "both" | "remote"),
+                "同期先を安全に上書きできません。「両方を保持」で別名保存してください"
+            );
+        }
+        let body = match choice {
+            "remote" => remote.clone(),
+            "local" => local.clone(),
+            "manual" => {
+                ensure!(note_path(&path), "ノート以外は手動統合できません");
+                Some(field(r, "text")?.as_bytes().to_vec())
+            }
+            "both" => {
+                if let Some(bytes) = &local
+                    && remote.is_some()
+                    && let Some((prefix, ext)) = path.rsplit_once('.')
+                {
+                    self.commit(
+                        &format!("{prefix} (端末版 {}).{ext}", &entry[entry.len() - 8..]),
+                        "",
+                        Some(bytes),
+                        true,
+                    )?;
+                }
+                remote.clone().or(local.clone())
+            }
+            _ => bail!("解決方法を選択してください"),
+        };
+        self.commit(&path, &rev(local.as_deref()), body.as_deref(), false)?;
+        let tx = self.db.unchecked_transaction()?;
+        if body != remote {
+            tx.execute(
+                "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",
+                params![path, id(), body],
+            )?;
+        } else {
+            tx.execute("DELETE FROM outbox WHERE path=?", [&path])?;
+        }
+        tx.execute("DELETE FROM conflicts WHERE id=?", [entry])?;
+        tx.commit()?;
+        Ok(Value::Null)
+    }
+    pub fn sync_ops(&self, op: &str, r: &Value) -> Result<Value> {
+        // Lazy migration for existing Vaults. The startup/editor path never needs this table.
+        self.db.execute_batch("CREATE TABLE IF NOT EXISTS sync_review(vault TEXT PRIMARY KEY, token TEXT, inventory TEXT)")?;
+        let review = r["review"] == true;
+        match op {
+            "syncDetails" => self.sync_details(),
+            "syncPreview" => self.sync_preview(field(r, "credentials")?),
+            "approveSync" => self.approve_sync(field(r, "token")?),
+            "watch" => {
+                ensure!(
+                    self.status()?["review"] != true,
+                    "先に同期する内容を確認してください"
+                );
+                let client = Client::connect(field(r, "credentials")?)?;
+                let cursor = self.db.query_row(
+                    "SELECT cursor FROM sync_meta WHERE vault=?",
+                    [client.vault_id()],
+                    |row| row.get::<_, i64>(0),
+                )?;
+                let mut watcher = client.watch()?;
+                let current = watcher.next_seq()?;
+                let seq = if current > cursor {
+                    current
+                } else {
+                    watcher.next_seq()?
+                };
+                Ok(json!({"seq":seq}))
+            }
+            "officialConnect" => {
+                let (client, credentials) = Official::connect(r)?;
+                let _guard = self.sync_lock()?;
+                self.bind(client.vault_id(), review)?;
+                Ok(json!({"credentials":credentials,"vault":client.vault_id()}))
+            }
+            "providerPreset" => {
+                use std::{io::Read, path::PathBuf};
+                let file = match std::env::var_os("SANUKITE_PROVIDER_CONFIG") {
+                    Some(explicit) => PathBuf::from(explicit),
+                    None => {
+                        let bundled = std::env::current_exe()?.with_file_name("providers.json");
+                        if !bundled.try_exists()? {
+                            return Ok(Value::Null);
+                        }
+                        bundled
+                    }
+                };
+                ensure!(
+                    file.is_absolute(),
+                    "同期の設定ファイルは絶対パスで指定してください"
+                );
+                let path = file.canonicalize()?;
+                ensure!(
+                    !path.starts_with(&self.root) && path.is_file(),
+                    "同期の設定ファイルは Vault の外に保管してください"
+                );
+                let mut bytes = Vec::new();
+                File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= 65536, "同期の設定ファイルが大きすぎます");
+                let data = serde_json::from_slice(
+                    bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes),
+                )?;
+                Ok(providers::desktop_preset(&data, field(r, "provider")?)?)
+            }
+            "oauthBegin" => Ok(providers::begin(&r["settings"])?),
+            "oauthComplete" => {
+                let credentials = providers::complete(field(r, "pending")?, field(r, "callback")?)?;
+                let client = providers::Client::connect(&credentials)?;
+                if r["create"] == true {
+                    client.create_root()?;
+                }
+                let snapshot = client.snapshot()?;
+                let _guard = self.sync_lock()?;
+                self.bind(&format!("{EXTERNAL}{}", snapshot.id), review)?;
+                Ok(
+                    json!({"vault":snapshot.id,"credentials":format!("{EXTERNAL}{}",client.credentials())}),
+                )
+            }
+            "refresh" => {
+                let credentials = field(r, "credentials")?
+                    .strip_prefix(EXTERNAL)
+                    .context("外部同期の認可が必要です")?;
+                Ok(json!({"credentials":format!("{EXTERNAL}{}",providers::refresh(credentials)?)}))
+            }
+            "pair" => {
+                let _sync = self.sync_lock()?;
+                let invite = field(r, "invite")?;
+                let parsed = sanukite_transport::Invite::parse(invite)?;
+                ensure!(
+                    !self
+                        .db
+                        .prepare("SELECT 1 FROM sync_meta WHERE vault<>?")?
+                        .exists([parsed.vault_id()])?,
+                    "先に接続を解除してください"
+                );
+                let client = Client::pair(invite, field(r, "device")?)?;
+                self.bind(client.vault_id(), review)?;
+                Ok(
+                    json!({"vault":client.vault_id(),"origin":client.origin(),"credentials":client.credentials()}),
+                )
+            }
+            "disconnect" => {
+                let _sync = self.sync_lock()?;
+                ensure!(
+                    !self.db.prepare("SELECT 1 FROM conflicts")?.exists([])?,
+                    "先に競合を解決してください"
+                );
+                self.db.execute_batch("BEGIN IMMEDIATE; DELETE FROM sync_review; DELETE FROM sync_meta; DELETE FROM shadow; DROP TABLE IF EXISTS provider_state; DROP TABLE IF EXISTS scanned; DELETE FROM outbox WHERE body IS NULL; COMMIT;")?;
+                Ok(Value::Null)
+            }
+            "sync" => {
+                let _sync = self.sync_lock()?;
+                let mut status = self.status()?;
+                ensure!(status["linked"] == true, "同期先が未接続です");
+                if status["review"] == true {
+                    status["sent"] = json!(0);
+                    status["received"] = json!(0);
+                    return Ok(status);
+                }
+                match field(r, "credentials")? {
+                    s if s.starts_with(EXTERNAL) => self.provider_sync(&s[EXTERNAL.len()..]),
+                    s if s.starts_with(cloud::PREFIX) => self.sync(Official::from_credentials(s)?),
+                    s => self.sync(Client::connect(s)?),
+                }
+            }
+            "status" => self.status(),
+            "conflicts" => {
+                let display = |b: Body| {
+                    b.map(|data| {
+                        text_of(&data)
+                            .unwrap_or_else(|_| format!("添付ファイル ({} bytes)", data.len()))
+                    })
+                };
+                let mut q = self
+                    .db
+                    .prepare("SELECT id,path,local,remote FROM conflicts")?;
+                let rows=q.query_map([],|row|Ok(json!({"id":row.get::<_,String>(0)?,"path":row.get::<_,String>(1)?,"local":display(row.get(2)?),"remote":display(row.get(3)?)})))?;
+                Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+            }
+            "resolveConflict" => self.resolve_conflict(r),
+            _ => bail!("未対応の同期操作です"),
+        }
+    }
+}

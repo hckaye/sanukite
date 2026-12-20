@@ -1,0 +1,41 @@
+package app.sanukite
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SyncReviewTest {
+    @Test fun aCredentialOrAnIncompleteStatusCannotAuthorizeTransfer() {
+        val status = JSONObject().put("linked", true)
+        assertEquals(SyncGate.CHECKING, SyncGate.from(status))
+        assertEquals(SyncGate.CHECKING, SyncGate.from(status.put("review", "false")))
+        assertEquals(SyncGate.REVIEW, SyncGate.from(status.put("review", true)))
+        assertEquals(SyncGate.READY, SyncGate.from(status.put("review", false)))
+        assertEquals(SyncGate.CHECKING, SyncGate.from(status.put("linked", false)))
+    }
+
+    @Test fun previewUsesLongByteCountsAndRejectsUnknownActionsOrMissingApprovalTokens() {
+        val data = JSONObject("""{"token":"confirmation","action":"merge",
+            "localCount":3,"localBytes":5500000000,"remoteCount":2,"remoteBytes":123,
+            "overlap":1,"samples":["仕事/資料.md"]}""")
+        val preview = SyncPreview(data, 4)
+        assertEquals(5500000000L, preview.localBytes)
+        assertEquals(listOf("仕事/資料.md"), preview.samples)
+        assertTrue(runCatching { SyncPreview(data.put("action", "unexpected"), 4) }.isFailure)
+        data.put("action", "open").remove("token")
+        assertTrue(runCatching { SyncPreview(data, 4) }.isFailure)
+    }
+
+    @Test fun queueDistinguishesDraftConflictAndPendingDeletionFromItsTotal() {
+        val details = SyncDetails(JSONObject("""{"linked":true,"review":false,"pending":51,"conflicts":1,
+            "total":52,"items":[
+            {"path":"資料.pdf","bytes":300,"operation":"download","reason":"conflict"},
+            {"path":"日誌.md","bytes":50,"operation":"update","reason":"draft"},
+            {"path":"古い画像.png","bytes":0,"operation":"delete","reason":"pending"}]}"""))
+        assertEquals(52, details.total)
+        assertEquals("競合", details.items[0].reason)
+        assertEquals("下書きの確認待ち", details.items[1].reason)
+        assertEquals("削除", details.items[2].operation)
+    }
+}

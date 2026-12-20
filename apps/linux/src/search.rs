@@ -1,0 +1,316 @@
+use super::*;
+
+const LIMIT: usize = 50;
+
+// Store opaque cursors rather than note bodies. Back navigation and multiple
+// notes opened from a page share the same trail of preceding cursors.
+#[derive(Default, Clone)]
+pub(crate) struct Position {
+    cursor: String,
+    previous: Option<Rc<Position>>,
+    offset: usize,
+}
+
+pub(crate) struct Pager {
+    pub position: RefCell<Position>,
+    pub scroller: gtk::ScrolledWindow,
+    next: RefCell<Option<String>>,
+    queued: Cell<bool>,
+    epoch: Cell<u64>,
+    row: gtk::Box,
+    range: gtk::Label,
+    prev_button: gtk::Button,
+    next_button: gtk::Button,
+}
+
+impl Pager {
+    pub fn new(rail: &gtk::Box, list: &gtk::ListView) -> Self {
+        let scroller = scroll(list);
+        rail.append(&scroller);
+        let row = gtk::Box::new(Horizontal, 4);
+        row.add_css_class("pages");
+        row.set_visible(false);
+        let prev_button = button("前へ", "前のページ   Ctrl+Page Up");
+        let next_button = button("次へ", "次のページ   Ctrl+Page Down");
+        let range = caption("");
+        range.set_xalign(0.5);
+        range.set_hexpand(true);
+        row.append(&prev_button);
+        row.append(&range);
+        row.append(&next_button);
+        rail.append(&row);
+        Self {
+            scroller,
+            row,
+            range,
+            prev_button,
+            next_button,
+            position: Default::default(),
+            next: Default::default(),
+            queued: Default::default(),
+            epoch: Default::default(),
+        }
+    }
+    fn controls(&self, label: &str, loading: bool) {
+        self.range.set_label(label);
+        self.prev_button
+            .set_sensitive(!loading && self.position.borrow().previous.is_some());
+        self.next_button
+            .set_sensitive(!loading && self.next.borrow().is_some());
+    }
+}
+
+impl Ui {
+    pub fn wire_search(&self) {
+        let ui = self.clone();
+        self.query.connect_changed(move |entry| {
+            ui.reset_results(Position::default());
+            if entry.text().trim().is_empty() {
+                ui.show_filenames();
+            } else {
+                ui.pager.queued.set(true);
+            }
+        });
+        let ui = self.clone();
+        self.query.connect_search_changed(move |_| {
+            // Enter and Back can issue a request before SearchEntry's debounce.
+            if ui.pager.queued.replace(false) {
+                ui.spawn(|ui| async move { ui.search().await });
+            }
+        });
+        let ui = self.clone();
+        self.query.connect_activate(move |_| {
+            if ui.paths.borrow().is_empty() && !ui.query.text().trim().is_empty() {
+                ui.activate_query.set(true);
+                if ui.search_id.borrow().is_none() {
+                    ui.spawn(|ui| async move { ui.search().await });
+                }
+            } else {
+                ui.open_result();
+            }
+        });
+        let ui = self.clone();
+        self.list.connect_activate(move |_, i| {
+            if let Some(path) = ui.paths.borrow().get(i as usize) {
+                ui.go(path.clone(), ui.query.text().to_string())
+            }
+        });
+        let ui = self.clone();
+        self.query.connect_next_match(move |_| ui.step_result(1));
+        let ui = self.clone();
+        self.query
+            .connect_previous_match(move |_| ui.step_result(-1));
+        let ui = self.clone();
+        self.pager
+            .prev_button
+            .connect_clicked(move |_| ui.turn_page(false));
+        let ui = self.clone();
+        self.pager
+            .next_button
+            .connect_clicked(move |_| ui.turn_page(true));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            if ui.pager.row.is_visible()
+                && modifiers & gtk::accelerator_get_default_mod_mask()
+                    == gdk::ModifierType::CONTROL_MASK
+                && matches!(key, gdk::Key::Page_Down | gdk::Key::Page_Up)
+            {
+                ui.turn_page(key == gdk::Key::Page_Down);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.rail.add_controller(keys);
+    }
+
+    pub fn reset_results(&self, position: Position) {
+        self.cancel_search();
+        self.pager.queued.set(false);
+        self.pager.epoch.set(self.pager.epoch.get().wrapping_add(1));
+        self.pager.position.replace(position);
+        self.pager.next.take();
+        self.pager
+            .row
+            .set_visible(!self.query.text().trim().is_empty());
+        self.pager.controls("検索中", true);
+        self.activate_query.set(false);
+        self.return_result.take();
+        self.paths.borrow_mut().clear();
+        self.results.splice(0, self.results.n_items(), &[]);
+        self.pager.scroller.vadjustment().set_value(0.0);
+    }
+
+    fn turn_page(&self, forward: bool) {
+        if self.busy.get() || self.search_id.borrow().is_some() {
+            return;
+        }
+        let current = self.pager.position.borrow().clone();
+        let position = if forward {
+            let Some(cursor) = self.pager.next.take() else {
+                return;
+            };
+            Position {
+                cursor,
+                offset: current.offset + self.paths.borrow().len(),
+                previous: Some(Rc::new(current)),
+            }
+        } else if let Some(previous) = current.previous {
+            (*previous).clone()
+        } else {
+            return;
+        };
+        self.reset_results(position);
+        self.query.grab_focus();
+        self.spawn(|ui| async move { ui.search().await });
+    }
+
+    fn selection(&self) -> Option<gtk::SingleSelection> {
+        self.list.model().and_downcast::<gtk::SingleSelection>()
+    }
+    pub fn selected_path(&self) -> Option<String> {
+        self.paths
+            .borrow()
+            .get(self.selection()?.selected() as usize)
+            .cloned()
+    }
+    pub fn select_path(&self, path: &str) {
+        if let Some(i) = self.paths.borrow().iter().position(|p| p == path)
+            && let Some(sel) = self.selection()
+        {
+            sel.set_selected(i as u32);
+        }
+    }
+    fn step_result(&self, direction: i32) {
+        let Some(sel) = self.selection() else { return };
+        let count = sel.n_items();
+        if count == 0 {
+            return;
+        }
+        let index = if sel.selected() >= count {
+            if direction > 0 { 0 } else { count - 1 }
+        } else {
+            sel.selected()
+                .saturating_add_signed(direction)
+                .min(count - 1)
+        };
+        sel.set_selected(index);
+        let _ = self
+            .list
+            .activate_action("list.scroll-to-item", Some(&index.to_variant()));
+    }
+    fn open_result(&self) {
+        if let Some(path) = self
+            .selected_path()
+            .or_else(|| self.paths.borrow().first().cloned())
+        {
+            self.go(path, self.query.text().to_string());
+        }
+    }
+
+    pub fn restore_result_scroll(&self, value: f64) {
+        // Wait for the virtualized ListView's new adjustment bounds to be
+        // allocated. A subsequent query must never inherit this scroll.
+        let epoch = self.pager.epoch.get();
+        let ui = self.clone();
+        let allocated = Cell::new(false);
+        self.list.add_tick_callback(move |_, _| {
+            if epoch != ui.pager.epoch.get() {
+                return glib::ControlFlow::Break;
+            }
+            if !allocated.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            ui.pager.scroller.vadjustment().set_value(value);
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn cancel_search(&self) {
+        if let Some(id) = self.search_id.take() {
+            self.spawn(move |ui| async move {
+                ui.call("cancelSearch", json!({"searchId":id})).await?;
+                Ok(())
+            });
+        }
+    }
+
+    pub async fn search(&self) -> Result<()> {
+        self.pager.queued.set(false);
+        self.cancel_search();
+        let query = self.query.text();
+        if query.trim().is_empty() {
+            self.show_filenames();
+            return Ok(());
+        }
+        let root = self.root();
+        let id = glib::uuid_string_random().to_string();
+        let position = self.pager.position.borrow().clone();
+        self.search_id.replace(Some(id.clone()));
+        self.pager.controls("検索中", true);
+        let result = self.call(
+            "searchPage",
+            json!({"query":query.as_str(), "limit":LIMIT, "searchId":id, "cursor":position.cursor}),
+        ).await;
+        // Drop results and errors from an interrupted SQLite query, even if
+        // the same query text has since been entered again.
+        if self.search_id.borrow().as_ref() != Some(&id) {
+            return Ok(());
+        }
+        self.search_id.take();
+        if self.root() != root || query != self.query.text() {
+            return Ok(());
+        }
+        let response = result.inspect_err(|_| {
+            self.activate_query.set(false);
+            self.pager.controls("検索エラー", false);
+        })?;
+        let mut items = vec![];
+        let mut paths = vec![];
+        for item in response["items"]
+            .as_array()
+            .context("検索結果を取得できません")?
+        {
+            let path = item["path"].as_str().context("ノートを特定できません")?;
+            paths.push(path.to_string());
+            items.push(format!(
+                "{path}\n{}",
+                item["snippet"].as_str().unwrap_or("").replace('\n', " ")
+            ));
+        }
+        let selected = self
+            .selected_path()
+            .or_else(|| self.return_result.borrow().clone());
+        self.results.splice(
+            0,
+            self.results.n_items(),
+            &items.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let count = paths.len();
+        self.paths.replace(paths);
+        if let Some(path) = selected {
+            self.select_path(&path);
+        } else if count > 0
+            && let Some(selection) = self.selection()
+        {
+            selection.set_selected(0);
+        }
+        self.pager.next.replace(
+            response["next"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        );
+        let range = if count == 0 {
+            "0 件".to_string()
+        } else {
+            format!("{}–{} 件", position.offset + 1, position.offset + count)
+        };
+        self.pager.controls(&range, false);
+        if self.activate_query.replace(false) {
+            self.open_result();
+        }
+        Ok(())
+    }
+}

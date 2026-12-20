@@ -1,0 +1,17 @@
+{
+  "seats": 10,
+  "maintenanceMinutes": 10,
+  "hourlyYen": 3000,
+  "fixedYen": 0,
+  "supportYen": 30,
+  "netYen": 218,
+  "exchange": 180,
+  "backupGB": 7.5,
+  "unbudgetedYen": 0,
+  "shutdownYen": 0,
+  "fundedReserveYen": 0,
+  "freePrimaryGB": 10,
+  "freeBackupGB": 10,
+  "freeWrites": 1000000,
+  "freeReads": 10000000
+}

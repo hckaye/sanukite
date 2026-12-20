@@ -1,0 +1,510 @@
+use crate::{markdown::key, *};
+use directories::ProjectDirs;
+use rusqlite::{Connection, params};
+use sanukite_transport::MAX_FILE;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+use walkdir::WalkDir;
+
+pub struct Vault {
+    pub root: PathBuf,
+    pub state: PathBuf,
+    pub db: Connection,
+}
+
+pub fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+pub fn rev(bytes: Option<&[u8]>) -> String {
+    bytes.map(hash).unwrap_or_default()
+}
+pub use sanukite_transport::note_path;
+use sanukite_transport::{allowed, safe_component};
+fn check_entry(m: &fs::Metadata) -> Result<()> {
+    ensure!(!m.is_symlink(), "リンクは開けません");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            m.file_attributes() & 0x400 == 0,
+            "再解析ポイントは開けません"
+        );
+    }
+    ensure!(m.is_file() || m.is_dir(), "通常ファイルが必要です");
+    Ok(())
+}
+pub fn text_of(bytes: &[u8]) -> Result<String> {
+    let s = std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}');
+    ensure!(!s.contains('\0'), "バイナリデータです");
+    Ok(s.replace("\r\n", "\n").replace('\r', "\n"))
+}
+pub(crate) fn original_style(text: &str, old: &[u8]) -> Vec<u8> {
+    let mut output = String::new();
+    if old.starts_with(&[0xef, 0xbb, 0xbf]) {
+        output.push('\u{feff}');
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    // Preserve even mixed line endings by ordinal, falling back to the first for added lines.
+    let mut endings = old.iter().enumerate().filter_map(|(i, b)| match b {
+        b'\r' if old.get(i + 1) == Some(&b'\n') => Some("\r\n"),
+        b'\r' => Some("\r"),
+        b'\n' if i == 0 || old[i - 1] != b'\r' => Some("\n"),
+        _ => None,
+    });
+    let first = endings.clone().next().unwrap_or("\n");
+    for line in normalized.split_inclusive('\n') {
+        if let Some(part) = line.strip_suffix('\n') {
+            output.push_str(part);
+            output.push_str(endings.next().unwrap_or(first));
+        } else {
+            output.push_str(line);
+        }
+    }
+    output.into_bytes()
+}
+pub fn state_home() -> Result<PathBuf> {
+    Ok(ProjectDirs::from("org", "Sanukite", "Sanukite")
+        .context("アプリ領域がありません")?
+        .data_local_dir()
+        .to_owned())
+}
+pub fn db(path: &Path, schema: &str) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? == 0 {
+        db.execute_batch("PRAGMA journal_mode=WAL;")?;
+        db.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {schema} PRAGMA user_version=1; COMMIT;"
+        ))?;
+    }
+    Ok(db)
+}
+impl Vault {
+    pub fn open(r: &Value) -> Result<Self> {
+        let path = Path::new(field(r, "root")?);
+        ensure!(
+            path.is_absolute() && path.is_dir(),
+            "Vault が見つかりません"
+        );
+        let root = path.canonicalize()?;
+        let home = match r.get("stateDir").and_then(Value::as_str) {
+            Some(p) => PathBuf::from(p),
+            None => state_home()?,
+        };
+        ensure!(home.is_absolute(), "保存領域には絶対パスが必要です");
+        fs::create_dir_all(&home)?;
+        let home = home.canonicalize()?;
+        ensure!(
+            !home.starts_with(&root),
+            "アプリの保存領域を含む Vault は使用できません"
+        );
+        let state = home
+            .join("vaults")
+            .join(hash(root.as_os_str().as_encoded_bytes()));
+        fs::create_dir_all(&state)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
+        }
+        let db = db(&state.join("state.sqlite"), include_str!("state.sql"))?;
+        let v = Self { root, state, db };
+        if v.db.prepare("SELECT 1 FROM staged")?.exists([])? {
+            let _lock = v.lock()?;
+            v.recover()?;
+        }
+        Ok(v)
+    }
+    pub fn lock(&self) -> Result<File> {
+        let f = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.state.join("edits.lock"))?;
+        f.lock()?;
+        Ok(f)
+    }
+    pub fn locate(&self, path: &str, creating: bool) -> Result<PathBuf> {
+        ensure!(
+            allowed(path) && path.split('/').all(safe_component),
+            "許可されていないパスです"
+        );
+        let mut p = self.root.clone();
+        let mut pieces = path.split('/').peekable();
+        while let Some(part) = pieces.next() {
+            if creating && p.is_dir() {
+                for e in fs::read_dir(&p)? {
+                    let name = e?.file_name();
+                    if name != part && key(&name.to_string_lossy()) == key(part) {
+                        bail!("同名の項目があります")
+                    }
+                }
+            }
+            p.push(part);
+            match fs::symlink_metadata(&p) {
+                Ok(m) => {
+                    check_entry(&m)?;
+                    ensure!(
+                        m.is_dir() == pieces.peek().is_some(),
+                        "パスの種類が一致しません"
+                    )
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(p)
+    }
+    pub fn files(&self, notes_only: bool) -> Result<Vec<String>> {
+        Ok(self
+            .inventory(notes_only)?
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect())
+    }
+    pub(crate) fn inventory(&self, notes_only: bool) -> Result<Vec<(String, String)>> {
+        Ok(self.inventory_with_size(notes_only)?.0)
+    }
+    pub(crate) fn inventory_with_size(
+        &self,
+        notes_only: bool,
+    ) -> Result<(Vec<(String, String)>, u64)> {
+        let mut names = std::collections::HashSet::new();
+        let mut files = vec![];
+        let mut bytes = 0u64;
+        for e in WalkDir::new(&self.root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
+        {
+            let e = e?;
+            if e.file_type().is_symlink() {
+                continue;
+            }
+            if e.file_type().is_dir() {
+                check_entry(&e.metadata()?)?;
+                continue;
+            }
+            if !e.file_type().is_file() {
+                continue;
+            }
+            let path = e
+                .path()
+                .strip_prefix(&self.root)?
+                .to_str()
+                .context("Unicode 以外のファイル名")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if !allowed(&path) || (notes_only && !note_path(&path)) {
+                continue;
+            }
+            ensure!(names.insert(key(&path)), "同名ファイルがあります。{path}");
+            ensure!(
+                path.split('/').all(safe_component),
+                "使用できないファイル名があります。{path}"
+            );
+            let m = e.metadata()?;
+            check_entry(&m)?;
+            bytes = bytes.checked_add(m.len()).context("容量を集計できません")?;
+            let stamp = format!(
+                "{}:{}",
+                m.modified()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos(),
+                m.len()
+            );
+            files.push((path, stamp));
+        }
+        files.sort();
+        Ok((files, bytes))
+    }
+    pub fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.bounded_read(path, MAX_FILE)
+    }
+    fn bounded_read(&self, path: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        let p = self.locate(path, false)?;
+        Self::read_file(&p, limit)
+    }
+    fn read_file(p: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
+        let file = match File::open(p) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.len() <= limit as u64,
+            "ファイルが大きすぎるか、通常ファイルではありません"
+        );
+        let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= limit, "ファイルが大きすぎます");
+        Ok(Some(bytes))
+    }
+    pub fn note(&self, path: &str) -> Result<Value> {
+        ensure!(note_path(path), "Markdown を選んでください");
+        let data = self.bytes(path)?.context("ノートが見つかりません")?;
+        Ok(json!({"path":path,"text":text_of(&data)?,"version":hash(&data)}))
+    }
+    pub fn draft(&self, path: &str, version: &str, text: &str) -> Result<()> {
+        ensure!(
+            note_path(path) && text.len() <= MAX_FILE,
+            "下書きが大きすぎるか形式が違います"
+        );
+        self.locate(path, false)?;
+        self.db.execute("INSERT INTO drafts VALUES(?,?,?,?) ON CONFLICT(path,version) DO UPDATE SET body=excluded.body",params![id(),path,version,text])?;
+        Ok(())
+    }
+    pub fn save(&self, path: &str, version: &str, text: &str) -> Result<Value> {
+        ensure!(!text.contains('\0'), "本文に無効な文字があります");
+        let _guard = self.lock()?;
+        self.draft(path, version, text)?;
+        let old = self.bytes(path)?;
+        let data = original_style(text, old.as_deref().unwrap_or_default());
+        self.commit(path, version, Some(&data), true)?;
+        Ok(json!({"path":path,"version":hash(&data),"text":text_of(&data)?}))
+    }
+    // Caller holds the OS-level edit lock. No network work inside this section.
+    pub fn commit(
+        &self,
+        path: &str,
+        version: &str,
+        data: Option<&[u8]>,
+        queue: bool,
+    ) -> Result<()> {
+        ensure!(
+            data.is_none_or(|b| b.len() <= MAX_FILE),
+            "ファイルが大きすぎます"
+        );
+        if note_path(path)
+            && let Some(b) = data
+        {
+            text_of(b)?;
+        }
+        let old = self.bytes(path)?;
+        ensure!(
+            rev(old.as_deref()) == version,
+            "他の変更があります。両方の内容を確認してください"
+        );
+        if old.as_deref() == data {
+            if queue {
+                self.db.execute(
+                    "DELETE FROM drafts WHERE path=? AND version=?",
+                    params![path, version],
+                )?;
+            }
+            return Ok(());
+        }
+        let p = self.locate(path, old.is_none())?;
+        let change = id();
+        self.db.execute(
+            "INSERT INTO staged VALUES(?,?,?,?,?,?)",
+            params![path, change, version, old, data, queue],
+        )?;
+        if let Some(bytes) = data {
+            let parent = p.parent().context("保存先がありません")?;
+            fs::create_dir_all(parent)?;
+            let mut tmp = NamedTempFile::new_in(parent)?;
+            if old.is_some() {
+                tmp.as_file().set_permissions(p.metadata()?.permissions())?;
+            }
+            tmp.write_all(bytes)?;
+            tmp.as_file().sync_all()?;
+            ensure!(self.bytes(path)? == old, "保存前に変更されました");
+            if old.is_some() {
+                tmp.persist(&p)?;
+            } else {
+                tmp.persist_noclobber(&p)?;
+            }
+        } else {
+            ensure!(self.bytes(path)? == old, "削除前に変更されました");
+            fs::remove_file(&p)?;
+        }
+        #[cfg(unix)]
+        if let Some(parent) = p.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        self.finish(path)?;
+        // Search is disposable. A failed index update must not invalidate a durable save.
+        let _ = self.update_index(path, data);
+        Ok(())
+    }
+    fn finish(&self, path: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("INSERT OR IGNORE INTO history SELECT id,path,version,old FROM staged WHERE path=? AND old IS NOT NULL",[path])?;
+        tx.execute("INSERT OR REPLACE INTO outbox SELECT path,id,body FROM staged WHERE path=? AND queued=1",[path])?;
+        tx.execute("DELETE FROM drafts WHERE path=?1 AND version=(SELECT version FROM staged WHERE path=?1 AND queued=1)",[path])?;
+        tx.execute("DELETE FROM staged WHERE path=?", [path])?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn recover(&self) -> Result<()> {
+        let mut q = self.db.prepare("SELECT path,version,body FROM staged")?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(q);
+        for (path, version, body) in rows {
+            if self.bytes(&path)? == body {
+                self.finish(&path)?;
+            } else {
+                if note_path(&path)
+                    && let Some(b) = body
+                {
+                    self.draft(&path, &version, &text_of(&b)?)?;
+                }
+                self.db.execute("DELETE FROM staged WHERE path=?", [path])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn local_ops(&self, op: &str, r: &Value) -> Result<Value> {
+        let p = || field(r, "path");
+        let version = || field(r, "version");
+        match op {
+            "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
+            "read" => self.note(p()?),
+            "save" => self.save(p()?, version()?, field(r, "text")?),
+            "draft" => {
+                self.draft(p()?, version()?, field(r, "text")?)?;
+                Ok(Value::Null)
+            }
+            "drafts" => {
+                let mut q = self
+                    .db
+                    .prepare("SELECT id,path,version,body FROM drafts ORDER BY rowid DESC")?;
+                Ok(Value::Array(q.query_map([],|row|Ok(json!({"id":row.get::<_,String>(0)?,"path":row.get::<_,String>(1)?,"version":row.get::<_,String>(2)?,"text":row.get::<_,String>(3)?})))?.collect::<rusqlite::Result<_>>()?))
+            }
+            "discard" => {
+                self.db
+                    .execute("DELETE FROM drafts WHERE id=?", [field(r, "id")?])?;
+                Ok(Value::Null)
+            }
+            "history" => {
+                let mut q=self.db.prepare("SELECT id,version,body FROM history WHERE path=? ORDER BY rowid DESC LIMIT 100")?;
+                let mut rows = q.query([p()?])?;
+                let mut out = vec![];
+                while let Some(row) = rows.next()? {
+                    out.push(json!({"id":row.get::<_,String>(0)?,"version":row.get::<_,String>(1)?,"text":text_of(&row.get::<_,Vec<u8>>(2)?)?}));
+                }
+                Ok(Value::Array(out))
+            }
+            "delete" => {
+                let _lock = self.lock()?;
+                ensure!(!version()?.is_empty(), "版を指定してください");
+                self.commit(p()?, version()?, None, true)?;
+                Ok(Value::Null)
+            }
+            "rename" => {
+                let to = field(r, "to")?;
+                ensure!(
+                    note_path(to) && note_path(p()?),
+                    "Markdown を選んでください"
+                );
+                let preview = if r["suggestLinks"] == true {
+                    self.index_ops("renamePreview", r)?
+                } else {
+                    json!([])
+                };
+                let _lock = self.lock()?;
+                let data = self.bytes(p()?)?.context("元ファイルがありません")?;
+                ensure!(hash(&data) == version()?, "元ファイルが変更されました");
+                self.commit(to, "", Some(&data), true)?;
+                self.commit(p()?, version()?, None, true)?;
+                let mut renamed = self.note(to)?;
+                if r["suggestLinks"] == true {
+                    let mut proposals = vec![];
+                    let mut skipped = vec![];
+                    for entry in preview.as_array().context("リンクの確認に失敗しました")?
+                    {
+                        let path = field(entry, "path")?;
+                        match self.propose(
+                            path,
+                            field(entry, "version")?,
+                            field(entry, "after")?,
+                            "リンクの更新",
+                        ) {
+                            Ok(item) => proposals.push(item),
+                            Err(_) => skipped.push(path),
+                        }
+                    }
+                    renamed["proposals"] = Value::Array(proposals);
+                    renamed["skipped"] = json!(skipped);
+                }
+                Ok(renamed)
+            }
+            "image" => {
+                use base64::Engine;
+                let path = p()?;
+                let ext = path
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let magic: &[u8] = match ext.as_str() {
+                    "png" => b"\x89PNG\r\n\x1a\n",
+                    "jpg" | "jpeg" => b"\xff\xd8\xff",
+                    _ => bail!("プレビューに対応していない画像です"),
+                };
+                let bytes = self
+                    .bounded_read(path, 5 * 1024 * 1024 - 1)?
+                    .context("画像がありません")?;
+                ensure!(bytes.starts_with(magic), "画像の形式が異なります");
+                Ok(json!({"base64":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+            }
+            "attachStaged" => {
+                let path = p()?;
+                ensure!(
+                    allowed(path) && !note_path(path),
+                    "添付ファイルを選択してください"
+                );
+                let name = field(r, "staged")?;
+                let token = name
+                    .strip_prefix(".sanukite-")
+                    .and_then(|s| s.strip_suffix(".new"))
+                    .context("添付の一時ファイル名が無効です")?;
+                ensure!(
+                    uuid::Uuid::parse_str(token)?.hyphenated().to_string() == token,
+                    "添付の一時ファイル名が無効です"
+                );
+                let staged = self.root.join(name);
+                let meta = fs::symlink_metadata(&staged)?;
+                check_entry(&meta)?;
+                ensure!(meta.is_file(), "添付の一時ファイルが見つかりません");
+                let bytes = Self::read_file(&staged, MAX_FILE)?
+                    .context("添付の一時ファイルが見つかりません")?;
+                let digest = hash(&bytes);
+                ensure!(
+                    digest == field(r, "expected")?,
+                    "添付の取り込み中に内容が変わりました"
+                );
+                let _lock = self.lock()?;
+                self.commit(path, version()?, Some(&bytes), true)?;
+                Ok(json!({"path":path,"version":digest}))
+            }
+            "attach" => {
+                use base64::Engine;
+                let _lock = self.lock()?;
+                ensure!(!note_path(p()?), "添付ファイルを選択してください");
+                let bytes =
+                    base64::engine::general_purpose::STANDARD.decode(field(r, "base64")?)?;
+                self.commit(p()?, "", Some(&bytes), true)?;
+                Ok(json!({"path":p()?}))
+            }
+            _ => bail!("未対応の操作です。{op}"),
+        }
+    }
+}

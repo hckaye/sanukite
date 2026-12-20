@@ -1,0 +1,531 @@
+using System.Text.Json;
+using Microsoft.UI.Input;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Graphics.Imaging;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace Sanukite.Desktop;
+
+public sealed partial class Workspace
+{
+    private Parsed? parsed;
+    private long parsedAt = -1;
+    private Task<Parsed>? parsing;
+    private long parsingAt;
+    private int linkStart = -1;
+    private string[] candidates = [];
+    private void ToggleReading()
+    {
+        if (prefs.Mode != "read") { SelectMode("read"); return; }
+        SelectMode(prefs.LastEditingMode switch
+        {
+            "source" => "source",
+            "split" when Shell.ActualWidth > 640 => "split",
+            _ => "live"
+        });
+    }
+    private void ModeMenu(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout();
+        Item(menu, "編集", () => SelectMode("source"));
+        Item(menu, "ライブプレビュー", () => SelectMode("live"));
+        Item(menu, "左右に分割", () => SelectMode("split"));
+        Item(menu, "閲覧", () => SelectMode("read"));
+        menu.ShowAt(ModeButton);
+    }
+    private void SelectMode(string mode)
+    {
+        if (composing) return;
+        if (mode == "split" && ready && PageArea.ActualWidth <= 620)
+        {
+            if (Shell.ActualWidth > 640) focused = true;
+            else { Message("ウィンドウの幅を広げると左右に並べて表示できます。"); return; }
+        }
+        if (mode == "read" && prefs.Mode is "live" or "source" or "split")
+            prefs.LastEditingMode = prefs.Mode;
+        prefs.Mode = mode;
+        ApplyMode();
+        if (ready) { Schedule(syntax, 1); FocusEditor(); }
+    }
+    private void ApplyMode()
+    {
+        ModeIcon.Glyph = prefs.Mode switch { "read" => "\uE8F1", "live" => "\uE8FD", "split" => "\uE8A7", _ => "\uE70F" };
+        if (prefs.Mode == "live" && InlineStyles == null) ConfigureInline();
+        if (prefs.Mode is "read" or "split" && PreviewBox == null) FindName(nameof(PreviewBox));
+        if (InlineStyles != null)
+        {
+            InlineStyles.Children.Clear();
+            InlineStyles.Visibility = Visible(prefs.Mode == "live");
+        }
+        if (Preview != null)
+        {
+            Preview.Blocks.Clear();
+            previewState = default;
+        }
+        Layout();
+    }
+    private void AddLink(object? sender = null, RoutedEventArgs? e = null) => Insert("[[");
+    private void AddTask(object sender, RoutedEventArgs e) => Insert("- [ ] ");
+
+    private void Insert(string value)
+    {
+        if (composing || navigating || !ready) return;
+        if (prefs.Mode == "read") ToggleReading();
+        var selection = Editor.TextDocument.Selection;
+        var end = selection.StartPosition + value.Length;
+        selection.SetText(TextSetOptions.None, value);
+        selection.SetRange(end, end);
+        FocusEditor();
+    }
+    private void Jump(int offset, int length = 0)
+    {
+        if (composing) return;
+        if (prefs.Mode == "read") ToggleReading();
+        showNarrowRail = false;
+        Layout();
+        FocusEditor();
+        Editor.TextDocument.Selection.SetRange(offset, offset + length);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            Editor.TextDocument.Selection.ScrollIntoView(PointOptions.Start));
+    }
+
+    private static TextBlock Label(string text) => new()
+    {
+        Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new(3, 4, 3, 4)
+    };
+
+    private void LinkButton(StackPanel area, string text, Func<Task> target, int indent = 0)
+    {
+        var button = ToolButton(new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13 }, text, target);
+        button.HorizontalAlignment = HorizontalAlignment.Stretch;
+        button.HorizontalContentAlignment = HorizontalAlignment.Left;
+        button.Margin = new(indent, 0, 0, 0);
+        area.Children.Add(button);
+    }
+    private static void EmptyHint(StackPanel area, string text)
+    {
+        if (area.Children.Count == 0) area.Children.Add(new TextBlock
+        {
+            Text = text, Opacity = 0.60, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(8, 3, 8, 12)
+        });
+    }
+    private async Task UpdateBacklinks()
+    {
+        var owner = vault;
+        string? path = current?.Path;
+        References.Children.Clear();
+        if (path is null || current?.Version.Length == 0) return;
+        var refs = await owner.Call<string[]>("backlinks", new() { ["path"] = path });
+        if (vault != owner || current?.Path != path) return;
+        References.Children.Clear();
+        foreach (var entry in refs.Take(100)) LinkButton(References, entry, () => Open(entry));
+        EmptyHint(References, "このノートへのリンクはありません");
+    }
+
+    private async Task Render()
+    {
+        if (!ready || composing || current is null) return;
+        EnsurePanels();
+        long tick = serial;
+        var text = Snapshot();
+        int caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
+        Stats.Text = $"{text.AsSpan()[..caret].Count('\n') + 1:N0} 行   ·   {text.Length:N0} 文字";
+        UpdateCompletions(text, caret);
+        if (parsedAt != tick || parsed == null)
+        {
+            if (parsing == null || parsingAt != tick)
+            {
+                parsingAt = tick;
+                parsing = vault.Parse(text, current.Path);
+            }
+            Parsed result;
+            try { result = await parsing; }
+            finally { if (parsingAt == tick) parsing = null; }
+            if (tick != serial || parsedAt == tick || composing || closed) return;
+            parsed = result;
+            parsedAt = tick;
+            Outline.Children.Clear();
+            foreach (var heading in parsed.Headings.Take(100))
+            {
+                LinkButton(Outline, heading.Title, () =>
+                {
+                    if (tick == serial) Jump(heading.Start);
+                    return Task.CompletedTask;
+                }, (heading.Level - 1) * 10);
+            }
+            EmptyHint(Outline, "# で見出しを作成できます");
+            Links.Children.Clear();
+            foreach (var target in parsed.Links.Select(l => l.Target).Distinct().Take(100))
+                LinkButton(Links, target, () => Follow(target));
+            EmptyHint(Links, "[[ノート名]] でつなげる");
+        }
+        if (prefs.Mode == "live") DrawInline(text, parsed);
+        else if (prefs.Mode is "split" or "read") await DrawPreview(text, parsed);
+    }
+
+    // RichEditBox.CharacterFormat changes are undoable. Use the native document
+    // solely for measurement and keep all display runs out of the edit history.
+    private int inlineCaret;
+    private void ConfigureInline()
+    {
+        FindName(nameof(InlineStyles));
+        void Invalidate(bool render)
+        {
+            if (prefs.Mode != "live") return;
+            InlineStyles.Children.Clear();
+            if (render && ready && !composing && !injecting) Schedule(syntax, 70);
+        }
+        Editor.SizeChanged += (_, _) => Invalidate(true);
+        if (Scroller(Editor) is { } view)
+            view.ViewChanged += (_, args) => Invalidate(!args.IsIntermediate);
+        Editor.TextCompositionStarted += (_, _) => Invalidate(false);
+        Editor.TextCompositionEnded += (_, _) => Invalidate(true);
+        Editor.TextChanging += (_, args) =>
+        {
+            if (!args.IsContentChanging || prefs.Mode != "live") return;
+            if (injecting || composing) { Invalidate(false); return; }
+            // Rows above the insertion point remain stable during uninterrupted typing.
+            int cursor = Editor.TextDocument.Selection.StartPosition;
+            foreach (FrameworkElement child in InlineStyles.Children)
+                if (child.Tag is Span s && s.End >= Math.Min(inlineCaret, cursor))
+                    child.Visibility = Visibility.Collapsed;
+        };
+        Editor.SelectionChanged += (_, _) =>
+        {
+            if (prefs.Mode != "live" || injecting || composing || !ready) return;
+            // Expose the original Markdown immediately on pointer/keyboard selection.
+            if (InlineStyles.Children.Count > 0)
+            {
+                var active = SelectedLines();
+                inlineCaret = active.start;
+                foreach (FrameworkElement child in InlineStyles.Children)
+                    if (child.Tag is Span s && s.Start <= active.end && s.End >= active.start)
+                        child.Visibility = Visibility.Collapsed;
+            }
+            if (parsedAt == serial) Schedule(syntax, 65);
+        };
+    }
+
+    private (int start, int end) SelectedLines()
+    {
+        var doc = Editor.TextDocument;
+        var selected = doc.Selection;
+        var first = doc.GetRange(selected.StartPosition, selected.StartPosition);
+        first.Expand(TextRangeUnit.Paragraph);
+        if (selected.StartPosition == selected.EndPosition)
+            return (first.StartPosition, Math.Max(first.EndPosition - 1, selected.StartPosition));
+        var last = doc.GetRange(selected.EndPosition, selected.EndPosition);
+        last.Expand(TextRangeUnit.Paragraph);
+        return (first.StartPosition, Math.Max(last.EndPosition - 1, selected.EndPosition));
+    }
+
+    private void DrawInline(string text, Parsed parsed)
+    {
+        InlineStyles.Children.Clear();
+        if (composing || text.Length == 0 || Editor.ActualWidth < 40 || Editor.ActualHeight < 20) return;
+        var doc = Editor.TextDocument;
+        var active = SelectedLines();
+        inlineCaret = active.start;
+        var origin = Editor.TransformToVisual(InlineStyles).TransformPoint(new(Editor.Padding.Left, Editor.Padding.Top));
+        double scroll = Scroller(Editor)?.VerticalOffset ?? 0;
+        double height = Editor.ActualHeight - Editor.Padding.Top - Editor.Padding.Bottom;
+        double width = Editor.ActualWidth - Editor.Padding.Left - Editor.Padding.Right;
+        if (height <= 0 || width <= 0) return;
+        const PointOptions client = PointOptions.ClientCoordinates;
+        int first = doc.GetRangeFromPoint(new(0, scroll), client).StartPosition;
+        int last = Math.Min(text.Length, doc.GetRangeFromPoint(new(width, scroll + height), client).EndPosition);
+        if (last <= first || first < 0) return;
+        var canvas = Themed("CanvasBrush");
+        var accent = Themed("JadeBrush");
+        int through = -1;
+        foreach (var item in parsed.Within(first, last).Take(120))
+        {
+            int start = item.Start, end = item.End;
+            if (start < through || start >= end || start <= active.end && end >= active.start) continue;
+            if (end - start > 512 || text.AsSpan(start, end - start).Contains('\n')) continue;
+            string raw = text[start..end];
+            start = MarkerStart(text, item.Kind, start);
+            doc.GetRange(start, end).GetRect(client, out var rect, out _);
+            // Keep wrapped runs, clipped lines and very large spans as editable source.
+            if (rect.Width <= 0 || rect.X < 0 || rect.Right > width || rect.Y < scroll ||
+                rect.Bottom > scroll + height || rect.Height > Editor.FontSize * 1.95) continue;
+            bool heading = item.Kind.StartsWith("heading");
+            var label = new TextBlock
+            {
+                FontFamily = Editor.FontFamily, FontSize = Editor.FontSize,
+                VerticalAlignment = VerticalAlignment.Center, Foreground = Editor.Foreground
+            };
+            var run = MarkdownRun(item.Kind, raw, accent, inline: true);
+            label.Inlines.Add(run);
+            label.HorizontalAlignment = heading ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            double boxWidth = heading ? width - rect.X : rect.Width;
+            label.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            if (run.Text.Length == 0 || label.DesiredSize.Width > boxWidth) continue;
+            AutomationProperties.SetAccessibilityView(label, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            var box = new Border
+            {
+                Child = label, Background = canvas, Width = boxWidth, Height = rect.Height,
+                IsHitTestVisible = item.Kind == "task",
+                Tag = new Span(item.Kind, start, end)
+            };
+            if (item.Kind == "task")
+            {
+                var tick = serial;
+                int marker = end - raw.Length;
+                box.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
+                ToolTipService.SetToolTip(box, "タスクの状態を切り替え   Ctrl+Enter");
+            }
+            Canvas.SetLeft(box, origin.X + rect.X);
+            Canvas.SetTop(box, origin.Y + rect.Y - scroll);
+            InlineStyles.Children.Add(box);
+            through = end;
+        }
+    }
+
+    private void ToggleTask(int marker, long tick)
+    {
+        if (composing || navigating || Editor.IsReadOnly || tick != serial || prefs.Mode == "read") return;
+        var doc = Editor.TextDocument;
+        doc.GetRange(marker, marker + 3).GetText(TextGetOptions.None, out string raw);
+        if (raw is not ("[x]" or "[X]" or "[ ]")) return;
+        doc.GetRange(marker + 1, marker + 2).SetText(TextSetOptions.None, raw == "[ ]" ? "x" : " ");
+        FocusEditor();
+    }
+
+    private static string LinkLabel(string raw) =>
+        raw.TrimStart('!').Trim('[', ']').Split('|').Last().Split("](").First();
+
+    private static int MarkerStart(string text, string kind, int start) =>
+        kind == "task" && start >= 2 && text[start-1] == ' ' && "-*+".Contains(text[start-2])
+            ? start - 2 : start;
+
+    private Run MarkdownRun(string kind, string raw, Brush accent, bool inline)
+    {
+        var run = new Run { Text = raw };
+        switch (kind)
+        {
+            case "strong": run.Text = raw.Trim('*', '_'); run.FontWeight = FontWeights.Bold; break;
+            case "italic": run.Text = raw.Trim('*', '_'); run.FontStyle = Windows.UI.Text.FontStyle.Italic; break;
+            case "strike": run.Text = raw.Trim('~'); run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough; break;
+            case "code":
+                run.Text = raw.Trim((char)96);
+                run.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+                run.Foreground = accent;
+                break;
+            case "task":
+                run.Text = raw.Contains(' ') ? "☐" : "☑\uFE0E";
+                run.FontFamily = new FontFamily("Segoe UI Symbol");
+                run.Foreground = accent;
+                break;
+            case "tag": run.Foreground = accent; break;
+            case "quote": run.Text = raw.TrimStart('>'); run.Foreground = Themed("MutedBrush"); break;
+            case "link" when inline:
+                run.Text = LinkLabel(raw);
+                run.Foreground = accent;
+                run.TextDecorations = Windows.UI.Text.TextDecorations.Underline;
+                break;
+            default:
+                if (kind.StartsWith("heading"))
+                {
+                    run.Text = raw.TrimStart('#').Trim();
+                    run.FontSize = Editor.FontSize * (inline ? kind == "heading1" ? 1.13 : 1.04
+                        : kind switch { "heading1" => 1.7, "heading2" => 1.4, _ => 1.15 });
+                    run.FontWeight = inline ? FontWeights.Bold : FontWeights.SemiBold;
+                }
+                break;
+        }
+        return run;
+    }
+
+    private (long Serial, ElementTheme Theme, double Size) previewState;
+    private async Task DrawPreview(string text, Parsed doc)
+    {
+        var state = (serial, Shell.ActualTheme, Editor.FontSize);
+        if (previewState == state) return;
+        previewState = state;
+        Preview.Blocks.Clear();
+        Preview.FontSize = Editor.FontSize;
+        var rich = new Paragraph { LineHeight = Editor.FontSize * 1.7 };
+        var accent = Themed("JadeBrush");
+        int offset = 0;
+        var images = new List<(string path, InlineUIContainer slot)>();
+        var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
+        foreach (var span in doc.Spans.Take(2500))
+        {
+            int start = span.Start, end = span.End;
+            if (start < offset || end <= start) continue;
+            int until = MarkerStart(text, span.Kind, start);
+            if (until > offset) rich.Inlines.Add(new Run { Text = text[offset..until] });
+            var raw = text[start..end];
+            if (span.Kind == "link" && links.TryGetValue(span.Start, out var target))
+            {
+                if (raw.StartsWith('!'))
+                {
+                    // Never construct a URI from Markdown. Only the Vault bridge may read bytes.
+                    if (images.Count < 8 && Path.GetExtension(target).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg")
+                    {
+                        var slot = new InlineUIContainer { Child = Label(raw) };
+                        images.Add((target, slot));
+                        rich.Inlines.Add(slot);
+                    }
+                    else rich.Inlines.Add(new Run { Text = raw });
+                }
+                else
+                {
+                    var hyperlink = new Hyperlink { Foreground = accent };
+                    hyperlink.Inlines.Add(new Run { Text = LinkLabel(raw) });
+                    hyperlink.Click += (_, _) => Guard(() => Follow(target));
+                    rich.Inlines.Add(hyperlink);
+                }
+            }
+            else rich.Inlines.Add(MarkdownRun(span.Kind, raw, accent, inline: false));
+            offset = end;
+        }
+        if (offset < text.Length) rich.Inlines.Add(new Run { Text = text[offset..] });
+        Preview.Blocks.Add(rich);
+        // Decode sequentially and stop when the rendered document is no longer visible.
+        bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != rich;
+        foreach (var (path, slot) in images)
+        {
+            if (Stale()) break;
+            try
+            {
+                var result = await vault.Call<JsonElement>("image", new() { ["path"] = path });
+                if (Stale()) break;
+                using var bitmap = await Task.Run(() => DecodeThumbnail(result, path));
+                if (Stale()) break;
+                var source = new SoftwareBitmapSource();
+                await source.SetBitmapAsync(bitmap);
+                if (Stale()) { source.Dispose(); break; }
+                var picture = new Image
+                {
+                    Source = source, Stretch = Stretch.Uniform, MaxHeight = 320,
+                    MaxWidth = Preview.ActualWidth > 0 ? Math.Clamp(Preview.ActualWidth - 8, 32, 480) : 280
+                };
+                AutomationProperties.SetName(picture, path);
+                slot.Child = picture;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // Keep the original Markdown for missing, oversized or unsupported media.
+            }
+        }
+    }
+
+    private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result, string path)
+    {
+        byte[] bytes = result.GetProperty("base64").GetBytesFromBase64();
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var random = stream.AsRandomAccessStream();
+        Guid codec = path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+            ? BitmapDecoder.PngDecoderId : BitmapDecoder.JpegDecoderId;
+        var decoder = await BitmapDecoder.CreateAsync(codec, random);
+        uint width = decoder.PixelWidth, height = decoder.PixelHeight;
+        if (width is 0 or > 8192 || height is 0 or > 8192 || (long)width * height > 16_000_000)
+            throw new InvalidDataException();
+        double factor = Math.Min(1, 960d / Math.Max(width, height));
+        var scale = new BitmapTransform
+        {
+            ScaledWidth = Math.Max(1, (uint)(width * factor)),
+            ScaledHeight = Math.Max(1, (uint)(height * factor))
+        };
+        return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, scale,
+            ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+    }
+
+    private async Task Follow(string target)
+    {
+        var split = target.Split('|')[0].Split('#', 2);
+        if (split[0] == "" && current != null) { await Open(current.Path, split.ElementAtOrDefault(1)); return; }
+        var owner = vault;
+        var options = await vault.Call<string[]>("resolve", new() { ["target"] = target });
+        if (owner != vault) return;
+        if (options.Length == 0)
+        {
+            Message($"「{target}」に対応するノートがありません。");
+            return;
+        }
+        string? path = options.Length == 1 ? options[0] : await Pick("リンク先を選ぶ", options);
+        if (path is not null) await Open(path, split.ElementAtOrDefault(1));
+    }
+
+    private void CloseCompletions()
+    {
+        linkStart = -1;
+        candidates = [];
+        if (Completions != null) Completions.Visibility = Visibility.Collapsed;
+    }
+    private void UpdateCompletions(string text, int caret)
+    {
+        if (composing || Editor.FocusState == FocusState.Unfocused || caret < 2) { CloseCompletions(); return; }
+        int bracket = text.LastIndexOf("[[", caret - 1, Math.Min(caret, 180), StringComparison.Ordinal);
+        if (bracket < 0 || text[(bracket + 2)..caret].IndexOfAny(['\n',']','[','|']) >= 0)
+        { CloseCompletions(); return; }
+        linkStart = bracket + 2;
+        string prefix = text[linkStart..caret];
+        var headings = parsed?.Headings.Select(h => "#" + h.Title) ?? [];
+        candidates = files.Select(p => p[..^3]).Concat(headings).Concat(aliases)
+            .Where(s => s.Contains(prefix, StringComparison.OrdinalIgnoreCase)).Take(16).ToArray();
+        var list = Completions ?? (ListView)FindName(nameof(Completions));
+        list.ItemsSource = candidates;
+        list.Visibility = Visible(candidates.Length > 0);
+        if (candidates.Length > 0) list.SelectedIndex = 0;
+    }
+    private void Complete(string chosen)
+    {
+        int start = linkStart, end = Editor.TextDocument.Selection.StartPosition;
+        CloseCompletions();
+        var text = Source();
+        if (start < 2 || end < start || text.Length < end || text[(start - 2)..start] != "[[") return;
+        if (text.AsSpan(end).StartsWith("]]")) end += 2;
+        Editor.TextDocument.Selection.SetRange(start, end);
+        Insert(chosen + "]]");
+    }
+    private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)e.ClickedItem);
+    private void CompletionKey(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape) { CloseCompletions(); FocusEditor(); e.Handled = true; }
+    }
+    private void EditorKeys(object sender, KeyRoutedEventArgs e)
+    {
+        if (composing) return;
+        if (candidates.Length > 0)
+        {
+            if (e.Key == VirtualKey.Escape) { CloseCompletions(); e.Handled = true; }
+            if (e.Key is VirtualKey.Down or VirtualKey.Up)
+            {
+                Completions.SelectedIndex = (Completions.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1) + candidates.Length) % candidates.Length;
+                Completions.ScrollIntoView(Completions.SelectedItem);
+                e.Handled = true;
+            }
+            if (e.Key is VirtualKey.Tab or VirtualKey.Enter && Completions.SelectedItem is string selected)
+            { Complete(selected); e.Handled = true; }
+        }
+        else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control) && parsedAt == serial && parsed != null)
+        {
+            int pos = Editor.TextDocument.Selection.StartPosition;
+            if (parsed.Links.FirstOrDefault(l => l.Start <= pos && l.End >= pos) is { } link)
+            { e.Handled = true; Guard(() => Follow(link.Target)); }
+            else
+            {
+                var (first, last) = SelectedLines();
+                if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is { } task)
+                {
+                    e.Handled = true;
+                    ToggleTask(task.Start, serial);
+                }
+            }
+        }
+    }
+
+    private static bool IsKeyDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+}

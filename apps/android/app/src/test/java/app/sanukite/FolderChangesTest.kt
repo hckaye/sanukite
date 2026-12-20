@@ -1,0 +1,78 @@
+package app.sanukite
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+
+class FolderChangesTest {
+    @Test fun normalizedCopiesAreComparedAgainstTheirOwnBaseline() {
+        val baseline = "lf|crlf"
+        assertEquals(FolderChange.SAME, folderChange(baseline, "lf", "crlf"))
+        assertEquals(FolderChange.PULL, folderChange(baseline, "lf", "changed"))
+        assertEquals(FolderChange.PUSH, folderChange(baseline, "changed", "crlf"))
+        assertEquals(FolderChange.CONFLICT, folderChange(baseline, "a", "b"))
+        assertEquals(FolderChange.SAME, folderChange(baseline, "new", "new"))
+    }
+    @Test fun missingPreviouslySyncedEntriesDoNotTriggerWrites() {
+        assertEquals(FolderChange.MISSING, folderChange("a|a", "b", null))
+        assertEquals(FolderChange.MISSING, folderChange("a|a", null, "c"))
+        assertEquals(FolderChange.PUSH, folderChange(null, "b", null))
+        assertEquals(FolderChange.PULL, folderChange(null, null, "c"))
+        assertEquals(FolderChange.CONFLICT, folderChange(null, "b", "c"))
+    }
+    @Test fun filtersUsingRustTypesAndKeepsTheOriginalAttachmentSuffix() {
+        val types = setOf("jpg", "pdf", "mkv")
+        assertTrue(managedPath("仕事/提出資料.PDF", types))
+        assertTrue(managedPath("写真/朝.JPG", types))
+        assertTrue(managedPath("会議.MD", types))
+        assertFalse(managedPath("写真.jpg/画像", types))
+        assertFalse(managedPath("資料.pdf.tmp", types))
+        assertFalse(managedPath("拡張.js", types))
+        val copy = conflictCopyName("仕事/版.2.PDF")
+        assertTrue(copy.startsWith("仕事/端末の版-") && copy.endsWith(".PDF"))
+    }
+    @Test fun binaryRoundTripVerifiesTheDigestAndDeletesStagingFile() {
+        val vault = Files.createTempDirectory("sanukite-saf").toFile()
+        val bytes = ByteArray(131075) { it.toByte() }
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val sent = ByteArrayOutputStream()
+        try {
+            val saved = stageAttachment(vault, bytes.inputStream(), -1, hash, MAX_FOLDER_FILE) { name, expected ->
+                assertEquals(hash, expected)
+                val staged = File(vault, name)
+                assertTrue(name.startsWith(".sanukite-") && name.endsWith(".new"))
+                assertEquals(hash, staged.inputStream().use { transferDigest(it, staged.length(), sent) })
+            }
+            assertEquals(hash, saved)
+            assertArrayEquals(bytes, sent.toByteArray())
+            assertTrue(vault.listFiles()!!.isEmpty())
+        } finally { vault.delete() }
+    }
+    @Test fun rejectsOversizedTruncatedChangedAndStaleAttachmentsWithoutLeavingATemporaryFile() {
+        val vault = Files.createTempDirectory("sanukite-saf").toFile()
+        val data = byteArrayOf(-1, 0, 13, 10, -2)
+        try {
+            for (length in listOf(-1L, data.size.toLong())) {
+                assertThrows(FolderSizeException::class.java) {
+                    stageAttachment(vault, data.inputStream(), length, null, 4) { _, _ -> throw AssertionError() }
+                }
+            }
+            for ((length, expected) in listOf(6L to null, 5L to "changed")) {
+                assertThrows(IllegalStateException::class.java) {
+                    stageAttachment(vault, data.inputStream(), length, expected, MAX_FOLDER_FILE) { _, _ -> throw AssertionError() }
+                }
+            }
+            assertThrows(FolderConflict::class.java) {
+                stageAttachment(vault, data.inputStream(), -1, null, MAX_FOLDER_FILE) { _, _ -> throw FolderConflict() }
+            }
+            assertTrue(vault.listFiles()!!.isEmpty())
+        } finally { vault.delete() }
+    }
+}

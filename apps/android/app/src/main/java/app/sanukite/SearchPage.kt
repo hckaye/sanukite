@@ -1,0 +1,28 @@
+package app.sanukite
+
+data class SearchResults(val items: List<Hit>, val next: String?)
+
+// Keep only the cursor chain in navigation history. No note text or past result pages.
+class SearchPage private constructor(val cursor: String, private val skipped: Int, val previous: SearchPage?) {
+    companion object { val first = SearchPage("", 0, null) }
+
+    fun following(results: SearchResults): SearchPage? {
+        val token = results.next?.takeIf { it.isNotEmpty() } ?: return null
+        check(token != cursor && results.items.isNotEmpty()) { "次の検索結果を取得できません。" }
+        return SearchPage(token, skipped + results.items.size, this)
+    }
+
+    fun range(count: Int) = if (count == 0) "0 件" else (skipped + 1).toString() + "–" + (skipped + count) + " 件"
+}
+
+data class SearchPosition(val query: String, val page: SearchPage, val top: Int, val offset: Int,
+                          val sheet: Boolean, val anchor: String?) {
+    fun restoredIndex(hits: List<Hit>): Int {
+        // Only search a bounded page. The unfiltered library can contain thousands of entries.
+        if (query.isNotBlank() && anchor != null) {
+            val index = hits.indexOfFirst { it.path == anchor }
+            if (index >= 0) return index
+        }
+        return top.coerceIn(0, hits.lastIndex.coerceAtLeast(0))
+    }
+}

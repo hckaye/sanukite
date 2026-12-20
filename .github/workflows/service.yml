@@ -1,0 +1,45 @@
+name: Official Sync service
+
+on:
+  pull_request:
+    paths: &changes
+      - 'services/sync/**'
+      - '.github/workflows/service.yml'
+  push:
+    branches: [main, master]
+    paths: *changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/sync
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - name: Install locked dependencies
+        run: |
+          openssl version
+          npm install --global pnpm@11.25.0
+          pnpm install --frozen-lockfile
+      - name: Verify billing, local workerd storage and offline restore
+        run: node --test
+      - name: Bundle without uploading
+        run: node node_modules/wrangler/bin/wrangler.js deploy --dry-run --outdir build/check

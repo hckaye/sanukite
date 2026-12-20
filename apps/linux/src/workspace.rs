@@ -1,0 +1,483 @@
+use super::*;
+
+#[derive(Clone)]
+pub(crate) struct Ui(Rc<Desktop>);
+impl std::ops::Deref for Ui {
+    type Target = Desktop;
+    fn deref(&self) -> &Desktop {
+        &self.0
+    }
+}
+
+pub(crate) struct Desktop {
+    pub win: gtk::ApplicationWindow,
+    pub vault_button: gtk::Button,
+    pub rail: gtk::Box,
+    pub query: gtk::SearchEntry,
+    pub results: gtk::StringList,
+    pub list: gtk::ListView,
+    pub pager: search::Pager,
+    pub tabs: gtk::Box,
+    pub path_label: gtk::Label,
+    pub edit: sourceview5::View,
+    pub text: sourceview5::Buffer,
+    pub source_pane: gtk::ScrolledWindow,
+    pub read_pane: gtk::ScrolledWindow,
+    pub reader: gtk::TextView,
+    pub display: RefCell<Presentation>,
+    pub snapshot: RefCell<Option<std::sync::Arc<glib::GString>>>,
+    pub live_marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
+    pub external_check: RefCell<Option<glib::SourceId>>,
+    pub preview_ticket: Cell<u64>,
+    pub redraw_scheduled: Cell<bool>,
+    pub summary: gtk::Box,
+    pub outline: gtk::Box,
+    pub links: gtk::Box,
+    pub back_refs: gtk::Box,
+    pub stats: gtk::Label,
+    pub state: gtk::Button,
+    pub banner: gtk::Label,
+    pub suggestions: gtk::Box,
+    pub agent: gtk::ComboBoxText,
+    pub prompt: gtk::TextView,
+    pub messages: gtk::Box,
+    pub send: gtk::Button,
+    pub chat: gtk::Box,
+    pub config: RefCell<Session>,
+    pub page: RefCell<Page>,
+    pub previous: RefCell<Vec<ReturnPoint>>,
+    pub return_result: RefCell<Option<String>>,
+    pub activate_query: Cell<bool>,
+    pub filenames: RefCell<Vec<String>>,
+    pub paths: RefCell<Vec<String>>,
+    pub composing: Cell<bool>,
+    pub injecting: Cell<bool>,
+    pub dirty: Cell<bool>,
+    pub busy: Cell<bool>,
+    pub saving: Cell<bool>,
+    pub syncing: Cell<bool>,
+    pub subscription: Cell<u64>,
+    pub waiting: Cell<bool>,
+    pub generation: Cell<u64>,
+    pub mode: Cell<Mode>,
+    pub edit_mode: Cell<Mode>,
+    pub mode_button: gtk::MenuButton,
+    pub close: Cell<bool>,
+    pub debounce: RefCell<Option<glib::SourceId>>,
+    pub monitor: RefCell<Option<gio::FileMonitor>>,
+    pub search_id: RefCell<Option<String>>,
+    pub job: RefCell<Option<String>>,
+    pub conversation: RefCell<Option<String>>,
+    pub sending: Cell<bool>,
+    pub focus_layout: Cell<Option<(bool, bool, bool)>>,
+    pub status: RefCell<String>,
+}
+
+pub(crate) fn button(label: &str, tip: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(label);
+    b.set_tooltip_text(Some(tip));
+    b.add_css_class("flat");
+    b
+}
+pub(crate) fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(child)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build()
+}
+pub(crate) fn clear(area: &gtk::Box) {
+    while let Some(c) = area.first_child() {
+        area.remove(&c)
+    }
+}
+pub(crate) fn caption(s: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(s));
+    l.set_xalign(0.0);
+    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    l
+}
+
+pub(crate) fn start(app: &gtk::Application) {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data(include_str!("style.css"));
+    gtk::style_context_add_provider_for_display(
+        &gdk::Display::default().unwrap(),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    let win = gtk::ApplicationWindow::builder()
+        .title("Sanukite")
+        .application(app)
+        .default_width(1220)
+        .default_height(790)
+        .build();
+    let layout = gtk::Box::new(Horizontal, 0);
+    let rail = gtk::Box::new(Vertical, 10);
+    rail.add_css_class("rail");
+    rail.set_size_request(230, -1);
+    let brand = caption("◩   Sanukite");
+    brand.add_css_class("brand");
+    rail.append(&brand);
+    let vault_button = button("Vault  ▾", "フォルダーを開く");
+    vault_button.set_hexpand(true);
+    let create = button("＋", "新規ノート   Ctrl+N");
+    create.add_css_class("create");
+    let top = gtk::Box::new(Horizontal, 4);
+    top.append(&vault_button);
+    top.append(&create);
+    rail.append(&top);
+    let query = gtk::SearchEntry::builder()
+        .placeholder_text("ノートを検索    Ctrl+O")
+        .search_delay(70)
+        .build();
+    rail.append(&query);
+    let label = caption("ノート");
+    label.add_css_class("section");
+    rail.append(&label);
+    let results = gtk::StringList::new(&[]);
+    let selection = gtk::SingleSelection::new(Some(results.clone()));
+    selection.set_autoselect(false);
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let label = caption("");
+        label.set_lines(2);
+        label.set_max_width_chars(24);
+        label.set_margin_top(7);
+        label.set_margin_bottom(7);
+        item.downcast_ref::<gtk::ListItem>()
+            .unwrap()
+            .set_child(Some(&label));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let label = item.child().and_downcast::<gtk::Label>().unwrap();
+        let value = item
+            .item()
+            .and_downcast::<gtk::StringObject>()
+            .unwrap()
+            .string();
+        label.set_text(&value);
+        label.set_tooltip_text(Some(&value));
+    });
+    let list = gtk::ListView::new(Some(selection), Some(factory));
+    list.set_single_click_activate(true);
+    let pager = search::Pager::new(&rail, &list);
+    let palette = button("コマンド    Ctrl+P", "コマンド検索");
+    let changes = button("提案と変更", "AI とプラグインの差分を確認");
+    let drafts = button("下書き・履歴", "下書きと以前の版を復元");
+    for b in [&palette, &changes, &drafts] {
+        rail.append(b)
+    }
+    layout.append(&rail);
+    let main = gtk::Box::new(Vertical, 0);
+    main.set_hexpand(true);
+    let toolbar = gtk::Box::new(Horizontal, 3);
+    toolbar.add_css_class("toolbar");
+    let left = button("☰", "サイドバー");
+    let back = button("←", "戻る   Alt+←");
+    let right = button("☷", "アウトラインとリンク");
+    let focus = button("⛶", "集中モード   F11");
+    let modes = gio::Menu::new();
+    for variant in [Mode::Source, Mode::Live, Mode::Split, Mode::Read] {
+        modes.append(
+            Some(variant.label()),
+            Some(&format!("win.{}", variant.action())),
+        );
+    }
+    let mode = gtk::MenuButton::builder()
+        .label(Mode::Live.label())
+        .menu_model(&modes)
+        .tooltip_text("編集・ライブ・分割・閲覧   Ctrl+E")
+        .build();
+    mode.add_css_class("flat");
+    let tabs = gtk::Box::new(Horizontal, 4);
+    let strip = gtk::ScrolledWindow::builder()
+        .child(&tabs)
+        .hexpand(true)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    toolbar.append(&left);
+    toolbar.append(&back);
+    toolbar.append(&strip);
+    toolbar.append(&mode);
+    toolbar.append(&focus);
+    toolbar.append(&right);
+    main.append(&toolbar);
+    let banner = caption("");
+    banner.set_visible(false);
+    banner.add_css_class("banner");
+    main.append(&banner);
+    let panes = gtk::Box::new(Horizontal, 0);
+    let page = gtk::Box::new(Vertical, 5);
+    page.set_hexpand(true);
+    let row = gtk::Box::new(Horizontal, 4);
+    row.add_css_class("breadcrumb");
+    let path_label = caption("");
+    path_label.set_hexpand(true);
+    row.append(&path_label);
+    let link = button("リンク", "リンクを挿入   Ctrl+K");
+    let task = button("☐", "タスクを挿入   ·   状態の切り替えは Ctrl+Enter");
+    let attach = button("添付", "添付を追加");
+    for b in [&task, &link, &attach] {
+        row.append(b)
+    }
+    page.append(&row);
+    let text = sourceview5::Buffer::new(None);
+    let edit = sourceview5::View::with_buffer(&text);
+    edit.set_wrap_mode(gtk::WrapMode::WordChar);
+    edit.set_show_line_numbers(false);
+    edit.set_auto_indent(true);
+    edit.set_insert_spaces_instead_of_tabs(true);
+    edit.set_tab_width(4);
+    edit.set_left_margin(36);
+    edit.set_right_margin(32);
+    edit.set_top_margin(16);
+    edit.set_bottom_margin(80);
+    edit.set_pixels_below_lines(5);
+    edit.set_highlight_current_line(true);
+    edit.add_css_class("manuscript");
+    let reader = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .left_margin(32)
+        .right_margin(28)
+        .top_margin(16)
+        .bottom_margin(80)
+        .pixels_below_lines(6)
+        .build();
+    reader.add_css_class("manuscript");
+    reader.buffer().set_enable_undo(false);
+    let source_pane = scroll(&edit);
+    let read_pane = scroll(&reader);
+    read_pane.set_visible(false);
+    let document = gtk::Paned::builder()
+        .orientation(Horizontal)
+        .start_child(&source_pane)
+        .end_child(&read_pane)
+        .resize_start_child(true)
+        .resize_end_child(true)
+        .vexpand(true)
+        .build();
+    page.append(&document);
+    let suggestions = gtk::Box::new(Vertical, 3);
+    page.append(&suggestions);
+    panes.append(&page);
+    let summary = gtk::Box::new(Vertical, 0);
+    summary.add_css_class("inspector");
+    summary.set_width_request(210);
+    let sections = gtk::Box::new(Vertical, 4);
+    let outline = gtk::Box::new(Vertical, 2);
+    let links = gtk::Box::new(Vertical, 2);
+    let back_refs = gtk::Box::new(Vertical, 2);
+    for (title, block) in [
+        ("アウトライン", &outline),
+        ("リンク", &links),
+        ("バックリンク", &back_refs),
+    ] {
+        let l = caption(title);
+        l.add_css_class("section");
+        sections.append(&l);
+        sections.append(block);
+    }
+    summary.append(&scroll(&sections));
+    panes.append(&summary);
+    main.append(&panes);
+    let chat = gtk::Box::new(Vertical, 6);
+    chat.add_css_class("chat");
+    chat.set_visible(false);
+    let header = gtk::Box::new(Horizontal, 6);
+    let agent = gtk::ComboBoxText::new();
+    for item in ["Codex", "Claude Code", "Gemini CLI"] {
+        agent.append_text(item);
+    }
+    agent.set_active(Some(0));
+    let stop = button("停止", "送信中の依頼を停止");
+    let reset = button("新規", "新しい会話");
+    let review = button("提案を確認", "変更を確認");
+    header.append(&agent);
+    header.append(&stop);
+    header.append(&reset);
+    header.append(&review);
+    let messages = gtk::Box::new(Vertical, 6);
+    let screen = gtk::ScrolledWindow::builder()
+        .child(&messages)
+        .height_request(160)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let composer = gtk::Box::new(Horizontal, 6);
+    let prompt = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .left_margin(10)
+        .top_margin(8)
+        .build();
+    composer.append(
+        &gtk::ScrolledWindow::builder()
+            .child(&prompt)
+            .height_request(58)
+            .hexpand(true)
+            .build(),
+    );
+    let send = button("送信", "AI に送信");
+    send.add_css_class("suggested-action");
+    composer.append(&send);
+    chat.append(&header);
+    chat.append(&screen);
+    chat.append(&composer);
+    main.append(&chat);
+    let status_bar = gtk::Box::new(Horizontal, 8);
+    status_bar.add_css_class("status");
+    let ai = button("✧  AI", "AI エージェント");
+    let stats = caption("");
+    stats.set_hexpand(true);
+    let state = button("起動中", "保存と同期");
+    status_bar.append(&ai);
+    status_bar.append(&stats);
+    status_bar.append(&state);
+    main.append(&status_bar);
+    layout.append(&main);
+    win.set_child(Some(&layout));
+    let ui = Ui(Rc::new(Desktop {
+        win,
+        vault_button,
+        rail,
+        query,
+        results,
+        list,
+        pager,
+        tabs,
+        path_label,
+        edit,
+        text,
+        source_pane,
+        read_pane,
+        reader,
+        display: Default::default(),
+        snapshot: Default::default(),
+        live_marks: Default::default(),
+        external_check: Default::default(),
+        preview_ticket: Default::default(),
+        redraw_scheduled: Default::default(),
+        summary,
+        outline,
+        links,
+        back_refs,
+        stats,
+        state,
+        banner,
+        suggestions,
+        agent,
+        prompt,
+        messages,
+        send,
+        chat,
+        config: RefCell::new(Session::load()),
+        page: Default::default(),
+        previous: Default::default(),
+        return_result: Default::default(),
+        activate_query: Default::default(),
+        filenames: Default::default(),
+        paths: Default::default(),
+        composing: Default::default(),
+        injecting: Default::default(),
+        dirty: Default::default(),
+        busy: Default::default(),
+        saving: Default::default(),
+        syncing: Default::default(),
+        subscription: Default::default(),
+        waiting: Default::default(),
+        generation: Default::default(),
+        mode: Cell::new(Mode::Live),
+        edit_mode: Cell::new(Mode::Live),
+        mode_button: mode,
+        close: Default::default(),
+        debounce: Default::default(),
+        monitor: Default::default(),
+        search_id: Default::default(),
+        job: Default::default(),
+        conversation: Default::default(),
+        sending: Default::default(),
+        focus_layout: Default::default(),
+        status: RefCell::new("端末に保存済み".into()),
+    }));
+    ui.wire_editor();
+    ui.wire_agent();
+    ui.install_commands(app);
+    let view = ui.clone();
+    let mut last = std::time::Instant::now();
+    glib::timeout_add_local(Duration::from_secs(10), move || {
+        if view.close.get() {
+            return glib::ControlFlow::Break;
+        }
+        let peer = view.config.borrow().peer.clone();
+        let interval = if peer.as_deref() == Some("Sanukite Server") {
+            15
+        } else {
+            90
+        };
+        if peer.is_some()
+            && !view.waiting.get()
+            && !view.busy.get()
+            && view.win.is_active()
+            && last.elapsed().as_secs() >= interval
+        {
+            last = std::time::Instant::now();
+            view.spawn(|ui| async move { ui.synchronize().await });
+        }
+        glib::ControlFlow::Continue
+    });
+    ui.wire(&ui.vault_button, "vault");
+    ui.wire(&create, "new");
+    ui.wire(&palette, "commands");
+    ui.wire(&changes, "changes");
+    ui.wire(&drafts, "recovery");
+    ui.wire(&left, "rail");
+    ui.wire(&right, "details");
+    ui.wire(&focus, "focus");
+    ui.wire(&back, "back");
+    ui.wire(&link, "link");
+    ui.wire(&attach, "attach");
+    ui.wire(&task, "task");
+    ui.wire(&ai, "agent");
+    ui.wire(&stop, "stop");
+    ui.wire(&reset, "reset");
+    ui.wire(&review, "changes");
+    ui.wire(&ui.state, "sync");
+    ui.edit.set_editable(false);
+    ui.win.present();
+    ui.spawn(|ui| async move { ui.startup().await });
+}
+
+impl Ui {
+    pub fn spawn<F>(&self, run: impl FnOnce(Ui) -> F + 'static)
+    where
+        F: Future<Output = Result<()>> + 'static,
+    {
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            if let Err(e) = run(ui.clone()).await {
+                ui.report(&format!("{e:#}"));
+            }
+        });
+    }
+    pub fn report(&self, message: &str) {
+        self.banner.set_text(message);
+        self.banner.set_tooltip_text(Some(message));
+        self.banner.set_visible(!message.is_empty());
+    }
+    pub fn wire(&self, b: &gtk::Button, name: &'static str) {
+        let ui = self.clone();
+        b.connect_clicked(move |_| ui.dispatch(name));
+    }
+    pub fn root(&self) -> PathBuf {
+        self.config.borrow().root.clone()
+    }
+    pub async fn call(&self, operation: &str, mut args: Value) -> Result<Value> {
+        args["op"] = json!(operation);
+        args["root"] = json!(self.root());
+        gio::spawn_blocking(move || sanukite::execute(&args))
+            .await
+            .map_err(|_| anyhow::anyhow!("コアが停止しました"))?
+    }
+}

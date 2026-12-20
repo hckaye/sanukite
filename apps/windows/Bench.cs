@@ -1,0 +1,105 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+
+namespace Sanukite.Desktop;
+
+public sealed partial class Workspace
+{
+    internal const string FixturePath = "00/00000.md";
+    // Diagnostic only. No OS keyboard events or frame presentation are measured in a hidden window.
+    private async void MeasureReady(string folder)
+    {
+        var loaded = DateTime.UtcNow;
+        var output = Path.Combine(Path.GetTempPath(), $"sanukite-ready-{Environment.ProcessId}.json");
+        try
+        {
+            if (!File.Exists(Path.Combine(folder, ".sanukite-bench"))) throw new IOException("Missing fixture marker");
+            string root = Path.GetFullPath(folder);
+            await RestoreFirst(Path.Combine(Directory.GetParent(root)!.FullName, "fallback"));
+            if (current?.Path != FixturePath || Editor.IsReadOnly) throw new IOException("Fixture not ready");
+            var original = Source();
+            Insert("あ");
+            autosave.Stop();
+            if (Source().Length != original.Length + 1 || !dirty) throw new IOException("Editor did not accept input");
+            using var process = Process.GetCurrentProcess();
+            var ready = DateTime.UtcNow;
+            var started = process.StartTime.ToUniversalTime();
+            var report = new JsonObject {
+                ["readyMs"] = (ready - started).TotalMilliseconds, ["runtimeMs"] = (App.RuntimeReady-started).TotalMilliseconds,
+                ["xamlMs"] = (loaded-App.RuntimeReady).TotalMilliseconds, ["openMs"] = (ready-loaded).TotalMilliseconds,
+                ["workingSet"] = process.WorkingSet64, ["privateBytes"] = process.PrivateMemorySize64
+            };
+            if (Environment.GetEnvironmentVariable("SANUKITE_MEASURE_WORKLOAD") == "1")
+                await MeasureWorkload(report, process, current);
+            File.WriteAllText(output, report.ToJsonString());
+            Environment.Exit(0);
+        }
+        catch (Exception ex)
+        {
+            File.WriteAllText(output, new JsonObject { ["error"] = ex.Message }.ToJsonString());
+            Environment.Exit(1);
+        }
+    }
+
+    private async Task MeasureWorkload(JsonObject report, Process process, Note fixture)
+    {
+        LoadNote(fixture);
+        long refreshStart = Stopwatch.GetTimestamp();
+        await Refresh();
+        report["refreshMs"] = Stopwatch.GetElapsedTime(refreshStart).TotalMilliseconds;
+        if (files.Length != 10000) throw new IOException("Incomplete test Vault");
+        await Task.Delay(500);
+        process.Refresh();
+        report["workingSetAfterIndex"] = process.WorkingSet64;
+        report["privateBytesAfterIndex"] = process.PrivateMemorySize64;
+        string[] words = ["会議の決定", "次回の予定", "設計と試作", "作業記録", "日本語の検索"];
+        var times = new double[20];
+        for (int i = 0; i < times.Length; i++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            Query.Text = words[i % words.Length];
+            await CommitSearch();
+            FileList.UpdateLayout();
+            times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (displayedQuery != Query.Text || FileList.Items.Count < 20) throw new IOException("Missing search results");
+            await Task.Yield();
+        }
+        report["searchLayoutP95Ms"] = times.Order().ElementAt(18);
+        Query.Text = "";
+        await Search();
+        async Task<double> Input(Note note, string loadMetric)
+        {
+            var before = Stopwatch.GetTimestamp();
+            LoadNote(note);
+            Editor.UpdateLayout();
+            report[loadMetric] = Stopwatch.GetElapsedTime(before).TotalMilliseconds;
+            await Task.Delay(300);
+            return await InsertSample(note.Text.Length);
+        }
+        async Task<double> InsertSample(int length)
+        {
+            for (int i = 0; i < times.Length; i++)
+            {
+                var start = Stopwatch.GetTimestamp();
+                Insert("あ");
+                Editor.UpdateLayout();
+                times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                autosave.Stop();
+                await Task.Yield();
+            }
+            if (!dirty || Source().Length != length + times.Length) throw new IOException("Missing edits");
+            return times.Order().ElementAt(18);
+        }
+        report["inputLayoutP95Ms"] = await Input(fixture, "smallDocumentLayoutMs");
+        int copies = (int)Math.Ceiling(1048576.0 / System.Text.Encoding.UTF8.GetByteCount(fixture.Text));
+        var large = fixture with { Text = string.Concat(Enumerable.Repeat(fixture.Text, copies)) };
+        report["inputLargeLayoutP95Ms"] = await Input(large, "largeDocumentLayoutMs");
+        int middle = fixture.Text.Length * (copies / 2) + times.Length;
+        Jump(middle);
+        await Task.Delay(300);
+        report["inputMiddleLayoutP95Ms"] = await InsertSample(large.Text.Length + times.Length);
+        var expected = new string('あ', times.Length);
+        if (Source() != (expected + large.Text).Insert(middle, expected))
+            throw new IOException("Edits outside the intended range");
+    }
+}

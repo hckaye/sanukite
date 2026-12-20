@@ -1,0 +1,101 @@
+#requires -Version 7.4
+# Use -Prepare once for portable tooling and verified packages. Default mode is offline.
+param([switch]$Prepare)
+$ErrorActionPreference='Stop'
+$PSNativeCommandUseErrorActionPreference=$true
+$root=(Resolve-Path "$PSScriptRoot/..").Path
+$vm=[IO.Directory]::CreateDirectory("$root/.tools/linux-vm").FullName
+$packages=[IO.Directory]::CreateDirectory("$root/.tools/linux-cross").FullName
+$manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
+. "$PSScriptRoot/linux-packages.ps1"
+
+function Get-SanukiteArtifact($name, $url, $hash) {
+    $local=Join-Path $vm $name
+    if (!(Test-Path -LiteralPath $local)) {
+        if (!$Prepare) { throw "Missing $name. Run with -Prepare first." }
+        curl.exe -fsSL --proto '=https' --retry 2 --max-time 180 -o $local $url
+    }
+    $algorithm=if ($hash.Length -eq 128) { 'SHA512' } else { 'SHA256' }
+    if ((Get-FileHash -LiteralPath $local -Algorithm $algorithm).Hash -ne $hash) { throw "Invalid checksum for $name" }
+}
+
+# QEMU Windows builds linked by https://www.qemu.org/download/#windows .
+# Extract NSIS and SFX payloads without launching their installers.
+if ($Prepare) {
+    Get-SanukiteArtifact 7zr.exe 'https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe' 'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc'
+    Get-SanukiteArtifact 7z2606.exe 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe' '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec'
+    Get-SanukiteArtifact qemu.exe 'https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe' 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8'
+    & "$vm/7zr.exe" x -y "-o$vm" "$vm/7z2606.exe" 7z.exe 7z.dll | Out-Null
+    & "$vm/7z.exe" x -y "-o$vm/qemu" "$vm/qemu.exe" qemu-system-x86_64.exe '*.dll' 'share\*.bin' 'share\*.rom' | Out-Null
+    Get-SanukiteDebianPackages $manifest $packages
+}
+Get-SanukiteArtifact linux 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/linux' 'd8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d'
+
+# Write newc directly. No guest symlink is ever followed or created on Windows.
+$names=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+function Add-GuestEntry([string]$name,[int]$mode,[IO.Stream]$data=$null,[long]$size=0) {
+    if (!$names.Add($name)) {return}
+    $encoded=[Text.Encoding]::UTF8.GetBytes($name)
+    $header='070701'+( (@($names.Count,$mode,0,0,1,0,$size,0,0,0,0,($encoded.Length+1),0) | ForEach-Object { '{0:x8}' -f $_ }) -join '')
+    $image.Write([Text.Encoding]::ASCII.GetBytes($header))
+    $image.Write($encoded)
+    $image.WriteByte(0)
+    while (($image.Position % 4) -ne 0) {$image.WriteByte(0)}
+    if ($size) {$data.CopyTo($image)}
+    while (($image.Position % 4) -ne 0) {$image.WriteByte(0)}
+}
+
+$image=[IO.File]::Create("$vm/guest.cpio")
+try {
+    foreach($directory in 'bin','usr','usr/bin','usr/share','lib','lib64','proc','dev','sys','tmp','etc','run','var','root','app') {
+        Add-GuestEntry $directory 0x41ed
+    }
+    foreach($line in $manifest) {
+        $name=$line.Split(' ')[0]
+        $reader=[System.Formats.Tar.TarReader]::new([IO.File]::OpenRead("$packages/$name.tar"))
+        try {
+            while($entry=$reader.GetNextEntry()) {
+                $path=$entry.Name.TrimStart('.','/').TrimEnd('/')
+                if ($path -cnotmatch '^(bin/busybox$|lib(64)?/|usr/lib(/|$)|usr/bin/(Xvfb|xdotool|xkbcomp|bwrap)$|etc/fonts|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5))') {continue}
+                switch ($entry.EntryType.ToString()) {
+                    'Directory' { Add-GuestEntry $path 0x41ed }
+                    'RegularFile' { Add-GuestEntry $path (0x8000 -bor ([int]$entry.Mode -band 0x1ff)) $entry.DataStream $entry.Length }
+                    'SymbolicLink' {
+                        $link=[Text.Encoding]::UTF8.GetBytes($entry.LinkName)
+                        Add-GuestEntry $path 0xa1ff ([IO.MemoryStream]::new($link)) $link.Length
+                    }
+                }
+            }
+        } finally { $reader.Dispose() }
+    }
+    foreach ($name in 'sanukite','sanukite-server','sanukite-plugin','sanukite-desktop') {
+        $file=[IO.File]::OpenRead("$root/dist/linux-x64/$name")
+        try {Add-GuestEntry "app/$name" 0x81ed $file $file.Length} finally {$file.Dispose()}
+    }
+    foreach ($pair in @(@('init','linux-init.sh'),@('smoke','linux-smoke.sh'))) {
+        $text=[IO.File]::ReadAllText("$PSScriptRoot/$($pair[1])").Replace("`r`n","`n")
+        $bytes=[Text.Encoding]::UTF8.GetBytes($text)
+        Add-GuestEntry $pair[0] 0x81ed ([IO.MemoryStream]::new($bytes)) $bytes.Length
+    }
+    Add-GuestEntry 'TRAILER!!!' 0
+} finally { $image.Dispose() }
+
+# TCG only. No disk, host folder, networking, monitor, display or console input.
+$log="$vm/serial.log"
+[IO.File]::WriteAllText($log,'')
+$arguments=@('-nodefaults','-accel','tcg','-cpu','max','-m','1024','-nic','none','-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append','"console=ttyS0 quiet panic=-1 rdinit=/init"')
+$child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirectory $vm -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$vm/qemu.log"
+try {
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    # Includes four GTK launches, two pairings, a 202-note search and a 1 MiB edit under TCG.
+    while (!$child.WaitForExit(500) -and $timer.Elapsed.TotalSeconds -lt 210) {
+        if (Select-String -LiteralPath $log -Pattern '^SANUKITE_SMOKE_(OK|FAILED)$' -Quiet) {break}
+    }
+    Get-Content -LiteralPath $log
+    if (!(Select-String -LiteralPath $log -Pattern '^SANUKITE_SMOKE_OK$' -Quiet)) {
+        Get-Content -LiteralPath "$vm/qemu.log"
+        throw "Linux smoke failed"
+    }
+} finally {
+    if (!$child.HasExited) {$child.Kill()}
+}

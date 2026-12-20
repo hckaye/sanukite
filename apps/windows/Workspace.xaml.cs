@@ -1,0 +1,631 @@
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Text;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+
+namespace Sanukite.Desktop;
+
+public sealed partial class Workspace : UserControl
+{
+    private readonly Preferences prefs;
+    private Resume? resume;
+    private Note? preloaded;
+    private bool panelsReady;
+    private readonly Window window;
+    private AppWindow AppWindow => window.AppWindow;
+    private Vault vault = null!;
+    private VaultSession session = null!;
+    private Note? current;
+    private string[] files = [];
+    private string[] aliases = [];
+    private sealed record Visit(string Path, Position Pos, string Query, string? Result, double Scroll, string[] PageStarts);
+    private readonly Stack<Visit> back = [];
+    private readonly SemaphoreSlim saveGate = new(1, 1);
+    private FileSystemWatcher? watcher;
+    private readonly DispatcherTimer autosave = new(), syntax = new(), monitor = new(), lookup = new();
+    private bool ready, navigating, dirty, composing, injecting, dialogOpen, closed, closing;
+    private bool focused, showNarrowRail, showNarrowDetails;
+    private long serial;
+    private string? editSnapshot;
+    private int scanTicket;
+    private string syncLabel = "端末に保存済み";
+    private string? blockedReason;
+    private string? waitingExternal;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, in int value, int size);
+
+    internal Workspace(Window host, Task<Resume> preparation)
+    {
+        window = host;
+        InitializeComponent();
+        window.Title = "Sanukite";
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            double scale = Math.Max(1, GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96d);
+            var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+            int width = Math.Min((int)(1220 * scale), (int)(work.Width * .96));
+            int height = Math.Min((int)(805 * scale), (int)(work.Height * .95));
+            presenter.PreferredMinimumWidth = Math.Min(width, (int)(570 * scale));
+            presenter.PreferredMinimumHeight = Math.Min(height, (int)(480 * scale));
+            AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height));
+        }
+        resume = preparation.GetAwaiter().GetResult();
+        prefs = resume.Preferences;
+        Shell.RequestedTheme = prefs.Theme;
+        Shell.ActualThemeChanged += (_, _) => ApplyTheme();
+        Editor.FontSize = Math.Clamp(prefs.FontSize, 13, 32);
+        if (resume.Read is { IsCompletedSuccessfully: true } read && read.Result is { } first)
+        {
+            SetDocument(first.Text);
+            preloaded = first;
+        }
+        Editor.TextChanging += (_, args) =>
+        {
+            if (!args.IsContentChanging || injecting || !ready || current is null) return;
+            dirty = true;
+            editSnapshot = null;
+            ++serial;
+            if (!composing) AfterEditing();
+        };
+        Editor.TextCompositionStarted += (_, _) =>
+        {
+            composing = true;
+            autosave.Stop();
+            syntax.Stop();
+            CloseCompletions();
+        };
+        Editor.TextCompositionEnded += (_, _) =>
+        {
+            composing = false;
+            if (dirty) AfterEditing();
+            else ScheduleCheck();
+        };
+        Editor.Paste += (_, e) =>
+        {
+            e.Handled = true;
+            Editor.TextDocument.Selection.Paste(13); // CF_UNICODETEXT only, never embedded OLE or RTF.
+        };
+        Editor.SelectionChanged += (_, _) =>
+        {
+            if (!injecting && !composing && ready && !dirty)
+                Schedule(syntax, 150);
+        };
+        Editor.PreviewKeyDown += EditorKeys;
+        Shell.SizeChanged += (_, _) => Layout();
+        Shell.Loaded += Start;
+        autosave.Tick += (_, _) => { autosave.Stop(); Guard(Save); };
+        syntax.Tick += (_, _) => { syntax.Stop(); Guard(Render); };
+        monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); };
+        lookup.Tick += (_, _) =>
+        {
+            // A tick queued before Enter/Back must not cancel their newer search.
+            lookup.Stop();
+            if (ready && NeedsLookup()) Guard(CommitSearch);
+        };
+        window.Activated += (_, e) =>
+        {
+            if (ready && e.WindowActivationState != WindowActivationState.Deactivated)
+            {
+                ScheduleCheck();
+                ScheduleSync();
+            }
+        };
+        AppWindow.Closing += Closing;
+        ConfigureSync();
+        ApplyTheme();
+    }
+
+    private void ApplyTheme()
+    {
+        // Retain the system frame, Snap Layouts and title bar accessibility.
+        // Windows builds without DWMWA_USE_IMMERSIVE_DARK_MODE keep their default caption.
+        int dark = Shell.ActualTheme == ElementTheme.Dark ? 1 : 0;
+        _ = DwmSetWindowAttribute(WindowNative.GetWindowHandle(window), 20, in dark, sizeof(int));
+        if (ready && panelsReady) { UpdateTitle(); Schedule(syntax, 1); }
+    }
+
+    private Brush Themed(string key)
+    {
+        var mode = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast
+            ? "HighContrast" : (Shell.ActualTheme == ElementTheme.Light ? "Light" : "Default");
+        return (Brush)((ResourceDictionary)Shell.Resources.ThemeDictionaries[mode])[key];
+    }
+
+    private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
+    private static void Schedule(DispatcherTimer timer, int ms)
+    {
+        timer.Stop();
+        timer.Interval = TimeSpan.FromMilliseconds(ms);
+        timer.Start();
+    }
+    private async void Guard(Func<Task> work)
+    {
+        try { if (!closed) await work(); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Warn(ex); }
+    }
+    private void Warn(Exception error) => Message(error is DllNotFoundException
+        ? "sanukite.dll が見つかりません。Rust コアを先にビルドしてください。"
+        : error.Message, InfoBarSeverity.Error);
+
+    private void Message(string text, InfoBarSeverity severity = InfoBarSeverity.Informational)
+    {
+        if (closed) return;
+        var notice = Notice ?? (InfoBar)FindName(nameof(Notice));
+        notice.Message = text;
+        notice.Severity = severity;
+        notice.IsOpen = true;
+    }
+
+    private void Layout()
+    {
+        if (Shell.ActualWidth == 0) return;
+        double width = Shell.ActualWidth;
+        var left = !focused && (width >= 780 ? prefs.Left : showNarrowRail);
+        var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
+        if (left && right && width < 870) right = false;
+        if (Rail != null) Rail.Visibility = Visible(left);
+        if (Inspector != null) Inspector.Visibility = Visible(right);
+        Left.Width = new(left ? 244 : 0);
+        Right.Width = new(right ? 238 : 0);
+        var available = width - Left.Width.Value - Right.Width.Value;
+        PageArea.Padding = new(available > 680 ? 36 : 12, 12, available > 680 ? 36 : 12, 10);
+        var source = prefs.Mode != "read";
+        Editor.Visibility = Visible(source);
+        if (!panelsReady) return;
+        ModeLabel.Visibility = Visible(available > 460);
+        var preview = prefs.Mode == "read" || (prefs.Mode == "split" && available > 620);
+        SourceColumn.Width = new(source ? 1 : 0, GridUnitType.Star);
+        PreviewColumn.Width = new(preview ? 1 : 0, GridUnitType.Star);
+        if (PreviewBox != null)
+        {
+            PreviewBox.Visibility = Visible(preview);
+            PreviewBox.BorderThickness = new(source ? 1 : 0, 0, 0, 0);
+        }
+        ModeLabel.Text = prefs.Mode switch { "read" => "閲覧", "live" => "ライブ", "split" when preview => "分割", _ => "編集" };
+        LayoutAgent();
+    }
+
+    private void ToggleLeft(object? sender = null, RoutedEventArgs? e = null)
+    {
+        focused = false;
+        if (Shell.ActualWidth < 780) { showNarrowRail = !showNarrowRail; showNarrowDetails = false; }
+        else prefs.Left = !prefs.Left;
+        Layout();
+    }
+
+    private void ToggleRight(object? sender = null, RoutedEventArgs? e = null)
+    {
+        focused = false;
+        if (Shell.ActualWidth < 1050) { showNarrowDetails = !showNarrowDetails; showNarrowRail = false; }
+        else prefs.Right = !prefs.Right;
+        Layout();
+        Schedule(syntax, 10);
+    }
+
+    private void ToggleFocus(object? sender = null, RoutedEventArgs? e = null)
+    {
+        focused = !focused;
+        Layout();
+        FocusEditor();
+    }
+
+    private void Start(object sender, RoutedEventArgs e)
+    {
+        Shell.Loaded -= Start;
+        Layout();
+        if (IsSmoke && Environment.GetCommandLineArgs() is [_, "--smoke", "--startup", var fixture])
+        {
+            MeasureReady(fixture);
+            return;
+        }
+        if (IsSmoke) { Smoke(); return; }
+        Guard(() => RestoreFirst(Vault.OfflineFolder));
+    }
+
+    private async Task RestoreFirst(string fallback)
+    {
+        if (resume is not { Root: { } root, Read: { } read }) throw new IOException("Vault を確認してください。");
+        resume = null;
+        if (!read.IsCompleted) Editor.IsReadOnly = true;
+        Note? first;
+        try { first = await read.WaitAsync(TimeSpan.FromMilliseconds(180)); }
+        catch (Exception problem) when (problem is TimeoutException or IOException or UnauthorizedAccessException)
+        {
+            // Leave the previous Vault and its active note intact, including
+            // when the provider finishes after the first local keystroke.
+            if (problem is TimeoutException)
+                _ = read.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            await Task.Run(() => Directory.CreateDirectory(fallback));
+            if (closed || closing) return;
+            await ActivateVault(new Vault(fallback), null, temporary: true);
+            if (prefs.Mode == "read") { EnsurePanels(); ToggleReading(); }
+            Message("前回のノートを開けないため、端末内のオフラインメモを開きました。左上から元の Vault に戻れます。", InfoBarSeverity.Warning);
+            return;
+        }
+        if (!closed && !closing) await ActivateVault(new Vault(root), first);
+    }
+
+    private void Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (closed) return;
+        args.Cancel = true;
+        if (closing || dialogOpen || navigating) return;
+        if (composing) { Message("入力を確定してから閉じてください。"); return; }
+        Guard(async () =>
+        {
+            closing = true;
+            Editor.IsReadOnly = true;
+            try
+            {
+                await Save();
+                Remember();
+                if (!IsSmoke) prefs.Persist();
+                await EndAgent();
+                watcher?.Dispose();
+                searchToken?.Cancel();
+                foreach (var timer in new[]{ autosave, syntax, monitor, lookup, syncTimer, agentTimer })
+                    timer.Stop();
+                closed = true;
+                window.Close();
+            }
+            finally
+            {
+                if (!closed) { closing = false; Editor.IsReadOnly = false; }
+            }
+        });
+    }
+
+    // Do not allow content switches or an approval to race with native IME or a pending write.
+    private async Task Navigate(Func<Task> operation)
+    {
+        if (closed || composing || navigating || closing || dialogOpen) return;
+        navigating = true;
+        try
+        {
+            Editor.IsReadOnly = true;
+            await Save();
+            Remember();
+            await operation();
+        }
+        finally
+        {
+            navigating = false;
+            Editor.IsReadOnly = false;
+            if (current != null) FocusEditor();
+        }
+    }
+
+    private async Task Switch(string root)
+    {
+        if (syncing) throw new IOException("同期の終了後に切り替えてください。");
+        var next = new Vault(root);
+        var prev = prefs.Vaults.FirstOrDefault(v => v.Root == next.Root);
+        Note? initial = null;
+        try { initial = await next.FirstNote(prev?.Active).WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (TimeoutException) { throw new IOException("保存先が応答しません。接続を確認してから再試行してください。"); }
+        catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
+        {
+            Message(e.Message, InfoBarSeverity.Warning);
+        }
+        if (!closed && !closing) await ActivateVault(next, initial);
+    }
+    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false)
+    {
+        await EndAgent();
+        watcher?.Dispose();
+        ready = false;
+        vault = next;
+        session = prefs.Select(vault.Root);
+        approvals.Clear();
+        back.Clear();
+        searchToken?.Cancel();
+        returningTo = null;
+        displayedQuery = "";
+        files = [];
+        aliases = [];
+        if (temporary)
+        {
+            prefs.Vaults.Remove(session);
+            prefs.Vaults.Add(session);
+        }
+        if (panelsReady)
+        {
+            VaultLabel.Text = vault.Name;
+            Query.Text = "";
+            ResetPages();
+            FileList.ItemsSource = null;
+        }
+        syncLabel = session.Peer == null ? "端末に保存済み" : "同期を確認中";
+        awaitingReview = false;
+        lastSyncError = null;
+        if (Recovery != null) Recovery.Visibility = Visibility.Collapsed;
+        ready = true;
+        if (!navigating) Editor.IsReadOnly = false;
+        LoadNote(initial ?? Blank());
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closed || vault != next) return;
+            try { EnsurePanels(); }
+            catch (Exception e) { if (IsSmoke) throw; Warn(e); return; }
+            if (IsSmoke) return;
+            Guard(async () =>
+            {
+                BeginMonitor();
+                prefs.Persist();
+                await Refresh();
+            });
+            Guard(CheckDrafts);
+            ScheduleSync();
+        });
+    }
+
+    // Reserve panel widths from the first frame, but activate the secondary
+    // controls only after the native document has text, selection and autosave.
+    private void EnsurePanels()
+    {
+        if (panelsReady) return;
+        FindName(nameof(NoteTools));
+        FindName(nameof(EditingTools));
+        FindName(nameof(Rail));
+        FindName(nameof(Inspector));
+        FindName(nameof(StatusBar));
+        panelsReady = true;
+        ConfigureSearch();
+        ConfigureShortcuts();
+        VaultLabel.Text = vault.Name;
+        ApplyMode();
+        UpdateTitle();
+        Schedule(syntax, 5);
+        Guard(UpdateBacklinks);
+    }
+
+    private static Note Blank() => new($"メモ {DateTime.Now:yyyy-MM-dd HHmmss-fff}.md", "", "");
+    private void NewNote(object? sender = null, RoutedEventArgs? e = null) =>
+        Guard(() => Navigate(() =>
+        {
+            if (current is { Version.Length: > 0 }) RememberBack();
+            LoadNote(Blank());
+            if (prefs.Mode == "read") ToggleReading();
+            return Task.CompletedTask;
+        }));
+
+    private void SetDocument(string text)
+    {
+        var doc = Editor.TextDocument;
+        // RichEdit spends a long time switching scripts in mixed kana/kanji text.
+        // This bounded transport accepts only a fixed header, decimal UTF-16 units
+        // and line/tab markers. No user input can become RichEdit instructions.
+        if (text.Length is >= 1024 and <= 1_048_576 && text.AsSpan().ContainsAnyInRange('\u3000','\u9fff'))
+        {
+            var buffer = new System.Text.StringBuilder(@"{\rtf1\uc0 ", text.Length * 8);
+            foreach (char c in text)
+            {
+                if (c == '\n') buffer.Append(@"\par ");
+                else if (c == '\t') buffer.Append(@"\tab ");
+                else buffer.Append(System.Globalization.CultureInfo.InvariantCulture, $@"\u{unchecked((short)c)} ");
+            }
+            try
+            {
+                doc.SetText(TextSetOptions.FormatRtf, buffer.Append('}').ToString());
+                if (Source() == text) return;
+            }
+            catch (System.Runtime.InteropServices.COMException) { /* retry as plain text */ }
+        }
+        if (text.Length >= 65536)
+        {
+            // RichEdit can consume long plain-text documents in blocks. Specify
+            // UTF-16LE with a BOM. Keep the original Markdown as the authority.
+            using var buffer = new MemoryStream(checked(2 + 2 * text.Length));
+            using (var writer = new StreamWriter(buffer, System.Text.Encoding.Unicode, leaveOpen: true))
+                writer.Write(text);
+            buffer.Position = 0;
+            using var input = buffer.AsRandomAccessStream();
+            doc.LoadFromStream(TextSetOptions.None, input);
+            if (Source() == text) return;
+        }
+        doc.SetText(TextSetOptions.None, text);
+    }
+
+    private void LoadNote(Note note, Position? pos = null)
+    {
+        syntax.Stop();
+        autosave.Stop();
+        CloseCompletions();
+        if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
+        current = note;
+        dirty = false;
+        editSnapshot = null;
+        waitingExternal = blockedReason = null;
+        long tick = ++serial;
+        injecting = true;
+        bool locked = Editor.IsReadOnly;
+        try
+        {
+            Editor.IsReadOnly = false;
+            var doc = Editor.TextDocument;
+            if (!ReferenceEquals(note, preloaded)) SetDocument(note.Text);
+            preloaded = null;
+            doc.ClearUndoRedoHistory();
+            pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
+            int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
+            doc.Selection.SetRange(cursor, cursor);
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                if (tick == serial) Scroller(Editor)?.ChangeView(null, pos.Scroll, null, true);
+            });
+        }
+        finally { Editor.IsReadOnly = locked; injecting = false; }
+        session.Active = note.Version == "" ? null : note.Path;
+        if (!session.Tabs.Contains(note.Path)) session.Tabs.Add(note.Path);
+        showNarrowRail = false;
+        Layout();
+        FocusEditor();
+        if (!panelsReady) return;
+        UpdateTitle();
+        Schedule(syntax, 5);
+        Guard(UpdateBacklinks);
+    }
+
+    private static ScrollViewer? Scroller(DependencyObject node)
+    {
+        if (node is ScrollViewer scroll) return scroll;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+            if (Scroller(VisualTreeHelper.GetChild(node, i)) is { } nested) return nested;
+        return null;
+    }
+    private Position Here => new(Editor.TextDocument.Selection.StartPosition, Scroller(Editor)?.VerticalOffset ?? 0);
+    private void RememberBack(string? result = null)
+    {
+        if (current is not { Version.Length: > 0 }) return;
+        var query = Query?.Text ?? "";
+        back.Push(new(current.Path, Here, query, result ?? (FileList?.SelectedItem as Row)?.Path,
+            query.Length > 0 && FileList != null ? Scroller(FileList)?.VerticalOffset ?? 0 : 0,
+            query.Trim() == displayedQuery ? pageStarts : [""]));
+    }
+    private void Remember()
+    {
+        if (current is not { Version.Length: > 0 }) return;
+        session.Positions[current.Path] = Here;
+        session.Active = current.Path;
+    }
+    private void FocusEditor()
+    {
+        if (prefs.Mode != "read" && !dialogOpen && !composing)
+            Editor.Focus(FocusState.Programmatic);
+    }
+
+    private string Source()
+    {
+        Editor.TextDocument.GetText(TextGetOptions.UseLf, out string text);
+        return text.Replace("\r\n","\n").Replace('\r','\n');
+    }
+    // TextChanging invalidates this on each native change including Undo.
+    // Save and delayed Markdown rendering can share a single immutable read.
+    private string Snapshot() => dirty ? editSnapshot ??= Source() : current!.Text;
+    private void AfterEditing()
+    {
+        if (State != null) State.Text = blockedReason == null ? "編集中" : "要確認";
+        Schedule(autosave, 450);
+        Schedule(syntax, 180);
+    }
+
+    private async Task Save()
+    {
+        if (!ready || composing) return;
+        await saveGate.WaitAsync();
+        try
+        {
+            if (composing || !dirty || current == null) return;
+            var note = current with { Text = Snapshot() };
+            long tick = serial;
+            if (note.Text != current.Text)
+            {
+                var isNew = note.Version.Length == 0;
+                try
+                {
+                    current = await vault.Save(note);
+                    session.Active = current.Path;
+                    if (isNew)
+                    {
+                        if (vault.IsOfflineFolder) prefs.Select(vault.Root);
+                        if (!files.Contains(current.Path)) files = [..files, current.Path];
+                        UpdateTitle();
+                        RefreshTree();
+                        if (!IsSmoke) prefs.Persist();
+                    }
+                }
+                catch (Exception error)
+                {
+                    blockedReason = error.Message;
+                    State.Text = "要確認";
+                    Recovery.Visibility = Visibility.Visible;
+                    throw;
+                }
+            }
+            dirty = serial != tick;
+            blockedReason = null;
+            if (session.Peer != null) { syncLabel = awaitingReview ? ReviewLabel : "送信待ち"; ScheduleSync(); }
+            State.Text = dirty ? "編集中" : syncLabel;
+        }
+        finally { saveGate.Release(); }
+    }
+
+    private void BeginMonitor()
+    {
+        watcher = new FileSystemWatcher(vault.Root, "*.md")
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.DirectoryName
+        };
+        void Change(object sender, FileSystemEventArgs args) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (sender != watcher || closed) return;
+            if (args.ChangeType != WatcherChangeTypes.Changed) rescan = true;
+            ScheduleCheck();
+        });
+        watcher.Changed += Change;
+        watcher.Created += Change;
+        watcher.Deleted += Change;
+        watcher.Renamed += Change;
+        watcher.Error += (_, _) => DispatcherQueue.TryEnqueue(() => { rescan = true; ScheduleCheck(); });
+        watcher.EnableRaisingEvents = true;
+    }
+    private bool rescan;
+    private void ScheduleCheck() => Schedule(monitor, 600);
+
+    private async Task CheckExternal()
+    {
+        if (!ready || current == null) return;
+        if (navigating || composing || dialogOpen || closing) { ScheduleCheck(); return; }
+        if (rescan) { rescan = false; Guard(Refresh); }
+        if (current.Version == "") return;
+        var note = current;
+        var latest = await vault.Read(note.Path);
+        if (current != note || latest.Version == current.Version) return;
+        if (dirty || composing || navigating || dialogOpen)
+        {
+            waitingExternal = latest.Version;
+            State.Text = "要確認";
+            Message("外部で変更されました。下書きから両方の内容を確認できます。", InfoBarSeverity.Warning);
+            return;
+        }
+        var returnFocus = Editor.FocusState != FocusState.Unfocused;
+        var before = FocusManager.GetFocusedElement(Shell.XamlRoot) as Control;
+        LoadNote(latest, Here);
+        if (!returnFocus) before?.Focus(FocusState.Programmatic);
+        Message("外部の変更を読み込みました。");
+    }
+
+    private async Task Refresh()
+    {
+        if (!ready) return;
+        EnsurePanels();
+        int ticket = ++scanTicket;
+        var owner = vault;
+        var list = await owner.Call<string[]>("list");
+        if (ticket != scanTicket || owner != vault) return;
+        files = list;
+        if (Query.Text.Length == 0) RefreshTree();
+        TreeTitle.Text = "索引を更新中…";
+        await owner.Run("index");
+        if (ticket != scanTicket || owner != vault) return;
+        var titles = await owner.Call<Row[]>("aliases");
+        if (ticket != scanTicket || owner != vault) return;
+        aliases = titles.Select(a => a.Path[..^3] + "|" + a.Title).ToArray();
+        if (Query.Text.Length > 0) await Search();
+        else TreeTitle.Text = $"ノート   {files.Length:N0}";
+        await UpdateBacklinks();
+    }
+    private void Rescan(object sender, RoutedEventArgs e) => Guard(Refresh);
+}

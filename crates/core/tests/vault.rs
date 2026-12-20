@@ -1,0 +1,491 @@
+use sanukite::execute;
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf};
+use tempfile::{TempDir, tempdir};
+
+struct Device {
+    _tmp: TempDir,
+    root: PathBuf,
+    state: PathBuf,
+}
+impl Device {
+    fn new() -> Self {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("vault");
+        fs::create_dir(&root).unwrap();
+        Self {
+            root,
+            state: tmp.path().join("private"),
+            _tmp: tmp,
+        }
+    }
+    fn req(&self, mut r: Value) -> Value {
+        r["root"] = json!(self.root);
+        r["stateDir"] = json!(self.state);
+        r
+    }
+    fn call(&self, r: Value) -> Value {
+        execute(&self.req(r)).unwrap()
+    }
+    fn save(&self, text: &str, version: &Value) -> Value {
+        self.call(json!({"op":"save","text":text,"path":"記録.md","version":version}))
+    }
+    fn read(&self) -> Value {
+        self.call(json!({"op":"read","path":"記録.md"}))
+    }
+}
+
+#[test]
+fn import_attachment_preserves_binary_and_rejects_races() {
+    use sha2::{Digest, Sha256};
+    let d = Device::new();
+    let path = "資料/図.PDF";
+    let staged = format!(".sanukite-{}.new", uuid::Uuid::new_v4());
+    let import = |staged: &str, version: &str, data: &[u8]| {
+        execute(
+            &d.req(json!({"op":"attachStaged","path":path,"staged":staged,
+            "version":version,"expected":format!("{:x}",Sha256::digest(data))})),
+        )
+    };
+    let tmp = d.root.join(&staged);
+    fs::write(&tmp, b"initial").unwrap();
+    let initial = import(&staged, "", b"initial").unwrap();
+    assert_eq!(d.call(json!({"op":"list"})), json!([]));
+    assert_eq!(
+        d.call(json!({"op":"list","includeAttachments":true})),
+        json!([path])
+    );
+    let bytes = b"%PDF\x00\xff";
+    fs::write(&tmp, bytes).unwrap();
+    let version = initial["version"].as_str().unwrap();
+    assert!(import(&staged, version, b"changed").is_err());
+    assert!(import(&format!("../vault/{staged}"), version, bytes).is_err());
+    assert!(import(&staged, "", bytes).is_err());
+    import(&staged, version, bytes).unwrap();
+    assert!(import(&staged, version, bytes).is_err());
+    assert_eq!(fs::read(d.root.join(path)).unwrap(), bytes);
+    let v = sanukite::Vault::open(&d.req(json!({}))).unwrap();
+    let queued: Vec<u8> =
+        v.db.query_row("SELECT body FROM outbox WHERE path=?", [path], |r| r.get(0))
+            .unwrap();
+    assert_eq!(queued, bytes);
+}
+
+#[test]
+fn preview_only_small_matching_local_images() {
+    let d = Device::new();
+    let image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let path = "写真/資料.PNG";
+    let read = |p| execute(&d.req(json!({"op":"image","path":p})));
+    d.call(json!({"op":"attach","path":path,"base64":image}));
+    assert_eq!(read(path).unwrap()["base64"], image);
+    assert!(read("../写真/資料.PNG").is_err());
+    assert!(read("https://example.org/photo.PNG").is_err());
+    fs::write(d.root.join(path), b"not a png").unwrap();
+    assert!(read(path).is_err());
+    let big = fs::File::create(d.root.join("large.jpg")).unwrap();
+    big.set_len(5 * 1024 * 1024).unwrap();
+    assert!(read("large.jpg").is_err());
+}
+
+#[test]
+fn preserve_markdown_and_recover_stale_edits() {
+    let d = Device::new();
+    let path = d.root.join("記録.md");
+    let original = "\u{feff}---\r\nextra: [x]\r\n---\r\n# 設計🍀\r\n[[資料#題|参照]]\r\n";
+    fs::write(&path, original).unwrap();
+    let read = d.read();
+    d.call(json!({"op":"index"}));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let updated = d.save(
+        &format!("{}追記\n", read["text"].as_str().unwrap()),
+        &read["version"],
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{original}追記\r\n")
+    );
+    fs::write(&path, "外部更新").unwrap();
+    assert!(
+        execute(&d.req(
+            json!({"op":"save","path":"記録.md","text":"入力中","version":updated["version"]})
+        ))
+        .is_err()
+    );
+    assert_eq!(d.read()["text"], "外部更新");
+    assert_eq!(d.call(json!({"op":"drafts"}))[0]["text"], "入力中");
+    assert_eq!(
+        d.call(json!({"op":"history","path":"記録.md"}))[0]["text"],
+        read["text"]
+    );
+}
+
+#[test]
+fn search_pages_cross_names_and_body_without_duplicates_or_missing_notes() {
+    let d = Device::new();
+    for n in 0..121 {
+        let title = if n % 3 == 0 { "日誌" } else { "メモ" };
+        let prefix = if n % 5 == 0 {
+            "---\naliases: [日誌の記録]\n---\n"
+        } else {
+            ""
+        };
+        fs::write(
+            d.root.join(format!("{title} {n:03}.md")),
+            format!("{prefix}日誌の記録"),
+        )
+        .unwrap();
+    }
+    d.call(json!({"op":"index"}));
+    for query in ["日", "日誌", "日誌の記録"] {
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor = Value::Null;
+        loop {
+            let page = d.call(json!({"op":"searchPage","query":query,"limit":13,"cursor":cursor}));
+            let items = page["items"].as_array().unwrap();
+            for item in items {
+                assert!(seen.insert(item["path"].as_str().unwrap().to_owned()));
+            }
+            if page["next"].is_null() {
+                break;
+            }
+            assert_eq!(items.len(), 13);
+            cursor = page["next"].clone();
+        }
+        assert_eq!(seen.len(), 121);
+        assert!(
+            execute(&d.req(json!({"op":"searchPage","query":"別の検索","cursor":cursor}))).is_err()
+        );
+    }
+}
+
+#[test]
+fn exact_names_and_aliases_are_found_even_after_the_body_limit() {
+    let d = Device::new();
+    for n in 0..12 {
+        fs::write(d.root.join(format!("{n:02}.md")), "会議の資料を確認する").unwrap();
+    }
+    fs::write(d.root.join("会議.md"), "参加者一覧").unwrap();
+    fs::write(
+        d.root.join("研究.md"),
+        "---\naliases: [会議, 会議の資料]\n---\n研究会",
+    )
+    .unwrap();
+    d.call(json!({"op":"index"}));
+    let results = d.call(json!({"op":"search","query":"会議","limit":3}));
+    assert_eq!(results[0]["path"], "会議.md");
+    assert_eq!(results[1]["path"], "研究.md");
+    assert!(results[2]["snippet"].as_str().unwrap().starts_with("会議"));
+    let single = d.call(json!({"op":"search","query":"会議の資料","limit":1}));
+    assert_eq!(single[0]["path"], "研究.md");
+}
+
+#[test]
+fn jp_search_and_wiki_links_exclude_code() {
+    let d = Device::new();
+    let text = "# 🍀\n会議の資料\n[[資料#題|参照]]\n\n    [[code]]\n";
+    let doc = d.call(json!({"op":"parse","text":text}));
+    assert_eq!(doc["links"].as_array().unwrap().len(), 1);
+    let l = &doc["links"][0];
+    assert_eq!(
+        &text[l["start"].as_u64().unwrap() as usize..l["end"].as_u64().unwrap() as usize],
+        "[[資料#題|参照]]"
+    );
+    d.save(text, &json!(""));
+    fs::write(d.root.join("資料.md"), "# 題").unwrap();
+    d.call(json!({"op":"index"}));
+    assert_eq!(
+        d.call(json!({"op":"backlinks","path":"資料.md"})),
+        json!(["記録.md"])
+    );
+    for query in ["会議", "会議の", "🍀", "記録", "\""] {
+        let found = d.call(json!({"op":"search","query":query}));
+        if query != "\"" {
+            assert_eq!(found[0]["path"], "記録.md");
+        }
+    }
+    assert_eq!(d.call(json!({"op":"index"}))["updated"], 0);
+}
+
+#[test]
+fn refuse_unsafe_paths_and_collisions() {
+    let d = Device::new();
+    fs::write(d.root.join("File.md"), "original").unwrap();
+    for path in [
+        "../secret.md",
+        "/etc/x.md",
+        ".obsidian/x.md",
+        "X:note.md",
+        "x\\e.md",
+        "NUL.md",
+        "file.md",
+        "other.js",
+        "../dir/a.md",
+    ] {
+        assert!(
+            execute(&d.req(json!({"op":"save","path":path,"version":"","text":"denied"}))).is_err(),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(d.root.join("File.md")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn read_only_plugin_lists_selected_tasks_without_proposing_an_edit() {
+    let d = Device::new();
+    let before = "- [ ] 非公開\n";
+    let selected = "- [ ] 集合 🌸\n- [x] 済\n\n```\n- [ ] コード\n```\n\n1. [ ] 予約";
+    let text = format!("{before}{selected}\n- [ ] 選択外");
+    let note = d.save(&text, &json!(""));
+    let reply = d.call(json!({"op":"command","command":"taskList","path":"記録.md",
+        "version":note["version"],"start":before.len(),"end":before.len()+selected.len()}));
+    assert_eq!(
+        reply["items"],
+        json!([
+        {"title":"集合 🌸","description":"選択範囲の 1 行目"},
+        {"title":"予約","description":"選択範囲の 8 行目"}])
+    );
+    assert_eq!(d.call(json!({"op":"proposals"})), json!([]));
+    assert_eq!(d.read(), note);
+    assert!(
+        sanukite::evaluate(
+            "function bad(){return {items:[{title:'a',url:'file'}]}}",
+            "bad",
+            "a"
+        )
+        .is_err()
+    );
+    assert!(
+        sanukite::evaluate(
+            "function bad(){return {items:Array(101).fill({title:'x'})}}",
+            "bad",
+            "a"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn js_approval_rechecks_versions_and_supports_undo() {
+    let d = Device::new();
+    let text = "🍀\n・ 相談\n・案\n";
+    let note = d.save(text, &json!(""));
+    let invoke = json!({"op":"command","command":"markdownList","path":"記録.md","version":note["version"],"start":"🍀\n".len(),"end":text.len()});
+    let proposal = d.call(invoke.clone());
+    assert_eq!(proposal["after"], "🍀\n- 相談\n- 案\n");
+    assert_eq!(d.read(), note);
+    let accept = json!({"op":"approve","id":proposal["id"]});
+    let saved = d.call(accept);
+    assert_eq!(saved["text"], proposal["after"]);
+    let history = json!({"op":"appliedProposals"});
+    assert_eq!(d.call(history.clone()), json!([proposal]));
+    assert_eq!(d.call(json!({"op":"proposals"})), json!([]));
+    assert!(execute(&d.req(json!({"op":"reject","id":proposal["id"]}))).is_err());
+    assert_eq!(d.call(json!({"op":"undo","id":proposal["id"]})), note);
+    assert_eq!(d.call(history), json!([]));
+    let stale = d.call(invoke.clone());
+    let applied = d.call(invoke);
+    let latest = d.call(json!({"op":"approve","id":applied["id"]}));
+    d.save("別の編集", &latest["version"]);
+    assert!(execute(&d.req(json!({"op":"undo","id":applied["id"]}))).is_err());
+    assert!(execute(&d.req(json!({"op":"approve","id":stale["id"]}))).is_err());
+    assert_eq!(d.read()["text"], "別の編集");
+    assert!(sanukite::evaluate("function loop(){while(true){}}", "loop", "a").is_err());
+    assert!(
+        sanukite::evaluate(
+            "function bad(){return {path:'other.md',replacement:'x'}}",
+            "bad",
+            "a"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn mcp_default_read_only_cannot_redirect_or_apply() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let d = Device::new();
+    let other = Device::new();
+    let note = d.save("原本", &json!(""));
+    other.save("別 Vault", &json!(""));
+    let mut process = Command::new(env!("CARGO_BIN_EXE_sanukite"))
+        .args(["mcp", "--vault"])
+        .arg(&d.root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut pipe = process.stdin.take().unwrap();
+        for (index,(method,params)) in [
+            ("initialize",json!({"protocolVersion":"2025-11-25"})),
+            ("tools/list",json!({})),
+            ("tools/call",json!({"name":"read_note","arguments":{"path":"記録.md","op":"delete","root":other.root}})),
+            ("tools/call",json!({"name":"propose_patch","arguments":{"path":"記録.md","version":note["version"],"text":"申請"}})),
+            ("tools/call",json!({"name":"approve","arguments":{}}))
+        ].into_iter().enumerate(){
+            writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":index,"method":method,"params":params})).unwrap();
+        }
+    }
+    let result = process.wait_with_output().unwrap();
+    let rows: Vec<Value> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 5);
+    assert!(!rows[1].to_string().contains("propose_patch"));
+    assert!(rows[2].to_string().contains("原本"));
+    for row in &rows[3..] {
+        assert_eq!(row["result"]["isError"], true);
+    }
+    assert_eq!(d.read(), note);
+}
+
+#[test]
+fn review_stops_automatic_transfer_and_preserves_unrelated_local_files() {
+    use sanukite_server::{Exposure, Server};
+    use sanukite_transport::Client;
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("server");
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = rt
+        .block_on(Server::bind(
+            &data,
+            "127.0.0.1:0".parse().unwrap(),
+            Exposure::Lan,
+        ))
+        .unwrap();
+    let invite = host.first_invite.as_ref().unwrap().encode();
+    let server = rt.spawn(host.serve());
+    let d = Device::new();
+    let pair = d.call(json!({"op":"pair","invite":invite,"device":"preview","review":true}));
+    let token = &pair["credentials"];
+    let remote = Client::connect(token.as_str().unwrap()).unwrap();
+    remote.push("prior", "旧版.md", 0, Some(b"retain")).unwrap();
+    remote.push("removed", "旧版.md", 1, None).unwrap();
+    remote.push("latest", "記録.md", 0, Some(b"other")).unwrap();
+    d.save("mine", &json!(""));
+    let sync = json!({"op":"sync","credentials":token});
+    let preview = json!({"op":"syncPreview","credentials":token});
+    assert_eq!(d.call(sync.clone())["review"], true);
+    assert!(execute(&d.req(json!({"op":"watch","credentials":token}))).is_err());
+    let details = d.call(json!({"op":"syncDetails"}));
+    assert_eq!(
+        details["items"][0],
+        json!({"path":"記録.md","operation":"create","bytes":4,"reason":"pending"})
+    );
+    let view = d.call(preview.clone());
+    assert_eq!(view["action"], "merge");
+    assert_eq!(view["remoteCount"], 1);
+    assert_eq!(view["remoteBytes"], 5);
+    assert_eq!(view["samples"], json!(["記録.md"]));
+    fs::write(d.root.join("旧版.md"), "retain").unwrap();
+    let approve = |p: &Value| execute(&d.req(json!({"op":"approveSync","token":p["token"]})));
+    assert!(approve(&view).is_err());
+    let final_view = d.call(preview);
+    assert_eq!(final_view["localBytes"], 10);
+    assert_eq!(remote.heads(0).unwrap().len(), 2);
+    assert_eq!(d.read()["text"], "mine");
+    assert!(approve(&view).is_err());
+    approve(&final_view).unwrap();
+    assert!(approve(&final_view).is_err());
+    assert_eq!(d.call(sync.clone())["conflicts"], 1);
+    assert_eq!(
+        d.call(json!({"op":"syncDetails"}))["items"][0]["reason"],
+        "conflict"
+    );
+    assert_eq!(fs::read(d.root.join("旧版.md")).unwrap(), b"retain");
+    assert!(execute(&d.req(json!({"op":"disconnect"}))).is_err());
+    let conflict = d.call(json!({"op":"conflicts"}));
+    d.call(json!({"op":"resolveConflict","id":conflict[0]["id"],"choice":"both"}));
+    d.call(json!({"op":"disconnect"}));
+    assert!(execute(&d.req(sync)).is_err());
+    assert_eq!(d.call(json!({"op":"status"}))["linked"], false);
+    server.abort();
+}
+
+#[test]
+fn real_tls_four_devices_offline_conflict_and_recovery() {
+    use sanukite_server::{Exposure, Server, Store};
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("server");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = runtime
+        .block_on(Server::bind(
+            &data,
+            "127.0.0.1:0".parse().unwrap(),
+            Exposure::Lan,
+        ))
+        .unwrap();
+    let first = host.first_invite.as_ref().unwrap().encode();
+    let server = runtime.spawn(host.serve());
+    let devices: Vec<_> = (0..4)
+        .map(|n| {
+            let d = Device::new();
+            let invite = if n == 0 {
+                first.clone()
+            } else {
+                Store::open(&data).unwrap().issue("main").unwrap().encode()
+            };
+            let pair = d.call(json!({"op":"pair","invite":invite,"device":format!("test-{n}")}));
+            (d, json!({"op":"sync","credentials":pair["credentials"]}))
+        })
+        .collect();
+    let sync = |n: usize| devices[n].0.call(devices[n].1.clone());
+    let a = &devices[0].0;
+    let b = &devices[1].0;
+    let old = a.save("A\nB\nC\n", &json!(""));
+    assert_eq!(sync(0)["sent"], 1);
+    assert_eq!(
+        b.call(json!({"op":"watch","credentials":devices[1].1["credentials"]}))["seq"],
+        1
+    );
+    for n in 1..4 {
+        sync(n);
+        assert_eq!(devices[n].0.read()["text"], old["text"]);
+    }
+    a.save("AA\nB\nC\n", &old["version"]);
+    b.save("A\nB\nCC\n", &old["version"]);
+    sync(0);
+    sync(1);
+    sync(0);
+    let merged = a.read();
+    assert_eq!(merged["text"], "AA\nB\nCC\n");
+    a.save("x\nB\nCC\n", &merged["version"]);
+    b.save("y\nB\nCC\n", &merged["version"]);
+    sync(0);
+    assert_eq!(sync(1)["conflicts"], 1);
+    let entry = &b.call(json!({"op":"conflicts"}))[0];
+    assert_eq!(entry["remote"], "x\nB\nCC\n");
+    assert_eq!(entry["local"], "y\nB\nCC\n");
+    b.call(json!({"op":"resolveConflict","id":entry["id"],"choice":"both"}));
+    assert_eq!(sync(1)["conflicts"], 0);
+    for n in [0, 2, 3] {
+        sync(n);
+        assert_eq!(
+            devices[n]
+                .0
+                .call(json!({"op":"list"}))
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    server.abort();
+}

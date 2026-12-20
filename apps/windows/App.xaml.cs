@@ -1,0 +1,37 @@
+using Microsoft.UI.Xaml;
+
+namespace Sanukite.Desktop;
+
+public partial class App : Application
+{
+    private Window? window;
+    private readonly Task<Resume> resume;
+
+    internal static DateTime RuntimeReady { get; } = DateTime.UtcNow;
+    public App()
+    {
+        _ = RuntimeReady;
+        // Read the last note and prepare the native editor concurrently. No
+        // filesystem enumeration or network activity belongs on this path.
+        resume = Task.Run(Resume.Prepare);
+        InitializeComponent();
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        static void Report(Exception error)
+        {
+            File.WriteAllText(Path.Combine(Path.GetTempPath(), $"sanukite-smoke-{Environment.ProcessId}.txt"), error.ToString());
+            Environment.Exit(2);
+        }
+        if (Workspace.IsSmoke) UnhandledException += (_, e) => Report(e.Exception);
+        try
+        {
+            window = new Window();
+            window.Content = new Workspace(window, resume);
+            window.Activate();
+            if (Workspace.IsSmoke) window.AppWindow.Hide();
+        }
+        catch (Exception e) when (Workspace.IsSmoke) { Report(e); }
+    }
+}

@@ -1,0 +1,94 @@
+name: Rust and desktop
+
+on:
+  pull_request:
+    paths: &changes
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'plugins/**'
+      - 'apps/windows/**'
+      - 'apps/linux/**'
+      - 'scripts/linux-smoke.sh'
+      - 'scripts/build-windows.ps1'
+      - 'scripts/test-plugins.ps1'
+      - 'scripts/test-ai.ps1'
+      - '.github/workflows/desktop.yml'
+  push:
+    branches: [main, master]
+    paths: *changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  desktop:
+    name: Core, Server and desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Workspace, TLS sync and provider tests
+        run: cargo +stable test --workspace --locked --features sanukite-providers/broker
+      - name: Build native core, CLI, plugin host and Server
+        run: cargo +stable build --release --locked -p sanukite -p sanukite-server --lib --bins
+      - name: Check Server command line
+        shell: bash
+        run: ./target/release/sanukite-server --version
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish WinUI into the local build directory
+        if: runner.os == 'Windows'
+        run: dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=true -o dist/windows-x64/desktop
+      - name: Run the Windows smoke test on a temporary Vault
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath target/release/sanukite-server.exe -Destination dist/windows-x64
+          ./apps/windows/Smoke.ps1 -Desktop dist/windows-x64/desktop
+          ./scripts/test-ai.ps1 -Lib dist/windows-x64/desktop/sanukite.dll
+          ./scripts/test-plugins.ps1 -Cli target/release/sanukite.exe
+      - name: Compile, link and exercise the Native AOT variant
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishAot=true -p:OptimizationPreference=Speed -o dist/windows-x64-aot/desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./apps/windows/Smoke.ps1 -Desktop dist/windows-x64-aot/desktop
+
+      - name: Install GTK development packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools bubblewrap xvfb xauth xdotool
+      - name: Link the GTK client and place its plugin host beside it
+        if: runner.os == 'Linux'
+        run: |
+          cargo +stable build --release --locked --manifest-path apps/linux/Cargo.toml
+          install -m 755 target/release/sanukite-plugin apps/linux/target/release/
+          test -x apps/linux/target/release/sanukite-desktop
+      - name: Test GTK input, persistence and loopback sync on Xvfb
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp" sh scripts/linux-smoke.sh apps/linux/target/release target/release

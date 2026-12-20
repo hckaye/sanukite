@@ -1,0 +1,649 @@
+use super::*;
+use std::{fs, sync::Arc};
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub(crate) struct Session {
+    pub root: PathBuf,
+    pub active: String,
+    pub caret: i32,
+    pub offset: f64,
+    pub tabs: Vec<String>,
+    pub peer: Option<String>,
+    pub peer_target: String,
+    pub extensions: Vec<Value>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct SavedSessions {
+    last: PathBuf,
+    by_path: std::collections::BTreeMap<PathBuf, Session>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+pub(crate) struct Page {
+    pub path: String,
+    pub text: String,
+    pub version: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct ReturnPoint {
+    pub path: String,
+    blank: bool,
+    caret: i32,
+    scroll: f64,
+    query: String,
+    pub result: Option<String>,
+    position: search::Position,
+    list_scroll: f64,
+}
+
+impl Session {
+    fn path() -> Result<PathBuf> {
+        Ok(sanukite::state_home()?.join("desktop.json"))
+    }
+    fn sessions() -> SavedSessions {
+        Self::path()
+            .ok()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+    pub fn load() -> Self {
+        let mut saved = Self::sessions();
+        saved.by_path.remove(&saved.last).unwrap_or_default()
+    }
+    fn select(root: PathBuf) -> Self {
+        Self::sessions()
+            .by_path
+            .remove(&root)
+            .filter(|s| s.root == root)
+            .unwrap_or_else(|| Self {
+                root,
+                ..Self::default()
+            })
+    }
+    fn store(&self) -> Result<()> {
+        let path = Self::path()?;
+        let folder = path.parent().context("設定フォルダーがありません")?;
+        fs::create_dir_all(folder)?;
+        let tmp = tempfile::NamedTempFile::new_in(folder)?;
+        let mut saved = Self::sessions();
+        saved.last = self.root.clone();
+        saved.by_path.insert(self.root.clone(), self.clone());
+        serde_json::to_writer(&tmp, &saved)?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+}
+impl Page {
+    pub fn blank() -> Self {
+        let date = glib::DateTime::now_local()
+            .unwrap()
+            .format("%Y-%m-%d %H%M%S-%f")
+            .unwrap();
+        Self {
+            path: format!("メモ {date}.md"),
+            ..Default::default()
+        }
+    }
+}
+
+impl Ui {
+    pub async fn startup(&self) -> Result<()> {
+        let arg = std::env::args_os().nth(1).map(PathBuf::from);
+        let mut path = arg.unwrap_or_else(|| self.root());
+        if !path.is_dir() {
+            if !path.as_os_str().is_empty() {
+                self.report("前回の Vault に接続できません。ローカルのメモへ切り替えます。")
+            }
+            path = glib::home_dir().join("Sanukite");
+            fs::create_dir_all(&path)?;
+        }
+        self.open_root(path).await
+    }
+    pub async fn open_root(&self, path: PathBuf) -> Result<()> {
+        ensure!(!self.syncing.get(), "同期の終了をお待ちください");
+        ensure!(
+            !self.sending.get(),
+            "AI の応答を停止してから切り替えてください"
+        );
+        self.stop_agent().await?;
+        ensure!(!self.syncing.get(), "同期の終了をお待ちください");
+        self.cancel_watch();
+        self.reset_chat();
+        self.chat.set_visible(false);
+        let root = path.canonicalize()?;
+        if root != self.root() {
+            *self.config.borrow_mut() = Session::select(root.clone());
+        }
+        self.vault_button.set_label(&format!(
+            "{:.17}  ▾",
+            root.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        self.previous.borrow_mut().clear();
+        self.query.set_text("");
+        self.reset_results(search::Position::default());
+        self.filenames.borrow_mut().clear();
+        *self.status.borrow_mut() = if self.config.borrow().peer.is_some() {
+            "同期を確認中"
+        } else {
+            "端末に保存済み"
+        }
+        .into();
+        let (path, pos, offset) = {
+            let conf = self.config.borrow();
+            (conf.active.clone(), conf.caret, conf.offset)
+        };
+        let page = if path.is_empty() {
+            Page::blank()
+        } else {
+            match self.read(&path).await {
+                Ok(p) => p,
+                Err(e) => {
+                    self.report(&e.to_string());
+                    Page::blank()
+                }
+            }
+        };
+        self.load(page, pos);
+        self.edit.set_editable(self.mode.get() != Mode::Read);
+        self.focus_document();
+        self.restore_scroll(offset);
+        self.spawn(|ui| async move {
+            let home = ui.root();
+            ui.refresh().await?;
+            if home == ui.root() {
+                if !ui
+                    .call("drafts", json!({}))
+                    .await?
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+                {
+                    ui.report("未保存の下書きがあります。「下書き・履歴」で確認してください。");
+                }
+                ui.synchronize().await?;
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+
+    pub fn remember(&self) -> Result<()> {
+        let mut cfg = self.config.borrow_mut();
+        let page = self.page.borrow();
+        cfg.active = if page.version.is_empty() {
+            String::new()
+        } else {
+            page.path.clone()
+        };
+        cfg.caret = self.text.cursor_position();
+        cfg.offset = self.scroll_position().value();
+        cfg.store()
+    }
+    // GTK text is only accessed on the main thread. All consumers of one
+    // revision share the same immutable snapshot, including manual saves.
+    pub fn snapshot(&self) -> Arc<glib::GString> {
+        self.snapshot
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                Arc::new(
+                    self.text
+                        .text(&self.text.start_iter(), &self.text.end_iter(), true),
+                )
+            })
+            .clone()
+    }
+    pub fn contents(&self) -> String {
+        self.snapshot().as_str().to_owned()
+    }
+    pub async fn read(&self, path: &str) -> Result<Page> {
+        Ok(serde_json::from_value(
+            self.call("read", json!({"path":path})).await?,
+        )?)
+    }
+    pub async fn navigate(&self, path: &str, query: &str) -> Result<()> {
+        let previous = {
+            let here = self.page.borrow();
+            ((!here.version.is_empty() && here.path != path) || !query.is_empty()).then(|| {
+                ReturnPoint {
+                    path: here.path.clone(),
+                    blank: here.version.is_empty(),
+                    caret: self.text.cursor_position(),
+                    scroll: self.scroll_position().value(),
+                    query: self.query.text().to_string(),
+                    position: self.pager.position.borrow().clone(),
+                    list_scroll: self.pager.scroller.vadjustment().value(),
+                    result: if query.is_empty() {
+                        self.selected_path()
+                    } else {
+                        Some(path.to_owned())
+                    },
+                }
+            })
+        };
+        let page = self.read(path).await?;
+        if let Some(previous) = previous {
+            self.previous.borrow_mut().push(previous);
+        }
+        self.return_result.take();
+        let pos = if !query.is_empty() {
+            page.text
+                .find(query)
+                .map(|i| page.text[..i].chars().count() as i32)
+                .unwrap_or_default()
+        } else {
+            0
+        };
+        self.load(page, pos);
+        self.remember()
+    }
+    fn scroll_position(&self) -> gtk::Adjustment {
+        if self.mode.get() == Mode::Read {
+            self.read_pane.vadjustment()
+        } else {
+            self.source_pane.vadjustment()
+        }
+    }
+    fn restore_scroll(&self, value: f64) {
+        let generation = self.generation.get();
+        let ui = self.clone();
+        glib::idle_add_local_once(move || {
+            if generation == ui.generation.get() {
+                ui.scroll_position().set_value(value);
+            }
+        });
+    }
+    pub async fn go_back(&self) -> Result<()> {
+        let previous = self.previous.borrow().last().cloned();
+        let Some(point) = previous else { return Ok(()) };
+        let page = if point.blank {
+            Page {
+                path: point.path.clone(),
+                ..Default::default()
+            }
+        } else {
+            self.read(&point.path).await?
+        };
+        self.previous.borrow_mut().pop();
+        self.query.set_text(&point.query);
+        self.reset_results(point.position);
+        self.return_result.replace(point.result);
+        self.load(page, point.caret);
+        self.restore_scroll(point.scroll);
+        if !point.query.is_empty() {
+            self.rail.set_visible(true);
+        }
+        self.search().await?;
+        self.restore_result_scroll(point.list_scroll);
+        Ok(())
+    }
+    pub fn jump(&self, pos: i32) {
+        let mut iter = self
+            .text
+            .iter_at_offset(pos.clamp(0, self.text.char_count()));
+        self.text.place_cursor(&iter);
+        self.edit.scroll_to_iter(&mut iter, 0.15, false, 0.0, 0.0);
+        if self.mode.get() == Mode::Read {
+            self.reader.scroll_to_iter(
+                &mut self
+                    .reader
+                    .buffer()
+                    .iter_at_offset(pos.clamp(0, self.reader.buffer().char_count())),
+                0.15,
+                false,
+                0.0,
+                0.0,
+            );
+        }
+        self.focus_document();
+    }
+    pub fn load(&self, page: Page, caret: i32) {
+        self.injecting.set(true);
+        for timer in [self.debounce.take(), self.external_check.take()]
+            .into_iter()
+            .flatten()
+        {
+            timer.remove();
+        }
+        self.snapshot.take();
+        self.generation.set(self.generation.get() + 1);
+        self.reset_display();
+        self.text.set_enable_undo(false);
+        self.text.set_text(&page.text);
+        self.text.set_enable_undo(true);
+        self.dirty.set(false);
+        self.injecting.set(false);
+        *self.page.borrow_mut() = page;
+        self.update_tabs();
+        self.jump(caret);
+        self.state.set_label(&self.status.borrow());
+        if let Some(m) = self.monitor.take() {
+            m.cancel();
+        }
+        let path = self.page.borrow().path.clone();
+        let file = gio::File::for_path(self.root().join(&path));
+        if let Ok(monitor) =
+            file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        {
+            let ui = self.clone();
+            monitor.connect_changed(move |_, _, _, _| ui.defer_check());
+            self.monitor.replace(Some(monitor));
+        }
+        self.spawn(|ui| async move {
+            ui.render().await?;
+            ui.backlinks().await
+        });
+    }
+    pub fn update_tabs(&self) {
+        let page = self.page.borrow();
+        let title = if page.version.is_empty() {
+            "無題のメモ"
+        } else {
+            &page.path
+        };
+        self.path_label.set_text(title);
+        self.win.set_title(Some(&format!("{title}  ·  Sanukite")));
+        clear(&self.tabs);
+        let mut cfg = self.config.borrow_mut();
+        if !page.version.is_empty() && !cfg.tabs.contains(&page.path) {
+            cfg.tabs.push(page.path.clone());
+        }
+        for path in cfg.tabs.iter().cloned() {
+            let label = Path::new(&path).file_stem().unwrap().to_string_lossy();
+            let b = button(&format!("{label:.24}"), &path);
+            if path == page.path {
+                b.add_css_class("active");
+            }
+            let ui = self.clone();
+            b.connect_clicked(move |_| ui.go(path.clone(), String::new()));
+            self.tabs.append(&b);
+        }
+        if page.version.is_empty() {
+            self.tabs.append(&caption("無題のメモ"))
+        }
+        self.select_path(self.return_result.borrow().as_deref().unwrap_or(&page.path));
+    }
+    fn defer_check(&self) {
+        if let Some(old) = self.external_check.take() {
+            old.remove();
+        }
+        let ui = self.clone();
+        self.external_check
+            .replace(Some(glib::timeout_add_local_once(
+                Duration::from_millis(350),
+                move || {
+                    ui.external_check.take();
+                    ui.spawn(|ui| async move { ui.check_external().await })
+                },
+            )));
+    }
+    pub async fn check_external(&self) -> Result<()> {
+        let (path, version) = {
+            let page = self.page.borrow();
+            (page.path.clone(), page.version.clone())
+        };
+        if version.is_empty() {
+            return Ok(());
+        }
+        if self.busy.get() || self.saving.get() || self.composing.get() {
+            self.defer_check();
+            return Ok(());
+        }
+        let root = self.root();
+        let page = self.read(&path).await?;
+        if self.root() != root
+            || self.page.borrow().path != path
+            || self.page.borrow().version != version
+            || page.version == version
+        {
+            return Ok(());
+        }
+        if self.dirty.get() || self.composing.get() || self.busy.get() {
+            self.state.set_label("要確認");
+            self.report("外部で変更されました。下書きから両方の内容を回収できます。");
+            return Ok(());
+        }
+        self.load(page, self.text.cursor_position());
+        self.report("外部の変更を読み込みました。");
+        Ok(())
+    }
+    pub async fn save(&self) -> Result<()> {
+        while self.saving.get() {
+            glib::timeout_future(Duration::from_millis(18)).await;
+        }
+        if !self.dirty.get() {
+            return Ok(());
+        }
+        ensure!(
+            !self.composing.get(),
+            "入力を確定してから保存してください。"
+        );
+        let (path, version) = {
+            let page = self.page.borrow();
+            (page.path.clone(), page.version.clone())
+        };
+        let first = version.is_empty();
+        let root = self.root();
+        let source = self.snapshot();
+        let generation = self.generation.get();
+        self.saving.set(true);
+        // Use the same core draft + version-checked commit, without cloning
+        // the previous body and serializing the new one on GTK's main loop.
+        let result = gio::spawn_blocking(move || {
+            sanukite::Vault::open(&json!({"root":root}))?.save(&path, &version, source.as_str())
+        })
+        .await;
+        self.saving.set(false);
+        match result.map_err(|_| anyhow::anyhow!("保存処理が停止しました"))? {
+            Ok(data) => {
+                *self.page.borrow_mut() = serde_json::from_value(data)?;
+                self.dirty.set(generation != self.generation.get());
+                if first {
+                    self.update_tabs();
+                    self.filenames
+                        .borrow_mut()
+                        .push(self.page.borrow().path.clone());
+                    self.show_filenames();
+                    self.remember()?;
+                }
+                if self.config.borrow().peer.is_some() {
+                    *self.status.borrow_mut() = "送信待ち".into();
+                    self.spawn(|ui| async move { ui.synchronize().await });
+                }
+                if !self.dirty.get() {
+                    self.state.set_label(&self.status.borrow());
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.state.set_label("要確認");
+                Err(e)
+            }
+        }
+    }
+    pub fn show_filenames(&self) {
+        if !self.query.text().trim().is_empty() {
+            return;
+        }
+        let names = self.filenames.borrow();
+        let items: Vec<_> = names
+            .iter()
+            .map(|p| p.strip_suffix(".md").unwrap_or(p))
+            .collect();
+        self.results.splice(0, self.results.n_items(), &items);
+        self.paths.replace(names.clone());
+        self.select_path(&self.page.borrow().path);
+    }
+    pub async fn refresh(&self) -> Result<()> {
+        let root = self.root();
+        let files = self.call("list", json!({})).await?;
+        if root != self.root() {
+            return Ok(());
+        }
+        self.filenames.replace(serde_json::from_value(files)?);
+        self.show_filenames();
+        self.update_tabs();
+        self.call("index", json!({})).await?;
+        if root == self.root() {
+            self.search().await?;
+            self.backlinks().await?;
+        }
+        Ok(())
+    }
+
+    pub fn can_edit(&self) -> bool {
+        !self.composing.get()
+            && !self.injecting.get()
+            && !self.busy.get()
+            && self.mode.get() != Mode::Read
+            && self.edit.is_editable()
+    }
+    pub fn insert(&self, value: &str) {
+        if !self.can_edit() {
+            return;
+        }
+        self.text.begin_user_action();
+        self.text.delete_selection(true, true);
+        self.text.insert_at_cursor(value);
+        self.text.end_user_action();
+        self.edit.grab_focus();
+    }
+    fn schedule_edit(&self) {
+        if let Some(old) = self.debounce.take() {
+            old.remove()
+        }
+        let ui = self.clone();
+        self.debounce.replace(Some(glib::timeout_add_local_once(
+            Duration::from_millis(320),
+            move || {
+                ui.debounce.take();
+                if !ui.composing.get() {
+                    ui.spawn(|ui| async move { ui.render().await });
+                    ui.spawn(|ui| async move { ui.save().await });
+                }
+            },
+        )));
+    }
+    pub fn wire_editor(&self) {
+        self.text.set_implicit_trailing_newline(false);
+        self.wire_display();
+        let ui = self.clone();
+        self.text.connect_changed(move |_| {
+            ui.snapshot.take();
+            if ui.injecting.get() {
+                return;
+            }
+            ui.generation.set(ui.generation.get() + 1);
+            if !ui.dirty.replace(true) {
+                ui.state.set_label("編集中");
+            }
+            ui.schedule_edit();
+        });
+        let ui = self.clone();
+        self.edit.connect_preedit_changed(move |_, s| {
+            ui.composing.set(!s.is_empty());
+            if s.is_empty() && ui.dirty.get() {
+                ui.schedule_edit()
+            } else if s.is_empty() {
+                ui.schedule_styles();
+            }
+        });
+        self.wire_search();
+        let ui = self.clone();
+        self.win.connect_close_request(move |_| {
+            if ui.close.get() {
+                return glib::Propagation::Proceed;
+            }
+            ui.dispatch("close");
+            glib::Propagation::Stop
+        });
+        let ui = self.clone();
+        self.win.connect_is_active_notify(move |win| {
+            if win.is_active() && !ui.page.borrow().path.is_empty() {
+                ui.defer_check()
+            }
+        });
+    }
+    pub(crate) fn section(&self, panel: &gtk::Box, title: &str, action: impl Fn(Ui) + 'static) {
+        let b = button(&format!("{title:.22}"), title);
+        b.set_halign(gtk::Align::Start);
+        let ui = self.clone();
+        b.connect_clicked(move |_| action(ui.clone()));
+        panel.append(&b);
+    }
+    pub async fn backlinks(&self) -> Result<()> {
+        clear(&self.back_refs);
+        let path = self.page.borrow().path.clone();
+        if path.is_empty() {
+            return Ok(());
+        }
+        let links = self.call("backlinks", json!({"path":path})).await?;
+        if self.page.borrow().path != path {
+            return Ok(());
+        }
+        clear(&self.back_refs);
+        for value in links.as_array().unwrap().iter().take(60) {
+            let dest = value.as_str().unwrap().to_string();
+            self.section(&self.back_refs, &dest.clone(), move |ui| {
+                ui.go(dest.clone(), String::new())
+            });
+        }
+        Ok(())
+    }
+    pub async fn render(&self) -> Result<()> {
+        if self.composing.get() {
+            return Ok(());
+        }
+        let generation = self.generation.get();
+        let source = self.snapshot();
+        let path = self.page.borrow().path.clone();
+        let view =
+            gio::spawn_blocking(move || Presentation::parse(source.as_str(), &path, generation))
+                .await
+                .map_err(|_| anyhow::anyhow!("Markdown を解析できません"))?;
+        if self.generation.get() != generation || self.composing.get() || self.close.get() {
+            return Ok(());
+        }
+        self.stats.set_label(&format!(
+            "{} 行    ·    {} 文字",
+            self.text.line_count(),
+            self.text.char_count()
+        ));
+        self.present_source(view);
+        clear(&self.suggestions);
+        let caret = self.text.cursor_position();
+        let mut prior = self.text.iter_at_offset(caret);
+        prior.backward_chars(140);
+        let prefix = self
+            .text
+            .text(&prior, &self.text.iter_at_offset(caret), false);
+        if self.mode.get() != Mode::Read
+            && let Some((_, value)) = prefix.rsplit_once("[[")
+            && !value.contains([']', '[', '\n', '|'])
+        {
+            for path in self
+                .filenames
+                .borrow()
+                .iter()
+                .filter(|p| p.contains(value))
+                .take(5)
+            {
+                let stem = path.strip_suffix(".md").unwrap_or(path).to_string();
+                let len = value.chars().count() as i32;
+                self.section(&self.suggestions, &stem.clone(), move |ui| {
+                    if ui.generation.get() == generation && ui.text.cursor_position() == caret {
+                        ui.text.select_range(
+                            &ui.text.iter_at_offset(caret - len),
+                            &ui.text.iter_at_offset(caret),
+                        );
+                        ui.insert(&format!("{stem}]]"));
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+}

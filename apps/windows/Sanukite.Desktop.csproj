@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>Sanukite.Desktop</RootNamespace>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <UseWinUI>true</UseWinUI>
+    <!-- The WinUI reference assembly includes the optional WebView2 control.
+         Keep its compile-time type information only. Sanukite never uses it. -->
+    <WebView2EnableCsWinRTProjectionExcludeCoreRef>true</WebView2EnableCsWinRTProjectionExcludeCoreRef>
+    <WindowsPackageType>None</WindowsPackageType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <PublishTrimmed Condition="'$(Configuration)' == 'Release'">true</PublishTrimmed>
+    <!-- The desktop distribution precompiles the UI and framework together.
+         Keep tiered compilation, but skip runtime profile collection on startup. -->
+    <TieredPGO Condition="'$(PublishReadyToRunComposite)' == 'true'">false</TieredPGO>
+    <TrimMode Condition="'$(PublishAot)' != 'true'">partial</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <NativeDir Condition="'$(NativeDir)' == ''">$(MSBuildProjectDirectory)\..\..\target\$(Configuration)</NativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" ExcludeAssets="runtime;native" PrivateAssets="all" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" PrivateAssets="all" />
+    <None Include="$(NativeDir)\sanukite.dll" Condition="Exists('$(NativeDir)\sanukite.dll')" Link="sanukite.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NativeDir)\sanukite-plugin.exe" Condition="Exists('$(NativeDir)\sanukite-plugin.exe')" Link="sanukite-plugin.exe" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Unpackaged dotnet publish can omit the WinUI-generated resource files. -->
+  <Target Name="PublishNativeResources" AfterTargets="Publish">
+    <Copy SourceFiles="$(TargetDir)App.xbf;$(TargetDir)Workspace.xbf;$(TargetDir)$(AssemblyName).pri"
+          DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

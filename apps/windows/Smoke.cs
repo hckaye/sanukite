@@ -1,0 +1,327 @@
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+
+namespace Sanukite.Desktop;
+
+public sealed partial class Workspace
+{
+    // Explicit integration-test process. Use an isolated temporary vault and skip session persistence.
+    internal static readonly bool IsSmoke = Environment.GetCommandLineArgs().Contains("--smoke");
+
+    private async void Smoke()
+    {
+        var output = new List<string>();
+        int code = 1;
+        void Check(bool value, string title)
+        {
+            if (!value) throw new InvalidOperationException(title);
+            output.Add(title);
+        }
+        try
+        {
+            string folder = Directory.CreateTempSubdirectory("sanukite-win-").FullName;
+            string slow = Path.Combine(folder, "slow");
+            string fallback = Path.Combine(folder, "local");
+            var pending = new TaskCompletionSource<Note?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            prefs.Select(slow).Active = "元のノート.md";
+            resume = new(prefs, slow, pending.Task);
+            await RestoreFirst(fallback);
+            Insert("端末に残すメモ");
+            pending.SetResult(new Note("元のノート.md", "遅れて返った元データ", "previous"));
+            await Task.Yield();
+            Check(vault.Root == fallback && Source() == "端末に残すメモ" && dirty &&
+                prefs.Vaults[0].Active == "元のノート.md", "Late provider cannot replace local input");
+            await Save();
+            Check((await vault.Read(current!.Path)).Text == "端末に残すメモ", "Offline fallback saved");
+            Notice.IsOpen = false;
+            folder = Directory.CreateDirectory(Path.Combine(folder, "active")).FullName;
+            await Switch(folder);
+            var longText = @"{\rtf1\ansi{\field \par}\object}" + new string('あ', 65535)
+                + "\n\n# 見出し 👨🏽‍💻\n\n- [ ] \t**[[資料]] 🌸**\n\n";
+            LoadNote(Blank() with { Text = longText });
+            Check(!dirty && !Editor.TextDocument.CanUndo() && Source() == longText,
+                "Long plain text keeps RTF-like markup, Unicode, tabs and trailing newlines");
+            var late = await vault.Parse(longText, current!.Path);
+            var link = late.Links.Single();
+            int bracket = longText.IndexOf("[ ]", StringComparison.Ordinal);
+            Check(late.Headings.Single().Start == longText.IndexOf('#') &&
+                longText[link.Start..link.End] == "[[資料]]" &&
+                late.Within(bracket, bracket + 3).Single().Kind == "task" &&
+                !late.Within(bracket + 1, bracket + 3).Any(), "UTF-16 offsets in nested markup near the end of a long note");
+            ToggleTask(bracket, serial);
+            Check(Snapshot() == longText.Replace("[ ]", "[x]"), "Edit after long note load");
+            Editor.TextDocument.Undo();
+            Check(Snapshot() == longText && Source() == longText, "Undo invalidates delayed render and save snapshot");
+            LoadNote(Blank());
+            string sample = "# 会議 🌸\n\n・ 資料\n・ 目標\n\n[[次回]]\n";
+            Check(Source() == "", "Empty RichEditBox text");
+            Insert(sample);
+            await Task.Yield();
+            Check(Source() == sample, "LF + Japanese + supplementary Unicode + final newline");
+            Check(dirty, "TextChanging");
+            await Save();
+            var note = current!;
+            Check((await vault.Read(note.Path)).Text == sample, "Save round trip");
+            await vault.Save(new Note("次回.md", "# 次回", ""));
+            await Refresh();
+            Check(files.Length == 2, "List");
+            Query.Text = "資料";
+            await Search();
+            Check(FileList.Items.Count == 1, "FTS short query");
+            composingQuery = true;
+            Query.Text = "・ 目標";
+            await CommitSearch();
+            Check(displayedQuery == "資料" && !lookup.IsEnabled, "IME preedit leaves the current results intact");
+            composingQuery = false;
+            RequestSearch();
+            await CommitSearch();
+            Check(displayedQuery == "・ 目標" && FileList.SelectedItem is Row hit && hit.Path == note.Path &&
+                hit.Detail.IndexOf("・ 目標", StringComparison.Ordinal) is >= 0 and < 10,
+                "Search commit selects the right note and keeps the matching phrase in view");
+            ToggleReading();
+            await Render();
+            Check(Preview.Blocks.Count > 0 && Outline.Children.Count > 0, "Native preview");
+            ToggleReading();
+            Check(prefs.Mode == "live" && Source() == sample, "Read toggle returns to original editing mode");
+            SelectMode("source");
+            Check(parsed?.Links.FirstOrDefault()?.Target == "次回", "Link parser");
+            await Open("次回.md");
+            Check(Source() == "# 次回", "No synthetic newline");
+            var document = Editor.TextDocument;
+            await Open(note.Path);
+            Query.Text = "次回";
+            var superseded = Search();
+            Query.Text = "会議";
+            await Task.WhenAll(superseded, Search());
+            Check(displayedQuery == "会議" && FileList.Items.Count == 1 && !NeedsLookup(),
+                $"Latest query wins ({displayedQuery}, {FileList.Items.Count})");
+            document.Selection.SetRange(3, 3);
+            Query.Text = "次回";
+            await Search();
+            await Open("次回.md", query: "次回");
+            Query.Text = "";
+            await Search();
+            await ReturnToPrevious();
+            Check(current?.Path == note.Path && Here.Caret == 3 && displayedQuery == "次回" &&
+                (FileList.SelectedItem as Row)?.Path == "次回.md", "Back restores note, cursor, query and result");
+            for (int i = 0; i < PageSize + 3; ++i)
+                await File.WriteAllTextAsync(Path.Combine(folder, $"調べもの {i:D3}.md"), "採集地点");
+            await Refresh();
+            Query.Text = "採";
+            await Search();
+            Check(FileList.Items.Count == PageSize && NextPage.IsEnabled && !PreviousPage.IsEnabled,
+                "Short Japanese search shows first page");
+            await MovePage(true);
+            var later = (Row)FileList.Items[1];
+            await Open(later.Path, query: Query.Text);
+            Query.Text = "";
+            await Search();
+            await ReturnToPrevious();
+            Check(FileList.Items.Count == 3 && !NextPage.IsEnabled && PreviousPage.IsEnabled &&
+                (FileList.SelectedItem as Row)?.Path == later.Path && Here.Caret == 3,
+                "Back returns to the selected result on a later page");
+            await MovePage(false);
+            Check(FileList.Items.Count == PageSize && !PreviousPage.IsEnabled, "Previous result page");
+            Query.Text = "";
+            await Search();
+            document.Selection.SetRange(sample.Length, sample.Length);
+            SelectMode("live");
+            await Render();
+            Check(InlineStyles.Children.Count >= 1 && !document.CanUndo() && !dirty && Source() == sample,
+                "Live styles preserve clean Unicode note and native history");
+            await Open("次回.md");
+            var beforeStyle = serial;
+            Check(!document.CanUndo() && !document.CanRedo() && !dirty, "Pristine native document");
+            SelectMode("live");
+            await Render();
+            Check(InlineStyles.Children.Count == 0 && !document.CanUndo() && !dirty && serial == beforeStyle,
+                "Live cursor reveals source without history or dirty state");
+            document.Selection.SetRange(4, 4);
+            Insert("\n\n- [x] 記録 🌸\n\n");
+            await Task.Delay(90);
+            await Render();
+            Check(InlineStyles.Children.Count == 2 && document.CanUndo() && Source().EndsWith("記録 🌸\n\n"),
+                "Native inline heading and task");
+            document.Undo();
+            await Task.Yield();
+            await Render();
+            Check(Source() == "# 次回" && !document.CanUndo() && document.CanRedo(),
+                "Single undo restores input, preserves redo");
+            document.Redo();
+            Check(Source().EndsWith("記録 🌸\n\n"), "Redo text, never decoration");
+            int marker = Source().IndexOf("[x]", StringComparison.Ordinal);
+            long prior = serial;
+            ToggleTask(marker, prior);
+            ToggleTask(marker, prior);
+            Check(Source().Contains("- [ ] 記録 🌸"), "Task toggle ignores a stale second tap");
+            await Save();
+            var tasks = await vault.Call<System.Text.Json.JsonElement>("command", new() {
+                ["path"] = current!.Path, ["version"] = current.Version, ["start"] = 0,
+                ["end"] = TextMap.ByteAt(current.Text, current.Text.Length), ["command"] = "taskList" });
+            var items = tasks.GetProperty("items");
+            PluginList(items).Measure(new(400,380));
+            Check(items.GetArrayLength() == 1 && items[0].GetProperty("title").GetString() == "記録 🌸" &&
+                (await vault.Call<Proposal[]>("proposals")).Length == 0 && Source() == current.Text,
+                "Read-only task list keeps native text, history and proposals intact");
+            document.Undo();
+            Check(Source().Contains("- [x] 記録 🌸"), "Task toggle is one undo step");
+            document.Undo();
+            await Save();
+            await vault.Run("attach", new() { ["path"] = "添付/pixel.png", ["base64"] = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" });
+            const string embeds = "![[添付/pixel.png]]\n\n![external](https://invalid.example/remote.png)";
+            var media = await vault.Parse(embeds, current!.Path);
+            SelectMode("read");
+            syntax.Stop();
+            await DrawPreview(embeds, media);
+            var slots = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>()
+                .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>()).ToArray();
+            Check(slots.Length == 1 && slots[0].Child is Microsoft.UI.Xaml.Controls.Image,
+                "Local image decoded, no remote image control");
+            SelectMode("source");
+            var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
+            Check(backlinks.Contains(note.Path), "Backlinks");
+            var proposal = await vault.Call<Proposal>("command", new() { ["path"] = note.Path, ["version"] = note.Version, ["start"] = TextMap.ByteAt(sample, sample.IndexOf('・')), ["end"] = TextMap.ByteAt(sample, sample.Length), ["command"] = "markdownList" });
+            Check(proposal.After.Contains("- 資料") && (await vault.Read(note.Path)).Text == sample, "Selection byte offsets and JS proposal");
+            var approved = await vault.Call<Note>("approve", new() { ["id"] = proposal.Id });
+            Check(approved.Text == proposal.After && (await vault.Call<Note>("undo", new() { ["id"] = proposal.Id })).Text == sample, "Approve and undo");
+            async Task<Proposal> ProposeList(string path)
+            {
+                var item = await vault.Save(new Note(path, "・ 観察", ""));
+                return await vault.Call<Proposal>("command", new() {
+                    ["path"] = path, ["version"] = item.Version, ["start"] = 0,
+                    ["end"] = TextMap.ByteAt(item.Text, item.Text.Length), ["command"] = "markdownList" });
+            }
+            var first = await ProposeList("調査A.md");
+            var second = await ProposeList("調査B.md");
+            var third = await ProposeList("調査C.md");
+            await vault.Save(new Note(third.Path, "承認前に変更", third.Version));
+            Outcome[] processed = [];
+            await Navigate(async () => { processed = await ProcessChanges([first,second,third], ReviewAction.Approve); });
+            Check(processed.Length == 3 && processed[0].Success && processed[1].Success && !processed[2].Success
+                && (await vault.Read(third.Path)).Text == "承認前に変更", "Batch approval preserves changed file");
+            approvals.Clear();
+            var history = await vault.Call<Proposal[]>("appliedProposals");
+            await vault.Save((await vault.Read(first.Path)) with { Text = "承認後に変更" });
+            await Navigate(async () => { processed = await ProcessChanges(history, ReviewAction.Undo); });
+            Check(history.Length == 2 && processed.Count(x => x.Success) == 1 &&
+                (await vault.Read(first.Path)).Text == "承認後に変更" && (await vault.Read(second.Path)).Text == second.Before,
+                "Batch undo from disk preserves later edits");
+            await Navigate(async () => { processed = await ProcessChanges([third], ReviewAction.Reject); });
+            Check(processed.Length == 1 && processed[0].Success && (await vault.Call<Proposal[]>("proposals")).Length == 0,
+                "Reject remaining proposal");
+            var availability = await vault.Call<AgentList>("agentAvailability");
+            ConfigureAgent();
+            Check(availability != null && Model.Items.Count == 3, "Local AI availability, no prompts sent");
+            if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_SERVER") == "1")
+                await CheckFirstSync(folder, Check);
+            if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
+                await RenderFixture(folder);
+            await vault.Save(current! with { Text = "外部" });
+            await CheckExternal();
+            Check(Source() == "外部", "External update");
+            await vault.Save(current! with { Text = "リモート" });
+            Insert("ローカル");
+            try { await Save(); } catch (IOException) { }
+            Check(dirty && (await vault.Call<Revision[]>("drafts")).Length > 0, "Conflicting save preserves draft");
+            code = 0;
+        }
+        catch (Exception ex) { output.Add(ex.ToString()); }
+        finally
+        {
+            File.WriteAllLines(Path.Combine(Path.GetTempPath(), $"sanukite-smoke-{Environment.ProcessId}.txt"), output);
+            Environment.Exit(code);
+        }
+    }
+
+    private async Task CheckFirstSync(string folder, Action<bool,string> check)
+    {
+        var exe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "sanukite-server.exe"));
+        var start = new System.Diagnostics.ProcessStartInfo(exe) {
+            UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true,
+            ArgumentList = { "--data", Path.Combine(folder, ".local-server"), "--bind", "127.0.0.1", "--port", "0", "--show-invite" }
+        };
+        using var server = System.Diagnostics.Process.Start(start) ?? throw new IOException("Local server failed");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            string? invite;
+            do { invite = await server.StandardOutput.ReadLineAsync(timeout.Token) ?? throw new IOException("Missing invitation"); }
+            while (!invite.StartsWith("sanukite://pair#v1|https://127.0.0.1:", StringComparison.Ordinal));
+            var pair = await vault.Call<Pairing>("pair", new() { ["invite"] = invite, ["device"] = "WinUI test", ["review"] = true });
+            var queued = await vault.Call<SyncDetails>("syncDetails");
+            var held = await vault.Call<SyncResult>("sync", new() { ["credentials"] = pair.Credentials });
+            var plan = await vault.Call<SyncPreview>("syncPreview", new() { ["credentials"] = pair.Credentials });
+            session.Peer = pair.Origin;
+            QueueView(queued).Measure(new(440,380));
+            PreviewView(plan).Measure(new(440,380));
+            check(queued.Review && queued.Items.Length > 0 && held.Review && held.Sent == 0 && plan.Action == "create"
+                && plan.RemoteCount == 0 && plan.LocalCount > 1 && plan.LocalBytes > 0 && plan.Token.Length > 0,
+                "WinUI pending queue and first sync review over loopback TLS");
+            await vault.Run("approveSync", new() { ["token"] = plan.Token });
+            var result = await vault.Call<SyncResult>("sync", new() { ["credentials"] = pair.Credentials });
+            check(!result.Review && result.Sent == plan.LocalCount && result.Pending == 0 && result.Conflicts == 0,
+                "Only approved initial transfer reaches server");
+            await vault.Run("disconnect");
+        }
+        finally
+        {
+            session.Peer = null;
+            if (!server.HasExited) server.Kill();
+            await server.WaitForExitAsync();
+        }
+    }
+
+    // This fixture renders only the XAML tree backed by the temporary test Vault.
+    private async Task RenderFixture(string folder)
+    {
+        string root = Path.Combine(folder, "研究ノート");
+        Directory.CreateDirectory(root);
+        await Switch(root);
+        var sample = new Dictionary<string,string> {
+            ["プロジェクト/企画.md"] = "# 企画のメモ\n\n[[海辺のフィールドワーク]]",
+            ["プロジェクト/海辺のフィールドワーク.md"] = "# 海辺のフィールドワーク\n\n日の出前の浜辺を歩く。風の向きが変わるころ、砂浜に残る小さな足跡を記録する。\n\n## 観察のポイント\n\n潮位と光の変化を [[観察日誌]] に書く。\n岩場では **足元の安全** を確認する。\n\n## 持ちもの\n\n- [x] 筆記用具とスケッチブック\n- [ ] 双眼鏡\n- [ ] 潮汐表のコピー\n\n次の調査は [[企画]] を参照。\n",
+            ["資料/文献リスト.md"] = "# 文献リスト", ["資料/用語集.md"] = "# 用語集",
+            ["観察日誌.md"] = "# 観察日誌\n\n[[海辺のフィールドワーク]]",["週の予定.md"] = "# 週の予定"
+        };
+        foreach (var (path,text) in sample) await vault.Save(new Note(path,text,""));
+        await Refresh();
+        await Open("観察日誌.md");
+        await Open("プロジェクト/海辺のフィールドワーク.md");
+        SelectMode("live");
+        Editor.TextDocument.Selection.SetRange(current!.Text.Length, current.Text.Length);
+        await Render();
+        await UpdateBacklinks();
+        await CaptureFixture("preview");
+        Shell.RequestedTheme = ElementTheme.Light;
+        UpdateTitle();
+        SelectMode("read");
+        await Render();
+        await CaptureFixture("reading");
+        Query.Text = "小さな足跡";
+        await CommitSearch();
+        await Open(current.Path, query: Query.Text);
+        await Render();
+        await CaptureFixture("search");
+        SelectMode("source");
+    }
+    private async Task CaptureFixture(string mode)
+    {
+        await Task.Delay(250);
+        Shell.UpdateLayout();
+        var surface = new RenderTargetBitmap();
+        await surface.RenderAsync(Shell);
+        var pixels = await surface.GetPixelsAsync();
+        var bytes = new byte[pixels.Length];
+        using (var reader = DataReader.FromBuffer(pixels)) reader.ReadBytes(bytes);
+        string preview = Path.Combine(Path.GetTempPath(), $"sanukite-{mode}-{Environment.ProcessId}.png");
+        using var file = File.Open(preview,FileMode.Create,FileAccess.ReadWrite);
+        using var dest = file.AsRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId,dest);
+        encoder.SetPixelData(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Premultiplied,
+            (uint)surface.PixelWidth,(uint)surface.PixelHeight,96,96,bytes);
+        await encoder.FlushAsync();
+    }
+}

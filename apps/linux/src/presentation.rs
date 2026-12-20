@@ -1,0 +1,778 @@
+use super::*;
+use base64::Engine;
+use gtk::gdk_pixbuf::{PixbufLoader, prelude::PixbufLoaderExt};
+use sanukite::markdown;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Source,
+    Live,
+    Read,
+    Split,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Source => "原文",
+            Self::Live => "ライブ",
+            Self::Read => "閲覧",
+            Self::Split => "左右に分割",
+        }
+    }
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Live => "live",
+            Self::Read => "read",
+            Self::Split => "split",
+        }
+    }
+    pub fn for_action(action: &str) -> Option<Self> {
+        [Self::Source, Self::Live, Self::Read, Self::Split]
+            .into_iter()
+            .find(|mode| mode.action() == action)
+    }
+    fn shows_reader(self) -> bool {
+        matches!(self, Self::Read | Self::Split)
+    }
+}
+
+struct Style {
+    tag: &'static str,
+    start: i32,
+    end: i32,
+}
+
+#[derive(Clone)]
+struct Link {
+    start: i32,
+    end: i32,
+    target: String,
+    image: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Presentation {
+    generation: u64,
+    styles: Vec<Style>,
+    tasks: Vec<(i32, i32, bool)>,
+    headings: Vec<(String, i32)>,
+    links: Vec<Link>,
+    visible: Option<(i32, i32)>,
+    active: Option<(i32, i32)>,
+}
+
+// Sparse UTF-8 checkpoints bound each conversion to about 256 bytes. A 1 MiB
+// note needs ~64 KiB of temporary indices instead of a 4 MiB per-byte table.
+struct Offsets<'a> {
+    text: &'a str,
+    anchors: Vec<(usize, i32)>,
+}
+impl<'a> Offsets<'a> {
+    const STEP: usize = 256;
+    fn new(text: &'a str) -> Self {
+        let mut anchors = Vec::with_capacity(text.len() / Self::STEP + 1);
+        let (mut prev, mut count) = (0, 0);
+        for target in (0..=text.len()).step_by(Self::STEP) {
+            let byte = text.floor_char_boundary(target);
+            count += text[prev..byte].chars().count() as i32;
+            anchors.push((byte, count));
+            prev = byte;
+        }
+        Self { text, anchors }
+    }
+    fn at(&self, byte: usize) -> i32 {
+        let (anchor, base) = self.anchors[byte / Self::STEP];
+        base + self.text[anchor..byte].chars().count() as i32
+    }
+}
+
+// Only syntax confirmed by the shared parser receives display tags. GTK indices
+// count Unicode scalars. Keep the original UTF-8 bytes solely for inspecting delimiters.
+impl Presentation {
+    pub fn parse(source: &str, path: &str, generation: u64) -> Self {
+        let doc = markdown::parse_at(source, Some(path));
+        let offsets = Offsets::new(source);
+        let mut view = Self {
+            generation,
+            styles: Vec::with_capacity(doc.spans.len()),
+            ..Default::default()
+        };
+        for span in doc.spans {
+            view.span(&offsets, span);
+        }
+        view.styles.sort_unstable_by_key(|m| m.start);
+        view.headings = doc
+            .headings
+            .into_iter()
+            .take(70)
+            .map(|h| (h.title, offsets.at(h.start)))
+            .collect();
+        view.links = doc
+            .links
+            .into_iter()
+            .map(|link| Link {
+                start: offsets.at(link.start),
+                end: offsets.at(link.end),
+                target: link.target,
+                image: source[link.start..link.end].starts_with('!'),
+            })
+            .collect();
+        view
+    }
+    fn style(&mut self, tag: &'static str, start: i32, end: i32) {
+        if start < end {
+            self.styles.push(Style { tag, start, end });
+        }
+    }
+    fn span(&mut self, offsets: &Offsets<'_>, span: markdown::Span) {
+        let source = offsets.text;
+        let (a, b) = (span.start, span.end);
+        let (start, end) = (offsets.at(a), offsets.at(b));
+        let raw = &source[a..b];
+        let kind = span.kind.as_str();
+        let tag = match kind {
+            s if s.starts_with("heading") => {
+                let trimmed = raw.trim_start_matches('#');
+                if trimmed.starts_with([' ', '\t']) {
+                    let n = (raw.len() - trimmed.len()) as i32;
+                    self.style("syntax", start, start + n + 1);
+                }
+                match s {
+                    "heading1" => "title",
+                    "heading2" => "head",
+                    _ => "bold",
+                }
+            }
+            "task" if matches!(raw, "[ ]" | "[x]" | "[X]") => {
+                if a >= 2
+                    && source.as_bytes()[a - 1] == b' '
+                    && b"-*+".contains(&source.as_bytes()[a - 2])
+                {
+                    self.style("syntax", start - 2, start);
+                }
+                self.tasks.push((start, end, !raw.contains(' ')));
+                "task"
+            }
+            "link" => {
+                if raw.starts_with('!') {
+                    return;
+                }
+                if raw.starts_with("[[") && raw.ends_with("]]") {
+                    let skip = raw
+                        .find('|')
+                        .map(|i| offsets.at(a + i) + 1)
+                        .unwrap_or(start + 2);
+                    self.style("syntax", start, skip);
+                    self.style("syntax", end - 2, end);
+                } else if raw.starts_with('[')
+                    && raw.ends_with(')')
+                    && let Some(i) = raw.find("](")
+                {
+                    self.style("syntax", start, start + 1);
+                    self.style("syntax", offsets.at(a + i), end);
+                }
+                "ref"
+            }
+            "strong" | "italic" | "strike" | "code" => {
+                let n = match kind {
+                    "code" => (raw.len() - raw.trim_start_matches(char::from(96)).len()) as i32,
+                    "italic" => 1,
+                    _ => 2,
+                };
+                if end - start > n * 2 {
+                    self.style("syntax", start, start + n);
+                    self.style("syntax", end - n, end);
+                }
+                match kind {
+                    "code" => "code",
+                    "italic" => "italic",
+                    "strike" => "strike",
+                    _ => "bold",
+                }
+            }
+            "tag" => "task",
+            "quote" => "quote",
+            _ => return,
+        };
+        self.style(tag, start, end);
+    }
+}
+
+const TAGS: &[&str] = &[
+    "syntax", "title", "head", "ref", "bold", "strike", "italic", "code", "task", "quote",
+];
+impl Ui {
+    pub fn wire_display(&self) {
+        self.wire_tasks();
+        let buffer = &self.text;
+        buffer.set_highlight_syntax(false);
+        buffer.create_tag(Some("syntax"), &[("invisible", &true)]);
+        buffer.create_tag(Some("preview-tail"), &[("invisible", &true)]);
+        buffer.create_tag(Some("title"), &[("weight", &700i32), ("scale", &1.5f64)]);
+        buffer.create_tag(Some("head"), &[("weight", &700i32), ("scale", &1.24f64)]);
+        buffer.create_tag(
+            Some("ref"),
+            &[
+                ("foreground", &"#198974"),
+                ("underline", &gtk::pango::Underline::Single),
+            ],
+        );
+        buffer.create_tag(
+            Some("task"),
+            &[("foreground", &"#198974"), ("weight", &700i32)],
+        );
+        buffer.create_tag(Some("bold"), &[("weight", &700i32)]);
+        buffer.create_tag(Some("italic"), &[("style", &gtk::pango::Style::Italic)]);
+        buffer.create_tag(
+            Some("quote"),
+            &[
+                ("left-margin", &48i32),
+                ("style", &gtk::pango::Style::Italic),
+            ],
+        );
+        buffer.create_tag(
+            Some("code"),
+            &[("family", &"monospace"), ("scale", &0.94f64)],
+        );
+        buffer.create_tag(Some("strike"), &[("strikethrough", &true)]);
+        let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
+        preview.set_enable_undo(false);
+        self.reader.set_buffer(Some(&preview));
+        for pane in [&self.source_pane, &self.read_pane] {
+            let ui = self.clone();
+            pane.vadjustment()
+                .connect_value_changed(move |_| ui.schedule_styles());
+            let ui = self.clone();
+            pane.vadjustment()
+                .connect_page_size_notify(move |_| ui.schedule_styles());
+        }
+        let ui = self.clone();
+        buffer.connect_mark_set(move |_, _, mark| {
+            if !ui.injecting.get()
+                && !ui.composing.get()
+                && ui.mode.get() == Mode::Live
+                && matches!(mark.name().as_deref(), Some("insert" | "selection_bound"))
+            {
+                ui.reveal_selection();
+            }
+        });
+        let click = gtk::GestureClick::new();
+        click.set_button(1);
+        let ui = self.clone();
+        click.connect_released(move |_, count, x, y| {
+            if count != 1 || ui.reader.buffer().has_selection() {
+                return;
+            }
+            let (x, y) =
+                ui.reader
+                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            if let Some(iter) = ui.reader.iter_at_location(x, y) {
+                ui.follow_at(iter.offset());
+            }
+        });
+        self.reader.add_controller(click);
+    }
+
+    fn wire_tasks(&self) {
+        // Intercept shortcuts only inside the editor. In particular, leave
+        // Enter handling for the IME, search field and AI panel untouched.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && state & gtk::accelerator_get_default_mod_mask()
+                    == gdk::ModifierType::CONTROL_MASK
+                && !ui.composing.get()
+            {
+                ui.activate_line(true);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.edit.add_controller(keys);
+
+        // Claim the press before TextView moves the caret and reveals hidden
+        // Markdown. A drag, cancellation or a reparse of edited text invalidates it.
+        let click = gtk::GestureClick::new();
+        click.set_button(1);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let pending = Rc::new(Cell::new(None));
+        let press = pending.clone();
+        let ui = self.clone();
+        click.connect_pressed(move |gesture, count, x, y| {
+            press.take();
+            if count == 1
+                && !gesture
+                    .current_event_state()
+                    .intersects(gtk::accelerator_get_default_mod_mask())
+                && let Some(marker) = ui.marker_at(x as i32, y as i32)
+                && gesture.set_state(gtk::EventSequenceState::Claimed)
+            {
+                press.set(Some((ui.generation.get(), marker)));
+            }
+        });
+        let release = pending.clone();
+        let ui = self.clone();
+        click.connect_released(move |_, _, x, y| {
+            if let Some((version, marker)) = release.take()
+                && version == ui.generation.get()
+                && ui.marker_at(x as i32, y as i32) == Some(marker)
+            {
+                ui.toggle_marker(marker);
+            }
+        });
+        click.connect_stopped(move |_| {
+            pending.take();
+        });
+        self.edit.add_controller(click);
+        self.edit.set_has_tooltip(true);
+        let ui = self.clone();
+        self.edit
+            .connect_query_tooltip(move |_, x, y, keyboard, tip| {
+                if !keyboard && ui.marker_at(x, y).is_some() {
+                    tip.set_text(Some("タスクの状態を切り替え   Ctrl+Enter"));
+                    return true;
+                }
+                false
+            });
+    }
+
+    fn marker_at(&self, x: i32, y: i32) -> Option<i32> {
+        if self.mode.get() != Mode::Live || !self.can_edit() {
+            return None;
+        }
+        let (x, y) = self
+            .edit
+            .window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
+        let offset = self.edit.iter_at_position(x, y)?.0.offset();
+        self.marker_between(offset, offset + 1)
+    }
+
+    // Only parser-confirmed task spans count, never a marker-like substring
+    // in a code block. Task spans arrive in document order.
+    fn marker_between(&self, from: i32, to: i32) -> Option<i32> {
+        let layout = self.display.borrow();
+        if layout.generation != self.generation.get() {
+            return None;
+        }
+        let index = layout.tasks.partition_point(|&(_, end, _)| end <= from);
+        let &(marker, _, _) = layout.tasks.get(index)?;
+        (marker < to).then_some(marker)
+    }
+
+    pub fn activate_line(&self, prefer_links: bool) {
+        if !self.can_edit() || self.text.has_selection() {
+            return;
+        }
+        let version = self.generation.get();
+        let caret = self.text.cursor_position();
+        if self.display.borrow().generation == version {
+            self.use_current_line(caret, prefer_links);
+            return;
+        }
+        // A shortcut can precede the normal 320ms parse after typing. Never
+        // apply the previous parse, or a delayed command after moving away.
+        self.spawn(move |ui| async move {
+            ui.render().await?;
+            if ui.can_edit()
+                && ui.generation.get() == version
+                && !ui.text.has_selection()
+                && ui.text.cursor_position() == caret
+                && ui.edit.has_focus()
+            {
+                ui.use_current_line(caret, prefer_links);
+            }
+            Ok(())
+        });
+    }
+
+    fn use_current_line(&self, caret: i32, prefer_links: bool) {
+        if prefer_links && self.follow_at(caret) {
+            return;
+        }
+        let (start, end) = self.selected_lines();
+        if let Some(marker) = self.marker_between(start.offset(), end.offset()) {
+            self.toggle_marker(marker);
+        }
+    }
+
+    fn toggle_marker(&self, marker: i32) {
+        let it = |delta| self.text.iter_at_offset(marker + delta);
+        let replacement = match self.text.text(&it(0), &it(3), true).as_str() {
+            "[ ]" => "x",
+            "[x]" | "[X]" => " ",
+            _ => return,
+        };
+        let mut middle = it(1);
+        self.text.begin_user_action();
+        self.text.delete(&mut middle, &mut it(2));
+        self.text.insert(&mut middle, replacement);
+        self.text.end_user_action();
+        self.edit.grab_focus();
+    }
+
+    pub fn follow_at(&self, offset: i32) -> bool {
+        let layout = self.display.borrow();
+        if layout.generation != self.generation.get() {
+            return false;
+        }
+        if let Some(link) = layout
+            .links
+            .iter()
+            .find(|link| !link.image && link.start <= offset && offset < link.end)
+        {
+            let target = link.target.clone();
+            self.spawn(|ui| async move { ui.follow(target).await });
+            return true;
+        }
+        false
+    }
+    pub fn focus_document(&self) {
+        if self.mode.get() == Mode::Read {
+            self.reader.grab_focus();
+        } else {
+            self.edit.grab_focus();
+        }
+    }
+    pub fn set_mode(&self, mode: Mode) {
+        if self.composing.get() {
+            return;
+        }
+        let previous = self.mode.replace(mode);
+        if mode != Mode::Read {
+            self.edit_mode.set(mode);
+        }
+        self.mode_button.set_label(mode.label());
+        self.edit
+            .set_editable(!self.busy.get() && mode != Mode::Read);
+        self.source_pane.set_visible(mode != Mode::Read);
+        self.read_pane.set_visible(mode.shows_reader());
+        let margin = if mode == Mode::Split { 18 } else { 34 };
+        self.edit.set_left_margin(margin);
+        self.edit.set_right_margin(margin);
+        self.reader.set_left_margin(margin);
+        self.reader.set_right_margin(margin);
+        if previous.shows_reader() != mode.shows_reader() || previous == Mode::Live {
+            self.clear_live();
+            self.display.borrow_mut().visible = None;
+            self.preview_ticket.set(self.preview_ticket.get() + 1);
+            if mode.shows_reader() {
+                self.render_reader(self.snapshot().as_str());
+            } else if previous.shows_reader() {
+                self.reader.buffer().set_text("");
+            }
+        }
+        if mode == Mode::Read {
+            clear(&self.suggestions);
+        }
+        self.schedule_styles();
+    }
+    pub fn reset_display(&self) {
+        self.preview_ticket.set(self.preview_ticket.get() + 1);
+        self.clear_live();
+        clear(&self.outline);
+        clear(&self.links);
+        clear(&self.suggestions);
+        self.display.replace(Presentation::default());
+        self.reader.buffer().set_text("");
+    }
+    pub fn present_source(&self, view: Presentation) {
+        self.clear_live();
+        let old = self.display.replace(view);
+        {
+            // Most edits only move offsets. Keep the existing GTK buttons;
+            // resolve a heading's latest position when the button is pressed.
+            let current = self.display.borrow();
+            if current
+                .headings
+                .iter()
+                .map(|h| &h.0)
+                .ne(old.headings.iter().map(|h| &h.0))
+            {
+                clear(&self.outline);
+                for (i, (title, _)) in current.headings.iter().enumerate() {
+                    self.section(&self.outline, title, move |ui| {
+                        let pos = ui.display.borrow().headings.get(i).map(|h| h.1);
+                        if let Some(pos) = pos {
+                            ui.jump(pos);
+                        }
+                    });
+                }
+            }
+            if current.links.iter().take(70).map(|l| &l.target).ne(old
+                .links
+                .iter()
+                .take(70)
+                .map(|l| &l.target))
+            {
+                clear(&self.links);
+                for link in current.links.iter().take(70) {
+                    let target = link.target.clone();
+                    self.section(&self.links, &link.target, move |ui| {
+                        let target = target.clone();
+                        ui.spawn(|ui| async move { ui.follow(target).await });
+                    });
+                }
+            }
+        }
+        if self.mode.get().shows_reader() {
+            self.render_reader(self.snapshot().as_str());
+        }
+        self.schedule_styles();
+    }
+
+    fn clear_styles(buffer: &gtk::TextBuffer, start: i32, end: i32) {
+        if start >= end {
+            return;
+        }
+        let (from, to) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
+        for name in TAGS {
+            buffer.remove_tag_by_name(name, &from, &to);
+        }
+    }
+
+    // Gravity-aware marks keep the old decorated window aligned after an
+    // insertion or deletion. No need to scan every line when a parse finishes.
+    fn clear_live(&self) {
+        if let Some((from, to)) = self.live_marks.take() {
+            Self::clear_styles(
+                self.text.upcast_ref(),
+                self.text.iter_at_mark(&from).offset(),
+                self.text.iter_at_mark(&to).offset(),
+            );
+            self.text.delete_mark(&from);
+            self.text.delete_mark(&to);
+        }
+    }
+
+    fn selected_lines(&self) -> (gtk::TextIter, gtk::TextIter) {
+        let (mut start, mut end) = self.text.selection_bounds().unwrap_or_else(|| {
+            let cursor = self.text.iter_at_mark(&self.text.get_insert());
+            (cursor, cursor)
+        });
+        start.set_line_offset(0);
+        end.forward_line();
+        (start, end)
+    }
+    fn reveal_selection(&self) {
+        let marks = self.live_marks.borrow();
+        let Some((from, to)) = marks.as_ref() else {
+            return;
+        };
+        let (a, b) = self.selected_lines();
+        let active = Some((a.line(), b.line()));
+        let mut view = self.display.borrow_mut();
+        if view.active == active {
+            return;
+        }
+        view.active = active;
+        view.visible = None;
+        drop(view);
+        Self::clear_styles(
+            self.text.upcast_ref(),
+            a.offset().max(self.text.iter_at_mark(from).offset()),
+            b.offset().min(self.text.iter_at_mark(to).offset()),
+        );
+        self.schedule_styles();
+    }
+    pub fn schedule_styles(&self) {
+        if self.mode.get() == Mode::Source || self.redraw_scheduled.replace(true) {
+            return;
+        }
+        let ui = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(24), move || {
+            ui.redraw_scheduled.set(false);
+            ui.decorate_visible();
+        });
+    }
+
+    fn decorate_visible(&self) {
+        if self.composing.get()
+            || self.injecting.get()
+            || self.mode.get() == Mode::Source
+            || self.display.borrow().generation != self.generation.get()
+        {
+            return;
+        }
+        let live = self.mode.get() == Mode::Live;
+        let widget: &gtk::TextView = if live {
+            self.edit.upcast_ref()
+        } else {
+            &self.reader
+        };
+        let buffer = widget.buffer();
+        let area = widget.visible_rect();
+        if area.height() <= 0 {
+            return;
+        }
+        let margin = (area.height() / 3).max(100);
+        let edge = |y| {
+            widget
+                .iter_at_location(widget.left_margin() + 1, y)
+                .unwrap_or_else(|| widget.line_at_y(y).0)
+        };
+        let mut lo = edge((area.y() - margin).max(0));
+        widget.backward_display_line_start(&mut lo);
+        let mut hi = edge(area.y() + area.height() + margin);
+        if !widget.forward_display_line(&mut hi) {
+            hi = buffer.end_iter();
+        }
+        let (start, end) = (lo.offset(), hi.offset());
+        let mut view = self.display.borrow_mut();
+        let old = view.visible.replace((start, end));
+        if old == Some((start, end)) {
+            return;
+        }
+        let active = if live {
+            self.clear_live();
+            let (a, b) = self.selected_lines();
+            view.active = Some((a.line(), b.line()));
+            self.live_marks.replace(Some((
+                self.text.create_mark(None, &lo, false),
+                self.text.create_mark(None, &hi, true),
+            )));
+            (a.offset(), b.offset())
+        } else {
+            if let Some((first, last)) = old {
+                Self::clear_styles(&buffer, first, last);
+            }
+            // Change only the visible checkboxes. Each replacement preserves
+            // the number of Unicode scalars used by links and cursor offsets.
+            let first = view.tasks.partition_point(|t| t.0 < start);
+            for &(at, to, done) in view.tasks[first..]
+                .iter()
+                .take_while(|t| t.0 < end)
+                .take(800)
+            {
+                let mut marker = buffer.iter_at_offset(at);
+                if marker.char() == '[' {
+                    buffer.delete(&mut marker, &mut buffer.iter_at_offset(at + 1));
+                    buffer.insert(&mut marker, if done { "☑" } else { "☐" });
+                    buffer.apply_tag_by_name("preview-tail", &marker, &buffer.iter_at_offset(to));
+                }
+            }
+            (0, 0)
+        };
+        let first = view
+            .styles
+            .partition_point(|s| s.start < start)
+            .saturating_sub(12);
+        for span in view.styles[first..]
+            .iter()
+            .take_while(|s| s.start < end)
+            .take(800)
+        {
+            if span.end <= start || span.start < active.1 && span.end > active.0 {
+                continue;
+            }
+            buffer.apply_tag_by_name(
+                span.tag,
+                &buffer.iter_at_offset(span.start.max(start)),
+                &buffer.iter_at_offset(span.end.min(end)),
+            );
+        }
+    }
+
+    // The read-only buffer shares tags with SourceView, not its undo stack.
+    fn render_reader(&self, source: &str) {
+        let buffer = self.reader.buffer();
+        let position = self.read_pane.vadjustment().value();
+        buffer.set_text(source);
+        let generation = self.generation.get();
+        let view = self.display.borrow();
+        if view.generation != generation {
+            return;
+        }
+        self.read_pane.vadjustment().set_value(position);
+        let ticket = self.preview_ticket.get() + 1;
+        self.preview_ticket.set(ticket);
+        let images: Vec<_> = view
+            .links
+            .iter()
+            .filter(|link| link.image)
+            .take(8)
+            .cloned()
+            .collect();
+        if images.is_empty() {
+            return;
+        }
+        self.spawn(move |ui| async move {
+            let stale = || {
+                ui.preview_ticket.get() != ticket
+                    || generation != ui.generation.get()
+                    || ui.close.get()
+            };
+            for image in images {
+                if stale() {
+                    break;
+                }
+                let kind = match Path::new(&image.target)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "png" => "png",
+                    "jpg" | "jpeg" => "jpeg",
+                    _ => continue,
+                };
+                // No URI loader. Only validated Vault-relative paths reach the core.
+                let Ok(data) = ui.call("image", json!({"path":image.target})).await else {
+                    continue;
+                };
+                if stale() {
+                    break;
+                }
+                let width = (ui.reader.width() - 72).clamp(180, 500);
+                let Ok(Some(texture)) =
+                    gio::spawn_blocking(move || thumbnail(data, kind, width)).await
+                else {
+                    continue;
+                };
+                if stale() {
+                    break;
+                }
+                let mut at = buffer.iter_at_offset(image.start);
+                buffer.delete(&mut at, &mut buffer.iter_at_offset(image.start + 1));
+                buffer.insert_paintable(&mut at, &texture);
+                buffer.apply_tag_by_name("preview-tail", &at, &buffer.iter_at_offset(image.end));
+            }
+            Ok(())
+        });
+    }
+}
+
+fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Texture> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data["base64"].as_str()?)
+        .ok()?;
+    let loader = PixbufLoader::with_type(kind).ok()?;
+    let permitted = Rc::new(Cell::new(false));
+    let flag = permitted.clone();
+    loader.connect_size_prepared(move |loader, w, h| {
+        if !(1..=8192).contains(&w)
+            || !(1..=8192).contains(&h)
+            || i64::from(w) * i64::from(h) > 16_000_000
+        {
+            loader.set_size(1, 1);
+            return;
+        }
+        let scale = (width as f64 / w as f64).min(360.0 / h as f64).min(1.0);
+        loader.set_size(
+            ((w as f64 * scale) as i32).max(1),
+            ((h as f64 * scale) as i32).max(1),
+        );
+        flag.set(true);
+    });
+    let decoded = loader.write(&bytes);
+    loader.close().ok()?;
+    decoded.ok()?;
+    if !permitted.get() {
+        return None;
+    }
+    Some(gdk::Texture::for_pixbuf(&loader.pixbuf()?))
+}

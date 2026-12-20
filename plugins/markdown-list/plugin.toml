@@ -1,0 +1,8 @@
+id = "example.markdown-list"
+version = "1.0.0"
+api_version = 1
+permissions = ["selection.read", "selection.propose"]
+
+[[commands]]
+id = "markdownList"
+title = "中黒の箇条書きを Markdown に変換"

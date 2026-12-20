@@ -1,0 +1,175 @@
+{
+  "samples": [
+    {
+      "readyMs": 642.2782,
+      "runtimeMs": 224.8796,
+      "xamlMs": 409.6947,
+      "openMs": 7.7039,
+      "workingSet": 126439424,
+      "privateBytes": 71913472
+    },
+    {
+      "readyMs": 484,
+      "runtimeMs": 182.4865,
+      "xamlMs": 294.9883,
+      "openMs": 6.5252,
+      "workingSet": 126365696,
+      "privateBytes": 72245248
+    },
+    {
+      "readyMs": 533.2426,
+      "runtimeMs": 200.9121,
+      "xamlMs": 325.4179,
+      "openMs": 6.9126,
+      "workingSet": 126210048,
+      "privateBytes": 71921664
+    },
+    {
+      "readyMs": 489.5965,
+      "runtimeMs": 183.4174,
+      "xamlMs": 300.5417,
+      "openMs": 5.6374,
+      "workingSet": 126238720,
+      "privateBytes": 71749632
+    },
+    {
+      "readyMs": 472.9316,
+      "runtimeMs": 184.8482,
+      "xamlMs": 282.631,
+      "openMs": 5.4524,
+      "workingSet": 126234624,
+      "privateBytes": 70803456
+    },
+    {
+      "readyMs": 443.1622,
+      "runtimeMs": 163.6084,
+      "xamlMs": 272.3826,
+      "openMs": 7.1712,
+      "workingSet": 126431232,
+      "privateBytes": 70766592
+    },
+    {
+      "readyMs": 481.899,
+      "runtimeMs": 190.4133,
+      "xamlMs": 284.6935,
+      "openMs": 6.7922,
+      "workingSet": 126414848,
+      "privateBytes": 71954432
+    },
+    {
+      "readyMs": 430.1633,
+      "runtimeMs": 152.5899,
+      "xamlMs": 270.4951,
+      "openMs": 7.0783,
+      "workingSet": 126230528,
+      "privateBytes": 70656000
+    },
+    {
+      "readyMs": 456.9752,
+      "runtimeMs": 163.031,
+      "xamlMs": 288.4373,
+      "openMs": 5.5069,
+      "workingSet": 126136320,
+      "privateBytes": 70594560
+    },
+    {
+      "readyMs": 461.9948,
+      "runtimeMs": 170.9893,
+      "xamlMs": 283.9614,
+      "openMs": 7.0441,
+      "workingSet": 126410752,
+      "privateBytes": 72290304
+    },
+    {
+      "readyMs": 473.7698,
+      "runtimeMs": 188.6732,
+      "xamlMs": 279.2038,
+      "openMs": 5.8928,
+      "workingSet": 126251008,
+      "privateBytes": 71798784
+    },
+    {
+      "readyMs": 460.4335,
+      "runtimeMs": 178.3259,
+      "xamlMs": 275.3926,
+      "openMs": 6.715,
+      "workingSet": 126107648,
+      "privateBytes": 70606848
+    },
+    {
+      "readyMs": 485.7498,
+      "runtimeMs": 159.3923,
+      "xamlMs": 321.6081,
+      "openMs": 4.7494,
+      "workingSet": 125878272,
+      "privateBytes": 71389184
+    },
+    {
+      "readyMs": 509.8077,
+      "runtimeMs": 179.8839,
+      "xamlMs": 324.318,
+      "openMs": 5.6058,
+      "workingSet": 126033920,
+      "privateBytes": 70619136
+    },
+    {
+      "readyMs": 490.3362,
+      "runtimeMs": 183.3456,
+      "xamlMs": 299.7723,
+      "openMs": 7.2183,
+      "workingSet": 126013440,
+      "privateBytes": 70414336
+    },
+    {
+      "readyMs": 469.1626,
+      "runtimeMs": 175.7036,
+      "xamlMs": 286.8925,
+      "openMs": 6.5665,
+      "workingSet": 126275584,
+      "privateBytes": 71553024
+    },
+    {
+      "readyMs": 455.4566,
+      "runtimeMs": 190.1466,
+      "xamlMs": 260.0566,
+      "openMs": 5.2534,
+      "workingSet": 118177792,
+      "privateBytes": 63004672
+    },
+    {
+      "readyMs": 485.9325,
+      "runtimeMs": 186.3751,
+      "xamlMs": 292.406,
+      "openMs": 7.1514,
+      "workingSet": 126222336,
+      "privateBytes": 71073792
+    },
+    {
+      "readyMs": 473.7852,
+      "runtimeMs": 165.8425,
+      "xamlMs": 301.4594,
+      "openMs": 6.4833,
+      "workingSet": 126152704,
+      "privateBytes": 71704576
+    },
+    {
+      "readyMs": 483.964,
+      "runtimeMs": 178.9631,
+      "xamlMs": 298.1225,
+      "openMs": 6.8784,
+      "workingSet": 126377984,
+      "privateBytes": 71954432,
+      "refreshMs": 369.9602,
+      "workingSetAfterIndex": 161026048,
+      "privateBytesAfterIndex": 109518848,
+      "searchLayoutP95Ms": 62.9623,
+      "smallDocumentLayoutMs": 47.9986,
+      "inputLayoutP95Ms": 1.1244,
+      "largeDocumentLayoutMs": 2003.9349,
+      "inputLargeLayoutP95Ms": 1.7733,
+      "inputMiddleLayoutP95Ms": 4.423
+    }
+  ],
+  "medianMs": 477.84209999999996,
+  "p95Ms": 533.2426
+}

@@ -1,0 +1,171 @@
+{
+  "samples": [
+    {
+      "readyMs": 1044.435,
+      "runtimeMs": 229.5654,
+      "xamlMs": 546.2017,
+      "openMs": 268.6679,
+      "workingSet": 144932864,
+      "privateBytes": 84385792
+    },
+    {
+      "readyMs": 945.6203,
+      "runtimeMs": 178.1274,
+      "xamlMs": 566.7154,
+      "openMs": 200.7775,
+      "workingSet": 145309696,
+      "privateBytes": 85118976
+    },
+    {
+      "readyMs": 933.9509,
+      "runtimeMs": 182.6559,
+      "xamlMs": 540.1318,
+      "openMs": 211.1632,
+      "workingSet": 146325504,
+      "privateBytes": 83660800
+    },
+    {
+      "readyMs": 957.8968,
+      "runtimeMs": 191.2206,
+      "xamlMs": 537.5045,
+      "openMs": 229.1717,
+      "workingSet": 146612224,
+      "privateBytes": 83988480
+    },
+    {
+      "readyMs": 949.4171,
+      "runtimeMs": 204.2978,
+      "xamlMs": 533.1307,
+      "openMs": 211.9886,
+      "workingSet": 145580032,
+      "privateBytes": 83644416
+    },
+    {
+      "readyMs": 956.3695,
+      "runtimeMs": 199.9961,
+      "xamlMs": 539.944,
+      "openMs": 216.4294,
+      "workingSet": 146481152,
+      "privateBytes": 84471808
+    },
+    {
+      "readyMs": 955.0047,
+      "runtimeMs": 211.9285,
+      "xamlMs": 545.6879,
+      "openMs": 197.3883,
+      "workingSet": 146182144,
+      "privateBytes": 84049920
+    },
+    {
+      "readyMs": 919.1039,
+      "runtimeMs": 193.0056,
+      "xamlMs": 506.5453,
+      "openMs": 219.553,
+      "workingSet": 145948672,
+      "privateBytes": 84209664
+    },
+    {
+      "readyMs": 918.2273,
+      "runtimeMs": 217.601,
+      "xamlMs": 505.3644,
+      "openMs": 195.2619,
+      "workingSet": 145076224,
+      "privateBytes": 83517440
+    },
+    {
+      "readyMs": 944.152,
+      "runtimeMs": 201.2815,
+      "xamlMs": 535.7591,
+      "openMs": 207.1114,
+      "workingSet": 146092032,
+      "privateBytes": 86036480
+    },
+    {
+      "readyMs": 920.1533,
+      "runtimeMs": 181.0671,
+      "xamlMs": 540.7953,
+      "openMs": 198.2909,
+      "workingSet": 146157568,
+      "privateBytes": 85045248
+    },
+    {
+      "readyMs": 927.8595,
+      "runtimeMs": 175.2687,
+      "xamlMs": 549.5147,
+      "openMs": 203.0761,
+      "workingSet": 146432000,
+      "privateBytes": 84246528
+    },
+    {
+      "readyMs": 910.8048,
+      "runtimeMs": 190.5384,
+      "xamlMs": 526.6386,
+      "openMs": 193.6278,
+      "workingSet": 145498112,
+      "privateBytes": 83390464
+    },
+    {
+      "readyMs": 976.0864,
+      "runtimeMs": 216.8001,
+      "xamlMs": 536.7212,
+      "openMs": 222.5651,
+      "workingSet": 144539648,
+      "privateBytes": 83001344
+    },
+    {
+      "readyMs": 936.6097,
+      "runtimeMs": 196.0474,
+      "xamlMs": 545.7614,
+      "openMs": 194.8009,
+      "workingSet": 145649664,
+      "privateBytes": 83632128
+    },
+    {
+      "readyMs": 917.2951,
+      "runtimeMs": 175.0216,
+      "xamlMs": 547.3338,
+      "openMs": 194.9397,
+      "workingSet": 145858560,
+      "privateBytes": 84299776
+    },
+    {
+      "readyMs": 936.4842,
+      "runtimeMs": 184.738,
+      "xamlMs": 528.779,
+      "openMs": 222.9672,
+      "workingSet": 145764352,
+      "privateBytes": 84430848
+    },
+    {
+      "readyMs": 905.0044,
+      "runtimeMs": 175.6766,
+      "xamlMs": 531.9106,
+      "openMs": 197.4172,
+      "workingSet": 145645568,
+      "privateBytes": 83820544
+    },
+    {
+      "readyMs": 961.9127,
+      "runtimeMs": 202.6358,
+      "xamlMs": 534.1463,
+      "openMs": 225.1306,
+      "workingSet": 145453056,
+      "privateBytes": 84774912
+    },
+    {
+      "readyMs": 947.617,
+      "runtimeMs": 183.4222,
+      "xamlMs": 542.6054,
+      "openMs": 221.5894,
+      "workingSet": 146186240,
+      "privateBytes": 85204992,
+      "workingSetAfterIndex": 183230464,
+      "privateBytesAfterIndex": 122781696,
+      "searchLayoutP95Ms": 69.9508,
+      "inputLayoutP95Ms": 2.2425,
+      "inputLargeLayoutP95Ms": 3.2298
+    }
+  ],
+  "medianMs": 940.38085,
+  "p95Ms": 976.0864
+}

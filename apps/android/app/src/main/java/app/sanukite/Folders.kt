@@ -1,0 +1,351 @@
+package app.sanukite
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.File
+import java.util.UUID
+
+/** An app-private working copy keeps IME input and recovery available if SAF is offline.
+ * Never use a content URI as a local path or infer deletions from missing entries. */
+class Folders(private val context: Context) {
+    private val resolver = context.contentResolver
+
+    private fun selected(uri: Uri): DocumentFile {
+        val folder = checkNotNull(DocumentFile.fromTreeUri(context, uri))
+        check(folder.isDirectory && folder.canRead()) { "フォルダを開き直してください" }
+        return folder
+    }
+    fun remember(uri: Uri) {
+        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        check(context.getSharedPreferences("trees", Context.MODE_PRIVATE).edit()
+            .putString("last", uri.toString()).commit())
+    }
+    fun last() = context.getSharedPreferences("trees", Context.MODE_PRIVATE)
+        .getString("last", null)?.let { Uri.parse(it) }
+
+    private val trees = context.getSharedPreferences("trees", Context.MODE_PRIVATE)
+    private fun baseline(name: String) = context.getSharedPreferences("versions-$name", Context.MODE_PRIVATE)
+    fun linked(name: String) = trees.contains("folder/$name")
+    fun detach(name: String) {
+        check(trees.edit().remove("folder/$name").commit())
+        baseline(name).edit().clear().apply()
+    }
+    private fun flags(doc: DocumentFile): Int {
+        val column = DocumentsContract.Document.COLUMN_FLAGS
+        return checkNotNull(resolver.query(doc.uri, arrayOf(column), null, null, null)).use {
+            check(it.moveToFirst()) { "保存先に再接続してください" }
+            it.getInt(0)
+        }
+    }
+    private fun connect(uri: Uri) {
+        val tree = selected(uri)
+        check(flags(tree) and Document.FLAG_DIR_SUPPORTS_CREATE != 0) {
+            "書き込み非対応です。フォルダの取り込みを選んでください。"
+        }
+        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    }
+    fun reconnect(name: String, uri: Uri) {
+        val previous = Uri.parse(checkNotNull(trees.getString("folder/$name", null)))
+        check(previous.authority == uri.authority &&
+            DocumentsContract.getTreeDocumentId(previous) == DocumentsContract.getTreeDocumentId(uri)) {
+            "同じ保存先を選び直してください。別のフォルダは Vault 管理から開けます。"
+        }
+        connect(uri)
+        check(trees.edit().putString("folder/$name", uri.toString()).commit())
+    }
+    private data class Remote(val uri: Uri, val path: String, val length: Long, val directory: Boolean)
+
+    private fun children(folder: Uri, columns: Array<String>, visit: (android.database.Cursor) -> Unit) {
+        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(folder))
+        checkNotNull(resolver.query(uri, columns, null, null, null)).use { cursor ->
+            check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                !cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)) { "保存先を読み込み中です。後でもう一度お試しください。" }
+            while (cursor.moveToNext()) visit(cursor)
+        }
+    }
+    private fun document(uri: Uri) = checkNotNull(DocumentFile.fromSingleUri(context, uri))
+    private fun child(folder: Uri, name: String): Uri? {
+        var found: Uri? = null
+        children(folder, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME)) { cursor ->
+            val candidate = checkNotNull(cursor.getString(1))
+            if (candidate.equals(name, ignoreCase = true)) {
+                check(found == null && name == candidate) { "同名の項目を整理してください。" }
+                found = DocumentsContract.buildDocumentUriUsingTree(folder, cursor.getString(0))
+            }
+        }
+        return found
+    }
+
+    // DocumentFile.listFiles followed by name, type and length makes multiple
+    // provider calls per note. Read each directory in one query, rejecting partial results.
+    private fun inventory(tree: Uri): List<Remote> {
+        val files = mutableListOf<Remote>()
+        val seen = mutableSetOf<String>()
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
+        fun visit(id: String, parent: String, depth: Int) {
+            check(depth <= 64 && seen.add(id)) { "フォルダの階層を確認してください" }
+            val directories = mutableListOf<Pair<String, String>>()
+            val names = mutableSetOf<String>()
+            children(DocumentsContract.buildDocumentUriUsingTree(tree, id), columns) { cursor ->
+                val name = checkNotNull(cursor.getString(1))
+                if (name.startsWith('.')) return@children
+                check(name.isNotBlank() && name.none { it == '/' || it == '\\' || it == '\u0000' })
+                check(names.add(name.lowercase())) { "同名ファイルを整理してください。" }
+                val child = checkNotNull(cursor.getString(0))
+                val directory = checkNotNull(cursor.getString(2)) == Document.MIME_TYPE_DIR
+                val path = parent + name
+                files += Remote(DocumentsContract.buildDocumentUriUsingTree(tree, child), path,
+                    if (cursor.isNull(3)) -1 else cursor.getLong(3), directory)
+                if (directory) directories += child to "$path/"
+            }
+            for ((child, path) in directories) visit(child, path, depth + 1)
+        }
+        visit(DocumentsContract.getTreeDocumentId(tree), "", 0)
+        return files
+    }
+    fun copyIn(uri: Uri, bridge: Bridge, live: Boolean = false): String? {
+        if (live) connect(uri) else selected(uri)
+        val versions = baseline(bridge.name).edit()
+        check(bridge.vault.listFiles()?.isEmpty() == true)
+        val files = inventory(uri)
+        check(live || files.isNotEmpty()) { "ファイルが見つかりません。権限や接続を確認してください。" }
+        for (file in files) {
+            val dest = File(bridge.vault, file.path)
+            check(dest.canonicalFile == dest.absoluteFile && !dest.exists())
+            if (file.directory) {
+                check(dest.mkdir())
+            } else {
+                val hex = checkNotNull(resolver.openInputStream(file.uri)).use { input ->
+                    dest.outputStream().use { out -> transferDigest(input, file.length, out, Long.MAX_VALUE) }
+                }
+                if (live) versions.putString(file.path, "$hex|$hex")
+            }
+        }
+        val first = bridge.list("list").optString(0, "")
+        if (live) {
+            check(versions.commit())
+            check(trees.edit().putString("folder/" + bridge.name, uri.toString()).commit())
+        }
+        remember(uri)
+        return first
+    }
+
+    private fun digest(doc: DocumentFile): String {
+        check(doc.isFile)
+        return digest(doc.uri, doc.length().takeIf { it > 0 } ?: -1)
+    }
+    private fun digest(uri: Uri, length: Long) =
+        checkNotNull(resolver.openInputStream(uri)).use { transferDigest(it, length) }
+    private fun digest(file: File): String {
+        check(file.isFile)
+        return file.inputStream().use { transferDigest(it, file.length()) }
+    }
+    private fun readMarkdown(uri: Uri, length: Long, expected: String): String {
+        if (length > MAX_FOLDER_FILE) throw FolderSizeException(MAX_FOLDER_FILE)
+        val bytes: ByteArray
+        val hash: String
+        if (length >= 0) {
+            bytes = ByteArray(length.toInt())
+            java.io.DataInputStream(checkNotNull(resolver.openInputStream(uri))).use {
+                it.readFully(bytes)
+                check(it.read() == -1) { "読み込み中に保存先が変更されました。" }
+            }
+            hash = transferDigest(bytes.inputStream(), length)
+        } else {
+            val out = java.io.ByteArrayOutputStream()
+            hash = checkNotNull(resolver.openInputStream(uri)).use { transferDigest(it, length, out) }
+            bytes = out.toByteArray()
+        }
+        check(hash == expected) { "読み込み中に保存先が変更されました。" }
+        return bytes.decodeToString(throwOnInvalidSequence = true)
+            .removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+    }
+    private fun remember(bridge: Bridge, path: String, local: String, remote: String) {
+        check(baseline(bridge.name).edit().putString(path, "$local|$remote").commit())
+    }
+    fun attach(bridge: Bridge, uri: Uri): String {
+        val doc = document(uri)
+        val name = checkNotNull(doc.name)
+        check(name.isNotBlank() && !name.contains('/') && !name.contains('\\'))
+        val path = "添付/$name"
+        checkNotNull(resolver.openInputStream(uri)).use {
+            bridge.saveAttachment(path, "", it, doc.length().takeIf { n -> n > 0 } ?: -1,
+                expected = null, limit = MAX_PICKED_ATTACHMENT)
+        }
+        return path
+    }
+    private fun pull(bridge: Bridge, path: String, version: String, uri: Uri, length: Long, remoteHash: String) {
+        val localHash = if (path.endsWith(".md", true)) {
+            val text = readMarkdown(uri, length, remoteHash)
+            bridge.obj("save", "path" to path, "text" to text, "version" to version).getString("version")
+        } else checkNotNull(resolver.openInputStream(uri)).use {
+            bridge.saveAttachment(path, version, it, length, remoteHash)
+        }
+        remember(bridge, path, localHash, remoteHash)
+    }
+
+    /** A user-initiated scan. Missing entries are never interpreted as deletions. */
+    suspend fun scan(bridge: Bridge, skip: suspend (String) -> Boolean): List<FolderIssue> {
+        val tree = Uri.parse(checkNotNull(trees.getString("folder/" + bridge.name, null)))
+        selected(tree)
+        val types = bridge.list("attachmentTypes").strings().toSet()
+        val remote = inventory(tree).filter { !it.directory && managedPath(it.path, types) }.associateBy { it.path }
+        val paths = bridge.list("list", "includeAttachments" to true).strings().toMutableSet()
+        paths += remote.keys
+        check(paths.map { it.lowercase() }.toSet().size == paths.size) { "大文字・小文字だけが異なるファイル名を確認してください。" }
+        val versions = baseline(bridge.name)
+        val issues = mutableListOf<FolderIssue>()
+        for (path in paths) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val file = File(bridge.vault, path)
+                check(file.canonicalFile == file.absoluteFile && file.toPath().startsWith(bridge.vault.toPath()))
+                val here = if (file.exists()) digest(file) else null
+                val entry = remote[path]
+                val there = entry?.let { digest(it.uri, it.length) }
+                val last = versions.getString(path, null)
+                val change = folderChange(last, here, there)
+                when {
+                    change == FolderChange.SAME -> {
+                        if (here == there && last != "$here|$there") remember(bridge, path, checkNotNull(here), checkNotNull(there))
+                    }
+                    change == FolderChange.CONFLICT -> issues += FolderIssue(path, true)
+                    change == FolderChange.MISSING -> issues += FolderIssue(path, false, "前回のファイルが見つかりません。両側の状態を確認してください。")
+                    path.endsWith(".md", true) && skip(path) -> issues += FolderIssue(path, false)
+                    change == FolderChange.PULL -> {
+                        checkNotNull(entry)
+                        pull(bridge, path, here.orEmpty(), entry.uri, entry.length, checkNotNull(there))
+                    }
+                    else -> reconcile(bridge, path, skip = skip)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (denied: SecurityException) { throw denied }
+            catch (error: FolderSizeException) { issues += FolderIssue(path, false, error.message) }
+            catch (_: FolderConflict) { issues += FolderIssue(path, true) }
+            catch (_: Exception) { issues += FolderIssue(path, false) }
+        }
+        return issues
+    }
+
+    /** Compare both sides with the last successfully verified versions. The caller
+     * serializes these operations. Rust remains the only writer of local notes. */
+    suspend fun reconcile(bridge: Bridge, path: String, keepBoth: Boolean = false,
+                          skip: suspend (String) -> Boolean = { false }): String? {
+        val uri = trees.getString("folder/" + bridge.name, null) ?: return null
+        val original = File(bridge.vault, path)
+        check(original.canonicalFile == original.absoluteFile && original.toPath().startsWith(bridge.vault.toPath()))
+        val localHash = digest(original)
+        val versions = baseline(bridge.name)
+        val last = versions.getString(path, null)
+        val name = path.substringAfterLast('/')
+        var folder = selected(Uri.parse(uri)).uri
+        for (part in path.split('/').dropLast(1)) {
+            check(part.isNotEmpty() && !part.startsWith('.'))
+            val found = child(folder, part)
+            folder = found ?: if (last == null) checkNotNull(DocumentsContract.createDocument(resolver, folder, Document.MIME_TYPE_DIR, part))
+                else error("保存先のフォルダが見つかりません")
+            check(document(folder).let { it.isDirectory && it.name == part })
+        }
+        val existing = child(folder, name)?.let(::document)
+        val remoteHash = existing?.let(::digest)
+        val change = folderChange(last, localHash, remoteHash)
+        fun receive() {
+            checkNotNull(existing)
+            pull(bridge, path, localHash, existing.uri, existing.length().takeIf { it > 0 } ?: -1,
+                checkNotNull(remoteHash))
+        }
+        if (keepBoth) {
+            check(change == FolderChange.CONFLICT) { "状態が変わりました。もう一度照合してください。" }
+            val copy = conflictCopyName(path)
+            if (path.endsWith(".md", true)) {
+                val current = bridge.obj("read", "path" to path).note()
+                check(current.version == localHash) { "編集中のため、もう一度照合してください。" }
+                bridge.obj("save", "path" to copy, "version" to "", "text" to current.text)
+            } else original.inputStream().use {
+                bridge.saveAttachment(copy, "", it, original.length(), localHash)
+            }
+            try { receive() }
+            catch (error: Exception) {
+                throw IllegalStateException("端末版は $copy に保存しました。外部版を再照合してください。", error)
+            }
+            return copy
+        }
+        when (change) {
+            FolderChange.SAME -> if (localHash == remoteHash && last != "$localHash|$localHash") remember(bridge, path, localHash, localHash)
+            FolderChange.MISSING -> error("保存先のファイルを確認できません。端末の版を保持しました。")
+            FolderChange.PULL -> {
+                check(!skip(path)) { "入力中のため外部版の取り込みを保留しました。" }
+                receive()
+            }
+            FolderChange.PUSH -> {
+                publish(folder, existing, name, original, localHash, remoteHash)
+                remember(bridge, path, localHash, localHash)
+            }
+            FolderChange.CONFLICT -> throw FolderConflict()
+        }
+        return null
+    }
+
+    private fun publish(folder: Uri, old: DocumentFile?, name: String,
+                        source: File, expected: String, previous: String?) {
+        val rename = DocumentsContract.Document.FLAG_SUPPORTS_RENAME
+        val warning = "この保存先は安全な置換に対応していません。端末のコピーを利用してください。"
+        check(old == null || flags(old) and rename != 0) { warning }
+        val temp = ".sanukite-" + UUID.randomUUID().toString()
+        var staged = document(checkNotNull(DocumentsContract.createDocument(resolver, folder, "application/octet-stream", "$temp.new")))
+        var committed = false
+        var backup: DocumentFile? = null
+        try {
+            check(staged.name == "$temp.new" && flags(staged) and rename != 0) { warning }
+            checkNotNull(resolver.openOutputStream(staged.uri, "w")).use { output ->
+                val sent = source.inputStream().use { transferDigest(it, source.length(), output) }
+                check(sent == expected) { "送信中に端末版が変更されました。" }
+            }
+            check(digest(staged) == expected)
+            if (old != null) {
+                check(digest(old) == previous) { "保存先が変更されました" }
+                backup = document(checkNotNull(DocumentsContract.renameDocument(resolver, old.uri, "$temp.old")) { warning })
+                check(backup.name == "$temp.old" && digest(backup) == previous) { "保存先が変更されました" }
+            }
+            check(child(folder, name) == null)
+            staged = document(checkNotNull(DocumentsContract.renameDocument(resolver, staged.uri, name)) { warning })
+            committed = true
+            check(staged.name == name && digest(staged) == expected) { "保存したファイルを確認してください" }
+            if (backup != null && digest(backup) == previous) {
+                // Only remove our verified backup after the new file was read back.
+                if (backup.delete()) backup = null
+            }
+        } finally {
+            if (!committed && staged.name == "$temp.new") staged.delete()
+            if (backup != null && child(folder, name) == null) DocumentsContract.renameDocument(resolver, backup.uri, name)
+        }
+    }
+
+    fun export(uri: Uri, bridge: Bridge) {
+        val tree = selected(uri)
+        check(tree.canWrite()) { "保存権限がありません" }
+        val folder = checkNotNull(tree.createDirectory("Sanukite-" + UUID.randomUUID().toString().take(8)))
+        fun copy(dir: File, into: DocumentFile) {
+            for (file in checkNotNull(dir.listFiles())) {
+                if (file.name.startsWith('.')) continue
+                check(file.canonicalFile == file.absoluteFile)
+                if (file.isDirectory) copy(file, checkNotNull(into.createDirectory(file.name)))
+                else {
+                    val target = checkNotNull(into.createFile("application/octet-stream", file.name))
+                    val count = checkNotNull(resolver.openOutputStream(target.uri, "w")).use { output ->
+                        file.inputStream().use { it.copyTo(output) }
+                    }
+                    check(count == file.length() && target.name == file.name) { "保存先がファイル名や内容を変更しました" }
+                }
+            }
+        }
+        copy(bridge.vault, folder)
+    }
+}

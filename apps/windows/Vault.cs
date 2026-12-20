@@ -1,0 +1,262 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
+using Microsoft.UI.Xaml;
+
+namespace Sanukite.Desktop;
+
+internal record Note(string Path, string Text, string Version);
+internal record Revision(string Id, string Path, string Text, string Version);
+internal record Match(string Path, string Snippet);
+internal record MatchPage(Match[] Items, string? Next);
+internal record Span(string Kind, int Start, int End);
+internal record Heading(string Title, int Level, int Start);
+internal record Link(string Target, int Start, int End);
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links)
+{
+    // One stable conversion per parse, before the result reaches the dispatcher.
+    // A heading, its emphasis and its links can overlap and share byte boundaries.
+    internal Parsed ForEditor(string text)
+    {
+        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0) return this;
+        var map = new TextMap(text);
+        var ordered = Spans.OrderBy(s => s.Start).ToArray();
+        for (int i = 0; i < ordered.Length; ++i)
+        {
+            var s = ordered[i];
+            ordered[i] = s with { Start = map.CharAt(s.Start), End = map.CharAt(s.End) };
+        }
+        for (int i = 0; i < Headings.Length; ++i)
+            Headings[i] = Headings[i] with { Start = map.CharAt(Headings[i].Start) };
+        for (int i = 0; i < Links.Length; ++i)
+        {
+            var link = Links[i];
+            Links[i] = link with { Start = map.CharAt(link.Start), End = map.CharAt(link.End) };
+        }
+        return this with { Spans = ordered };
+    }
+
+    // Inline formatting needs only spans contained by the viewport.
+    public IEnumerable<Span> Within(int start, int end)
+    {
+        int left = 0, right = Spans.Length;
+        while (left < right)
+        {
+            int mid = left + (right - left) / 2;
+            if (Spans[mid].Start < start) left = mid + 1;
+            else right = mid;
+        }
+        for (int i = left; i < Spans.Length && Spans[i].Start < end; ++i)
+            if (Spans[i].End <= end) yield return Spans[i];
+    }
+}
+internal record Proposal(string Id, string Path, string Before, string After, string Source, string Version);
+internal record CommandInfo(string Id, string Title);
+internal record Plugin(string Id, string Hash, CommandInfo[] Commands, string[] Permissions);
+internal record Pairing(string Credentials, string Vault, string? Origin);
+internal record Authorization(string Url, string Pending,
+    [property: System.Text.Json.Serialization.JsonPropertyName("user_code")] string? UserCode, int? Interval);
+internal record UpdatedKey(string Credentials);
+internal record SyncResult(int Pending, int Conflicts, int Sent, int Received, bool Review);
+internal record SyncPreview(string Token, int LocalCount, long LocalBytes, int RemoteCount, long RemoteBytes,
+    int Overlap, string[] Samples, string Action);
+internal record SyncItem(string Path, string Operation, long Bytes, string Reason);
+internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total);
+internal record Conflict(string Id, string Path, string? Local, string? Remote);
+internal record AgentList(bool Codex, bool Claude, bool Gemini);
+internal record Reading(string Text, bool Closed, bool Success, string Session);
+internal record ResourceId(string Id);
+internal record Attached(string Path);
+
+public sealed record Row(string Path, string Title, string Detail = "", int Depth = 0,
+    bool IsFolder = false, bool Closed = false)
+{
+    public string Glyph => IsFolder ? (Closed ? "\uE76C" : "\uE70D") : "\uE8A5";
+    public Thickness Indent => new(Math.Min(80, Depth * 14), 0, 0, 0);
+    public Visibility Details => Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+}
+
+internal sealed class Vault(string root)
+{
+    [DllImport("sanukite.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    private static extern IntPtr sanukite_call([MarshalAs(UnmanagedType.LPUTF8Str)] string request);
+
+    [DllImport("sanukite.dll", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    private static extern void sanukite_free(IntPtr result);
+
+    public string Root { get; } = Path.GetFullPath(root);
+    public string Name => new DirectoryInfo(Root).Name;
+    public static string OfflineFolder => Path.Combine(Preferences.Home, "オフラインメモ");
+    public bool IsOfflineFolder => Root.Equals(OfflineFolder, StringComparison.OrdinalIgnoreCase);
+
+    // A provider-backed path may block even in Directory.Exists. Probe it on
+    // the pool and never let a late read change the active editor by itself.
+    public Task<Note?> FirstNote(string? active, bool create = false) => Task.Run(async () =>
+    {
+        if (create) Directory.CreateDirectory(Root);
+        else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException("Vault の保存先を確認してください。");
+        return active == null ? null : await Read(active);
+    });
+
+    // Move JSON serialization, FFI, disk and network requests off the dispatcher.
+    // Every result is owned by Rust until copied and released with sanukite_free.
+    public Task<T> Call<T>(string op, JsonObject? fields = null, CancellationToken cancel = default) =>
+        Task.Run(() =>
+        {
+            var payload = fields ?? new JsonObject();
+            payload["op"] = op;
+            payload["root"] = Root;
+            if (Workspace.IsSmoke && Environment.GetCommandLineArgs() is [_, "--smoke", "--startup", _])
+                payload["stateDir"] = Path.Combine(Directory.GetParent(Root)!.FullName, "state");
+            cancel.ThrowIfCancellationRequested();
+            var result = sanukite_call(payload.ToJsonString());
+            if (result == IntPtr.Zero) throw new IOException("コアからの応答がありません。");
+            try
+            {
+                using var json = JsonDocument.Parse(Marshal.PtrToStringUTF8(result)!);
+                var reply = json.RootElement;
+                if (!reply.GetProperty("ok").GetBoolean())
+                {
+                    var reason = reply.GetProperty("error").GetString();
+                    if (reply.TryGetProperty("code", out var code) && code.GetString() == "unauthorized")
+                        throw new UnauthorizedAccessException(reason);
+                    throw new IOException(reason);
+                }
+                var info = (JsonTypeInfo<T>?)WireJson.Default.GetTypeInfo(typeof(T))
+                    ?? throw new InvalidOperationException($"Unknown response for {op}");
+                return reply.GetProperty("data").Deserialize(info)!;
+            }
+            finally { sanukite_free(result); }
+        }, cancel);
+
+    public Task Run(string op, JsonObject? fields = null) => Call<JsonElement>(op, fields);
+    public Task<Note> Read(string path) => Call<Note>("read", new() { ["path"] = path });
+    public Task<Note> Save(Note note) => Call<Note>("save", new() { ["path"] = note.Path, ["text"] = note.Text, ["version"] = note.Version });
+    public async Task<Parsed> Parse(string text, string path)
+    {
+        var result = await Call<Parsed>("parse", new() { ["text"] = text, ["path"] = path }).ConfigureAwait(false);
+        return result.ForEditor(text);
+    }
+
+    private byte[] Entropy => SHA256.HashData(Encoding.UTF8.GetBytes(Root));
+    private string KeyFile => Path.Combine(Preferences.Home, Convert.ToHexString(Entropy) + ".key");
+
+    public string? GetCredentials() => File.Exists(KeyFile)
+        ? Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(KeyFile), Entropy, DataProtectionScope.CurrentUser))
+        : null;
+    public void SetCredentials(string? credentials)
+    {
+        if (credentials is null) File.Delete(KeyFile);
+        else Preferences.Replace(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(credentials), Entropy, DataProtectionScope.CurrentUser));
+    }
+}
+
+internal sealed class Preferences
+{
+    public static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sanukite", "Desktop");
+    private static readonly string SettingsFile = Path.Combine(Home, "session.json");
+
+    public List<VaultSession> Vaults { get; set; } = [];
+    public ElementTheme Theme { get; set; }
+    public double FontSize { get; set; } = 17;
+    public bool Left { get; set; } = true;
+    public bool Right { get; set; } = true;
+    public string Mode { get; set; } = "live";
+    public string LastEditingMode { get; set; } = "live";
+
+    public static Preferences Load()
+    {
+        try
+        {
+            if (File.Exists(SettingsFile))
+                return JsonSerializer.Deserialize(File.ReadAllBytes(SettingsFile), WireJson.Default.Preferences) ?? new();
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
+        return new();
+    }
+    public VaultSession Select(string root)
+    {
+        var session = Vaults.FirstOrDefault(v => v.Root == root) ?? new VaultSession { Root = root };
+        Vaults.Remove(session);
+        Vaults.Insert(0, session);
+        return session;
+    }
+    public void Persist() => Replace(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(this, WireJson.Default.Preferences));
+
+    internal static void Replace(string path, byte[] bytes)
+    {
+        Directory.CreateDirectory(Home);
+        var tmp = Path.Combine(Home, Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllBytes(tmp, bytes);
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally { File.Delete(tmp); }
+    }
+}
+
+internal sealed class VaultSession
+{
+    public required string Root { get; init; }
+    public string? Active { get; set; }
+    public List<string> Tabs { get; set; } = [];
+    public Dictionary<string, Position> Positions { get; set; } = [];
+    public Dictionary<string, Plugin> Plugins { get; set; } = [];
+    public HashSet<string> Collapsed { get; set; } = [];
+    public string? Peer { get; set; }
+    public string? Provider { get; set; }
+    public bool OsFolder { get; set; }
+}
+
+internal record Position(int Caret, double Scroll);
+
+internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>? Read)
+{
+    internal static Resume Prepare()
+    {
+        var settings = Workspace.IsSmoke ? new Preferences() : Preferences.Load();
+        var args = Environment.GetCommandLineArgs();
+        string? root = null;
+        if (Workspace.IsSmoke)
+        {
+            if (args is [_, "--smoke", "--startup", var fixture] &&
+                File.Exists(System.IO.Path.Combine(fixture, ".sanukite-bench")))
+            {
+                root = System.IO.Path.GetFullPath(fixture);
+                settings.Select(root).Active = Workspace.FixturePath;
+            }
+        }
+        else if (args.Length > 1) root = System.IO.Path.GetFullPath(args[1]);
+        else root = settings.Vaults.FirstOrDefault()?.Root;
+        bool create = !Workspace.IsSmoke && root == null;
+        if (create) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Sanukite");
+        var active = settings.Vaults.FirstOrDefault(s => s.Root == root)?.Active;
+        return new(settings, root, root == null ? null : new Vault(root).FirstNote(active, create));
+    }
+}
+
+// Rust offsets are UTF-8 bytes. RichEdit uses UTF-16 code units, with a single CR per line.
+internal sealed class TextMap(string source)
+{
+    private readonly byte[] bytes = Encoding.UTF8.GetBytes(source);
+    private int lastByte, lastChar;
+
+    public int CharAt(int offset)
+    {
+        if (offset < lastByte)
+            lastChar -= Encoding.UTF8.GetCharCount(bytes, offset, lastByte - offset);
+        else
+            lastChar += Encoding.UTF8.GetCharCount(bytes, lastByte, offset - lastByte);
+        lastByte = offset;
+        return lastChar;
+    }
+
+    public static int ByteAt(string text, int caret) =>
+        Encoding.UTF8.GetByteCount(text.AsSpan(0, Math.Clamp(caret, 0, text.Length)));
+}

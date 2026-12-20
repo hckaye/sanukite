@@ -1,0 +1,23 @@
+# 継続的インテグレーション
+
+[実装計画](../PLAN.md) · [Windows](windows.md) · [Linux](linux.md) · [モバイルと Mac](mobile-build.md) · [課金](billing-setup.md)
+
+関連するファイルを変更したプルリクエスト、main または master への push、Actions 画面からの手動実行で起動する。同じワークフローとブランチまたはプルリクエストの古い実行は中止する。ドキュメントだけの変更では起動しない。パスで実行を絞るため、ブランチ保護の必須チェックに設定するときは未起動の扱いを確認する。
+
+| 定義 | ランナー | 確認する内容 |
+| --- | --- | --- |
+| [Rust と PC](../.github/workflows/desktop.yml) | Ubuntu 24.04、Windows Server 2025、macOS 26 | ワークスペースのテスト、TLS と同期、外部プロバイダーの模擬応答、CLI・コア・拡張ホスト・単体 Server の Release ビルドと Server の起動引数 |
+| 同上 | Windows | .NET 10 と WinUI の ReadyToRun 版と Native AOT 版の発行、両方で一時 Vault のスモークテスト。通常版では初回同期、AI の模擬 CLI 3 種、外部拡張 2 種と権限取り消しも確認 |
+| 同上 | Ubuntu | GTK 4 と GtkSourceView 5 をリンクし、拡張ホストを同じディレクトリに配置。Xvfb 上で GTK の入力と再起動、ローカル Server との同期を確認 |
+| [モバイルと Mac](../.github/workflows/mobile.yml) | Ubuntu | JDK 21、Android SDK 36、NDK 28.2、cargo-ndk 4.1.2。Kotlin バインディングと arm64-v8a・x86_64 用ライブラリ、単体テスト、デバッグ APK、端末テスト用 APK |
+| 同上 | macOS 26 | Swift バインディング、端末用とシミュレータ用ライブラリ、Mac のユニバーサルバイナリ、XcodeGen。配布署名をせず macOS・iOS アプリをビルドし、iPhone シミュレータで BridgeTests を実行 |
+| [公式同期](../.github/workflows/service.yml) | Ubuntu | Node.js 24、OpenSSL、固定バージョンの pnpm。[ローカルの Worker・SQLite・R2 と隔離復元試験](backup-recovery.md)、課金の模擬応答、Wrangler の dry-run |
+
+Android の実行試験には Actions の **Android and Apple clients** から手動で起動し、emulator をオンにする。KVM のある使い捨ての GitHub ホストランナーに Android 35 のエミュレータを起動し、`:app:connectedDebugAndroidTest` を実行する。通常のプルリクエストでは端末テスト用 APK のビルドまで行う。
+
+## 権限と範囲
+
+- [GitHub ホストランナー](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)だけを使用する。プルリクエストは `pull_request` で起動し、[GITHUB_TOKEN の権限](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)は contents の読み取りだけに設定する。チェックアウト後に認証情報を保存しない。
+- 使用するアクションは [checkout](https://github.com/actions/checkout)、[setup-dotnet](https://github.com/actions/setup-dotnet)、[setup-java](https://github.com/actions/setup-java)、[setup-node](https://github.com/actions/setup-node)。GitHub 公式のコミット SHA に固定している。更新時は提供元のリリースと照合する。
+- 本番サービス、課金、署名の秘密情報は設定しない。APK は開発用。CI の中で配布物の公開、ストア提出、クラウドへのデプロイを行わない。
+- 初版作成時にローカルで YAML 構文、参照するアクション、権限、Bash の構文を確認した。GitHub Actions 上での実行結果、実機、各同期先への実接続、性能の合格、利用者による UI・UX 評価は未確認。Windows の画面セッション、Android の KVM、Apple のインストール済みシミュレータが必要な箇所は、初回実行時に環境を確認する。

@@ -1,0 +1,446 @@
+use crate::{
+    markdown::{key, target_key},
+    vault::{db, hash, note_path, text_of},
+    *,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{LazyLock, Mutex},
+};
+
+// Only in-process UI calls can request cancellation. Each active request owns
+// a separate SQLite connection, so interrupting it never interrupts a save.
+static SEARCHES: LazyLock<Mutex<HashMap<uuid::Uuid, rusqlite::InterruptHandle>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct ActiveSearch(uuid::Uuid);
+
+impl ActiveSearch {
+    fn start(db: &Connection, value: &Value) -> Result<Self> {
+        let id = uuid::Uuid::parse_str(field(value, "searchId")?)?;
+        let mut active = SEARCHES
+            .lock()
+            .map_err(|_| anyhow::anyhow!("検索を開始できません"))?;
+        ensure!(!active.contains_key(&id), "同じ検索が進行中です");
+        active.insert(id, db.get_interrupt_handle());
+        Ok(Self(id))
+    }
+}
+impl Drop for ActiveSearch {
+    fn drop(&mut self) {
+        if let Ok(mut active) = SEARCHES.lock() {
+            active.remove(&self.0);
+        }
+    }
+}
+pub fn cancel(r: &Value) -> Result<Value> {
+    let id = uuid::Uuid::parse_str(field(r, "searchId")?)?;
+    if let Ok(active) = SEARCHES.lock()
+        && let Some(handle) = active.get(&id)
+    {
+        handle.interrupt();
+    }
+    Ok(Value::Null)
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, modified TEXT, stem TEXT, title TEXT);
+CREATE INDEX IF NOT EXISTS stems ON files(stem);
+CREATE INDEX IF NOT EXISTS titles ON files(title);
+CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(path,body,tokenize='trigram');
+CREATE TABLE IF NOT EXISTS links(path TEXT, target TEXT, PRIMARY KEY(path,target));
+CREATE INDEX IF NOT EXISTS targets ON links(target);
+";
+impl Vault {
+    fn index_db(&self) -> Result<Connection> {
+        let index = db(&self.state.join("search.sqlite"), SCHEMA)?;
+        if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 2 {
+            // Re-index the old link keys without touching drafts, pending edits or Markdown.
+            let tx = index.unchecked_transaction()?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
+                CREATE INDEX IF NOT EXISTS alias_keys ON aliases(target);
+                UPDATE files SET modified='';
+                PRAGMA user_version=2")?;
+            tx.commit()?;
+        }
+        // Only the disposable search index can use relaxed fsync, never drafts or the outbox.
+        index.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(index)
+    }
+    fn index_one(
+        &self,
+        db: &Connection,
+        path: &str,
+        data: Option<&[u8]>,
+        stamp: &str,
+    ) -> Result<()> {
+        let row = db
+            .query_row("SELECT rowid FROM files WHERE path=?", [path], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?;
+        if let Some(row) = row {
+            db.execute("DELETE FROM docs WHERE rowid=?", [row])?;
+            db.execute("DELETE FROM links WHERE path=?", [path])?;
+            db.execute("DELETE FROM aliases WHERE path=?", [path])?;
+            db.execute("DELETE FROM files WHERE path=?", [path])?;
+        }
+        if let Some(data) = data {
+            let text = text_of(data)?;
+            let stem = key(&path[..path.len() - 3]);
+            let title = stem.rsplit('/').next().unwrap_or("");
+            db.execute(
+                "INSERT INTO files VALUES(?,?,?,?)",
+                params![path, stamp, stem, title],
+            )?;
+            db.execute(
+                "INSERT INTO docs(rowid,path,body) VALUES(?,?,?)",
+                params![db.last_insert_rowid(), path, text],
+            )?;
+            let mut q = db.prepare_cached("INSERT OR IGNORE INTO links VALUES(?,?)")?;
+            for link in markdown::parse_at(&text, Some(path)).links {
+                q.execute(params![path, target_key(&link.target)])?;
+            }
+            for alias in markdown::aliases(&text) {
+                db.execute(
+                    "INSERT OR IGNORE INTO aliases VALUES(?,?,?)",
+                    params![path, target_key(&alias), alias],
+                )?;
+            }
+        }
+        Ok(())
+    }
+    pub fn update_index(&self, path: &str, data: Option<&[u8]>) -> Result<()> {
+        if !note_path(path) {
+            return Ok(());
+        }
+        let db = self.index_db()?;
+        let tx = db.unchecked_transaction()?;
+        self.index_one(&tx, path, data, "")?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn index_all(&self) -> Result<Value> {
+        let files = self.inventory(true)?;
+        let db = self.index_db()?;
+        let mut saved = db
+            .prepare("SELECT path,modified FROM files")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        let mut skipped = vec![];
+        let mut count = 0;
+        for batch in files.chunks(32) {
+            let mut work = vec![];
+            for (path, stamp) in batch {
+                if saved.remove(path).as_deref() != Some(stamp.as_str()) {
+                    work.push((path, stamp));
+                }
+            }
+            if work.is_empty() {
+                continue;
+            }
+            let tx = db.unchecked_transaction()?;
+            for (path, stamp) in work {
+                let Ok(Some(bytes)) = self.bytes(path) else {
+                    skipped.push(path);
+                    continue;
+                };
+                if text_of(&bytes).is_err() {
+                    skipped.push(path);
+                    continue;
+                }
+                self.index_one(&tx, path, Some(&bytes), stamp)?;
+                count += 1;
+            }
+            tx.commit()?;
+        }
+        if !saved.is_empty() {
+            let tx = db.unchecked_transaction()?;
+            for p in saved.keys() {
+                if !self.locate(p, false)?.try_exists()? {
+                    self.index_one(&tx, p, None, "")?;
+                }
+            }
+            tx.commit()?;
+        }
+        Ok(json!({"count":files.len()-skipped.len(),"updated":count,"skipped":skipped}))
+    }
+    fn resolve(&self, db: &Connection, target: &str) -> Result<Vec<String>> {
+        let k = target_key(target);
+        if k.is_empty() {
+            return Ok(vec![]);
+        }
+        let (lookup, sql) = if let Some(full) = k.strip_prefix("./") {
+            (full, "SELECT path FROM files WHERE stem=?1 ORDER BY path")
+        } else {
+            (
+                k.as_str(),
+                "SELECT path FROM files WHERE stem=?1 OR title=?1 OR path IN(SELECT path FROM aliases WHERE target=?1) ORDER BY stem=?1 DESC,title=?1 DESC,path",
+            )
+        };
+        let mut q = db.prepare_cached(sql)?;
+        let names = q
+            .query_map([lookup], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(names)
+    }
+    fn inbound(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
+        let stem = target_key(path);
+        let title = stem.rsplit('/').next().unwrap_or("");
+        let mut keys = vec![format!("./{stem}"), stem.clone(), title.to_owned()];
+        keys.extend(
+            db.prepare("SELECT target FROM aliases WHERE path=?")?
+                .query_map([path], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
+        let mut candidates = BTreeSet::new();
+        let mut q = db.prepare("SELECT path FROM links WHERE target=?")?;
+        for target in keys {
+            if self.resolve(db, &target)? == [path] {
+                for entry in q.query_map([target], |r| r.get::<_, String>(0))? {
+                    candidates.insert(entry?);
+                }
+            }
+        }
+        Ok(candidates)
+    }
+    pub fn rename_preview(&self, path: &str, to: &str) -> Result<Value> {
+        ensure!(
+            note_path(path) && note_path(to),
+            "Markdown を選んでください"
+        );
+        ensure!(self.locate(path, false)?.is_file(), "元ノートがありません");
+        ensure!(
+            !self.locate(to, true)?.try_exists()?,
+            "変更先の名前は使用中です"
+        );
+        let scanned = self.index_all()?;
+        ensure!(
+            scanned["skipped"] == json!([]),
+            "読み込めないノートがあります"
+        );
+        let db = self.index_db()?;
+        let old = target_key(path);
+        let title = old.rsplit('/').next().unwrap_or("");
+        let mut result = vec![];
+        if to.contains(['#', '[', ']', '|']) || path.contains(['#', '[', ']', '|']) {
+            return Ok(json!(result));
+        }
+        for source in self.inbound(&db, path)? {
+            if source == path {
+                continue;
+            }
+            let bytes = self
+                .bytes(&source)?
+                .context("参照元を再読み込みしてください")?;
+            let before = text_of(&bytes)?;
+            let mut after = before.clone();
+            let mut end = before.len();
+            for link in markdown::parse_at(&before, Some(&source))
+                .links
+                .into_iter()
+                .rev()
+            {
+                let Some(range) = link.destination else {
+                    continue;
+                };
+                if range.end > end || self.resolve(&db, &link.target)? != [path] {
+                    continue;
+                }
+                let raw = &before[range.clone()];
+                let next = if link.wiki {
+                    let original = raw.trim();
+                    let k = target_key(original);
+                    // A frontmatter alias continues to work; only literal names move.
+                    if k != old && k != title && k != format!("./{old}") {
+                        continue;
+                    }
+                    let new = if original.contains('/') {
+                        to
+                    } else {
+                        to.rsplit('/').next().unwrap_or(to)
+                    };
+                    let mut new = if original.to_ascii_lowercase().ends_with(".md") {
+                        new
+                    } else {
+                        &new[..new.len() - 3]
+                    }
+                    .to_owned();
+                    if original.starts_with("./") {
+                        new.insert_str(0, "./")
+                    }
+                    if self
+                        .resolve(&db, &new)?
+                        .iter()
+                        .any(|candidate| candidate != path)
+                    {
+                        continue;
+                    }
+                    raw.replacen(original, &new, 1)
+                } else {
+                    markdown::relative_url(&source, to)
+                };
+                end = range.start;
+                after.replace_range(range, &next);
+            }
+            if before != after {
+                result.push(
+                    json!({"path":source,"version":hash(&bytes),"before":before,"after":after}),
+                );
+            }
+        }
+        Ok(Value::Array(result))
+    }
+    pub fn index_ops(&self, op: &str, r: &Value) -> Result<Value> {
+        if op == "index" {
+            return self.index_all();
+        }
+        if op == "renamePreview" {
+            return self.rename_preview(field(r, "path")?, field(r, "to")?);
+        }
+        let db = self.index_db()?;
+        if op == "aliases" {
+            let mut q = db.prepare("SELECT path,title FROM aliases ORDER BY title,path")?;
+            let rows = q.query_map([], |r| {
+                Ok(json!({"path":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?}))
+            })?;
+            return Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?));
+        }
+        if op == "resolve" {
+            return Ok(json!(self.resolve(&db, field(r, "target")?)?));
+        }
+        if op == "backlinks" {
+            return Ok(json!(self.inbound(&db, field(r, "path")?)?));
+        }
+        let query = field(r, "query")?.trim();
+        ensure!(
+            query.len() <= 4096 && !query.contains('\0'),
+            "検索語が長すぎます"
+        );
+        let limit = r["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
+        // Rank names before limiting the (potentially much larger) body result set.
+        // In particular a short Japanese query must not sort every note body.
+        let _active = r
+            .get("searchId")
+            .map(|_| ActiveSearch::start(&db, r))
+            .transpose()?;
+        let needle = key(query);
+        let paged = op == "searchPage";
+        let want = limit + usize::from(paged);
+        let mut rank = -1i64;
+        let mut name = String::new();
+        let mut rowid = 0i64;
+        if let Some(cursor) = r["cursor"].as_str().filter(|s| !s.is_empty() && paged) {
+            let (term, level, path, row): (String, i64, String, i64) =
+                serde_json::from_str(cursor)?;
+            ensure!(
+                term == query && (0..=4).contains(&level) && row >= 0,
+                "検索結果をもう一度開いてください"
+            );
+            (rank, name, rowid) = (level, path, row);
+        }
+        // Seek past the last returned name or FTS row. A name can also be a
+        // body hit on any later page, so exclude all named hits in SQL.
+        const NAMED: &str = "WITH ranked(path,rank) AS (
+                SELECT path,CASE WHEN title=?1 OR stem=?1 THEN 0 ELSE 2 END
+                    FROM files WHERE instr(stem,?1)>0
+                UNION ALL
+                SELECT path,CASE WHEN target=?1 THEN 1 ELSE 3 END
+                    FROM aliases WHERE instr(target,?1)>0
+            ) ";
+        let mut out = Vec::with_capacity(limit);
+        let tx = db.unchecked_transaction()?;
+        let mut more = false;
+        if rank < 4 {
+            let mut names = tx.prepare(&format!(
+                "{NAMED}, best AS (
+                SELECT path,min(rank) AS relevance FROM ranked GROUP BY path
+                HAVING (min(rank),path)>(?2,?3)
+                ORDER BY relevance,path LIMIT ?4
+            )
+            SELECT best.path,best.relevance,docs.body FROM best
+            JOIN files ON files.path=best.path JOIN docs ON docs.rowid=files.rowid
+            ORDER BY best.relevance,best.path"
+            ))?;
+            let mut named = names.query(params![needle, rank, name, want])?;
+            while let Some(row) = named.next()? {
+                if out.len() == limit {
+                    more = true;
+                    break;
+                }
+                name = row.get(0)?;
+                rank = row.get(1)?;
+                let text = row.get_ref(2)?.as_str()?;
+                out.push(json!({"path":name,"snippet":snippet(text,&needle)}));
+            }
+        }
+        if out.len() < want && !more {
+            let (condition, pattern) = if query.chars().count() >= 3 {
+                (
+                    "docs MATCH ?2",
+                    format!("\"{}\"", query.replace('"', "\"\"")),
+                )
+            } else {
+                (
+                    "(instr(lower(path),lower(?2)) OR instr(lower(body),lower(?2)))",
+                    query.into(),
+                )
+            };
+            let mut stmt = tx.prepare(&format!(
+                "{NAMED} SELECT rowid,path,body FROM docs WHERE {condition} AND rowid>?3
+                AND rowid NOT IN (SELECT files.rowid FROM ranked JOIN files USING(path))
+                ORDER BY rowid LIMIT ?4"
+            ))?;
+            let mut rows = stmt.query(params![needle, pattern, rowid, want - out.len()])?;
+            while let Some(row) = rows.next()? {
+                if out.len() == limit {
+                    more = true;
+                    break;
+                }
+                rowid = row.get(0)?;
+                rank = 4;
+                name.clear();
+                let text = row.get_ref(2)?.as_str()?;
+                out.push(json!({"path":row.get::<_,String>(1)?,"snippet":snippet(text,&needle)}));
+            }
+        }
+        tx.commit()?;
+        if !paged {
+            return Ok(Value::Array(out));
+        }
+        let next = more
+            .then(|| serde_json::to_string(&(query, rank, name, rowid)))
+            .transpose()?;
+        Ok(json!({"items":out,"next":next}))
+    }
+}
+
+fn snippet<'a>(text: &'a str, needle: &str) -> &'a str {
+    let pos = if let Some(p) = text.find(needle) {
+        p
+    } else if needle.chars().any(char::is_lowercase) {
+        // A character can expand when lowercased. Map to a boundary in the original.
+        let folded = text.to_lowercase();
+        let offset = folded.find(needle).unwrap_or(0);
+        let mut count = 0;
+        text.char_indices()
+            .find_map(|(i, c)| {
+                count += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+                (count > offset).then_some(i)
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let start = text[..pos]
+        .char_indices()
+        .rev()
+        .nth(31)
+        .map_or(0, |(n, _)| n);
+    let end = text[start..]
+        .char_indices()
+        .nth(120)
+        .map_or(text.len(), |(n, _)| start + n);
+    text[start..end].trim()
+}

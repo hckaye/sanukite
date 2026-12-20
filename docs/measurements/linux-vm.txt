@@ -1,0 +1,29 @@
+Guest Linux 6.1.0-50-amd64 x86_64 GNU/Linux
+SAMPLE z launch=9.05 mapped_title=15.45 key_sent=16.01 saved=16.23
+VmHWM:	   51584 kB
+VmRSS:	   48724 kB
+After two seconds:
+VmHWM:	   51584 kB
+VmRSS:	   50712 kB
+Pss:               47434 kB
+Private_Clean:         0 kB
+Private_Dirty:     44124 kB
+SAMPLE y launch=18.76 mapped_title=22.05 key_sent=22.47 saved=22.76
+VmHWM:	   52576 kB
+VmRSS:	   49660 kB
+After two seconds:
+VmHWM:	   52576 kB
+VmRSS:	   49928 kB
+Pss:               46830 kB
+Private_Clean:         0 kB
+Private_Dirty:     43648 kB
+SAMPLE x launch=25.19 mapped_title=28.47 key_sent=28.84 saved=29.23
+VmHWM:	   52416 kB
+VmRSS:	   48956 kB
+After two seconds:
+VmHWM:	   52416 kB
+VmRSS:	   49724 kB
+Pss:               46698 kB
+Private_Clean:         0 kB
+Private_Dirty:     43536 kB
+SANUKITE_SMOKE_OK

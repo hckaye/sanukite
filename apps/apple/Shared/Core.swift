@@ -1,0 +1,387 @@
+import Foundation
+import Security
+
+struct Note: Decodable {
+    let path: String
+    var text: String
+    let version: String
+}
+struct Hit: Decodable, Identifiable {
+    let path: String
+    let snippet: String
+    var id: String { path }
+}
+struct SearchPage: Decodable {
+    let items: [Hit]
+    let next: String?
+}
+struct Alias: Decodable { let path, title: String }
+struct Version: Decodable, Identifiable {
+    let id: String
+    let path: String?
+    let text, local, remote: String?
+}
+struct Proposal: Decodable, Identifiable {
+    let id: String
+    let before, after, path, source, version: String
+}
+struct CommandList: Decodable {
+    struct Item: Decodable {
+        let title: String
+        let description: String?
+    }
+    let source: String
+    let items: [Item]
+}
+enum CommandResult: Decodable {
+    case proposal(Proposal)
+    case list(CommandList)
+
+    private enum Keys: String, CodingKey { case id, items }
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        if fields.contains(.items) {
+            let list = try CommandList(from: decoder)
+            guard !fields.contains(.id), list.items.count <= 100 else {
+                throw Failure("コマンドの一覧を表示できません。最大 100 件です。")
+            }
+            self = .list(list)
+        } else {
+            self = .proposal(try Proposal(from: decoder))
+        }
+    }
+}
+struct Connected: Decodable {
+    let credentials: String
+    let origin, vault: String?
+    var serverDestination: String {
+        [origin, vault].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+struct SyncResult: Decodable {
+    let pending, conflicts, received: Int
+    let review: Bool
+}
+struct SyncStatus: Decodable {
+    struct Item: Decodable {
+        let path, operation, reason: String
+        let bytes: Int64
+    }
+    let linked, review: Bool
+    let pending, conflicts: Int
+    // Only syncDetails includes the file list. Startup uses the small status response.
+    let items: [Item]?
+    let total: Int?
+}
+struct SyncPreview: Decodable {
+    enum Action: String, Decodable { case create, open, merge }
+    let token: String
+    let localCount, remoteCount, overlap: Int
+    let localBytes, remoteBytes: Int64
+    let samples: [String]
+    let action: Action
+}
+struct Attachment: Decodable { let path: String }
+struct Span: Decodable {
+    let kind: String
+    let start, end: Int
+}
+struct Heading: Decodable {
+    let title: String
+    let start: Int
+}
+struct NoteLink: Decodable {
+    let target: String
+    let start, end: Int
+}
+struct Markdown: Decodable {
+    var spans: [Span] = []
+    var headings: [Heading] = []
+    var links: [NoteLink] = []
+    private enum CodingKeys: String, CodingKey { case spans, headings, links }
+    private var paintIndex: [Int: [Span]] = [:]
+    private static let block = 2048
+    // Keep TextKit edits close to the viewport on long notes, with a buffer
+    // for scrolling. The parser still retains the complete outline and links.
+    static let windowThreshold = 24_576
+    struct PaintWindow {
+        private var previous: NSRange?
+        mutating func update(text: NSString, force: Bool, visible: () -> (Int, Int)) -> NSRange? {
+            let length = text.length
+            guard length > Markdown.windowThreshold else {
+                previous = nil
+                return force ? NSRange(location: 0, length: length) : nil
+            }
+            let (first, last) = visible()
+            if !force, let previous, first >= previous.location,
+               last <= NSMaxRange(previous), NSMaxRange(previous) <= length { return nil }
+            let start = max(0, min(length, first) - Markdown.block)
+            let end = min(length, max(start, min(last, length)) + Markdown.block, start + Markdown.windowThreshold)
+            previous = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
+            return previous
+        }
+    }
+    // Decode byte offsets in one pass, even with nested spans and decomposed text.
+    mutating func toUTF16(in source: String) {
+        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty else { return }
+        var mapping = [Int: Int]()
+        for span in spans { mapping[span.start] = -1; mapping[span.end] = -1 }
+        for heading in headings { mapping[heading.start] = -1 }
+        for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
+        var bytes = 0, units = 0
+        for scalar in source.unicodeScalars {
+            if units & 4095 == 0 && Task.isCancelled { return }
+            if mapping[bytes] != nil { mapping[bytes] = units }
+            bytes += scalar.utf8.count
+            units += scalar.utf16.count
+        }
+        mapping[bytes] = units
+        spans = spans.compactMap {
+            guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
+            return Span(kind: $0.kind, start: a, end: b)
+        }
+        headings = headings.compactMap {
+            guard let a = mapping[$0.start], a >= 0 else { return nil }
+            return Heading(title: $0.title, start: a)
+        }
+        links = links.compactMap {
+            guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
+            return NoteLink(target: $0.target, start: a, end: b)
+        }
+        guard units > Self.windowThreshold else { return }
+        func index(_ span: Span, into blocks: inout [Int: [Span]]) {
+            for n in (span.start / Self.block)...((span.end - 1) / Self.block) {
+                blocks[n, default: []].append(span)
+            }
+        }
+        for span in spans { index(span, into: &paintIndex) }
+        for link in links {
+            index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
+        }
+    }
+    func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
+        guard window.length > 0 else { return }
+        func draw(_ span: Span) {
+            guard span.end > window.location, span.start < NSMaxRange(window),
+                  reading || span.kind != "underline" else { return }
+            let start = max(span.start, window.location)
+            apply(span.kind, NSRange(location: start, length: min(span.end, NSMaxRange(window)) - start))
+        }
+        if paintIndex.isEmpty {
+            for span in spans { draw(span) }
+            if reading {
+                for link in links { draw(Span(kind: "underline", start: link.start, end: link.end)) }
+            }
+            return
+        }
+        // A long, nested block must be found even if its opening marker is
+        // offscreen. Emit it once, in the first bucket that this window visits.
+        let first = window.location / Self.block
+        for n in first...((NSMaxRange(window) - 1) / Self.block) {
+            guard let entries = paintIndex[n] else { continue }
+            for span in entries where n == first || span.start >= n * Self.block { draw(span) }
+        }
+    }
+    static func completionRange(in text: NSString, caret: Int) -> NSRange? {
+        guard caret >= 2, caret <= text.length else { return nil }
+        let preceding = NSRange(location: max(0, caret - 96), length: min(caret, 96))
+        let marker = text.range(of: "[[", options: .backwards, range: preceding)
+        guard marker.location != NSNotFound else { return nil }
+        return NSRange(location: marker.location, length: caret - marker.location)
+    }
+    func completions(in source: String, caret: Int, labels: [Alias], paths: [Hit]) -> [String] {
+        let text = source as NSString
+        guard let marker = Self.completionRange(in: text, caret: caret) else { return [] }
+        let typed = text.substring(with: NSRange(location: marker.location + 2, length: marker.length - 2))
+        guard !typed.contains("]"), !typed.contains("\n") else { return [] }
+        var result: [String] = []
+        func add(_ candidate: String) {
+            if (typed.isEmpty || candidate.localizedCaseInsensitiveContains(typed)) && !result.contains(candidate) {
+                result.append(candidate)
+            }
+        }
+        for heading in headings { if result.count >= 5 { break }; add("#" + heading.title) }
+        for alias in labels { if result.count >= 5 { break }; add(String(alias.path.dropLast(3)) + "|" + alias.title) }
+        for file in paths { if result.count >= 5 { break }; add(String(file.path.dropLast(3))) }
+        return result
+    }
+    func taskAt(_ offset: Int, in text: NSString) -> (NSRange, String)? {
+        guard let span = spans.first(where: { $0.kind == "task" && ($0.start..<$0.end).contains(offset) }),
+              span.end >= span.start + 3, offset >= span.end - 3, span.end <= text.length else { return nil }
+        let range = NSRange(location: span.end - 2, length: 1)
+        switch text.substring(with: NSRange(location: span.end - 3, length: 3)) {
+        case "[ ]": return (range, "x")
+        case "[x]", "[X]": return (range, " ")
+        default: return nil
+        }
+    }
+}
+
+struct Failure: LocalizedError {
+    let reason: String
+    init(_ text: String) { reason = text }
+    var errorDescription: String? { reason }
+}
+struct Unauthorized: LocalizedError {
+    var errorDescription: String? { "認証情報を確認してください" }
+}
+
+struct Core {
+    let root: URL
+    let state: URL
+    let external: Bool
+    let selectedFolder: Bool
+    static var scratch: Core { Core(root: local.appendingPathComponent(".一時メモ"), external: false) }
+    var isScratch: Bool { !selectedFolder && root.lastPathComponent == ".一時メモ" }
+    var name: String { isScratch ? "一時メモ" : root.lastPathComponent }
+    static var base: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Sanukite", isDirectory: true)
+    }
+    static var local: URL { base.appendingPathComponent("Vaults", isDirectory: true) }
+    init(root: URL, external: Bool, selected: Bool = false) {
+        self.root = root
+        self.external = external
+        selectedFolder = selected || external
+        state = Core.base.appendingPathComponent("State", isDirectory: true)
+    }
+    private func prepare() throws {
+        let fs = FileManager.default
+        #if os(iOS)
+        try fs.createDirectory(at: state, withIntermediateDirectories: true)
+        #endif
+        if !selectedFolder { try fs.createDirectory(at: root, withIntermediateDirectories: true) }
+    }
+    func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
+        let stateless = operation == "parse" || operation == "cancelSearch"
+        if !stateless { try prepare() }
+        var request = fields
+        request["op"] = operation
+        // The desktop client shares the Rust default with the local MCP process.
+        #if os(iOS)
+        request["stateDir"] = state.path
+        #endif
+        func invoke(_ folder: URL) throws -> Any {
+            request["root"] = folder.path
+            let input = try JSONSerialization.data(withJSONObject: request)
+            let output = call(request: String(decoding: input, as: UTF8.self))
+            guard let response = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
+            else { throw Failure("応答を確認できません") }
+            if response["code"] as? String == "unauthorized" { throw Unauthorized() }
+            guard response["ok"] as? Bool == true, let data = response["data"]
+            else { throw Failure(response["error"] as? String ?? "処理に失敗しました") }
+            return data
+        }
+        guard selectedFolder, !stateless, !operation.hasPrefix("agent"),
+              !operation.hasPrefix("official"), !operation.hasPrefix("oidc") else { return try invoke(root) }
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        #if os(iOS)
+        guard access else { throw Failure("フォルダを選び直してください") }
+        #endif
+        guard external else { return try invoke(root) }
+        var error: NSError?
+        var result: Result<Any, Error>?
+        let coordinator = NSFileCoordinator()
+        if ["read", "list", "search", "searchPage", "index", "history", "backlinks", "resolve", "aliases"].contains(operation) {
+            coordinator.coordinate(readingItemAt: root, options: [], error: &error) { url in
+                result = Result { try invoke(url) }
+            }
+        } else {
+            coordinator.coordinate(writingItemAt: root, options: .forMerging, error: &error) { url in
+                result = Result { try invoke(url) }
+            }
+        }
+        if let error { throw error }
+        guard let result else { throw Failure("フォルダにアクセスできません") }
+        return try result.get()
+    }
+
+    func decoded<T: Decodable>(_ type: T.Type, _ op: String, _ fields: [String: Any]) throws -> T {
+        let result = try process(op, fields)
+        let json = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
+        return try JSONDecoder().decode(type, from: json)
+    }
+    func get<T: Decodable>(_ type: T.Type, _ op: String, _ fields: [String: Any] = [:]) async throws -> T {
+        try await Task.detached(priority: .userInitiated) { try decoded(type, op, fields) }.value
+    }
+    func run(_ op: String, _ fields: [String: Any] = [:]) async throws {
+        try await Task.detached(priority: .utility) { _ = try process(op, fields) }.value
+    }
+    func bookmark() throws -> Data {
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        #if os(iOS)
+        guard access else { throw Failure("フォルダを選び直してください") }
+        #endif
+        guard FileManager.default.isReadableFile(atPath: root.path) else {
+            throw Failure("保存先を開けません。接続とアクセス権を確認してください。")
+        }
+        return try root.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+    static func restore(_ data: Data, osSync: Bool) throws -> Core {
+        var stale = false
+        let options: URL.BookmarkResolutionOptions = [.withoutUI]
+        let url = try URL(resolvingBookmarkData: data, options: options, relativeTo: nil, bookmarkDataIsStale: &stale)
+        // A stale bookmark may still resolve to a moved directory. open() verifies
+        // access and replaces the bookmark before using the selected folder again.
+        return Core(root: url, external: osSync, selected: true)
+    }
+    func export(to directory: URL) async throws {
+        try await Task.detached(priority: .utility) {
+            let source = root.startAccessingSecurityScopedResource()
+            let destination = directory.startAccessingSecurityScopedResource()
+            defer {
+                if source { root.stopAccessingSecurityScopedResource() }
+                if destination { directory.stopAccessingSecurityScopedResource() }
+            }
+            let target = directory.appendingPathComponent(name + "-" + String(UUID().uuidString.prefix(8)))
+            guard !(target.standardizedFileURL.path + "/").hasPrefix(root.standardizedFileURL.path + "/") else {
+                throw Failure("別のフォルダを選んでください")
+            }
+            var error: NSError?
+            var copyError: Error?
+            NSFileCoordinator().coordinate(readingItemAt: root, options: [], writingItemAt: target, options: [],
+                                           error: &error) { source, destination in
+                do { try FileManager.default.copyItem(at: source, to: destination) }
+                catch { copyError = error }
+            }
+            if let error { throw error }
+            if let copyError { throw copyError }
+        }.value
+    }
+}
+
+enum Secret {
+    private static func key(_ name: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "app.sanukite.server",
+         kSecAttrAccount as String: name]
+    }
+    static func get(_ name: String) throws -> String? {
+        var query = key(name)
+        query[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let result = SecItemCopyMatching(query as CFDictionary, &value)
+        if result == errSecItemNotFound { return nil }
+        guard result == errSecSuccess, let bytes = value as? Data else { throw Failure("キーチェーンを確認してください") }
+        return String(data: bytes, encoding: .utf8)
+    }
+    static func put(_ name: String, _ value: String?) throws {
+        let query = key(name)
+        guard let value else {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure("接続情報を解除できません") }
+            return
+        }
+        let fields: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: Data(value.utf8)
+        ]
+        let result = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+        if result == errSecSuccess { return }
+        guard result == errSecItemNotFound,
+              SecItemAdd(query.merging(fields) { _, b in b } as CFDictionary, nil) == errSecSuccess
+        else { throw Failure("接続情報を保存できません") }
+    }
+}

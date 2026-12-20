@@ -1,0 +1,10 @@
+/.build-tools/
+/.idea/
+/.gradle/
+**/build/
+**/target/
+local.properties
+*.jks
+*.keystore
+key.properties
+/generated/

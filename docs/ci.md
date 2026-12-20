@@ -20,4 +20,4 @@ Android の実行試験には Actions の **Android and Apple clients** から�
 - [GitHub ホストランナー](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)だけを使用する。プルリクエストは `pull_request` で起動し、[GITHUB_TOKEN の権限](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)は contents の読み取りだけに設定する。チェックアウト後に認証情報を保存しない。
 - 使用するアクションは [checkout](https://github.com/actions/checkout)、[setup-dotnet](https://github.com/actions/setup-dotnet)、[setup-java](https://github.com/actions/setup-java)、[setup-node](https://github.com/actions/setup-node)。GitHub 公式のコミット SHA に固定している。更新時は提供元のリリースと照合する。
 - 本番サービス、課金、署名の秘密情報は設定しない。APK は開発用。CI の中で配布物の公開、ストア提出、クラウドへのデプロイを行わない。
-- 初版作成時にローカルで YAML 構文、参照するアクション、権限、Bash の構文を確認した。GitHub Actions 上での実行結果、実機、各同期先への実接続、性能の合格、利用者による UI・UX 評価は未確認。Windows の画面セッション、Android の KVM、Apple のインストール済みシミュレータが必要な箇所は、初回実行時に環境を確認する。
+- 初版作成時にローカルで YAML 構文、参照するアクション、権限、Bash の構文を確認した。最新の実行状況は [開発引き継ぎ](../HANDOFF.md) で管理する。CI が通っても実機、各同期先への実接続、性能、利用者による UI・UX 評価は別途確認する。Windows の画面セッション、Android の KVM、Apple のインストール済みシミュレータが必要な箇所は、初回実行時に環境を確認する。

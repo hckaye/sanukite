@@ -13,7 +13,7 @@ try {
         'apps/android/settings.gradle.kts','apps/apple/.gitignore','apps/apple/iOS','apps/apple/macOS',
         'apps/apple/Shared','apps/apple/Tests','apps/apple/build-native.sh','apps/apple/project.yml',
         'apps/linux/src','apps/linux/Cargo.lock','apps/linux/Cargo.toml','apps/windows',
-        'services/sync/package.json','services/sync/pnpm-lock.yaml','services/sync/wrangler.toml',
+        'services/sync/package.json','services/sync/pnpm-lock.yaml','services/sync/pnpm-workspace.yaml','services/sync/wrangler.toml',
         'services/sync/src','services/sync/test','services/sync/tools'
     )
     $zip = 'dist/Sanukite-Source.zip'

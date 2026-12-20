@@ -1,0 +1,4 @@
+# Use the platform binaries in the lockfile. Do not run fallback download scripts.
+allowBuilds:
+  esbuild: false
+  workerd: false

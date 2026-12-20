@@ -29,8 +29,8 @@
 
 | 接続先 | 目標と時期 | 接続方法と公開の条件 |
 | --- | --- | --- |
-| Sanukite Server | P2・4 環境から接続 | PC の単体実行ファイルを起動し、招待 QR または招待文字列で HTTPS 接続する。運営会社のアカウント不要。 |
-| Sanukite Sync | P4・4 環境から接続 | [公式運営の月払い・年払い](official-sync.md)。既存の契約を復元できる。アカウント、保管費とバックアップはこのサービス内で管理する。 |
+| Sanukite Server | P2・4 環境から接続 | [起動時に QR、PIN、OIDC から登録方式を選択](server-run.md#登録方法を選ぶ)。公式アカウント不要。 |
+| Sanukite Sync | P4・4 環境から接続 | [公式運営の月払い・年払い](official-sync.md)。[ブラウザまたは QR でログイン](official-sync-run.md#公式アカウントとqrログイン)し、既存の契約を復元できる。 |
 | Dropbox | P3・4 環境 | [App Folder と PKCE](https://developers.dropbox.com/oauth-guide) を使用。[変更カーソルと rev](https://developers.dropbox.com/dbx-file-access-guide) で差分・版を管理。[本番承認](https://docs.dropboxapi.com/dropbox-api/docs/developer-resources/developer-guide) を一般公開前に取得。 |
 | iCloud Drive | P3・Windows と iPhone。P5・macOS と iPad | [公式クライアント](https://support.apple.com/en-us/118443) が提供するフォルダを開く。Windows は iCloud for Windows、iPhone は「ファイル」経由。Apple Account のパスワードを預からない。 |
 | GitHub | P4・4 環境 | GitHub App を選択した非公開リポジトリに限定。[Device Flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) と Contents 読み書き権限を基本にする。変更をまとめ、[expectedHeadOid](https://docs.github.com/en/graphql/reference/commits) を指定してコミット。履歴に残る本文、公開設定、添付サイズ、ブランチ保護を事前に表示。 |

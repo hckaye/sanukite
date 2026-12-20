@@ -751,7 +751,7 @@ impl Ui {
     }
 }
 
-fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Texture> {
+pub(crate) fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Texture> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data["base64"].as_str()?)
         .ok()?;

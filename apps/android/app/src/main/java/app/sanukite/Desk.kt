@@ -34,6 +34,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         cancelOAuth()
         task { open(official.begin(vault)) }
     }
+    suspend fun deviceSignIn(show: (JSONObject) -> Unit) {
+        cancelOAuth()
+        official.device(vault, show)
+    }
     suspend fun newKey() = io { it.obj("officialKey").getString("key") }
     fun linkOfficial(slot: String, secret: String) = transition {
         check(!linked && !external)
@@ -723,12 +727,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         io { folders.export(uri, it) }
         problem = "フォルダを書き出しました"
     }
-    fun pair(invite: String) = transition {
+    fun pair(invite: String, pin: String) = transition {
         check(!linked && !external)
         cancelOAuth()
         val store = key
         val origin = io {
-            val pair = it.obj("pair", "invite" to invite.trim(), "device" to "Android", "review" to true)
+            val pair = it.obj("pair", "invite" to invite.trim(), "pin" to pin, "device" to "Android", "review" to true)
             val target = pair.getString("origin")
             store.write(pair.getString("credentials"))
             target

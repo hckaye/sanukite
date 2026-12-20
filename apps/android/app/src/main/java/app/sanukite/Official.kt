@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.*
@@ -27,6 +28,7 @@ class Official(private val context: Context) {
         }.getOrNull()
     }
     val enabled get() = config != null
+    val deviceEnabled get() = !config?.optJSONObject("oidc")?.optString("device_url").isNullOrBlank()
     val products get() = listOfNotNull(config?.optString("monthly"), config?.optString("annual")).filter { it.isNotBlank() }
     val seller get() = config?.optString("seller").orEmpty()
     val canShowSponsor get() = !accountKey.has() || account?.active == false
@@ -38,8 +40,10 @@ class Official(private val context: Context) {
     val awaitingCallback get() = login != null
     fun hasSession() = enabled && accountKey.has()
 
+    private fun settings() = JSONObject(checkNotNull(config).getJSONObject("oidc").toString())
+        .put("redirect_uri", "app.sanukite.oauth://callback")
     suspend fun begin(core: Bridge): Uri {
-        val settings = checkNotNull(config).getJSONObject("oidc").put("redirect_uri", "app.sanukite.oauth://callback")
+        val settings = settings()
         val data = withContext(Dispatchers.IO) { core.obj("oidcBegin", "settings" to settings) }
         login = data.getString("pending")
         val uri = Uri.parse(data.getString("url"))
@@ -50,9 +54,24 @@ class Official(private val context: Context) {
     suspend fun complete(core: Bridge, callback: String) {
         val pending = login ?: return
         login = null
+        accept(core, withContext(Dispatchers.IO) {
+            core.obj("oidcComplete", "pending" to pending, "callback" to callback)
+        })
+    }
+    suspend fun device(core: Bridge, show: (JSONObject) -> Unit) {
+        val settings = settings()
+        var step = withContext(Dispatchers.IO) { core.obj("oidcDeviceBegin", "settings" to settings) }
+        show(step)
+        while (step.has("pending")) {
+            delay(step.getLong("interval") * 1000L)
+            step = withContext(Dispatchers.IO) { core.obj("oidcDevicePoll", "pending" to step.getString("pending")) }
+        }
+        accept(core, step)
+    }
+    private suspend fun accept(core: Bridge, credentials: JSONObject) {
         val result = withContext(Dispatchers.IO) {
-            val credentials = core.obj("oidcComplete", "pending" to pending, "callback" to callback)
             val verified = checkNotNull(request(core, credentials.getString("token"), null))
+            ensureActive()
             credentials.put("account", verified.uuid)
             accountKey.write(credentials.toString())
             verified
@@ -147,6 +166,36 @@ class Official(private val context: Context) {
     }
 }
 
+@Composable private fun DeviceLogin(d: Desk, close: () -> Unit) {
+    var image by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var instructions by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(d) {
+        try {
+            d.deviceSignIn { step ->
+                val bytes = android.util.Base64.decode(step.getString("qr"), android.util.Base64.DEFAULT)
+                image = checkNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
+                instructions = "別の端末で読み取り、URL とコードを確認して承認してください。\n" +
+                    step.getString("url") + "\n" + step.getString("user_code")
+            }
+            close()
+        } catch (error: CancellationException) { throw error }
+        catch (_: Exception) {
+            failed = true
+            image = null
+            instructions = "ログインできませんでした。もう一度お試しください。"
+        }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("QR ログイン") }, text = {
+        Column {
+            val bitmap = image
+            if (bitmap != null) androidx.compose.foundation.Image(bitmap, "ログイン用 QR", Modifier.fillMaxWidth().aspectRatio(1f))
+            else if (!failed) LinearProgressIndicator()
+            Text(instructions)
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text(if (failed) "閉じる" else "キャンセル") } })
+}
+
 @Composable fun OfficialPlan(d: Desk, store: PlayStore) {
     val cloud = d.official
     val context = LocalContext.current
@@ -155,6 +204,7 @@ class Official(private val context: Context) {
     var confirmed by remember { mutableStateOf(false) }
     var reveal by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
+    var deviceLogin by remember { mutableStateOf(false) }
     var slot by remember { mutableStateOf("1") }
     val scope = rememberCoroutineScope()
     Text("Sanukite Sync", style = MaterialTheme.typography.titleMedium)
@@ -165,6 +215,10 @@ class Official(private val context: Context) {
     if (store.preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (account == null && !store.preparing) {
         Button({ d.signIn { context.startActivity(Intent(Intent.ACTION_VIEW, it)) } }) { Text("公式アカウントでログイン") }
+        if (cloud.deviceEnabled) {
+            OutlinedButton({ deviceLogin = true }) { Text("別の端末で QR ログイン") }
+            if (deviceLogin) DeviceLogin(d) { deviceLogin = false }
+        }
         if (cloud.hasSession()) TextButton({ d.checkOfficial() }) { Text("契約を再確認") }
     } else if (account?.active == true) {
         Text("契約中　" + account.used / 1_000_000 + " MB / 5 GB")

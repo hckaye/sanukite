@@ -177,10 +177,18 @@ struct Markdown: Decodable {
         // A long, nested block must be found even if its opening marker is
         // offscreen. Emit it once, in the first bucket that this window visits.
         let first = window.location / Self.block
+        // Keep link decoration above syntax styles even when a link starts
+        // in an earlier bucket, just as in the short-note path.
+        var underline: [Span] = []
         for n in first...((NSMaxRange(window) - 1) / Self.block) {
             guard let entries = paintIndex[n] else { continue }
-            for span in entries where n == first || span.start >= n * Self.block { draw(span) }
+            for span in entries where n == first || span.start >= n * Self.block {
+                if span.kind == "underline" {
+                    if reading { underline.append(span) }
+                } else { draw(span) }
+            }
         }
+        for span in underline { draw(span) }
     }
     static func completionRange(in text: NSString, caret: Int) -> NSRange? {
         guard caret >= 2, caret <= text.length else { return nil }

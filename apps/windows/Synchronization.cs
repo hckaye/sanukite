@@ -85,13 +85,14 @@ public sealed partial class Workspace
             {
                 if (session.OsFolder) throw new IOException("OS の同期を解除し、先に「この端末のみ」を選んでください。");
                 var invite = new PasswordBox { Header = "招待文字列", PlaceholderText = "Server の招待を貼り付けてください" };
+                var pin = new PasswordBox { Header = "PIN（設定された招待のみ）", MaxLength = 12 };
                 var warning = Label(vault.Root + "\n\nこの Vault の Markdown と添付を送受信します。サーバー管理者は内容を読めます。誤削除も他端末へ伝わります。");
-                if (!await Confirm("Sanukite Server", Column(warning, invite), "接続") || invite.Password.Trim() == "") return;
+                if (!await Confirm("Sanukite Server", Column(warning, invite, pin), "接続") || invite.Password.Trim() == "") return;
                 var owner = vault;
                 syncing = true;
                 try
                 {
-                    var result = await owner.Call<Pairing>("pair", new() { ["invite"] = invite.Password.Trim(), ["device"] = Environment.MachineName, ["review"] = true });
+                    var result = await owner.Call<Pairing>("pair", new() { ["invite"] = invite.Password.Trim(), ["pin"] = pin.Password, ["device"] = Environment.MachineName, ["review"] = true });
                     owner.SetCredentials(result.Credentials);
                     session.Peer = $"{result.Origin}  ·  {result.Vault}";
                     session.Provider = null;
@@ -170,7 +171,9 @@ public sealed partial class Workspace
             throw new IOException("同期先の HTTPS URL を確認してください。");
         var slot = new ComboBox { ItemsSource = new[] { "1","2","3" }, SelectedIndex = 0, Header = "同期する Vault 番号" };
         var key = new PasswordBox { Header = "既存の復旧キー（初回のみ空欄）" };
-        if (!await Confirm(Official, Column(Label($"{endpoint}\n{vault.Root}\n\n契約済みアカウントを接続します。新しい端末では既存の復旧キーが必要です。"),slot,key), "認証に進む")) return;
+        var qr = new CheckBox { Content = "別の端末で QR ログイン",
+            Visibility = settings?["device_url"] == null ? Visibility.Collapsed : Visibility.Visible };
+        if (!await Confirm(Official, Column(Label($"{endpoint}\n{vault.Root}\n\n契約済みアカウントを接続します。新しい端末では既存の復旧キーが必要です。"),slot,key,qr), "認証に進む")) return;
         string recovery = key.Password.Trim();
         if (recovery.Length == 0)
         {
@@ -179,17 +182,61 @@ public sealed partial class Workspace
                 Label("既存の Vault には使用できません。すべての端末と復旧キーを失うと運営者でも復旧できません。"),
                 Body("復旧キー", recovery)), "安全に保管しました")) return;
         }
-        var auth = await vault.Call<Authorization>("oidcBegin", new() { ["settings"] = settings });
-        string? callback = await BrowserLogin(Official, auth, settings!["redirect_uri"]!.GetValue<string>());
-        if (callback == null) return;
-        var token = Token.Read(await vault.Call<JsonElement>("oidcComplete", new() { ["pending"] = auth.Pending, ["callback"] = callback }));
-        if (!await Account(endpoint, token.Access, false)) return;
+        Token? token;
+        if (qr.IsChecked == true) token = await DeviceLogin(settings!);
+        else
+        {
+            var auth = await vault.Call<Authorization>("oidcBegin", new() { ["settings"] = settings });
+            string? callback = await BrowserLogin(Official, auth, settings!["redirect_uri"]!.GetValue<string>());
+            if (callback == null) return;
+            token = Token.Read(await vault.Call<JsonElement>("oidcComplete", new() { ["pending"] = auth.Pending, ["callback"] = callback }));
+        }
+        if (token == null || !await Account(endpoint, token.Access, false)) return;
         string number = slot.SelectedItem.ToString()!;
         var binding = await vault.Call<Pairing>("officialConnect", new() { ["endpoint"] = endpoint, ["token"] = token.Access, ["vault"] = number, ["key"] = recovery, ["review"] = true });
         vault.SetCredentials(JsonSerializer.Serialize(new Managed(binding.Credentials, endpoint,recovery,number,token.Refresh,token.Access), WireJson.Default.Managed));
         session.Peer = $"{endpoint}  ·  Vault {number}";
         session.Provider = Official;
         prefs.Persist();
+    }
+    private async Task<Token?> DeviceLogin(JsonNode settings)
+    {
+        var owner = vault;
+        var step = await owner.Call<JsonElement>("oidcDeviceBegin", new() { ["settings"] = settings });
+        using var stream = new MemoryStream(step.GetProperty("qr").GetBytesFromBase64());
+        using var source = stream.AsRandomAccessStream();
+        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+        await bitmap.SetSourceAsync(source);
+        var content = Column(new Image { Source = bitmap, Width = 248, Height = 248 },
+            Label("別の端末で読み取り、URL とコードを確認して承認してください。"),
+            Label(step.GetProperty("url").GetString()! + "\n" + step.GetProperty("user_code").GetString()));
+        using var cancel = new CancellationTokenSource();
+        Token? result = null;
+        Exception? failure = null;
+        await Ask("QR ログイン", content, "", init: dialog =>
+        {
+            dialog.Closing += (_, _) => cancel.Cancel();
+            dialog.Opened += async (_, _) =>
+            {
+                try
+                {
+                    while (!cancel.IsCancellationRequested && !closed && vault == owner)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(step.GetProperty("interval").GetInt32()), cancel.Token);
+                        step = await owner.Call<JsonElement>("oidcDevicePoll", new() { ["pending"] = step.GetProperty("pending").GetString() });
+                        if (step.TryGetProperty("token", out _))
+                        {
+                            if (!cancel.IsCancellationRequested && !closed && vault == owner) result = Token.Read(step);
+                            break;
+                        }
+                    }
+                }
+                catch (Exception error) { if (!cancel.IsCancellationRequested) failure = error; }
+                finally { if (!cancel.IsCancellationRequested && !closed) dialog.Hide(); }
+            };
+        });
+        if (failure != null) throw failure;
+        return result;
     }
     private static async Task RefreshManaged(Vault owner, string saved)
     {

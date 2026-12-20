@@ -134,6 +134,7 @@ private struct VaultSnapshot {
     @Published var indexing = false
     @Published var canReconnect = false
     @Published var invite = ""
+    @Published var pairingPin = ""
     @Published var scanner = false
     var selection = NSRange(location: 0, length: 0)
     var scroll = 0.0
@@ -900,9 +901,11 @@ private struct VaultSnapshot {
     }
     func pair() {
         let code = invite.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pin = pairingPin
         invite = ""
+        pairingPin = ""
         configureSync { current in
-            try await current.get(Connected.self, "pair", ["invite": code, "device": "Apple", "review": true])
+            try await current.get(Connected.self, "pair", ["invite": code, "pin": pin, "device": "Apple", "review": true])
         }
     }
     func configureSync(provider: String = "", destination: String? = nil,

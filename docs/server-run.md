@@ -14,6 +14,49 @@
 
 アプリは招待を使って端末を登録し、初回の送受信を確認する。接続先と件数を見てから開始する。確認を保留しても招待は使用済みになるので、同じ端末では同期画面から確認を再開する。
 
+## 登録方法を選ぶ
+
+起動時に `--auth` で新規登録に許可する方式を指定する。カンマで複数を並べると、どれか一つを選んで登録できる。すべての登録に OIDC を要求する場合は `--auth oidc` だけを指定する。
+
+```sh
+sanukite-server --auth qr,pin
+sanukite-server --auth pin
+sanukite-server --auth oidc --oidc-config ./oidc.json
+sanukite-server --auth oidc,qr,pin --oidc-config ./oidc.json
+```
+
+上の各行は別々の起動例。新規環境の既定は `qr`。方式と OIDC 設定は Server の DB に保存され、指定なしの再起動で前回の設定を使う。JSON の変更を反映するには再度両方の引数を付けて起動する。変更時に未使用の招待はすべて失効する。**登録済みの端末は引き続き接続できる。** アカウントの削除や権限の変更時には `devices` で確認して `revoke` する。
+
+Server を実行中に、同じ OS ユーザーが別の端末ウィンドウで以下を実行する。保存先を指定した場合は各コマンドに同じ `--data` を付ける。
+
+| コマンド | アプリでの操作 |
+| --- | --- |
+| `sanukite-server pair --method qr` | iOS・Android で招待 QR を読み取るか、招待文字列を貼る。PIN 欄は空欄。 |
+| `sanukite-server pair --method pin` | 発行者が非表示の入力欄で半角数字 6〜12 桁を 2 回入力する。アプリに招待文字列と PIN の両方を入力する。 |
+| `sanukite-server pair --method oidc --vault main` | 発行端末で指定された URL を開き、表示されたコードを照合してログインする。承認後に表示された使い切りの招待文字列を登録先に貼る。 |
+
+PIN は招待単位で設定し、招待文字列とは別経路で渡す。保存するのはソルト付きの [Argon2id](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) 検証用データ。5 回間違えるとその招待は使用できない。どの方式でも、登録成功または発行後 10 分で招待は失効する。以降は Vault と端末にひも付いた資格情報を使う。端末の資格情報や招待をチャット、チケット、ログに貼らない。
+
+### 自前 OIDC の設定例
+
+Vault 外の非公開ファイルに次の形式で設定する。実際の値は運用する認証基盤で確認する。[Device Authorization Grant](https://www.rfc-editor.org/rfc/rfc8628) を許可した公開クライアントと、アクセストークンで取得できる [UserInfo](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo) の JSON 応答が必要。クライアントシークレットは不要。
+
+```json
+{
+  "device_url": "https://id.example.org/oauth/device/code",
+  "verification_origin": "https://id.example.org",
+  "token_url": "https://id.example.org/oauth/token",
+  "userinfo_url": "https://id.example.org/userinfo",
+  "client_id": "PUBLIC_CLIENT_ID",
+  "scope": "openid",
+  "subjects": { "main": ["AUTHORIZED_SUBJECT_ID"] }
+}
+```
+
+`subjects` のキーは Vault 名。値は設定した認証基盤の `sub` の許可リスト。メールアドレスで照合しない。必要なら `audience` を追加できる。`verification_origin` は確認画面の HTTPS オリジンで、末尾のスラッシュやパスを付けない。認証先の QR 表示も併用する場合は `qr` を許可する。その場合、通常の招待 QR だけでも端末を登録できることに注意する。
+
+現在は管理端末で本人確認を済ませて招待を発行する構成。登録するアプリから Server の URL だけを指定して直接 OIDC にログインする機能はない。公式 Sync の QR は [別端末で公式アカウントを承認する方式](official-sync-run.md#公式アカウントとqrログイン) を使う。
+
 旧版を使っている場合は、バックアップを作成して先に Server を更新する。確認画面は `/v1/heads` で各ファイルの最新の情報だけを取得する。現行クライアントは `/v1/changes` に `current=1` を付け、途中の古い版を省いて受信する。旧クライアント向けに従来の変更履歴も保持している。
 
 ## 配置と復旧

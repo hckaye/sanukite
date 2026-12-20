@@ -127,6 +127,7 @@ private actor CloudAccess {
             response = try await fetch(core, auth.token, reference: reference)
         }
         guard let response, cached == nil || cached?.id == response.account else { throw Failure("再ログインしてください") }
+        try Task.checkCancellation()
         try put(accountName, Session(id: response.account, auth: auth))
         return response
     }
@@ -260,6 +261,63 @@ private actor CloudAccess {
     #endif
 }
 
+private struct DeviceLogin: View {
+    private struct Step: Decodable {
+        let qr: Data?
+        let url, user_code, pending, token, refresh: String?
+        let interval: UInt64?
+    }
+    let core: Core
+    let cloud: Official
+    let config: CloudConfig
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: Image?
+    @State private var instructions = ""
+    @State private var failed = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("QR ログイン").font(.title2)
+            if let image {
+                image.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 260, maxHeight: 260)
+            } else if !failed { ProgressView() }
+            Text(instructions).multilineTextAlignment(.center)
+            Button(failed ? "閉じる" : "キャンセル") { dismiss() }
+        }.padding(24).frame(minWidth: 290).task { await authenticate() }
+    }
+
+    @MainActor private func authenticate() async {
+        do {
+            var fields = config.oidc
+            fields["redirect_uri"] = "app.sanukite.oauth://callback"
+            var step = try await core.get(Step.self, "oidcDeviceBegin", ["settings": fields])
+            guard let data = step.qr, let url = step.url, let code = step.user_code else { throw Failure("QR を取得できません") }
+            #if os(iOS)
+            guard let bitmap = UIImage(data: data) else { throw Failure("QR を表示できません") }
+            image = Image(uiImage: bitmap)
+            #else
+            guard let bitmap = NSImage(data: data) else { throw Failure("QR を表示できません") }
+            image = Image(nsImage: bitmap)
+            #endif
+            instructions = "別の端末で読み取り、URL とコードを確認して承認してください。\n\(url)\n\(code)"
+            while let pending = step.pending, let interval = step.interval {
+                try await Task.sleep(nanoseconds: interval * 1_000_000_000)
+                step = try await core.get(Step.self, "oidcDevicePoll", ["pending": pending])
+            }
+            try Task.checkCancellation()
+            guard let token = step.token, let refresh = step.refresh else { throw Failure("認証を確認できません") }
+            try await cloud.verify(core: core, login: LoginToken(token: token, refresh: refresh))
+            dismiss()
+        } catch {
+            if !Task.isCancelled {
+                image = nil
+                failed = true
+                instructions = "ログインできませんでした。もう一度お試しください。"
+            }
+        }
+    }
+}
+
 struct OfficialView: View {
     @ObservedObject var desk: Desk
     @ObservedObject var cloud: Official
@@ -270,6 +328,7 @@ struct OfficialView: View {
     @State private var reveal = false
     @State private var confirmed = false
     @State private var delete = false
+    @State private var deviceLogin = false
     #if os(iOS)
     @State private var manage = false
     #endif
@@ -342,6 +401,12 @@ struct OfficialView: View {
                         }
                 } else {
                     Button("公式アカウントでログイン") { login(config) }
+                    if config.oidc["device_url"] != nil {
+                        Button("別の端末で QR ログイン") { deviceLogin = true }
+                            .sheet(isPresented: $deviceLogin) {
+                                DeviceLogin(core: desk.core, cloud: cloud, config: config)
+                            }
+                    }
                 }
                 if !cloud.message.isEmpty { Text(cloud.message) }
             } else { Text("このビルドでは公式同期を販売していません。").font(.footnote) }

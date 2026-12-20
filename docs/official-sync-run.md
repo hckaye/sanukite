@@ -4,6 +4,17 @@
 
 公式同期は販売前。初期設定は `SALES = "off"`。自宅や LAN で自分のノートを同期する場合は、登録不要の [単体 Server](server-run.md) を使う。以下は運営者向けの手順。
 
+## 公式アカウントとQRログイン
+
+公式 Sync は一つの認証基盤で Google や Apple のログインを受け付ける。例えば Auth0 の [Google 連携](https://auth0.com/docs/authenticate/identity-providers/social-identity-providers/google) と [Apple 連携](https://marketplace.auth0.com/integrations/apple-social-connection) を有効にし、同じログイン画面に表示する。利用者が選ぶのは認証画面上のアカウント。Worker は設定済みの発行元、公開鍵、API 用 audience、署名、有効期限を検証し、発行元と `sub` の組でアカウントを区別する。別のログイン方法を同じメールアドレスだけで統合しない。
+
+1. 認証基盤の公開クライアントで認可コードと PKCE を有効にする。QR を提供する場合は [Device Authorization Grant](https://www.rfc-editor.org/rfc/rfc8628) も許可する。認可画面、端末の認可、更新のいずれでも同じ API 用の署名済みアクセストークンが必要。[Auth0 の設定例](https://auth0.com/docs/get-started/authentication-and-authorization-flow/device-authorization-flow/call-your-api-using-the-device-authorization-flow) では API の識別子を `audience` に指定する。
+2. [PC](windows.md) または [モバイル・Mac](mobile-build.md) の設定例の `oidc` に `device_url` と `verification_origin` を設定する。後者には確認画面の HTTPS オリジンを末尾のスラッシュなしで指定する。`device_url` を省略すると通常のブラウザ認証だけを表示する。設定は信頼する運営者が配布し、Vault から取り込まない。
+3. 同期先で Sanukite Sync を選び「別の端末で QR ログイン」を選ぶ。別の端末の標準カメラで読み、サイトとコードの一致を確かめて承認する。コード入力が必要な場合は表示された値を入力する。自分で開始した操作だけを承認する。
+4. QR に入れる情報は認証基盤の確認 URL。ポーリング用の `device_code` は要求元端末のメモリにだけ保持する。承認待ちの間は指示された秒数以上待ち、混雑時には間隔を延長する。キャンセル、拒否、期限切れで終了する。接続後の契約確認と復旧キーの扱いはブラウザ認証と同じ。QR で復旧キーを移動することはできない。
+
+実運用には認証基盤、Google と Apple の登録および本番設定が必要。公開前に、同じアカウントでブラウザと QR からログインして契約が一致することと、キャンセル時に資格情報を保存しないことを各 OS で確認する。
+
 ## ローカル試験
 
 Node.js 24.4 以上、pnpm 11、OpenSSL を使う。リポジトリのルートから PowerShell で実行する。

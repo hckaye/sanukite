@@ -205,7 +205,7 @@ impl Ui {
         Ok(())
     }
 
-    fn dialog(&self, title: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Dialog {
+    pub(crate) fn dialog(&self, title: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Dialog {
         let dialog = gtk::Dialog::builder()
             .title(title)
             .transient_for(&self.win)

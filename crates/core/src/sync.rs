@@ -603,7 +603,11 @@ impl Vault {
                         .exists([parsed.vault_id()])?,
                     "先に接続を解除してください"
                 );
-                let client = Client::pair(invite, field(r, "device")?)?;
+                let client = Client::pair_with_pin(
+                    invite,
+                    field(r, "device")?,
+                    r["pin"].as_str().unwrap_or(""),
+                )?;
                 self.bind(client.vault_id(), review)?;
                 Ok(
                     json!({"vault":client.vault_id(),"origin":client.origin(),"credentials":client.credentials()}),

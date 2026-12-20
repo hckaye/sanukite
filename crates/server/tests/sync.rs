@@ -28,6 +28,63 @@ fn start(rt: &Runtime, dir: &Path) -> Result<Option<String>> {
 }
 
 #[test]
+fn pin_policy_survives_restart_and_limits_each_invitation() -> Result<()> {
+    use sanukite_server::{Method, Policy};
+    let tmp = tempdir()?;
+    let dir = tmp.path().join("data");
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+    let policy = |method| {
+        Some(Policy {
+            methods: vec![method],
+            oidc: None,
+        })
+    };
+    {
+        let rt = runtime();
+        let host = rt.block_on(Server::bind_with_policy(
+            &dir,
+            addr,
+            Exposure::Lan,
+            policy(Method::Pin),
+        ))?;
+        assert!(host.first_invite.is_none());
+        rt.spawn(host.serve());
+        let mut store = Store::open(&dir)?;
+        assert!(store.issue("main").is_err());
+        assert!(store.issue_pin("main", "123").is_err());
+        let invite = store.issue_pin("main", "036942")?.encode();
+        assert!(matches!(
+            Client::pair(&invite, "blank"),
+            Err(Error::Unauthorized)
+        ));
+        for _ in 0..5 {
+            assert!(matches!(
+                Client::pair_with_pin(&invite, "test", "100000"),
+                Err(Error::Unauthorized)
+            ));
+        }
+        assert!(matches!(
+            Client::pair_with_pin(&invite, "test", "036942"),
+            Err(Error::Unauthorized)
+        ));
+        assert!(store.devices()?.is_empty());
+    }
+    let rt = runtime();
+    assert!(start(&rt, &dir)?.is_none());
+    let mut store = Store::open(&dir)?;
+    assert!(store.issue("main").is_err());
+    let invite = store.issue_pin("main", "720193")?.encode();
+    let client = Client::pair_with_pin(&invite, "phone", "720193")?;
+    assert!(client.heads(0)?.is_empty());
+    assert!(matches!(
+        Client::pair_with_pin(&invite, "again", "720193"),
+        Err(Error::Unauthorized)
+    ));
+    assert_eq!(store.devices()?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn https_pair_sync_conflict_replay_notifications_and_revocation() -> Result<()> {
     let rt = runtime();
     let dir = tempdir()?;

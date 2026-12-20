@@ -17,6 +17,7 @@ mod github;
 mod tests;
 use auth::{Credentials, Provider};
 pub use auth::{begin, complete, desktop_preset, oidc_begin, oidc_complete, oidc_refresh, refresh};
+pub use auth::{device_begin, device_poll, device_subject, validate_device};
 pub use github::Edit;
 
 pub type Result<T> = std::result::Result<T, Error>;

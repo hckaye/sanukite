@@ -101,6 +101,17 @@ pub struct Server {
 
 impl Server {
     pub async fn bind(dir: &Path, addr: SocketAddrV4, exposure: Exposure) -> Result<Self> {
+        Self::bind_with_policy(dir, addr, exposure, None).await
+    }
+    pub async fn bind_with_policy(
+        dir: &Path,
+        addr: SocketAddrV4,
+        exposure: Exposure,
+        policy: Option<crate::Policy>,
+    ) -> Result<Self> {
+        if let Some(p) = &policy {
+            p.validate()?;
+        }
         let ip = *addr.ip();
         let gate = match &exposure {
             Exposure::Lan if ip.is_loopback() => Gate::Local,
@@ -151,8 +162,15 @@ impl Server {
             Invite::new(&origin, &secret([0; 32]), &[], secret([0; 32]))
                 .context("expected https://hostname[:port] with no path or trailing slash")?;
         }
+        if let Some(policy) = policy {
+            let tx = store
+                .0
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            policy.apply(&tx)?;
+            tx.commit()?;
+        }
         store.publish(&origin, public)?;
-        let first_invite = if first {
+        let first_invite = if first && store.policy()?.methods.contains(&crate::Method::Qr) {
             Some(store.issue("main")?)
         } else {
             None

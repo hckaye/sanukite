@@ -9,6 +9,7 @@ mod cloud;
 mod commands;
 mod index;
 mod isolate;
+mod login;
 pub mod markdown;
 mod sync;
 mod vault;
@@ -43,6 +44,8 @@ pub fn execute(r: &Value) -> Result<Value> {
         | "officialManage"
         | "officialDelete" => return cloud::Official::account(op, r),
         "oidcBegin" => return Ok(sanukite_providers::oidc_begin(&r["settings"])?),
+        "oidcDeviceBegin" => return login::begin(&r["settings"]),
+        "oidcDevicePoll" => return Ok(sanukite_providers::device_poll(field(r, "pending")?)?),
         "oidcComplete" => {
             return Ok(sanukite_providers::oidc_complete(
                 field(r, "pending")?,

@@ -85,6 +85,9 @@ Windows と Linux では「AI」から **Codex、Claude Code、Gemini CLI** を�
   "sales_enabled": false,
   "oidc": {
     "authorize_url": "https://id.example.org/authorize",
+    "device_url": "https://id.example.org/device/code",
+    "verification_origin": "https://id.example.org",
+    "audience": "https://sync.example.org",
     "token_url": "https://id.example.org/token",
     "client_id": "registered-desktop-app",
     "redirect_uri": "http://127.0.0.1:47838/callback",

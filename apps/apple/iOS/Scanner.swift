@@ -28,6 +28,7 @@ struct InviteScanner: UIViewControllerRepresentable {
             for item in addedItems {
                 if case .barcode(let barcode) = item, let value = barcode.payloadStringValue {
                     dataScanner.stopScanning()
+                    desk.pairingPin = ""
                     desk.invite = value
                     desk.scanner = false
                     break

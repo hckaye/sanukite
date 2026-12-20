@@ -204,6 +204,8 @@ pub struct Push<'a> {
 pub struct Pair {
     pub vault: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pin: String,
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>> {

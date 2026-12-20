@@ -1,5 +1,7 @@
 use crate::cert;
+use crate::{Method, Policy};
 use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sanukite_transport::{Change, Head, Invite, MAX_FILE, PAGE_SIZE, Pair, Push, secret};
 use sha2::{Digest, Sha256};
@@ -11,7 +13,7 @@ use std::{
 const DB: &str = "server.sqlite3";
 const BACKUP: &str = "backup.sqlite3";
 
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
 
 #[derive(Debug)]
 pub(crate) enum Failure {
@@ -79,7 +81,7 @@ fn check_db(connection: &Connection) -> Result<()> {
     let app_id: i64 = connection.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(
-        app_id == 1397444180 && version == 1,
+        app_id == 1397444180 && matches!(version, 1 | 2),
         "not a supported Sanukite Server DB"
     );
     Ok(())
@@ -103,6 +105,11 @@ impl Store {
             tx.commit()?;
         }
         check_db(&connection)?;
+        if connection.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? == 1 {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("registration.sql"))?;
+            tx.commit()?;
+        }
         Ok(Self(connection))
     }
 
@@ -157,10 +164,24 @@ impl Store {
 
     /// One local-admin operation. Persist only the hash of the one-time credential.
     pub fn issue(&mut self, name: &str) -> Result<Invite> {
+        self.issue_grant(name, Method::Qr, None, None)
+    }
+    pub(crate) fn issue_grant(
+        &mut self,
+        name: &str,
+        method: Method,
+        pin: Option<&str>,
+        expected: Option<&Policy>,
+    ) -> Result<Invite> {
         ensure!(valid_name(name), "invalid Vault name");
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let policy = Policy::read(&tx)?;
+        ensure!(
+            policy.methods.contains(&method) && expected.is_none_or(|p| *p == policy),
+            "登録方法が無効か、認証設定が変更されました"
+        );
         let (origin, root): (String, Vec<u8>) = tx.query_row(
             "SELECT origin, CASE WHEN public THEN x'' ELSE root END FROM identity",
             [],
@@ -176,8 +197,8 @@ impl Store {
         let invite = Invite::new(&origin, &vault, &root, token.clone())?;
         tx.execute("DELETE FROM invites WHERE expires<=unixepoch()", [])?;
         tx.execute(
-            "INSERT INTO invites VALUES(?,?,unixepoch()+600)",
-            params![hash(&token), vault],
+            "INSERT INTO invites(digest,vault,expires,method,pin_hash) VALUES(?,?,unixepoch()+600,?,?)",
+            params![hash(&token), vault,method.to_possible_value().context("unknown method")?.get_name(),pin],
         )?;
         tx.commit()?;
         Ok(invite)
@@ -206,6 +227,33 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (method,stored):(String,Option<String>)=tx.query_row(
+            "SELECT method,pin_hash FROM invites WHERE digest=? AND vault=? AND expires>unixepoch() AND attempts<5",
+            params![digest,request.vault],|r|Ok((r.get(0)?,r.get(1)?))
+        ).optional()?.ok_or(Failure::Unauthorized)?;
+        let method = Method::from_str(&method, false).map_err(|_| Failure::Internal)?;
+        if !Policy::read(&tx)
+            .map_err(|_| Failure::Internal)?
+            .methods
+            .contains(&method)
+        {
+            return Err(Failure::Unauthorized);
+        }
+        if method == Method::Pin {
+            if request.pin.is_empty() {
+                return Err(Failure::Unauthorized);
+            }
+            if !stored.is_some_and(|s| crate::auth::matches_pin(&s, &request.pin)) {
+                tx.execute(
+                    "UPDATE invites SET attempts=attempts+1 WHERE digest=?",
+                    [digest],
+                )?;
+                tx.commit()?;
+                return Err(Failure::Unauthorized);
+            }
+        } else if !request.pin.is_empty() || stored.is_some() {
+            return Err(Failure::Unauthorized);
+        }
         if tx.execute(
             "DELETE FROM invites WHERE digest=? AND vault=? AND expires>unixepoch()",
             params![digest, request.vault],

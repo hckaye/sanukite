@@ -79,10 +79,15 @@ impl Client {
     }
 
     pub fn pair(invite: &str, device_name: &str) -> Result<Self> {
+        Self::pair_with_pin(invite, device_name, "")
+    }
+
+    pub fn pair_with_pin(invite: &str, device_name: &str, pin: &str) -> Result<Self> {
         let mut client = Self::from_identity(Invite::parse(invite)?)?;
         let body = encode(&Pair {
             name: device_name.to_owned(),
             vault: client.identity.vault.clone(),
+            pin: pin.to_owned(),
         })?;
         let response = client
             .http

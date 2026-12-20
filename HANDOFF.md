@@ -1,17 +1,21 @@
 # Sanukite 開発引き継ぎ
 
-2026-12-21　初回 CI を受け、WinUI・GTK・Swift の修正を進めている。**一般配布・公式同期の販売は保留**。最初の動作確認にはコピーした Vault を使う。
+2026-12-21　公式 Sync の QR ログイン、自前 Server の認証設定を追加した。**一般配布・公式同期の販売は保留**。最初の動作確認にはコピーした Vault を使う。
 
 [操作と画面](README.md) ｜ [実装計画](PLAN.md) ｜ [試験結果と測定条件](docs/verification.md) ｜ [合格条件](docs/clients.md) ｜ [CI](docs/ci.md)
 
 ## 直近の変更
+
+- [自前 Server](docs/server-run.md#登録方法を選ぶ) は初回 QR のみ。`--auth qr,pin,oidc --oidc-config ./oidc.json` で併用、`--auth pin` で PIN のみにできる。DB v2 に設定を保持する。変更時は未使用の招待を無効にする。登録済み端末は個別に失効する。自前 OIDC は管理端末でログインし、UserInfo の `sub` を Vault ごとに照合して招待を発行する方式。
+- [公式 Sync](docs/official-sync-run.md#公式アカウントとqrログイン) は認証基盤のブラウザログインと QR を併用できる。5 OS に QR 表示・承認待ちと自前 PIN 欄を追加。Windows の Rust 試験 34 件で PIN・登録方法の制限・Vault 別許可・認証基盤の模擬応答などが通過。Google と Apple は認証基盤への登録が必要。実アカウント、カメラ、UI のキャンセルは未検証。
+- [直前の PC 3 OS](https://github.com/hckaye/sanukite/actions/runs/50648285792) が全件合格。[Apple の再実行](https://github.com/hckaye/sanukite/actions/runs/50647023521) はシミュレータの 9 件中 8 件が合格。長文のリンク下線が別のブロックの太字より先に描画された。短いノートと同じく下線を最後に適用するよう修正した。認証変更後の各 OS の CI を確認する。
 
 - [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50647023593/job/156279833295) で通常版と Native AOT 版の操作試験が通った。Windows と Debian の CLI を同じ Server に接続し、初回確認、双方向の転送、競合時の両版保持、失効後の拒否も確認した。再現は [Linux の手順](docs/linux.md) を参照。
 - [Vault 内の HTML アプリ](docs/vault-apps.md) を P7 に追加した。現段階は設計のみ。通常の起動・Markdown 編集に WebView を導入しない。HTML・JS・CSS は既存の添付許可リストに含めず、WebView に汎用ブリッジを直接渡さない。将来は HTML を表示モードで開き、ソース切替、個別の実行許可と同一 Vault 内のノートへの版付き変更提案を扱う。
 - [公式 Sync の 2 回目](https://github.com/hckaye/sanukite/actions/runs/50646269489) は合格。pnpm で esbuild と workerd のインストール時スクリプトを無効にし、ロックファイル内の OS 別バイナリを使用した。Windows の空ディレクトリと Ubuntu の CI でテストと dry-run が通った。
 - [Android と Apple の初回](https://github.com/hckaye/sanukite/actions/runs/50645399259) で Android の arm64・x86_64 ライブラリ、単体テスト、デバッグ APK・端末テスト用 APK が通った。Apple では Rust ライブラリの生成後に Swift の型検査が失敗した。拡張実行時の選択範囲の再確認を明示的に `@MainActor` にした。
 - [PC の初回](https://github.com/hckaye/sanukite/actions/runs/50645399222) で 3 OS の Rust テスト、Windows の通常版、AI と外部拡張の試験が通った。Native AOT はリンク後、一覧表示で失敗。C#/WinRT がコレクションの受け渡しに必要なコードを生成する設定を有効にし、生成物に `List<Row>`、`Row[]` と `string[]` が含まれることを確認した。
-- Ubuntu で 1 MiB の日本語ノートを開くと GTK のバイト位置エラーで終了した。装飾の境界を折り返し位置から論理行に変更し、Debian 仮想環境で編集・Undo・保存が通った。Ubuntu で再発したため GTK 4.14 では記号を透明にして幅を縮める方法に切り替えた。CI で再確認する。
+- Ubuntu で 1 MiB の日本語ノートを開くと GTK のバイト位置エラーで終了した。装飾の境界を論理行に変更し、GTK 4.14 では記号を透明にして幅を縮める方法に切り替えた。Ubuntu CI と Debian 仮想環境で編集・Undo・保存が通った。
 
 ## 次の作業順
 

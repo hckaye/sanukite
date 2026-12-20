@@ -384,32 +384,59 @@ fn callback_code(callback: &str, redirect: &str, state: &str) -> Result<String> 
 
 #[derive(Serialize, Deserialize)]
 struct Oidc {
+    #[serde(default)]
     authorize_url: String,
     token_url: String,
     client_id: String,
+    #[serde(default)]
     redirect_uri: String,
     scope: String,
+    #[serde(default)]
+    audience: String,
+    #[serde(default)]
+    device_url: String,
+    #[serde(default)]
+    verification_origin: String,
 }
 impl Oidc {
-    fn validate(&self) -> Result<()> {
-        if self.client_id.is_empty() || self.scope.trim().is_empty() {
+    fn endpoint(value: &str) -> Result<()> {
+        let url = Url::parse(value).map_err(|_| Error::Invalid)?;
+        if url.scheme() != "https"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
             return Err(Error::Invalid);
         }
-        for endpoint in [&self.authorize_url, &self.token_url] {
-            let url = Url::parse(endpoint).map_err(|_| Error::Invalid)?;
-            if url.scheme() != "https"
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
+        Ok(())
+    }
+    fn validate(&self, device: bool) -> Result<()> {
+        if self.client_id.is_empty() || !self.scope.split_ascii_whitespace().any(|s| s == "openid")
+        {
+            return Err(Error::Invalid);
+        }
+        let start = if device {
+            &self.device_url
+        } else {
+            &self.authorize_url
+        };
+        Self::endpoint(start)?;
+        Self::endpoint(&self.token_url)?;
+        if device {
+            let origin = Url::parse(&self.verification_origin).map_err(|_| Error::Invalid)?;
+            if origin.scheme() != "https"
+                || origin.origin().ascii_serialization() != self.verification_origin
             {
                 return Err(Error::Invalid);
             }
+            Ok(())
+        } else {
+            validate_redirect(&self.redirect_uri)
         }
-        validate_redirect(&self.redirect_uri)
     }
     fn grant(&self, net: &Network, fields: &[(&str, &str)], old: Option<&str>) -> Result<Value> {
-        self.validate()?;
+        self.validate(self.authorize_url.is_empty())?;
         let response = net.send(
             net.http
                 .post(&self.token_url)
@@ -420,7 +447,10 @@ impl Oidc {
             return Err(Error::Unauthorized);
         }
         let raw = response.json()?;
-        let token = text(&raw, "access_token")?;
+        self.tokens(&raw, old)
+    }
+    fn tokens(&self, raw: &Value, old: Option<&str>) -> Result<Value> {
+        let token = text(raw, "access_token")?;
         let refresh = match raw["refresh_token"].as_str().or(old) {
             Some(value) => serialize(&json!({"settings":self,"refresh":value}))?,
             None => String::new(),
@@ -430,18 +460,24 @@ impl Oidc {
 }
 pub fn oidc_begin(settings: &Value) -> Result<Value> {
     let s: Oidc = serde_json::from_value(settings.clone()).map_err(|_| Error::Invalid)?;
-    s.validate()?;
+    s.validate(false)?;
     let p = Pending::new(s)?;
     let s = &p.settings;
-    let url = p.authorize_url(
+    let mut url = p.authorize_url(
         &s.authorize_url,
         &s.client_id,
         &s.redirect_uri,
         &s.scope,
         true,
     )?;
+    if !s.audience.is_empty() {
+        url.query_pairs_mut().append_pair("audience", &s.audience);
+    }
     Ok(json!({"url":url.as_str(),"pending":serialize(&p)?}))
 }
+
+mod device;
+pub use device::{device_begin, device_poll, device_subject, validate_device};
 pub fn oidc_complete(pending: &str, callback: &str) -> Result<Value> {
     oidc_finish(&Network::new()?, pending, callback)
 }
@@ -512,8 +548,9 @@ mod tests {
     #[test]
     fn oidc_rotation_and_endpoint_restriction() {
         let mut settings = json!({"authorize_url":"https://id.example/auth","token_url":"https://id.example/token",
-            "client_id":"public","redirect_uri":"app.sanukite:/callback","scope":"openid offline_access"});
+            "client_id":"public","redirect_uri":"app.sanukite:/callback","scope":"openid offline_access","audience":"sync"});
         let auth = oidc_begin(&settings).unwrap();
+        assert!(text(&auth, "url").unwrap().contains("audience=sync"));
         let pending = text(&auth, "pending").unwrap();
         let p: Pending<Oidc> = serde_json::from_str(pending).unwrap();
         let mut net = Network::new().unwrap();

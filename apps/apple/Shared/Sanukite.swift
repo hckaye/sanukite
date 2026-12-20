@@ -520,6 +520,8 @@ struct Connection: View {
                 Section("Sanukite Server") {
                     Text("承認後にノートと添付を送信します。サーバーの管理者は内容を閲覧できる場合があります。").font(.footnote)
                     SecureField("招待文字列", text: $desk.invite)
+                    SecureField("PIN（設定された招待のみ）", text: $desk.pairingPin)
+                        .onDisappear { desk.pairingPin = "" }
                     #if os(iOS)
                     if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                         Button("招待 QR を読み取る") { desk.scanner = true }

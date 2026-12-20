@@ -118,6 +118,9 @@ GitHub はデバイスコードと非公開リポジトリを使用。ほかの�
   "annual": "sync_year",
   "oidc": {
     "authorize_url": "https://identity.example.org/authorize",
+    "device_url": "https://identity.example.org/device/code",
+    "verification_origin": "https://identity.example.org",
+    "audience": "https://sync.example.org",
     "token_url": "https://identity.example.org/token",
     "client_id": "PUBLIC_CLIENT_ID",
     "scope": "openid offline_access"

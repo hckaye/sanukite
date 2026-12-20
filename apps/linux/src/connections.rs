@@ -271,15 +271,20 @@ impl Ui {
             let invite = gtk::PasswordEntry::builder()
                 .placeholder_text("招待文字列")
                 .build();
-            if self.ask("Sanukite Server", &invite, "接続", "").await != gtk::ResponseType::Accept
-            {
+            let pin = gtk::PasswordEntry::builder()
+                .placeholder_text("PIN（設定された招待のみ）")
+                .build();
+            let form = gtk::Box::new(Vertical, 8);
+            form.append(&invite);
+            form.append(&pin);
+            if self.ask("Sanukite Server", &form, "接続", "").await != gtk::ResponseType::Accept {
                 return Ok(false);
             }
             let paired = self
                 .call(
                     "pair",
                     json!({
-                        "invite": invite.text().trim(), "device":"Sanukite Linux", "review":true
+                        "invite": invite.text().trim(), "pin":pin.text().as_str(), "device":"Sanukite Linux", "review":true
                     }),
                 )
                 .await?;

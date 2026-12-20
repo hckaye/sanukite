@@ -108,6 +108,10 @@ impl Ui {
             .placeholder_text("既存の復旧キー")
             .build();
         form.append(&key);
+        let qr = gtk::CheckButton::with_label("別の端末で QR ログイン");
+        if file["oidc"]["device_url"].is_string() {
+            form.append(&qr);
+        }
         if self.ask(OFFICIAL, &form, "認証に進む", "").await != gtk::ResponseType::Accept {
             return Ok(None);
         }
@@ -130,21 +134,27 @@ impl Ui {
                 return Ok(None);
             }
         }
-        let login = self
-            .call("oidcBegin", json!({"settings":file["oidc"]}))
-            .await?;
-        let registered = file["oidc"]["redirect_uri"]
-            .as_str()
-            .context("認証の転送先を指定してください")?;
-        let Some(callback) = self.browser_login(&login, registered, false).await? else {
-            return Ok(None);
-        };
-        let token = self
-            .call(
+        let token = if qr.is_active() {
+            let Some(token) = self.device_login(&file["oidc"]).await? else {
+                return Ok(None);
+            };
+            token
+        } else {
+            let login = self
+                .call("oidcBegin", json!({"settings":file["oidc"]}))
+                .await?;
+            let registered = file["oidc"]["redirect_uri"]
+                .as_str()
+                .context("認証の転送先を指定してください")?;
+            let Some(callback) = self.browser_login(&login, registered, false).await? else {
+                return Ok(None);
+            };
+            self.call(
                 "oidcComplete",
                 json!({"pending":login["pending"],"callback":callback}),
             )
-            .await?;
+            .await?
+        };
         if !self
             .account(&json!({"token":token["token"],"endpoint":endpoint}), false)
             .await?
@@ -153,6 +163,43 @@ impl Ui {
         }
         let data = json!({"endpoint":endpoint,"vault":slot.active_text().unwrap().as_str(),"key":recovery});
         Ok(Some(self.bind_managed(data, token, true).await?))
+    }
+    async fn device_login(&self, settings: &Value) -> Result<Option<Value>> {
+        use futures_util::future::{Either, select};
+        let mut step = self
+            .call("oidcDeviceBegin", json!({"settings":settings}))
+            .await?;
+        let texture = crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320)
+            .context("QR を表示できません")?;
+        let form = gtk::Box::new(Vertical, 8);
+        form.append(&gtk::Picture::for_paintable(&texture));
+        form.append(&message(&format!(
+            "別の端末で読み取り、URL とコードを確認して承認してください。\n{}\n{}",
+            step["url"].as_str().context("URL がありません")?,
+            step["user_code"].as_str().context("コードがありません")?
+        )));
+        let dialog = self.dialog("QR ログイン", &form);
+        dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+        let polling = async {
+            loop {
+                let seconds = step["interval"]
+                    .as_u64()
+                    .context("認証を再開してください")?;
+                glib::timeout_future(std::time::Duration::from_secs(seconds)).await;
+                step = self
+                    .call("oidcDevicePoll", json!({"pending":step["pending"]}))
+                    .await?;
+                if step["token"].is_string() {
+                    return Ok(Some(step));
+                }
+            }
+        };
+        let result = match select(dialog.run_future(), Box::pin(polling)).await {
+            Either::Left(_) => Ok(None),
+            Either::Right((result, _)) => result,
+        };
+        dialog.close();
+        result
     }
     pub async fn refresh_managed(&self) -> Result<()> {
         let root = self.root();

@@ -436,6 +436,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
 }
 @Composable private fun Sync(d: Desk, store: PlayStore) {
     var invite by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
     val context = LocalContext.current
     Header("同期先")
     Text(d.vaultName + "　" + d.connection)
@@ -481,10 +482,14 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         Button(onClick = {
             GmsBarcodeScanning.getClient(context).startScan().addOnSuccessListener {
                 invite = it.rawValue.orEmpty()
+                pin = ""
             }.addOnFailureListener { d.problem = "招待文字列を貼り付けてください" }
         }) { Text("招待 QR を読み取る") }
-        OutlinedTextField(invite, { invite = it }, label = { Text("招待文字列") }, maxLines = 4)
-        Button({ d.pair(invite); invite = "" }, enabled = invite.isNotBlank() && !d.busy) { Text("接続して内容を確認") }
+        OutlinedTextField(invite, { invite = it }, label = { Text("招待文字列") }, singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+        OutlinedTextField(pin, { if (it.length <= 12) pin = it }, label = { Text("PIN（設定された招待のみ）") },
+            singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+        Button({ d.pair(invite, pin); invite = ""; pin = "" }, enabled = invite.isNotBlank() && !d.busy) { Text("接続して内容を確認") }
     }
 }
 @Composable private fun Compare(title: String, text: String) {

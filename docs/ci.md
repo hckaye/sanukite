@@ -15,7 +15,10 @@
 
 Android の端末試験は関連ファイルを main・master に push したとき、または **Android and Apple clients** を手動実行して emulator をオンにしたときに走る。プルリクエストでは端末テスト用 APK のビルドまで行う。
 
-[端末試験スクリプト](../scripts/android-sync.sh) は使い捨ての Ubuntu ランナーで Android 35 のエミュレータと Linux 版 Server をループバック経由で接続する。テストには専用の Vault を用意し、使い切りの招待をテスト端末内のアプリの非公開領域に渡す。AndroidJUnitRunner で既存の編集試験と、Android Keystore で保護した認証情報の再読込、初回の承認待ち、双方向の転送を試す。物理端末にはインストールしない。
+[端末試験スクリプト](../scripts/mobile-sync.sh) は [GitHub ホストランナー](https://docs.github.com/en/actions/reference/workflows-and-actions/variables) で一時的な Vault を作成し、Server にループバック経由で接続する。サンプルには日本語、絵文字と CRLF が含まれる。アプリで Vault を開き直し、初回承認前の転送が 0 件であること、承認後に元のバイト列が届くこと、返信をホスト側で受信できることを試す。物理端末にはインストールしない。
+
+- Ubuntu では Android 35 のエミュレータに [adb](https://developer.android.com/tools/adb) を使って接続する。使い切りの招待をアプリの非公開領域に渡し、AndroidJUnitRunner で編集試験と Android Keystore を使った転送試験を実行する。
+- macOS では iPhone シミュレータで同じ試験データを使う。CI のテストビルドだけで `SANUKITE_SYNC_TEST` を設定し、生成物置き場に一時保存した招待を読み、Keychain で接続情報を復元する。
 
 ## 権限と範囲
 

@@ -3,6 +3,42 @@ import UIKit
 @testable import Sanukite
 
 final class BridgeTests: XCTestCase {
+    #if SANUKITE_SYNC_TEST && targetEnvironment(simulator)
+    func testServerSyncRequiresApprovalAfterReopen() async throws {
+        let staged = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("generated/test-invite")
+        let invite = try String(contentsOf: staged, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let core = Core(root: root, external: false)
+        defer {
+            try? Secret.put(root.path, nil)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let pair = try await core.get(Connected.self, "pair", [
+            "invite": invite, "device": "iOS Simulator", "review": true
+        ])
+        try Secret.put(root.path, pair.credentials)
+        let reopened = Core(root: root, external: false)
+        let credential = ["credentials": try XCTUnwrap(Secret.get(root.path))]
+        let held = try await reopened.get(SyncResult.self, "sync", credential)
+        XCTAssertTrue(held.review)
+        XCTAssertEqual(held.received, 0)
+        let file = root.appendingPathComponent("旅.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let preview = try await reopened.get(SyncPreview.self, "syncPreview", credential)
+        XCTAssertEqual(preview.action, .open)
+        XCTAssertEqual(preview.remoteCount, 1)
+        try await reopened.run("approveSync", ["token": preview.token])
+        let received = try await reopened.get(SyncResult.self, "sync", credential)
+        XCTAssertEqual(received.received, 1)
+        XCTAssertEqual(try Data(contentsOf: file), Data("讃岐 🌸\r\n".utf8))
+        try await reopened.run("save", ["path": "返信.md", "text": "iOS で追記 🌸\n", "version": ""])
+        let sent = try await reopened.get(SyncResult.self, "sync", credential)
+        XCTAssertEqual(sent.pending, 0)
+        XCTAssertEqual(sent.conflicts, 0)
+    }
+    #endif
+
     func testLargeNoteCoalescesUTF16EditsWithoutNormalizingText() throws {
         let source = String(repeating: "日本語\r\n", count: 96_000) + "毎日 e\u{301} 👨🏽‍💻"
         let current = NSMutableString(string: source)

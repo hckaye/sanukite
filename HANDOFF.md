@@ -20,7 +20,7 @@
 
 ## 次の作業順
 
-1. **[Android 端末試験の結果](https://github.com/hckaye/sanukite/actions) を確認する。** 今回から main への関連変更の push で Android 35 のエミュレータにテスト APK を入れ、Linux から双方向の転送と初回承認を試す。`scripts/android-sync.sh` と `ServerTest.kt` を参照。物理端末では引き続きカメラ、IME、SAF、オフライン復帰を確認する。
+1. **[モバイルと PC の同期試験](https://github.com/hckaye/sanukite/actions) を確認する。** `scripts/mobile-sync.sh` から Android 35 のエミュレータと Linux、iPhone シミュレータと macOS を接続する試験を追加した。Android Keystore・Keychain、再オープン後の承認待ち、改行の保持、双方向の転送を確認する。物理端末のカメラ、IME、SAF、オフライン復帰は別途確認する。
 2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。CI で 1 万件の通常版 122.7 MB に対し Native AOT は 96.4 MB。実機での再評価を優先する。約 1 MiB の本文を開く処理は約 2 秒。計測用ビルドでは本文の取り込みだけで約 1.6〜1.8 秒、レイアウト更新は 0〜16 ms。描画の一括更新では大きな差がなく、採用していない。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
 3. **実際の画面と実機で操作を試す。** Windows の非表示起動は中央値 478 ms、p95 533 ms。表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
 4. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。PC 1 台内の OS 間試験は通過。実ネットワークと物理端末は未確認。

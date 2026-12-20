@@ -9,7 +9,7 @@ on:
       - 'plugins/**'
       - 'apps/android/**'
       - 'apps/apple/**'
-      - 'scripts/android-sync.sh'
+      - 'scripts/mobile-sync.sh'
       - '.github/workflows/mobile.yml'
   push:
     branches: [main, master]
@@ -83,8 +83,7 @@ jobs:
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
           cd ../..
-          cargo build --locked -p sanukite --bin sanukite -p sanukite-server --bin sanukite-server
-          bash scripts/android-sync.sh
+          bash scripts/mobile-sync.sh Android
 
   apple:
     runs-on: macos-26
@@ -109,8 +108,7 @@ jobs:
         run: |
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
-      - name: Run bridge tests in an installed iPhone simulator
-        working-directory: apps/apple
+      - name: Run bridge and macOS sync tests in an installed iPhone simulator
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -118,5 +116,4 @@ jobs:
           print(next(d["udid"] for os, group in devices.items() if ".iOS-" in os
                      for d in group if d["name"].startswith("iPhone")))
           ')"
-          xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug \
-            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO test
+          bash scripts/mobile-sync.sh iOS "$device"

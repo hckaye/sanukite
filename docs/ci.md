@@ -13,7 +13,9 @@
 | 同上 | macOS 26 | Swift バインディング、端末用とシミュレータ用ライブラリ、Mac のユニバーサルバイナリ、XcodeGen。配布署名をせず macOS・iOS アプリをビルドし、iPhone シミュレータで BridgeTests を実行 |
 | [公式同期](../.github/workflows/service.yml) | Ubuntu | Node.js 24、OpenSSL、固定バージョンの pnpm。[ローカルの Worker・SQLite・R2 と隔離復元試験](backup-recovery.md)、課金の模擬応答、Wrangler の dry-run |
 
-Android の実行試験には Actions の **Android and Apple clients** から手動で起動し、emulator をオンにする。KVM のある使い捨ての GitHub ホストランナーに Android 35 のエミュレータを起動し、`:app:connectedDebugAndroidTest` を実行する。通常のプルリクエストでは端末テスト用 APK のビルドまで行う。
+Android の端末試験は関連ファイルを main・master に push したとき、または **Android and Apple clients** を手動実行して emulator をオンにしたときに走る。プルリクエストでは端末テスト用 APK のビルドまで行う。
+
+[端末試験スクリプト](../scripts/android-sync.sh) は使い捨ての Ubuntu ランナーで Android 35 のエミュレータと Linux 版 Server をループバック経由で接続する。テストには専用の Vault を用意し、使い切りの招待をテスト端末内のアプリの非公開領域に渡す。AndroidJUnitRunner で既存の編集試験と、Android Keystore で保護した認証情報の再読込、初回の承認待ち、双方向の転送を試す。物理端末にはインストールしない。
 
 ## 権限と範囲
 

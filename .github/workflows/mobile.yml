@@ -9,6 +9,7 @@ on:
       - 'plugins/**'
       - 'apps/android/**'
       - 'apps/apple/**'
+      - 'scripts/android-sync.sh'
       - '.github/workflows/mobile.yml'
   push:
     branches: [main, master]
@@ -66,8 +67,8 @@ jobs:
       - name: Test and assemble debug APKs
         working-directory: apps/android
         run: sh gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
-      - name: Run native bridge tests on a disposable emulator
-        if: github.event_name == 'workflow_dispatch' && inputs.emulator
+      - name: Run native bridge and Linux sync tests on a disposable emulator
+        if: github.event_name == 'push' || inputs.emulator
         working-directory: apps/android
         timeout-minutes: 20
         run: |
@@ -81,7 +82,9 @@ jobs:
           trap 'adb emu kill || true' EXIT
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
-          sh gradlew --no-daemon :app:connectedDebugAndroidTest
+          cd ../..
+          cargo build --locked -p sanukite --bin sanukite -p sanukite-server --bin sanukite-server
+          bash scripts/android-sync.sh
 
   apple:
     runs-on: macos-26

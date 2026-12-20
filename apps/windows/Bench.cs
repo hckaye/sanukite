@@ -74,12 +74,30 @@ public sealed partial class Workspace
         report["searchLayoutP95Ms"] = times.Order().ElementAt(18);
         Query.Text = "";
         await Search();
+        int copies = (int)Math.Ceiling(1048576.0 / System.Text.Encoding.UTF8.GetByteCount(fixture.Text));
+        int updateOffset = fixture.Text.Length * (copies / 2);
         async Task<double> Input(Note note, string loadMetric)
         {
             var before = Stopwatch.GetTimestamp();
             LoadNote(note);
             Editor.UpdateLayout();
             report[loadMetric] = Stopwatch.GetElapsedTime(before).TotalMilliseconds;
+            if (loadMetric == "largeDocumentLayoutMs")
+            {
+                var update = note with { Text = note.Text.Insert(updateOffset, "追記🍀\n") };
+                void MeasureChange(Note next, string metric)
+                {
+                    long started = Stopwatch.GetTimestamp();
+                    LoadNote(next);
+                    Editor.UpdateLayout();
+                    report[metric] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    if (Source() != next.Text || dirty) throw new IOException("Unexpected text after refresh");
+                }
+                MeasureChange(update, "largeDocumentUpdateMs");
+                MeasureChange(update, "largeDocumentReturnMs");
+                LoadNote(note);
+                Editor.UpdateLayout();
+            }
             await Task.Delay(300);
             return await InsertSample(note.Text.Length);
         }
@@ -97,11 +115,12 @@ public sealed partial class Workspace
             if (!dirty || Source().Length != length + times.Length) throw new IOException("Missing edits");
             return times.Order().ElementAt(18);
         }
+        LoadNote(Blank());
+        Editor.UpdateLayout();
         report["inputLayoutP95Ms"] = await Input(fixture, "smallDocumentLayoutMs");
-        int copies = (int)Math.Ceiling(1048576.0 / System.Text.Encoding.UTF8.GetByteCount(fixture.Text));
         var large = fixture with { Text = string.Concat(Enumerable.Repeat(fixture.Text, copies)) };
         report["inputLargeLayoutP95Ms"] = await Input(large, "largeDocumentLayoutMs");
-        int middle = fixture.Text.Length * (copies / 2) + times.Length;
+        int middle = updateOffset + times.Length;
         Jump(middle);
         await Task.Delay(300);
         report["inputMiddleLayoutP95Ms"] = await InsertSample(large.Text.Length + times.Length);

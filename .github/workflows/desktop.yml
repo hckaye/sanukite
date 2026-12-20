@@ -78,7 +78,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath target/release/sanukite-server.exe -Destination dist/windows-x64-aot
           ./apps/windows/Smoke.ps1 -Desktop dist/windows-x64-aot/desktop
-      - name: Compare WinUI memory on the same Vault
+      - name: Compare WinUI memory and long note refresh on the same Vault
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64/desktop,dist/windows-x64-aot/desktop

@@ -349,6 +349,9 @@ public sealed partial class Workspace : UserControl
         syncLabel = session.Peer == null ? "端末に保存済み" : "同期を確認中";
         awaitingReview = false;
         lastSyncError = null;
+        // Paths and even file contents can match across Vaults. Never reuse
+        // the previous Vault's editor history or remove tabs from the new one.
+        current = null;
         if (Recovery != null) Recovery.Visibility = Visibility.Collapsed;
         ready = true;
         if (!navigating) Editor.IsReadOnly = false;
@@ -437,12 +440,35 @@ public sealed partial class Workspace : UserControl
         doc.SetText(TextSetOptions.None, text);
     }
 
+    // A sync or an approved edit often changes only one paragraph. Importing
+    // the entire file into RichEdit can take seconds for long Japanese notes.
+    private bool TryUpdateDocument(string before, string after)
+    {
+        const int patchLimit = 16_384;
+        if (after.Length < patchLimit || Math.Abs(after.Length - before.Length) > patchLimit) return false;
+        int start = before.AsSpan().CommonPrefixLength(after.AsSpan());
+        // RichEdit ranges count UTF-16 units. Keep both halves of a changed emoji.
+        if (start > 0 && start < before.Length && char.IsLowSurrogate(before[start])) start--;
+        int end = before.Length, next = after.Length;
+        while (end > start && next > start && before[end - 1] == after[next - 1]) { end--; next--; }
+        if (end < before.Length && char.IsLowSurrogate(before[end])) { end++; next++; }
+        if (next - start > patchLimit || end - start > patchLimit) return false;
+        try
+        {
+            Editor.TextDocument.GetRange(start, end).SetText(TextSetOptions.None, after[start..next]);
+            return Source() == after;
+        }
+        catch (System.Runtime.InteropServices.COMException) { return false; }
+    }
+
     private void LoadNote(Note note, Position? pos = null)
     {
         syntax.Stop();
         autosave.Stop();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
+        var previous = !dirty && !composing && current is { Version.Length: > 0 } && current.Path == note.Path
+            ? current : null;
         current = note;
         dirty = false;
         editSnapshot = null;
@@ -454,9 +480,13 @@ public sealed partial class Workspace : UserControl
         {
             Editor.IsReadOnly = false;
             var doc = Editor.TextDocument;
-            if (!ReferenceEquals(note, preloaded)) SetDocument(note.Text);
+            bool same = previous != null && previous.Text == note.Text;
+            if (!same && !ReferenceEquals(note, preloaded))
+            {
+                if (previous == null || !TryUpdateDocument(previous.Text, note.Text)) SetDocument(note.Text);
+            }
             preloaded = null;
-            doc.ClearUndoRedoHistory();
+            if (!same) doc.ClearUndoRedoHistory();
             pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
             int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
             doc.Selection.SetRange(cursor, cursor);

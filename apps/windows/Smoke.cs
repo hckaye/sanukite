@@ -41,9 +41,11 @@ public sealed partial class Workspace
             await Switch(folder);
             var longText = @"{\rtf1\ansi{\field \par}\object}" + new string('あ', 65535)
                 + "\n\n# 見出し 👨🏽‍💻\n\n- [ ] \t**[[資料]] 🌸**\n\n";
-            LoadNote(Blank() with { Text = longText });
+            var original = new Note("長文.md", longText.Replace("🌸", "🌷"), "before");
+            LoadNote(original);
+            LoadNote(original with { Text = longText, Version = "after" }, Here);
             Check(!dirty && !Editor.TextDocument.CanUndo() && Source() == longText,
-                "Long plain text keeps RTF-like markup, Unicode, tabs and trailing newlines");
+                "Long note update keeps RTF-like markup, supplementary Unicode, tabs and trailing newlines");
             var late = await vault.Parse(longText, current!.Path);
             var link = late.Links.Single();
             int bracket = longText.IndexOf("[ ]", StringComparison.Ordinal);
@@ -55,6 +57,7 @@ public sealed partial class Workspace
             Check(Snapshot() == longText.Replace("[ ]", "[x]"), "Edit after long note load");
             Editor.TextDocument.Undo();
             Check(Snapshot() == longText && Source() == longText, "Undo invalidates delayed render and save snapshot");
+            session.Tabs.Remove(original.Path);
             LoadNote(Blank());
             string sample = "# 会議 🌸\n\n・ 資料\n・ 目標\n\n[[次回]]\n";
             Check(Source() == "", "Empty RichEditBox text");
@@ -65,6 +68,9 @@ public sealed partial class Workspace
             await Save();
             var note = current!;
             Check((await vault.Read(note.Path)).Text == sample, "Save round trip");
+            await Open(note.Path, query: "資料");
+            await ReturnToPrevious();
+            Check(Editor.TextDocument.CanUndo() && Source() == sample, "Back inside the same note preserves Undo");
             await vault.Save(new Note("次回.md", "# 次回", ""));
             await Refresh();
             Check(files.Length == 2, "List");

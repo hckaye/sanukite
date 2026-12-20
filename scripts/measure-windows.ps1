@@ -26,8 +26,11 @@ try {
     [IO.File]::WriteAllText((Join-Path $vault '.sanukite-bench'), 'test')
     $measurements = [Collections.Generic.List[object]]::new()
     function Add-MemorySamples([int]$Count) {
+        # MeasureWorkload records memory immediately after indexing and before
+        # edits. Exercise the same long-note changes in both published builds.
+        $sample = if ($Count -eq 10000) { '1' } else { 'memory' }
         foreach ($program in $executables) {
-            $row = Measure-DesktopProcess $program 'memory'
+            $row = Measure-DesktopProcess $program $sample
             if ($row.noteCount -ne $Count) { throw "Expected $Count indexed notes" }
             $label = Split-Path (Split-Path (Split-Path $program)) -Leaf
             $measurements.Add([PSCustomObject]@{build=$label; sample=$row})

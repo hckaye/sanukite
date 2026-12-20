@@ -6,18 +6,19 @@
 
 ## 直近の変更
 
+- [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50647023593/job/156279833295) で通常版と Native AOT 版の操作試験が通った。Windows と Debian の CLI を同じ Server に接続し、初回確認、双方向の転送、競合時の両版保持、失効後の拒否も確認した。再現は [Linux の手順](docs/linux.md) を参照。
 - [Vault 内の HTML アプリ](docs/vault-apps.md) を P7 に追加した。現段階は設計のみ。通常の起動・Markdown 編集に WebView を導入しない。HTML・JS・CSS は既存の添付許可リストに含めず、WebView に汎用ブリッジを直接渡さない。将来は HTML を表示モードで開き、ソース切替、個別の実行許可と同一 Vault 内のノートへの版付き変更提案を扱う。
 - [公式 Sync の 2 回目](https://github.com/hckaye/sanukite/actions/runs/50646269489) は合格。pnpm で esbuild と workerd のインストール時スクリプトを無効にし、ロックファイル内の OS 別バイナリを使用した。Windows の空ディレクトリと Ubuntu の CI でテストと dry-run が通った。
 - [Android と Apple の初回](https://github.com/hckaye/sanukite/actions/runs/50645399259) で Android の arm64・x86_64 ライブラリ、単体テスト、デバッグ APK・端末テスト用 APK が通った。Apple では Rust ライブラリの生成後に Swift の型検査が失敗した。拡張実行時の選択範囲の再確認を明示的に `@MainActor` にした。
 - [PC の初回](https://github.com/hckaye/sanukite/actions/runs/50645399222) で 3 OS の Rust テスト、Windows の通常版、AI と外部拡張の試験が通った。Native AOT はリンク後、一覧表示で失敗。C#/WinRT がコレクションの受け渡しに必要なコードを生成する設定を有効にし、生成物に `List<Row>`、`Row[]` と `string[]` が含まれることを確認した。
-- Ubuntu で 1 MiB の日本語ノートを開くと GTK のバイト位置エラーで終了した。装飾の境界を折り返し位置から論理行に変更し、Debian 仮想環境で編集・Undo・保存が通った。Ubuntu での再確認が必要。
+- Ubuntu で 1 MiB の日本語ノートを開くと GTK のバイト位置エラーで終了した。装飾の境界を折り返し位置から論理行に変更し、Debian 仮想環境で編集・Undo・保存が通った。Ubuntu で再発したため GTK 4.14 では記号を透明にして幅を縮める方法に切り替えた。CI で再確認する。
 
 ## 次の作業順
 
-1. **[CI の再実行結果](https://github.com/hckaye/sanukite/actions) を確認する。** Apple の Xcode ビルドとシミュレータ試験、Ubuntu の長文操作、Windows Native AOT の一覧表示を優先する。通常の push では Android の端末試験は走らない。必要に応じて「Android and Apple clients」を手動実行し、`emulator` をオンにする。ホスト上の代替試験と実機試験の記録は分ける。
-2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。CI で同じ Vault を使った Native AOT と通常版の差を見る。約 1 MiB の本文を開く処理は約 2 秒。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
+1. **[CI の再実行結果](https://github.com/hckaye/sanukite/actions) を確認する。** Apple の Xcode ビルドとシミュレータ試験、Ubuntu の長文操作、Native AOT の実機評価を優先する。通常の push では Android の端末試験は走らない。必要に応じて「Android and Apple clients」を手動実行し、`emulator` をオンにする。ホスト上の代替試験と実機試験の記録は分ける。
+2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。CI で 1 万件の通常版 122.7 MB に対し Native AOT は 96.4 MB。実機での再評価を優先する。約 1 MiB の本文を開く処理は約 2 秒。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
 3. **実際の画面と実機で操作を試す。** Windows の非表示起動は中央値 478 ms、p95 533 ms。表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
-4. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。今回確認したのは OS ごとのループバック TLS と、Windows のバックアップを Debian に復元してノート・PNG が一致するところまで。
+4. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。PC 1 台内の OS 間試験は通過。実ネットワークと物理端末は未確認。
 5. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。
 
 ## 手元で再開する

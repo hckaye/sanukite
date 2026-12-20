@@ -1,6 +1,6 @@
 #requires -Version 7.4
 # Use -Prepare once for portable tooling and verified packages. Default mode is offline.
-param([switch]$Prepare)
+param([switch]$Prepare, [switch]$CrossSync)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -30,6 +30,14 @@ if ($Prepare) {
     Get-SanukiteDebianPackages $manifest $packages
 }
 Get-SanukiteArtifact linux 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/linux' 'd8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d'
+if ($CrossSync) {
+    . "$PSScriptRoot/windows-linux-sync.ps1"
+    $cli=(Resolve-Path "$root/dist/windows-x64/sanukite.exe").Path
+    Get-SanukiteArtifact netboot.gz 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/initrd.gz' 'cb24a28a5ba13dfb22e6e75bdd8ab997dbdee6e3ec6c1102f6c7f93044bd817d'
+    tar.exe -xOf "$vm/netboot.gz" lib/modules/6.1.0-50-amd64/kernel/drivers/net/ethernet/intel/e1000/e1000.ko > "$vm/e1000.ko"
+    $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+    try { $listener.Start(); $port=$listener.LocalEndpoint.Port } finally { $listener.Stop() }
+}
 
 # Write newc directly. No guest symlink is ever followed or created on Windows.
 $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -77,25 +85,45 @@ try {
         $bytes=[Text.Encoding]::UTF8.GetBytes($text)
         Add-GuestEntry $pair[0] 0x81ed ([IO.MemoryStream]::new($bytes)) $bytes.Length
     }
+    if ($CrossSync) {
+        $file=[IO.File]::OpenRead("$vm/e1000.ko")
+        try {Add-GuestEntry 'e1000.ko' 0x81a4 $file $file.Length} finally {$file.Dispose()}
+    }
     Add-GuestEntry 'TRAILER!!!' 0
 } finally { $image.Dispose() }
 
-# TCG only. No disk, host folder, networking, monitor, display or console input.
+# Only the optional cross-OS test has a virtual NIC. No outbound network or LAN listener.
 $log="$vm/serial.log"
 [IO.File]::WriteAllText($log,'')
-$arguments=@('-nodefaults','-accel','tcg','-cpu','max','-m','1024','-nic','none','-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append','"console=ttyS0 quiet panic=-1 rdinit=/init"')
+$nic='none'
+$boot='console=ttyS0 quiet panic=-1 rdinit=/init'
+if ($CrossSync) {
+    $nic="user,model=e1000,restrict=on,hostfwd=tcp:127.0.0.1:${port}-10.0.2.15:47173"
+    $boot+=" SANUKITE_TEST_PORT=$port"
+}
+$arguments=@('-nodefaults','-accel','tcg','-cpu','max','-m','1024','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append',('"' + $boot + '"'))
 $child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirectory $vm -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$vm/qemu.log"
 try {
     $timer=[Diagnostics.Stopwatch]::StartNew()
+    $verified=$false
     # Includes four GTK launches, two pairings, a 202-note search and a 1 MiB edit under TCG.
     while (!$child.WaitForExit(500) -and $timer.Elapsed.TotalSeconds -lt 210) {
+        if ($CrossSync -and !$verified -and (Select-String -LiteralPath $log -Pattern '^SANUKITE_PAIR_READY$' -Quiet)) {
+            Test-SanukiteCrossSync -Cli $cli -Log $log -Port $port
+            $verified=$true
+            break
+        }
         if (Select-String -LiteralPath $log -Pattern '^SANUKITE_SMOKE_(OK|FAILED)$' -Quiet) {break}
     }
-    Get-Content -LiteralPath $log
-    if (!(Select-String -LiteralPath $log -Pattern '^SANUKITE_SMOKE_OK$' -Quiet)) {
+    Get-Content -LiteralPath $log | Where-Object {$_ -notmatch 'sanukite://pair'}
+    if (($CrossSync -and !$verified) -or (!$CrossSync -and !(Select-String -LiteralPath $log -Pattern '^SANUKITE_SMOKE_OK$' -Quiet))) {
         Get-Content -LiteralPath "$vm/qemu.log"
         throw "Linux smoke failed"
     }
 } finally {
-    if (!$child.HasExited) {$child.Kill()}
+    if (!$child.HasExited) {$child.Kill(); $child.WaitForExit()}
+    if ($CrossSync) {
+        $lines = Get-Content -LiteralPath $log | Where-Object {$_ -notmatch 'sanukite://pair'}
+        [IO.File]::WriteAllLines($log,[string[]]@($lines))
+    }
 }

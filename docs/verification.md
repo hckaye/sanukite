@@ -17,7 +17,9 @@
 
 ## Windows から Linux への移行
 
-Windows x64 版の CLI からループバックの Server に、CRLF の `試験.md` と `pixel.png` を初回承認後に送信した。停止後に `backup` で作ったスナップショットを Debian 12 の一時 VM に渡し、Linux x86_64 版 Server の `restore` で復元した。新しい招待で空の Vault を登録し、承認前の転送 0 件、承認後の受信 2 件、保留・競合 0 件を確認。2 ファイルの SHA-256 は送信前の Windows 側と一致した。各 OS 内の接続は TLS を使用した。VM のネットワークは無効で、同じ稼働中の Server に異なる OS から接続する試験は残る。[バックアップと再登録の手順](server-run.md)
+Windows x64 版の CLI からループバックの Server に、CRLF の `試験.md` と `pixel.png` を初回承認後に送信した。停止後に `backup` で作ったスナップショットを Debian 12 の一時 VM に渡し、Linux x86_64 版 Server の `restore` で復元した。新しい招待で空の Vault を登録し、承認前の転送 0 件、承認後の受信 2 件、保留・競合 0 件を確認。2 ファイルの SHA-256 は送信前の Windows 側と一致した。各 OS 内の接続は TLS を使用した。この復元試験では VM のネットワークは無効。[バックアップと再登録の手順](server-run.md)
+
+続いて [OS 間の接続試験](linux.md) で、同じ稼働中の Server に Windows と Debian の CLI から TLS で接続した。承認前の保留、受信した日本語・CRLF と PNG の一致、逆方向の送信、同じ行を編集した競合 1 件と「両方を保持」後の再送を確認した。Debian で Windows 端末を失効させ、次の同期で `unauthorized` を確認した。QEMU と同一 PC のループバックを使った試験で、実機間の LAN とモバイルは未確認。
 
 ## 起動と編集
 
@@ -55,9 +57,11 @@ Windows 11 Home（10.0.26300）、Ryzen 7 8840U、電源設定「バランス」
 
 読み込み済みの本文を編集欄に設定してレイアウトを更新するまでの時間は、各 1 回で約 10 KiB が 48 ms、約 1 MiB が **2,004 ms**。[初回同期確認を追加した版](measurements/windows-paged.json)の長文は 4,841 ms、[読み込み変更後](measurements/windows-import.json)は 2,175 ms。日本語長文の文字を数値でエスケープして RichEditBox に渡し、元の本文と一致しない場合は読み込み方法を切り替える。別の比較用ビルドでは TextBox に切り替えると 3,982 ms で、途中への挿入にも 645 ms かかったため、RichEditBox を維持した。
 
-[Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 用に JSON の型情報をビルド時に生成するよう変更した。試験版はネイティブオブジェクトまで生成できたが、Microsoft C++ のリンク用ライブラリがこの環境にない。初回の [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50645399222) でリンクに成功したが、ノート一覧の構築で停止した。[C#/WinRT の生成設定](https://github.com/microsoft/CsWinRT/blob/master/docs/aot-trimming.md)を変更し再試験する。配布物は ReadyToRun 版。WinUI に必要なコンポーネントを選び、.NET の部分トリミングを適用した。`Microsoft.Windows.SDK.NET` と `WinRT.Runtime` にトリミングの警告 IL2104 が残る。起動と操作試験は通ったが、実サービス用の認証や OS のダイアログなど、未試験の経路も配布前に確認する。
+[Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 用に JSON の型情報をビルド時に生成するよう変更した。試験版はネイティブオブジェクトまで生成できたが、Microsoft C++ のリンク用ライブラリがこの環境にない。初回の [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50645399222) でリンクに成功したが、ノート一覧の構築で停止した。[C#/WinRT の生成設定](https://github.com/microsoft/CsWinRT/blob/master/docs/aot-trimming.md)を変更し、[2 回目の Windows CI](https://github.com/hckaye/sanukite/actions/runs/50647023593/job/156279833295) で通常版と Native AOT 版ともに初回同期を含む操作試験が通った。配布物は ReadyToRun 版。WinUI に必要なコンポーネントを選び、.NET の部分トリミングを適用した。`Microsoft.Windows.SDK.NET` と `WinRT.Runtime` にトリミングの警告 IL2104 が残る。起動と操作試験は通ったが、実サービス用の認証や OS のダイアログなど、未試験の経路も配布前に確認する。
 
 [メモリ比較用の追加測定](measurements/windows-memory.json)では、通常の配布設定に計測処理を加え、各条件 1 回ずつ索引更新の 500 ms 後に測った。空の Vault は 144.6 MB、1 件で 153.4 MB、1 万件で 159.0 MB。1 万件の .NET 管理ヒープの概算は 5.8 MB。空でも予算を超えるため、一覧の件数に依存しない部分の削減が必要。`./scripts/measure-windows.ps1 -CompareMemory` で再現できる。GPU や共有メモリの内訳は未分離。
+
+Windows Server 2025 の同じ CI ランナーで各 1 回計測した。索引更新後のワーキングセットは空・1 件・1 万件の順に通常版 99.5、117.7、122.7 MB、Native AOT 版 77.8、93.9、96.4 MB。ランナーと手元の PC は環境が異なる。基準機での 20 回の起動、表示中の合計メモリ、IME や入力、認証画面の確認は残る。
 
 ### Linux 仮想環境の参考値
 

@@ -208,8 +208,19 @@ impl Ui {
         self.wire_tasks();
         let buffer = &self.text;
         buffer.set_highlight_syntax(false);
-        buffer.create_tag(Some("syntax"), &[("invisible", &true)]);
-        buffer.create_tag(Some("preview-tail"), &[("invisible", &true)]);
+        for name in ["syntax", "preview-tail"] {
+            // In GTK 4.14 an invisible range inside a wrapped multibyte
+            // paragraph can leave text layout with an invalid byte index.
+            // Keep all glyphs in its layout and collapse only the delimiters.
+            if gtk::minor_version() == 14 {
+                buffer.create_tag(
+                    Some(name),
+                    &[("scale", &0.001f64), ("foreground", &"rgba(0,0,0,0)")],
+                );
+            } else {
+                buffer.create_tag(Some(name), &[("invisible", &true)]);
+            }
+        }
         buffer.create_tag(Some("title"), &[("weight", &700i32), ("scale", &1.5f64)]);
         buffer.create_tag(Some("head"), &[("weight", &700i32), ("scale", &1.24f64)]);
         buffer.create_tag(

@@ -43,7 +43,7 @@ printf '```md\n- [ ] literalmarker\n```\n\n' >> notes/target.md
 printf '\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\001\000\000\000\001\010\004\000\000\000\265\034\014\002\000\000\000\013\111\104\101\124\170\332\143\144\370\017\000\001\005\001\001\047\030\343\146\000\000\000\000\111\105\116\104\256\102\140\202' > notes/pixel.png
 printf '{"op":"index","root":"%s/notes"}' "$work" | "$bin/sanukite" call
 echo 'Testing Server with a single-use invite on loopback'
-"$bin/sanukite-server" --data "$work/server" --bind 127.0.0.1 --port 0 --show-invite > server.log &
+"$bin/sanukite-server" --data "$work/server" --bind 127.0.0.1 --port "${SANUKITE_TEST_PORT:-0}" --show-invite > server.log &
 server=$!
 wait_for grep -q '^sanukite://pair' server.log
 pair() {
@@ -76,6 +76,39 @@ approve_first_sync() {
 }
 pair notes
 "$bin/sanukite-server" --data "$work/server" devices | grep -q Xvfb
+if [ -n "${SANUKITE_TEST_PORT:-}" ] && [ -f /e1000.ko ]; then
+    # Use a private, disposable QEMU network. Both clients use exactly the
+    # same certificate, port and endpoint. The relay only carries TLS bytes.
+    insmod /e1000.ko
+    ip addr add 10.0.2.15/24 dev eth0
+    ip link set eth0 up
+    nc -ll -p 47173 -e /bin/nc 127.0.0.1 "$SANUKITE_TEST_PORT" &
+    client=$!
+    printf '共通の原稿 🌸\r\n' > notes/target.md
+    approve_first_sync notes create 2 0
+    sync_call notes sync | grep -q '"sent":2'
+    sha256sum notes/pixel.png
+    "$bin/sanukite-server" --data "$work/server" --show-invite pair | grep '^sanukite://pair'
+    echo SANUKITE_PAIR_READY
+    received() { sync_call notes sync > reply.json && test -f "notes/$1"; }
+    wait_for received windows.md
+    grep -q 'Windows から' notes/windows.md
+    printf 'Linux で編集 🌸\r\n' > notes/target.md
+    sync_call notes sync | grep -q '"sent":1'
+    echo SANUKITE_LINUX_EDIT
+    received_copy() {
+        sync_call notes sync > reply.json && grep -q 'Windows で編集' notes/target*.md
+    }
+    wait_for received_copy
+    grep -q 'Linux で編集' notes/target.md
+    id=$("$bin/sanukite-server" --data "$work/server" devices | awk '$3=="WindowsFixture" {print $1}')
+    test -n "$id"
+    "$bin/sanukite-server" --data "$work/server" revoke "$id"
+    echo SANUKITE_WINDOWS_REVOKED
+    # The host stops this disposable VM only after observing a rejected sync.
+    wait "$server"
+    exit 1
+fi
 echo 'Starting GTK on Xvfb'
 start_client() {
     "$desktop/sanukite-desktop" "$work/${1:-notes}" &

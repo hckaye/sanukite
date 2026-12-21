@@ -274,6 +274,24 @@ impl Vault {
                 "コードが変更されました"
             );
         }
+        if !undo && let Some(app) = source.strip_prefix("app/") {
+            self.app_allows(app)?;
+        }
+        if crate::apps::source_path(&path) {
+            // HTML, CSS, JavaScript and JSON files have no drafts and never enter the sync log.
+            let saved =
+                self.accept_source(&path, &version, &before, &after, applied.as_deref(), undo)?;
+            if undo {
+                self.db
+                    .execute("DELETE FROM proposals WHERE id=?", [entry])?;
+            } else {
+                self.db.execute(
+                    "UPDATE proposals SET applied=? WHERE id=?",
+                    params![field(&saved, "version")?, entry],
+                )?;
+            }
+            return Ok(saved);
+        }
         ensure!(
             !self
                 .db

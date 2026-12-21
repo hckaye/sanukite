@@ -202,6 +202,53 @@ impl Response {
         self.text.push_str(s);
     }
 }
+// Files an assistant returns in an answer: a line `FILE: path`, then a fenced block with the
+// complete text. Fences follow CommonMark, so a longer fence holds a file with backticks.
+// A block that never closes is a cut-off answer and offers nothing.
+fn offered(answer: &str) -> Vec<(String, String)> {
+    fn fence(line: &str) -> Option<(char, usize, &str)> {
+        let rest = line.trim_start_matches(' ');
+        let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+        let count = rest.chars().take_while(|c| *c == mark).count();
+        (line.len() - rest.len() <= 3 && count >= 3).then(|| (mark, count, &rest[count..]))
+    }
+    let decoration = |c: char| matches!(c, '#' | '*' | '`' | ' ' | '\t');
+    let mut files: Vec<(String, String)> = vec![];
+    let mut name = None;
+    let mut lines = answer.lines();
+    while let Some(line) = lines.next() {
+        match fence(line) {
+            // Backticks in the rest of the line make it inline code, not a fence.
+            Some((mark, count, info)) if mark != '`' || !info.contains('`') => {
+                let (mut body, mut closed) = (String::new(), false);
+                for inner in lines.by_ref() {
+                    closed = fence(inner).is_some_and(|(end, length, rest)| {
+                        end == mark && length >= count && rest.trim().is_empty()
+                    });
+                    if closed {
+                        break;
+                    }
+                    body.push_str(inner);
+                    body.push('\n');
+                }
+                if let Some(path) = name.take().filter(|_| closed) {
+                    files.retain(|(known, _)| *known != path);
+                    files.push((path, body));
+                }
+            }
+            _ => {
+                let label = line.trim_matches(decoration);
+                if let Some(path) = label.strip_prefix("FILE:") {
+                    let path = path.trim_matches(decoration).trim_start_matches("./");
+                    name = (!path.is_empty()).then(|| path.to_owned());
+                } else if !label.is_empty() {
+                    name = None;
+                }
+            }
+        }
+    }
+    files
+}
 struct Request {
     root: PathBuf,
     agent: Agent,
@@ -221,11 +268,15 @@ static SESSIONS: LazyLock<Mutex<HashMap<String, (Agent, PathBuf)>>> =
     LazyLock::new(Default::default);
 fn start(root: PathBuf, r: &Value) -> Result<Request> {
     let agent = Agent::parse(field(r, "agent")?)?;
-    let prompt = field(r, "prompt")?.to_owned();
+    let mut prompt = field(r, "prompt")?.to_owned();
     ensure!(
         !prompt.trim().is_empty() && prompt.len() <= 1024 * 1024 && !prompt.contains('\0'),
         "依頼文を確認してください"
     );
+    if r["app"] == true {
+        // The rules of HTML apps and the form of an answer whose files can be reviewed.
+        prompt = crate::apps::brief(&prompt);
+    }
     let session = r["session"].as_str().filter(|s| !s.is_empty());
     if let Some(s) = session {
         let table = SESSIONS
@@ -334,10 +385,23 @@ pub fn dispatch(v: Vault, op: &str, r: &Value) -> Result<Value> {
             } else {
                 &out.text
             };
-            Ok(json!({"text":text,"closed":closed,"success":success,"session":out.session}))
+            // Paths of the files a finished answer offers. They are checked when proposed.
+            let files: Vec<String> = if success {
+                offered(&out.text).into_iter().map(|file| file.0).collect()
+            } else {
+                vec![]
+            };
+            Ok(
+                json!({"text":text,"closed":closed,"success":success,"session":out.session,"files":files}),
+            )
         }
         "agentPropose" => {
             ensure!(success, "回答の完了を待ってください");
+            if r["files"] == true {
+                let files = offered(&out.text);
+                ensure!(!files.is_empty(), "回答にファイルがありません");
+                return v.propose_sources(&files, task.agent.name());
+            }
             let path = field(r, "path")?;
             let note = v.note(path)?;
             let mut after = field(&note, "text")?.to_owned();
@@ -386,5 +450,71 @@ mod tests {
             assert_eq!(out.session, session);
         }
         assert!(Agent::parse("cmd").is_err());
+    }
+
+    #[test]
+    fn answers_offer_only_complete_named_files() {
+        let answer = [
+            "本棚を作りました。",
+            "",
+            "FILE: 読書/本棚/index.html",
+            "```html",
+            "<!doctype html>",
+            "<h1>本棚 📚</h1>",
+            "",
+            "```",
+            "**FILE: `./読書/本棚/main.js`**",
+            "",
+            "````js",
+            "const fence = '```';",
+            "FILE: 中身.js",
+            "````",
+            "説明のための例です。",
+            "```js",
+            "FILE: 例.js",
+            "```",
+            "FILE: 読書/本棚/前置き.css",
+            "次のとおりです。",
+            "```css",
+            "body { color: red }",
+            "```",
+            "### FILE: 読書/本棚/style.css",
+            "~~~css",
+            "body { margin: 0 }\r",
+            "~~~",
+            "FILE: 読書/本棚/index.html",
+            "```",
+            "<h1>改訂</h1>",
+            "```",
+            "FILE: 読書/本棚/途中.js",
+            "```js",
+            "let cut = ",
+        ]
+        .join("\n");
+        assert_eq!(
+            offered(&answer),
+            [
+                (
+                    "読書/本棚/main.js".to_owned(),
+                    "const fence = '```';\nFILE: 中身.js\n".to_owned()
+                ),
+                (
+                    "読書/本棚/style.css".to_owned(),
+                    "body { margin: 0 }\n".to_owned()
+                ),
+                (
+                    "読書/本棚/index.html".to_owned(),
+                    "<h1>改訂</h1>\n".to_owned()
+                ),
+            ]
+        );
+        assert!(offered("FILE: a.js\n`code` and text\n```\nx\n```\n").is_empty());
+        assert!(offered("```\nFILE: a.js\n```\n").is_empty());
+        let brief = crate::apps::brief("読書記録を本棚に");
+        assert!(
+            brief.contains("FILE:")
+                && brief.contains("proposeEdit")
+                && brief.ends_with("読書記録を本棚に")
+        );
     }
 }

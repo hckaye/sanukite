@@ -5,6 +5,7 @@ use std::{
     ffi::{CStr, CString, c_char},
     panic::catch_unwind,
 };
+mod apps;
 mod cloud;
 mod commands;
 mod index;
@@ -14,6 +15,16 @@ pub mod markdown;
 mod sync;
 mod vault;
 pub use commands::evaluate;
+/// Whether a plugin can be started in isolation here. The sandbox reports to the terminal.
+pub fn check_isolation() -> Result<()> {
+    isolate::check()
+}
+#[cfg(target_os = "linux")]
+pub use isolate::sandbox_fault;
+/// What an agent has to know to write an HTML app for a Vault.
+pub fn app_guide() -> String {
+    apps::guide()
+}
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod agents;
 pub use vault::{Vault, state_home};
@@ -37,6 +48,8 @@ pub fn execute(r: &Value) -> Result<Value> {
             return Ok(json!({"origin": invite.origin()}));
         }
         "cancelSearch" => return index::cancel(r),
+        "appAsset" => return apps::asset(r),
+        "appClose" => return apps::close(r),
         "officialKey" => return cloud::new_key(),
         "officialHistory" | "officialRevision" => {
             return cloud::Official::from_credentials(field(r, "credentials")?)?.history(op, r);
@@ -77,7 +90,9 @@ pub fn execute(r: &Value) -> Result<Value> {
         | "disconnect" | "conflicts" | "resolveConflict" | "providerPreset" | "oauthBegin"
         | "oauthComplete" | "refresh" | "officialConnect" => v.sync_ops(op, r),
         "index" | "backlinks" | "resolve" | "search" | "searchPage" | "aliases"
-        | "renamePreview" => v.index_ops(op, r),
+        | "renamePreview" | "linkCandidates" => v.index_ops(op, r),
+        "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
+        | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),
         _ => v.local_ops(op, r),
     }
 }

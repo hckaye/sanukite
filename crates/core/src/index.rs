@@ -292,6 +292,88 @@ impl Vault {
         }
         Ok(Value::Array(result))
     }
+    // Candidates for the text typed after "[[". Every client inserts the same strings:
+    // a note by its path, an alias as "path|alias" and a heading as "path#heading".
+    fn link_candidates(&self, db: &Connection, r: &Value) -> Result<Value> {
+        let query = field(r, "query")?;
+        ensure!(
+            query.len() <= 1024 && !query.contains(['\0', '\n', '\r', '[', ']', '|']),
+            "リンク候補を検索できません"
+        );
+        let limit = r["limit"].as_u64().unwrap_or(8).clamp(1, 50) as usize;
+        let current = r["path"].as_str().filter(|p| note_path(p));
+        // Prefer the unsaved editor text for headings of the note being edited.
+        let own = || -> Option<String> {
+            if let Some(text) = r["text"].as_str() {
+                return Some(text.to_owned());
+            }
+            let bytes = self.bytes(current?).ok()??;
+            text_of(&bytes).ok()
+        };
+        let mut out = vec![];
+        if let Some((note, heading)) = query.split_once('#') {
+            let needle = key(heading.trim());
+            if note.trim().is_empty() {
+                if let Some(text) = own() {
+                    headings_of(&text, "", "このノート", &needle, limit, &mut out);
+                }
+                return Ok(Value::Array(out));
+            }
+            for path in self.resolve(db, note)?.iter().take(5) {
+                let Ok(Some(bytes)) = self.bytes(path) else {
+                    continue;
+                };
+                let Ok(text) = text_of(&bytes) else {
+                    continue;
+                };
+                let stem = &path[..path.len() - 3];
+                headings_of(&text, stem, stem, &needle, limit, &mut out);
+            }
+            return Ok(Value::Array(out));
+        }
+        let needle = key(query.trim());
+        let mut ranked: Vec<(i64, u8, Value)> = vec![];
+        let mut notes = db.prepare_cached(
+            "SELECT path,CASE WHEN title=?1 THEN 0 WHEN substr(title,1,length(?1))=?1 THEN 1
+                WHEN instr(title,?1)>0 THEN 2 ELSE 3 END AS rank
+             FROM files WHERE instr(stem,?1)>0 ORDER BY rank,length(title),path LIMIT ?2",
+        )?;
+        let mut rows = notes.query(params![needle, limit])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let stem = &path[..path.len() - 3];
+            let (folder, name) = stem.rsplit_once('/').unwrap_or(("", stem));
+            ranked.push((
+                row.get(1)?,
+                0,
+                json!({"insert":stem,"label":name,"detail":folder,"kind":"note"}),
+            ));
+        }
+        let mut names = db.prepare_cached(
+            "SELECT path,title,CASE WHEN target=?1 THEN 0 WHEN substr(target,1,length(?1))=?1 THEN 1
+                ELSE 2 END AS rank
+             FROM aliases WHERE instr(target,?1)>0 ORDER BY rank,length(target),path LIMIT ?2",
+        )?;
+        let mut rows = names.query(params![needle, limit])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let alias: String = row.get(1)?;
+            let stem = &path[..path.len() - 3];
+            ranked.push((
+                row.get(2)?,
+                1,
+                json!({"insert":format!("{stem}|{alias}"),"label":alias,"detail":stem,"kind":"alias"}),
+            ));
+        }
+        ranked.sort_by_key(|(rank, kind, _)| (*rank, *kind));
+        out.extend(ranked.into_iter().take(limit).map(|(_, _, item)| item));
+        if out.len() < limit
+            && let Some(text) = own()
+        {
+            headings_of(&text, "", "このノート", &needle, limit, &mut out);
+        }
+        Ok(Value::Array(out))
+    }
     pub fn index_ops(&self, op: &str, r: &Value) -> Result<Value> {
         if op == "index" {
             return self.index_all();
@@ -300,6 +382,9 @@ impl Vault {
             return self.rename_preview(field(r, "path")?, field(r, "to")?);
         }
         let db = self.index_db()?;
+        if op == "linkCandidates" {
+            return self.link_candidates(&db, r);
+        }
         if op == "aliases" {
             let mut q = db.prepare("SELECT path,title FROM aliases ORDER BY title,path")?;
             let rows = q.query_map([], |r| {
@@ -413,6 +498,32 @@ impl Vault {
             .then(|| serde_json::to_string(&(query, rank, name, rowid)))
             .transpose()?;
         Ok(json!({"items":out,"next":next}))
+    }
+}
+
+// A heading that contains wiki-link syntax cannot be addressed as "note#heading".
+fn headings_of(
+    text: &str,
+    prefix: &str,
+    detail: &str,
+    needle: &str,
+    limit: usize,
+    out: &mut Vec<Value>,
+) {
+    let mut seen = BTreeSet::new();
+    for heading in markdown::parse_at(text, None).headings {
+        if out.len() >= limit {
+            break;
+        }
+        let title = heading.title;
+        if title.is_empty()
+            || title.contains(['|', '[', ']', '#', '^'])
+            || !key(&title).contains(needle)
+            || !seen.insert(key(&title))
+        {
+            continue;
+        }
+        out.push(json!({"insert":format!("{prefix}#{title}"),"label":title,"detail":detail,"kind":"heading"}));
     }
 }
 

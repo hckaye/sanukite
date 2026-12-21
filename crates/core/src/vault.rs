@@ -68,6 +68,29 @@ pub(crate) fn original_style(text: &str, old: &[u8]) -> Vec<u8> {
     }
     output.into_bytes()
 }
+// Formats a native image decoder may render inline. Other attachments open in the OS viewer.
+pub const IMAGE_TYPES: [&str; 9] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "svg",
+];
+fn extension(path: &str) -> String {
+    path.rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+// The extension is user-controlled. Hand a decoder only bytes that start like that format.
+fn image_content(kind: &str, bytes: &[u8]) -> bool {
+    match kind {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
+        "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        "bmp" => bytes.starts_with(b"BM"),
+        "heic" | "avif" => bytes.get(4..8) == Some(b"ftyp"),
+        "svg" => text_of(bytes).is_ok_and(|text| text.contains("<svg")),
+        _ => false,
+    }
+}
 pub fn state_home() -> Result<PathBuf> {
     Ok(ProjectDirs::from("org", "Sanukite", "Sanukite")
         .context("アプリ領域がありません")?
@@ -132,8 +155,14 @@ impl Vault {
         Ok(f)
     }
     pub fn locate(&self, path: &str, creating: bool) -> Result<PathBuf> {
+        ensure!(allowed(path), "許可されていないパスです");
+        self.walk(path, creating)
+    }
+    // Follows a relative path below the root and refuses links on the way. The caller
+    // decides which file types it accepts.
+    pub(crate) fn walk(&self, path: &str, creating: bool) -> Result<PathBuf> {
         ensure!(
-            allowed(path) && path.split('/').all(safe_component),
+            path.split('/').all(safe_component),
             "許可されていないパスです"
         );
         let mut p = self.root.clone();
@@ -232,7 +261,7 @@ impl Vault {
         let p = self.locate(path, false)?;
         Self::read_file(&p, limit)
     }
-    fn read_file(p: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn read_file(p: &Path, limit: usize) -> Result<Option<Vec<u8>>> {
         let file = match File::open(p) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -247,6 +276,35 @@ impl Vault {
         file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= limit, "ファイルが大きすぎます");
         Ok(Some(bytes))
+    }
+    // Resolve a link target to an attachment. "./" marks an exact Vault path, as produced
+    // for Markdown links. A bare wiki name may live in any folder and has to be unique.
+    pub(crate) fn attachment(&self, target: &str) -> Result<String> {
+        let whole = target.trim();
+        let name = if allowed(whole) {
+            whole
+        } else {
+            // "file.pdf#page=2" and size hints after "|" address the same file.
+            whole.split(['#', '|']).next().unwrap_or_default().trim()
+        };
+        let exact = name.strip_prefix("./");
+        let path = exact.unwrap_or(name);
+        ensure!(
+            allowed(path) && !note_path(path),
+            "添付ファイルを選択してください"
+        );
+        if exact.is_some() || self.locate(path, false)?.is_file() {
+            return Ok(path.to_owned());
+        }
+        let wanted = key(path);
+        let suffix = format!("/{wanted}");
+        let mut found = self.files(false)?.into_iter().filter(|file| {
+            let name = key(file);
+            !note_path(file) && (name == wanted || name.ends_with(&suffix))
+        });
+        let first = found.next().context("添付がありません")?;
+        ensure!(found.next().is_none(), "同名の添付が複数あります");
+        Ok(first)
     }
     pub fn note(&self, path: &str) -> Result<Value> {
         ensure!(note_path(path), "Markdown を選んでください");
@@ -448,22 +506,33 @@ impl Vault {
             }
             "image" => {
                 use base64::Engine;
-                let path = p()?;
-                let ext = path
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let magic: &[u8] = match ext.as_str() {
-                    "png" => b"\x89PNG\r\n\x1a\n",
-                    "jpg" | "jpeg" => b"\xff\xd8\xff",
-                    _ => bail!("プレビューに対応していない画像です"),
-                };
+                let path = self.attachment(p()?)?;
+                let kind = extension(&path);
+                ensure!(
+                    IMAGE_TYPES.contains(&kind.as_str()),
+                    "プレビューに対応していない画像です"
+                );
                 let bytes = self
-                    .bounded_read(path, 5 * 1024 * 1024 - 1)?
+                    .bounded_read(&path, 5 * 1024 * 1024 - 1)?
                     .context("画像がありません")?;
-                ensure!(bytes.starts_with(magic), "画像の形式が異なります");
-                Ok(json!({"base64":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+                ensure!(image_content(&kind, &bytes), "画像の形式が異なります");
+                Ok(
+                    json!({"path":path,"type":kind,"base64":base64::engine::general_purpose::STANDARD.encode(bytes)}),
+                )
+            }
+            "attachmentFile" => {
+                let path = self.attachment(p()?)?;
+                let file = self.locate(&path, false)?;
+                let meta = fs::symlink_metadata(&file)?;
+                check_entry(&meta)?;
+                ensure!(meta.is_file(), "添付がありません");
+                let file = file.to_str().context("Unicode 以外のファイル名")?;
+                // Shell APIs and other applications expect a plain drive path on Windows.
+                let file = match file.strip_prefix(r"\\?\") {
+                    Some(plain) if !plain.starts_with("UNC\\") => plain,
+                    _ => file,
+                };
+                Ok(json!({"path":path,"type":extension(&path),"size":meta.len(),"file":file}))
             }
             "attachStaged" => {
                 let path = p()?;

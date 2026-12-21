@@ -38,10 +38,12 @@ pub(crate) struct Desktop {
     pub state: gtk::Button,
     pub banner: gtk::Label,
     pub suggestions: gtk::Box,
+    pub completion: RefCell<Option<Completion>>,
     pub agent: gtk::ComboBoxText,
     pub prompt: gtk::TextView,
     pub messages: gtk::Box,
     pub send: gtk::Button,
+    pub app_request: gtk::ToggleButton,
     pub chat: gtk::Box,
     pub config: RefCell<Session>,
     pub page: RefCell<Page>,
@@ -49,6 +51,8 @@ pub(crate) struct Desktop {
     pub return_result: RefCell<Option<String>>,
     pub activate_query: Cell<bool>,
     pub filenames: RefCell<Vec<String>>,
+    pub sources: RefCell<Vec<String>>,
+    pub sheets: RefCell<Vec<Rc<apps::Sheet>>>,
     pub paths: RefCell<Vec<String>>,
     pub composing: Cell<bool>,
     pub injecting: Cell<bool>,
@@ -319,6 +323,12 @@ pub(crate) fn start(app: &gtk::Application) {
             .hexpand(true)
             .build(),
     );
+    let app_request = gtk::ToggleButton::with_label("アプリ作成");
+    app_request.set_tooltip_text(Some(
+        "HTML アプリの作成を依頼します。回答に含まれるファイルは、差分を確認して承認するまで保存しません。",
+    ));
+    app_request.set_valign(gtk::Align::End);
+    composer.append(&app_request);
     let send = button("送信", "AI に送信");
     send.add_css_class("suggested-action");
     composer.append(&send);
@@ -367,10 +377,12 @@ pub(crate) fn start(app: &gtk::Application) {
         state,
         banner,
         suggestions,
+        completion: Default::default(),
         agent,
         prompt,
         messages,
         send,
+        app_request,
         chat,
         config: RefCell::new(Session::load()),
         page: Default::default(),
@@ -378,6 +390,8 @@ pub(crate) fn start(app: &gtk::Application) {
         return_result: Default::default(),
         activate_query: Default::default(),
         filenames: Default::default(),
+        sources: Default::default(),
+        sheets: Default::default(),
         paths: Default::default(),
         composing: Default::default(),
         injecting: Default::default(),

@@ -10,6 +10,8 @@ public sealed partial class Workspace
 {
     // Explicit integration-test process. Use an isolated temporary vault and skip session persistence.
     internal static readonly bool IsSmoke = Environment.GetCommandLineArgs().Contains("--smoke");
+    // The startup measurement with its window on the screen, where frames are drawn.
+    internal static readonly bool MeasuresVisible = IsSmoke && Environment.GetEnvironmentVariable("SANUKITE_MEASURE_VISIBLE") == "1";
 
     private async void Smoke()
     {
@@ -22,6 +24,14 @@ public sealed partial class Workspace
         }
         try
         {
+            // The window is hidden during the test. Its size follows the same limits as on the screen.
+            Check(AppWindow.Size.Width == opened.Width && AppWindow.Size.Height == opened.Height,
+                "The window opens with the size made for the screen");
+            AppWindow.Resize(new(100, 100));
+            var shrunk = AppWindow.Size;
+            AppWindow.Resize(opened);
+            Check(shrunk.Width == smallest.Width && shrunk.Height == smallest.Height && AppWindow.Size.Width == opened.Width &&
+                AppWindow.Size.Height == opened.Height, "The window does not shrink below its smallest size");
             string folder = Directory.CreateTempSubdirectory("sanukite-win-").FullName;
             string slow = Path.Combine(folder, "slow");
             string fallback = Path.Combine(folder, "local");
@@ -186,6 +196,33 @@ public sealed partial class Workspace
                 .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>()).ToArray();
             Check(slots.Length == 1 && slots[0].Child is Microsoft.UI.Xaml.Controls.Image,
                 "Local image decoded, no remote image control");
+            await vault.Run("attach", new() { ["path"] = "添付/動き.gif", ["base64"] = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" });
+            await vault.Run("attach", new() { ["path"] = "添付/図.svg", ["base64"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"#2a7\"/></svg>")) });
+            await vault.Run("attach", new() { ["path"] = "資料/報告.pdf", ["base64"] = Convert.ToBase64String("%PDF-1.7\n"u8) });
+            const string formats = "![[動き.gif]]\n\n![[添付/図.svg]]\n\n![[報告.pdf]]\n\n![[ない.png]]";
+            var mixed = await vault.Parse(formats, current!.Path);
+            previewState = default;
+            await DrawPreview(formats, mixed);
+            var inlines = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines).ToArray();
+            slots = inlines.OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>().ToArray();
+            Check(slots.Length == 3 && slots[0].Child is Microsoft.UI.Xaml.Controls.Image &&
+                slots[1].Child is Microsoft.UI.Xaml.Controls.Image { Source: SvgImageSource } &&
+                slots[2].Child is Microsoft.UI.Xaml.Controls.TextBlock &&
+                inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1,
+                "GIF and SVG render inline, PDF becomes an attachment link, a missing image keeps its Markdown");
+            var report = await LocateAttachment("報告.pdf#page=2");
+            Check(report.Path == "資料/報告.pdf" && report.Type == "pdf" && report.Size == 9 &&
+                File.ReadAllBytes(report.File).AsSpan().SequenceEqual("%PDF-1.7\n"u8),
+                "Attachment link resolves to a checked file inside the Vault");
+            string typing = "参照 [[次";
+            var suggested = await LinkCandidates(vault, typing, LinkQueryStart(typing, typing.Length), typing.Length);
+            var otherNote = await LinkCandidates(vault, "[[次回#", 2, 5);
+            string unsaved = "# 下書きの見出し\n[[#下書";
+            var ownNote = await LinkCandidates(vault, unsaved, LinkQueryStart(unsaved, unsaved.Length), unsaved.Length);
+            Check(LinkQueryStart(typing, typing.Length) == 5 && LinkQueryStart("[[a]] b", 7) == -1 &&
+                suggested.Contains("次回") && otherNote is ["次回#次回"] && ownNote is ["#下書きの見出し"],
+                "Link candidates include notes and headings of another note and of unsaved text");
             SelectMode("source");
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");
@@ -233,6 +270,7 @@ public sealed partial class Workspace
             Check(request.IsCancellationRequested && login == null && !dialogOpen, "Cancelled QR login discards a late approval");
             var accepted = await WaitForLogin("QR ログイン", Label("確認中"), (_, _) => Task.FromResult(new Token("new", "")));
             Check(accepted?.Access == "new" && !dialogOpen, "New login can finish after cancellation");
+            await CheckApps(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_SERVER") == "1")
                 await CheckFirstSync(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")

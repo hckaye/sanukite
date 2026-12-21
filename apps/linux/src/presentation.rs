@@ -102,7 +102,6 @@ impl Presentation {
         for span in doc.spans {
             view.span(&offsets, span);
         }
-        view.styles.sort_unstable_by_key(|m| m.start);
         view.headings = doc
             .headings
             .into_iter()
@@ -119,6 +118,19 @@ impl Presentation {
                 image: source[link.start..link.end].starts_with('!'),
             })
             .collect();
+        // An embedded PDF, audio or video file is a link to the OS viewer.
+        // Inline images stay unstyled: a picture replaces their text in the reader.
+        let embedded: Vec<_> = view
+            .links
+            .iter()
+            .filter(|link| link.image && !matches!(kind_of(&link.target).as_str(), "" | "md"))
+            .filter(|link| loader_for(&kind_of(&link.target)).is_none())
+            .map(|link| (link.start, link.end))
+            .collect();
+        for (start, end) in embedded {
+            view.style("ref", start, end);
+        }
+        view.styles.sort_unstable_by_key(|m| m.start);
         view
     }
     fn style(&mut self, tag: &'static str, start: i32, end: i32) {
@@ -293,13 +305,27 @@ impl Ui {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ui = self.clone();
         keys.connect_key_pressed(move |_, key, _, state| {
+            let modifiers = state & gtk::accelerator_get_default_mod_mask();
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
-                && state & gtk::accelerator_get_default_mod_mask()
-                    == gdk::ModifierType::CONTROL_MASK
+                && modifiers == gdk::ModifierType::CONTROL_MASK
                 && !ui.composing.get()
             {
                 ui.activate_line(true);
                 return glib::Propagation::Stop;
+            }
+            // While link candidates are shown, Tab inserts the first and Escape dismisses them.
+            if modifiers.is_empty() && !ui.composing.get() {
+                if key == gdk::Key::Tab
+                    && let Some(choice) = ui.completion.take()
+                {
+                    ui.hide_suggestions();
+                    if ui.complete(&choice) {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                if key == gdk::Key::Escape && ui.hide_suggestions() {
+                    return glib::Propagation::Stop;
+                }
             }
             glib::Propagation::Proceed
         });
@@ -433,13 +459,30 @@ impl Ui {
         if let Some(link) = layout
             .links
             .iter()
-            .find(|link| !link.image && link.start <= offset && offset < link.end)
+            .find(|link| link.start <= offset && offset < link.end)
         {
             let target = link.target.clone();
-            self.spawn(|ui| async move { ui.follow(target).await });
+            if link.image && apps::is_source(&target) {
+                self.spawn(|ui| async move { ui.follow(target).await });
+            } else if link.image && !matches!(kind_of(&target).as_str(), "" | "md") {
+                self.spawn(|ui| async move { ui.open_attachment(target).await });
+            } else if !link.image {
+                self.spawn(|ui| async move { ui.follow(target).await });
+            } else {
+                return false;
+            }
             return true;
         }
         false
+    }
+    // The core checks that the target is an attachment inside this Vault before
+    // the OS opens it. Markdown never becomes a path or a URI on this side.
+    pub async fn open_attachment(&self, target: String) -> Result<()> {
+        let found = self.call("attachmentFile", json!({"path":target})).await?;
+        let file = gio::File::for_path(found["file"].as_str().context("添付がありません")?);
+        gio::AppInfo::launch_default_for_uri(&file.uri(), gio::AppLaunchContext::NONE)
+            .context("添付を開けるアプリがありません")?;
+        Ok(())
     }
     pub fn focus_document(&self) {
         if self.mode.get() == Mode::Read {
@@ -477,7 +520,7 @@ impl Ui {
             }
         }
         if mode == Mode::Read {
-            clear(&self.suggestions);
+            self.hide_suggestions();
         }
         self.schedule_styles();
     }
@@ -486,7 +529,7 @@ impl Ui {
         self.clear_live();
         clear(&self.outline);
         clear(&self.links);
-        clear(&self.suggestions);
+        self.hide_suggestions();
         self.display.replace(Presentation::default());
         self.reader.buffer().set_text("");
     }
@@ -714,17 +757,9 @@ impl Ui {
                 if stale() {
                     break;
                 }
-                let kind = match Path::new(&image.target)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "png" => "png",
-                    "jpg" | "jpeg" => "jpeg",
-                    _ => continue,
-                };
+                if loader_for(&kind_of(&image.target)).is_none() {
+                    continue;
+                }
                 // No URI loader. Only validated Vault-relative paths reach the core.
                 let Ok(data) = ui.call("image", json!({"path":image.target})).await else {
                     continue;
@@ -732,10 +767,16 @@ impl Ui {
                 if stale() {
                     break;
                 }
+                // The core matched the leading bytes with this type.
+                let Some(kind) = data["type"].as_str().and_then(loader_for) else {
+                    continue;
+                };
                 let width = (ui.reader.width() - 72).clamp(180, 500);
                 let Ok(Some(texture)) =
                     gio::spawn_blocking(move || thumbnail(data, kind, width)).await
                 else {
+                    // Without the gdk-pixbuf loader for this format the Markdown stays,
+                    // and a click on it opens the file in the OS viewer.
                     continue;
                 };
                 if stale() {
@@ -749,6 +790,31 @@ impl Ui {
             Ok(())
         });
     }
+}
+
+// Lowercase extension of a link target, without a "#fragment" or "|size" suffix.
+pub(crate) fn kind_of(target: &str) -> String {
+    let name = target.split(['#', '|']).next().unwrap_or_default();
+    let name = name.rsplit('/').next().unwrap_or_default();
+    name.rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+// gdk-pixbuf loader name for an image type. WebP, SVG, HEIC and AVIF need the
+// matching loader package; PixbufLoader::with_type fails without it.
+fn loader_for(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpeg",
+        "gif" => "gif",
+        "bmp" => "bmp",
+        "webp" => "webp",
+        "svg" => "svg",
+        "heic" => "heif",
+        "avif" => "avif",
+        _ => return None,
+    })
 }
 
 pub(crate) fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Texture> {

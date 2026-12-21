@@ -15,6 +15,7 @@ use std::{
 };
 
 mod agents;
+mod apps;
 mod commands;
 mod connections;
 mod editor;
@@ -24,6 +25,7 @@ mod presentation;
 mod review;
 mod search;
 mod sync_review;
+mod webkit;
 mod workspace;
 use editor::*;
 use presentation::*;

@@ -14,8 +14,12 @@ on:
       - 'scripts/publish-windows.ps1'
       - 'scripts/notices.ps1'
       - 'scripts/measure-windows.ps1'
+      - 'scripts/measure-windows-pages.ps1'
+      - 'scripts/windows-floor/**'
       - 'scripts/test-plugins.ps1'
       - 'scripts/test-ai.ps1'
+      - 'scripts/fixture_agent.rs'
+      - 'docs/examples/**'
       - '.github/workflows/desktop.yml'
   push:
     branches: [main, master]
@@ -61,6 +65,33 @@ jobs:
         if: runner.os == 'Windows'
         with:
           dotnet-version: '10.0.x'
+      - name: Find or install the WebView2 Runtime that HTML apps are displayed in
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Registry values and installer arguments as documented in
+          # https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution
+          function Get-WebViewRuntime {
+            foreach ($key in 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+                'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') {
+              $version = (Get-ItemProperty -LiteralPath $key -Name pv -ErrorAction SilentlyContinue).pv
+              if ($version -and $version -ne '0.0.0.0') { return $version }
+            }
+          }
+          $version = Get-WebViewRuntime
+          if (-not $version) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature -LiteralPath $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(,|$)') {
+              throw 'The WebView2 Runtime installer is not signed by Microsoft'
+            }
+            $process = Start-Process -FilePath $setup -ArgumentList '/silent', '/install' -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "WebView2 Runtime setup failed ($($process.ExitCode))" }
+            $version = Get-WebViewRuntime
+            if (-not $version) { throw 'The WebView2 Runtime is still missing after setup' }
+          }
+          "WebView2 Runtime $version"
       - name: Package and test Windows ReadyToRun
         if: runner.os == 'Windows'
         shell: pwsh
@@ -73,23 +104,42 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64-r2r/desktop,dist/windows-x64/desktop
+      - name: Count the pages of the Native AOT app and of a WinUI program without the features of the app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/measure-windows-pages.ps1 -Notes 10000 -Top 30
+          ./scripts/measure-windows-pages.ps1 -Floor -Top 30
 
-      - name: Install GTK development packages
+      - name: Install GTK development packages, WebKitGTK and the tools of the page test
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools bubblewrap xvfb xauth xdotool
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools bubblewrap xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps
+      - name: Allow the built programs the user namespaces of their sandboxes
+        if: runner.os == 'Linux'
+        run: |
+          # Ubuntu 24.04 gives the capabilities of a user namespace only to a program with an
+          # AppArmor profile for it. Bubblewrap needs them for the plugin worker and for the web
+          # processes of WebKitGTK.
+          if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then
+            sed "s#@DIR@#$PWD/{target,apps/linux/target}/release#" apps/linux/sanukite.apparmor | sudo tee /etc/apparmor.d/sanukite > /dev/null
+            sudo apparmor_parser --replace /etc/apparmor.d/sanukite
+          fi
       - name: Test external commands and revocation with the isolated worker
         if: runner.os != 'Windows'
         shell: pwsh
         run: ./scripts/test-plugins.ps1 -Cli ./target/release/sanukite
+      - name: Show what the macOS sandbox denied to the worker
+        if: failure() && runner.os == 'macOS'
+        run: sudo log show --last 5m --style compact --predicate 'sender == "Sandbox"' | grep -i sanukite | tail -n 60 || true
       - name: Link the GTK client and place its plugin host beside it
         if: runner.os == 'Linux'
         run: |
           cargo +stable build --release --locked --manifest-path apps/linux/Cargo.toml
           install -m 755 target/release/sanukite-plugin apps/linux/target/release/
           test -x apps/linux/target/release/sanukite-desktop
-      - name: Test GTK input, persistence and loopback sync on Xvfb
+      - name: Test GTK input, persistence, loopback sync and an HTML app on Xvfb
         if: runner.os == 'Linux'
-        timeout-minutes: 4
-        run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp" sh scripts/linux-smoke.sh apps/linux/target/release target/release
+        timeout-minutes: 8
+        run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release

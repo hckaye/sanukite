@@ -87,6 +87,12 @@ struct Editor: NSViewRepresentable {
             desk.selection = view.selectedRange()
             if desk.composing && !view.hasMarkedText() { textDidChange(notification) }
         }
+        // Tab accepts the first link candidate. Otherwise the text view inserts the tab itself.
+        func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard commandSelector == #selector(NSResponder.insertTab(_:)), !applying, document == desk.document,
+                  desk.editor === self, !textView.hasMarkedText() else { return false }
+            return desk.completeFirst(at: textView.selectedRange())
+        }
         @objc func scrolled(_ notification: Notification) {
             guard let view, !applying else { return }
             desk.scroll = view.visibleRect.minY

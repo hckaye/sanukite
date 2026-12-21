@@ -1,0 +1,42 @@
+:root {
+  color-scheme: light dark;
+  --line: color-mix(in srgb, currentColor 18%, transparent);
+  --accent: #0f766e;
+}
+body {
+  margin: 0;
+  padding: 20px 24px 40px;
+  font: 15px/1.6 system-ui, sans-serif;
+}
+h1 { margin: 0 0 4px; font-size: 22px; }
+h2 { margin: 28px 0 10px; font-size: 15px; }
+#status { margin: 0 0 12px; opacity: .75; }
+ul { margin: 0; padding: 0; list-style: none; }
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+.book {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  justify-content: space-between;
+  min-height: 96px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.book.waiting { border-style: dashed; }
+.title { font-weight: 600; overflow-wrap: anywhere; }
+button {
+  align-self: flex-start;
+  padding: 5px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+}
+button:disabled { opacity: .45; }
+#done li { padding: 4px 0; border-bottom: 1px solid var(--line); opacity: .7; }

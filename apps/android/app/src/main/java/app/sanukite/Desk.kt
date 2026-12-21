@@ -1,7 +1,10 @@
 package app.sanukite
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Parcelable
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,7 +16,7 @@ import java.util.UUID
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-enum class Panel { CLOSED, NOTES, OUTLINE, COMMANDS, COMMAND_LIST, VAULT, SYNC, SYNC_REVIEW, RECOVERY, SYNC_HISTORY, CONFLICT, AD, PREVIEW }
+enum class Panel { CLOSED, NOTES, OUTLINE, COMMANDS, COMMAND_LIST, VAULT, SYNC, SYNC_REVIEW, RECOVERY, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP }
 enum class Mode(val title: String) { LIVE("ライブ"), RAW("原文"), READ("閲覧") }
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
                     val search: SearchPosition? = null, val blank: Boolean = false)
@@ -65,7 +68,6 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var listing: Job? = null
     private var relations: Job? = null
     private var files = emptyList<Hit>()
-    private var aliases = emptyList<Hit>()
     private var inventoryRevision = 0
     private var syncing: Job? = null
     private var scanning: Job? = null
@@ -133,7 +135,50 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var commandList by mutableStateOf<CommandList?>(null)
         private set
     var lastApproved by mutableStateOf<String?>(null)
-    var matching by mutableStateOf<List<String>>(emptyList())
+    var reviewHistory by mutableStateOf(false)
+        private set
+    var reviewItems by mutableStateOf<List<Proposal>>(emptyList())
+        private set
+    var reviewSelected by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var reviewStatus by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var reviewDone by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var attachment by mutableStateOf<Attachment?>(null)
+        private set
+    var picture by mutableStateOf<Bitmap?>(null)
+        private set
+    var sources by mutableStateOf(emptyList<String>())
+        private set
+    /** The HTML page the open panel belongs to. A CSS, JavaScript or JSON file opens without one. */
+    var sourceEntry by mutableStateOf<String?>(null)
+        private set
+    var page by mutableStateOf<HtmlPage?>(null)
+        private set
+    var pageError by mutableStateOf("")
+        private set
+    var sourceFile by mutableStateOf<Note?>(null)
+        private set
+    var sourceShown by mutableStateOf(false)
+        private set
+    var sourceDirty by mutableStateOf(false)
+        private set
+    var sourceNotice by mutableStateOf("")
+    /** What waits until the person saves or discards the source. */
+    var sourceLeaving by mutableStateOf<(() -> Unit)?>(null)
+        private set
+    private var sourceSaving = false
+    /** Changes when the editor must take the text of [sourceFile] again. */
+    var sourceLoad by mutableIntStateOf(0)
+        private set
+    /** Text, selection and undo history of the source editor while its view is rebuilt. Memory only. */
+    var sourceState: Parcelable? = null
+    private var sourceEdits = 0
+    var matching by mutableStateOf<List<Candidate>>(emptyList())
+    /** The typed link text [matching] was computed for. */
+    var matchingQuery = ""
+        private set
     var hasTree by mutableStateOf(folders.last() != null)
     var busy by mutableStateOf(false)
     val canGoBack get() = stack.isNotEmpty()
@@ -273,7 +318,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (files.none { it.path == saved.path }) files = listOf(Hit(saved.path)) + files
                 search(query)
             }
-            refresh(updateAliases = text.startsWith("---") || base.text.startsWith("---"))
+            refresh()
         } catch (error: Exception) {
             status = "要確認・下書きを確認"
             throw error
@@ -304,7 +349,18 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         show(destination, selected, heading)
     }
     fun closePanel() {
+        if (panel == Panel.APP && sourceDirty) {
+            sourceLeaving = { closePanel() }
+            return
+        }
+        closeSource()
         commandList = null
+        reviewItems = emptyList()
+        reviewSelected = emptySet()
+        reviewStatus = emptyMap()
+        reviewDone = emptySet()
+        attachment = null
+        picture = null
         panel = Panel.CLOSED
     }
     fun back() {
@@ -347,25 +403,18 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 followHeading(heading)
                 return@task
             }
-            val suffix = text.substring((offset - 96).coerceAtLeast(0), offset)
-            if (suffix.contains("[[")) {
-                val typed = suffix.substringAfterLast("[[")
-                if (typed.none { it == ']' || it == '\n' }) {
-                    val paths = files
-                    val titles = aliases
-                    val matches = withContext(Dispatchers.Default) {
-                        val headings = parsed.outline.asSequence().map { "#" + it.first }
-                        val names = paths.asSequence().map { it.path.dropLast(3) }
-                        val labels = titles.asSequence().map { it.path.dropLast(3) + "|" + it.snippet }
-                        (headings + labels + names).filter { it.contains(typed, true) }.distinct().take(5).toList()
-                    }
-                    if (revision == rev) matching = matches
-                }
+            val typed = linkQuery(text, offset) ?: return@task
+            if (mode == Mode.READ) return@task
+            // The core ranks notes, aliases and headings of any note identically on every OS.
+            // A very long note uses its saved copy for its own headings.
+            val found = try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }) } }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { emptyList() }
+            if (revision == rev) {
+                matchingQuery = typed
+                matching = found
             }
         }
-    }
-    private suspend fun loadAliases() {
-        aliases = io { db -> db.list("aliases").objects().map { Hit(it.getString("path"), it.getString("title")) } }
     }
     fun refreshLibrary(index: Boolean = true) {
         inventoryRevision++
@@ -385,19 +434,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     }
                     if (build) io { it.run("index") }
                     build = false
-                    loadAliases()
                 } while (generation != inventoryRevision)
                 refresh()
             } finally { if (owner === vault) indexing = false }
         }
     }
-    private fun refresh(updateAliases: Boolean = false) {
+    private fun refresh() {
         relations?.cancel()
         val file = note.path
         backlinks = emptyList()
         relations = task {
             delay(100)
-            if (updateAliases) loadAliases()
             if (query.isNotBlank()) search(query)
             val incoming = io { it.list("backlinks", "path" to file).strings() }
             if (note.path == file) backlinks = incoming
@@ -464,6 +511,21 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val generation = display
         val found = io { it.list("resolve", "target" to target).strings() }
         if (generation != display) return@task
+        if (found.isEmpty() && linkExtension(target) in SOURCE_TYPES) {
+            val from = note.path
+            val files = io { sourceTargets(target, from, it.sources()) }
+            if (generation != display) return@task
+            when (files.size) {
+                0 -> problem = "該当するファイルはありません"
+                1 -> showSource(files.first())
+                else -> { sources = files; panel = Panel.SOURCES }
+            }
+            return@task
+        }
+        if (found.isEmpty() && attachmentLink(target)) {
+            present(target, generation)
+            return@task
+        }
         choiceHeading = heading
         choices = found
         when (choices.size) {
@@ -472,13 +534,188 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             else -> panel = Panel.OUTLINE
         }
     }
+    /** Shows an attachment the core located. Pixels are bounded before decoding. */
+    private suspend fun present(target: String, generation: Int) {
+        val (found, image) = io { db ->
+            val item = db.attachment(target)
+            item to if (item.type in PREVIEW_IMAGES) preview(item) else null
+        }
+        if (generation != display) return
+        attachment = found
+        picture = image
+        panel = Panel.ATTACHMENT
+    }
+    private fun preview(item: Attachment): Bitmap? {
+        if (item.size > 20L * 1024 * 1024) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(item.file.path, bounds)
+        val (width, height) = bounds.outWidth to bounds.outHeight
+        if (width !in 1..8192 || height !in 1..8192 || width.toLong() * height > 16_000_000) return null
+        var sample = 1
+        while (width / sample > 2048 || height / sample > 2048) sample *= 2
+        return BitmapFactory.decodeFile(item.file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+    fun listSources() = task {
+        sources = io { it.sources() }
+        panel = Panel.SOURCES
+    }
+    /** Opens an HTML page without scripts, or a CSS, JavaScript or JSON file as source. */
+    fun openSource(path: String) = task { showSource(path) }
+    private suspend fun showSource(path: String) {
+        val previous = page
+        val entry = path.takeIf(::pageFile)
+        val (file, opened) = io { db ->
+            previous?.let { runCatching { db.closePage(it) } }
+            // A page that cannot be displayed still opens as source, where it can be repaired.
+            db.source(path) to entry?.let { runCatching { db.openPage(it) } }
+        }
+        sourceEntry = entry
+        page = opened?.getOrNull()
+        pageError = opened?.exceptionOrNull()?.message.orEmpty()
+        sourceFile = file
+        sourceState = null
+        sourceDirty = false
+        sourceLeaving = null
+        sourceNotice = ""
+        sourceShown = entry == null
+        sourceLoad++
+        panel = Panel.APP
+    }
+    fun editSource(path: String) = leaveSource {
+        task {
+            val file = io { it.source(path) }
+            sourceFile = file
+            sourceState = null
+            sourceDirty = false
+            sourceNotice = ""
+            sourceLoad++
+        }
+    }
+    fun sourceEdited() {
+        sourceEdits++
+        sourceDirty = true
+    }
+    fun showPage(shown: Boolean) {
+        if (shown) leaveSource { sourceShown = false; checkSource() } else sourceShown = true
+    }
+    /** Runs [next] at once, or after the person saved or discarded the unsaved source. */
+    fun leaveSource(next: () -> Unit) {
+        if (sourceDirty) sourceLeaving = next else next()
+    }
+    fun settleSource(save: Boolean?, text: String) {
+        val next = sourceLeaving ?: return
+        sourceLeaving = null
+        when (save) {
+            true -> saveSource(text, next)
+            false -> {
+                sourceState = null
+                sourceDirty = false
+                sourceLoad++
+                next()
+            }
+            null -> Unit
+        }
+    }
+    /** Saves the source as typed. The page is read again, so the display shows the saved version. */
+    fun saveSource(text: String, then: () -> Unit = {}) = task {
+        val file = sourceFile ?: return@task
+        // A repeated command would send the version that the save in flight replaces.
+        if (sourceSaving) return@task
+        sourceSaving = true
+        val entry = sourceEntry
+        val shown = page
+        val edits = sourceEdits
+        val (saved, opened) = try {
+            io { db ->
+                val saved = if (text == file.text) file else db.saveSource(file, text)
+                saved to entry?.let {
+                    shown?.let { old -> runCatching { db.closePage(old) } }
+                    runCatching { db.openPage(it) }
+                }
+            }
+        } finally { sourceSaving = false }
+        if (sourceFile !== file || page !== shown) {
+            opened?.getOrNull()?.let { extra -> withContext(Dispatchers.IO) { runCatching { extra.vault.closePage(extra) } } }
+            return@task
+        }
+        sourceFile = saved
+        sourceDirty = edits != sourceEdits
+        sourceNotice = ""
+        if (opened != null) {
+            page = opened.getOrNull()
+            pageError = opened.exceptionOrNull()?.message.orEmpty()
+        }
+        then()
+    }
+    /** Files change under an open panel through sync or another app. */
+    fun checkSource() = task {
+        val file = sourceFile ?: return@task
+        val entry = sourceEntry
+        val shown = page
+        val (latest, opened) = io { db ->
+            val stale = entry != null && (shown == null || !runCatching { db.pageCurrent(shown) }.getOrDefault(false))
+            db.source(file.path) to if (stale) {
+                shown?.let { old -> runCatching { db.closePage(old) } }
+                runCatching { db.openPage(entry!!) }
+            } else null
+        }
+        if (sourceFile !== file || page !== shown) {
+            opened?.getOrNull()?.let { extra -> withContext(Dispatchers.IO) { runCatching { extra.vault.closePage(extra) } } }
+            return@task
+        }
+        if (opened != null) {
+            page = opened.getOrNull()
+            pageError = opened.exceptionOrNull()?.message.orEmpty()
+            if (shown != null) sourceNotice = "ファイルが変更されたため、読み込み直しました。"
+        }
+        if (latest.version != file.version) {
+            if (sourceDirty) sourceNotice = "このファイルは外部で変更されました。保存するときに両方の内容を確認できます。"
+            else {
+                sourceFile = latest
+                sourceState = null
+                sourceLoad++
+            }
+        }
+    }
+    /** A page whose renderer ended, or a device without a usable WebView, falls back to the source. */
+    fun pageFailed(failed: HtmlPage, reason: String) {
+        if (page !== failed) return
+        page = null
+        pageError = reason
+        viewModelScope.launch(Dispatchers.IO) { runCatching { failed.vault.closePage(failed) } }
+    }
+    private fun closeSource() {
+        val shown = page
+        page = null
+        pageError = ""
+        sourceEntry = null
+        sourceFile = null
+        sourceState = null
+        sourceDirty = false
+        sourceLeaving = null
+        sourceNotice = ""
+        if (shown != null) viewModelScope.launch(Dispatchers.IO) { runCatching { shown.vault.closePage(shown) } }
+    }
     fun rename(path: String) = transition {
         check(!external) { "外部フォルダでは保存元で改名し、新たに取り込んでください。" }
         check(note.version.isNotEmpty()) { "最初の行を入力してから変更してください" }
         val base = note
         val to = if (path.endsWith(".md", true)) path else "$path.md"
-        show(io { it.obj("rename", "path" to base.path, "version" to base.version, "to" to to).note() }, current)
+        val renamed = io { it.obj("rename", "path" to base.path, "version" to base.version, "to" to to, "suggestLinks" to true) }
+        show(renamed.note(), current)
         refreshLibrary(index = false)
+        // Links in other notes change only after each proposal is approved.
+        val suggested = renamed.optJSONArray("proposals")?.objects()?.map(::Proposal).orEmpty()
+        val skipped = renamed.optJSONArray("skipped")?.length() ?: 0
+        if (suggested.isNotEmpty()) {
+            reviewHistory = false
+            reviewItems = suggested
+            reviewSelected = emptySet()
+            reviewStatus = emptyMap()
+            reviewDone = emptySet()
+            panel = Panel.REVIEW
+        }
+        if (skipped > 0) problem = "更新できない参照元が $skipped 件あります。リンクを確認してください。"
     }
     fun trash() = transition {
         check(!external) { "外部フォルダの削除は保存元で行ってください。" }
@@ -524,6 +761,70 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val id = checkNotNull(lastApproved)
         show(io { it.obj("undo", "id" to id).note() })
         lastApproved = null
+    }
+    fun openReview(history: Boolean) = transition {
+        val items = io { it.proposals(history) }
+        reviewHistory = history
+        reviewItems = items
+        reviewSelected = emptySet()
+        reviewStatus = emptyMap()
+        reviewDone = emptySet()
+        panel = Panel.REVIEW
+    }
+    fun selectProposal(id: String, selected: Boolean) {
+        if (!busy && id !in reviewDone) reviewSelected = if (selected) reviewSelected + id else reviewSelected - id
+    }
+    fun selectAllProposals() {
+        if (busy) return
+        val open = reviewItems.map { it.id }.filter { it !in reviewDone }.toSet()
+        reviewSelected = if (reviewSelected.containsAll(open)) emptySet() else open
+    }
+    /** Approves, rejects or undoes the checked proposals one by one. The core verifies the
+     * expected version of every note, so a failed item stays checked and the others proceed. */
+    fun processReview(action: String) = transition {
+        check(panel == Panel.REVIEW && (action == "undo") == reviewHistory &&
+            action in setOf("approve", "reject", "undo")) { "提案を選び直してください。" }
+        val history = reviewHistory
+        val items = reviewItems
+        var selected = reviewSelected
+        var status = reviewStatus
+        var done = reviewDone
+        var reloaded: Note? = null
+        val changed = mutableListOf<String>()
+        for (item in items.filter { it.id in selected }) {
+            try {
+                if (action == "reject") io { it.run("reject", "id" to item.id) }
+                else {
+                    val saved = io { it.obj(action, "id" to item.id).note() }
+                    changed += saved.path
+                    if (saved.path == note.path) reloaded = saved
+                    if (action == "undo" && item.id == lastApproved) lastApproved = null
+                }
+                status = status + (item.id to when (action) {
+                    "approve" -> "承認済み"
+                    "reject" -> "却下済み"
+                    else -> "取り消し済み"
+                })
+                selected = selected - item.id
+                done = done + item.id
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                status = status + (item.id to "保留　" + (error.message ?: "処理できませんでした"))
+            }
+        }
+        // show() closes the sheet. Keep the results visible after reloading the open note.
+        reloaded?.let { show(it, current) }
+        reviewHistory = history
+        reviewItems = items
+        reviewSelected = selected
+        reviewStatus = status
+        reviewDone = done
+        panel = Panel.REVIEW
+        if (changed.isNotEmpty()) {
+            if (reloaded == null) refresh()
+            if (linked) sync()
+            if (external) changed.forEach(::reconcile)
+        }
     }
     fun recoveries() = task {
         val path = note.path
@@ -571,7 +872,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val value = db.obj("officialRevision", "credentials" to secret, "path" to path, "seq" to seq)
         if (value.isNull("text")) null else value.getString("text")
     }
-    fun copyRecovery(text: String) = task {
+    fun copyRecovery(text: String, draft: String? = null) = task {
         val selected = vault
         val generation = revision
         serial.withLock {
@@ -583,6 +884,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
             val copy = untitled()
             val saved = io { it.obj("save", "path" to copy.path, "text" to text, "version" to "").note() }
+            // The restored draft now exists as a note. Its recovery copy is no longer needed.
+            if (draft != null) io { it.run("discard", "id" to draft) }
             if (edit.captured(generation)) show(saved) else problem = "別名で保存しました　" + saved.path
             refreshLibrary(index = false)
         }
@@ -609,7 +912,6 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         captureJob?.cancel()
         analysis?.cancel()
         files = emptyList()
-        aliases = emptyList()
         restoreList = null
         folderIssues = emptyList()
         vault = next
@@ -632,6 +934,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         note = Note("", "", "")
         edit.load("")
         lastApproved = null
+        closeSource()
         closePanel()
         start(first)
     }

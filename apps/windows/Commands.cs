@@ -14,8 +14,11 @@ public sealed partial class Workspace
     private ActionItem[] Commands() => [
         new("新規ノート    Ctrl+N", () => NewNote(), VirtualKey.N),
         new("ノートを検索    Ctrl+O", Find, VirtualKey.O),
-        new("保存    Ctrl+S", () => Guard(Save), VirtualKey.S),
-        new("タブを閉じる    Ctrl+W", () => { if (current != null) Guard(() => CloseTab(current.Path)); }, VirtualKey.W),
+        new("保存    Ctrl+S", () => Guard(sheetVisible ? SaveSource : Save), VirtualKey.S),
+        new("タブを閉じる    Ctrl+W", () =>
+        {
+            if ((sheetVisible ? sheet?.Path : current?.Path) is { } path) Guard(() => CloseTab(path));
+        }, VirtualKey.W),
         new("名前・場所を変更    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None),
         new("前の場所に戻る    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("リンクを挿入    Ctrl+K", () => AddLink(), VirtualKey.K),
@@ -27,9 +30,10 @@ public sealed partial class Workspace
         new("集中モード    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("サイドバー    Ctrl+B", () => ToggleLeft(), VirtualKey.B),
         new("アウトラインとリンク", () => ToggleRight()),
+        new("HTML アプリとソースを開く", () => Guard(ChooseSheet)),
         new("フォルダーを開く", () => Guard(OpenVault)),
         new("同期先と競合", () => Guard(SyncPanel)),
-        new("過去の版", () => Guard(History)),
+        new("過去の版", () => Guard(sheetVisible ? SourceHistory : History)),
         new("下書きの復旧", () => Guard(Drafts)),
         new("提案を確認", () => Guard(Changes)),
         new("承認履歴を確認・取り消す", () => Guard(UndoApproval)),
@@ -275,6 +279,7 @@ public sealed partial class Workspace
     private Task Transform(string command, string? plugin = null) => Navigate(async () =>
     {
         if (current == null) return;
+        if (sheetVisible) { Message("ノートを表示してから実行してください。"); return; }
         var selection = Editor.TextDocument.Selection;
         int start = TextMap.ByteAt(current.Text, selection.StartPosition);
         int end = TextMap.ByteAt(current.Text, selection.EndPosition);

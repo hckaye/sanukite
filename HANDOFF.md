@@ -1,6 +1,6 @@
 # Sanukite 開発引き継ぎ
 
-2026-12-21　Server の端末登録設定、公式 QR ログインの操作、Windows の標準ビルドを更新した。**一般配布・公式同期の販売は保留**。最初の動作確認にはコピーした Vault を使う。
+2026-12-22　[Vault 内の HTML アプリ](docs/vault-apps.md)、リンクの候補表示、添付を OS のビューアで開く操作を追加した。**一般配布・公式同期の販売は保留**。最初の動作確認にはコピーした Vault を使う。
 
 [操作と画面](README.md) ｜ [実装計画](PLAN.md) ｜ [試験結果と測定条件](docs/verification.md) ｜ [合格条件](docs/clients.md) ｜ [CI](docs/ci.md)
 
@@ -18,15 +18,22 @@
 - [Linux と Android 35](https://github.com/hckaye/sanukite/actions/runs/50769620085)、[macOS と iPhone](https://github.com/hckaye/sanukite/actions/runs/50769620056) は仮想端末で双方向 TLS 同期が合格。Keystore・Keychain で再接続し、承認前の受信 0 件、競合時の「両方を保持」、解決後の両方のファイルのバイト一致を確認した。[再現手順](docs/ci.md)。
 - [Windows 標準ビルド](docs/windows.md#ビルド)を Native AOT に変更。出力先は `dist/windows-x64`。手元は MSVC のリンク用ライブラリがないため `-PortableLLVM` で ReadyToRun 版を作った。[PC の CI](https://github.com/hckaye/sanukite/actions/runs/50771006517) は Windows・Ubuntu・macOS の全ジョブ合格。[直近の交互計測](docs/verification.md#windows-の発行形式による違い)で起動中央値は ReadyToRun 366 ms、Native AOT 267 ms。索引後のメモリはそれぞれ 123.1 MB、95.9 MB。手元の Windows 11 と異なる環境である点に注意。
 - Windows は同じノート内の検索から戻っても Undo が効く。外部変更を含む長文の更新では、前後の一致部分を除いた UTF-16 範囲を更新して原文と照合する。Vault 切替時は同じパスでも再利用しない。Windows と Debian の CLI は[競合・失効も含めた往復試験](docs/linux.md)が通った。
-- [Vault 内の HTML アプリ](docs/vault-apps.md) を P7 に追加した。現段階は設計のみ。通常の起動・Markdown 編集に WebView を導入しない。HTML・JS・CSS は既存の添付許可リストに含めず、WebView に汎用ブリッジを直接渡さない。将来は HTML を表示モードで開き、ソース切替、個別の実行許可と同一 Vault 内のノートへの版付き変更提案を扱う。
+- [Vault 内の HTML アプリ](docs/vault-apps.md)（P7）を実装した。Windows と Linux は HTML の表示、ソース編集、許可した版の JavaScript 実行、選んだノートの読み取りと変更提案を扱う。Mac、iPhone、iPad、Android はスクリプトを止めた表示とソース編集まで。通常の起動と Markdown 編集では WebView を起動しない。AI パネルの「アプリ作成」と MCP の `propose_source` で、AI が書いたファイルを差分で確認してから保存できる。Windows のほかに、Linux は QEMU 上の Debian 12 と Ubuntu 24.04 で、Android は API 36 のエミュレータで動かした。Apple 向けは未ビルド。[確認範囲](docs/vault-apps.md#実装の状況)。
+- Ubuntu 24.04 では、[AppArmor のプロファイル](docs/linux.md#ubuntu-2404-の-apparmor-プロファイル)を入れないと外部拡張と HTML アプリの表示が使えない。bubblewrap が、作ったユーザー名前空間の中でネットワークを設定できずに終了する。プロファイルを `apps/linux/sanukite.apparmor` に置き、Linux のアーカイブに同梱した。プロファイルがないとき、外部拡張は理由を返し、HTML アプリのウィンドウは理由を表示してソースの編集だけを受け付ける。`sanukite isolation` で隔離が働くかを確かめられる。コミット 4ae8d4a の [PC の CI](https://github.com/hckaye/sanukite/actions/runs/50775034697) が Ubuntu で失敗した原因はこれで、同じカーネルと設定の QEMU ゲストで再現し、プロファイルを入れて解消した。
+- `[[` の入力に続けて、ノート名、別名、見出しの候補を 5 OS で表示する。候補は共通の [linkCandidates](docs/bridge.md) が返す。添付へのリンクは [attachmentFile](docs/bridge.md) が返した Vault 内のファイルだけを OS のビューアで開く。iPhone と iPad にも提案の確認画面を追加した。Windows は自動試験で確認した。Android はエミュレータで、コアが返す候補と添付の内容まで確かめた。Linux はビルドして起動したが、候補と添付の画面は操作していない。Apple 向けは未ビルド。
+- 公式 Sync の Apple 決済では、署名付き取引の証明書の失効を Apple の OCSP で照会する。[手順](docs/billing-setup.md)。模擬の応答を使った試験を含めて 28 件が手元で合格。実際の Apple の応答では確認していない。
+- ノートに `[本棚](本棚/index.html)` の形で書いたリンクから HTML アプリが開くようにした。コアはこの形を `./` で始まるパスに直して返すが、4 つのクライアントがその形を扱っていなかった。ソースの保存が終わる前に重ねて保存を指示しても、競合と表示しない。どちらも Windows と Linux の自動試験に加えた（[内容](docs/vault-apps.md#実装の状況)）。
+- Linux で分割表示のときに出る GTK の警告は、GTK のテキスト欄が描画の途中でスクロール位置を更新するために出る（[記録](docs/linux.md#分割表示で出る-gtk-の警告)）。WebKitGTK 2.50 以降が廃止した設定には触れないようにし、ページを開くたびに出ていた警告をなくした。
+- Windows のメモリの[合格条件](docs/clients.md)は、ほかのプロセスと共有されないページで数えることに決めた。Core i7-14700F と GeForce RTX 4070 Ti SUPER の PC で、Native AOT 版は 1 万件の索引更新後に 53.3 MB（画面に出した状態で 55.2 MB）で、基準の 100 MB に収まる。ワーキングセットの合計は 134.6 MB で、一覧と編集欄だけを置いた WinUI 3 のプログラムでも 111.9 MB になる（[測定](docs/verification.md#デスクトップ-pc-での-native-aot)）。`scripts/measure-windows.ps1` は基準を超えると失敗する。
+- Native AOT 版はウィンドウの大きさと最小サイズを設定していなかった。プレゼンターの型の判定が Native AOT では偽になり、ウィンドウが画面に応じた既定の大きさで開いていた。型の判定を使わない形に直し、操作試験に大きさの確認を加えた。それまでのメモリの測定値は、測ったときの画面によって変わっていた（[経緯](docs/verification.md#ウィンドウの大きさとメモリ)）。
 - OS 別の修正点は [検証記録](docs/verification.md) に集約した。WinUI の Native AOT には C#/WinRT のコレクション用コード生成が必要。GTK 4.14 では長文の記号を非表示にするとバイト位置を誤るため、透明表示と幅の縮小を併用する。
 
 ## 次の作業順
 
-1. **Windows 実機で Native AOT のメモリ、起動と長文編集を確認する。** 手元の ReadyToRun 版は [1 万件の索引後で関連プロセス合計 160.4 MB](docs/measurements/windows-processes.json)。目標は 100 MB 以下。約 1 MiB の初回表示は 1,702 ms、中央の追記反映は 505 ms、同じ内容への復帰は 4.9 ms。試作で原文照合は約 7 ms、時間の大半は WinUI の本文取り込みと挿入にかかった。範囲を隣の文字まで広げた置換は効果がなく採用していない。
-2. **画面表示、入力、復帰を実機で試す。** 手元の Windows 11 で非表示起動の中央値は 497 ms、p95 は 521 ms。画面表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
-3. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。Windows と Debian、Linux と Android、macOS と iOS のペアごとのループバック試験は通過。物理端末の同時接続と実際の LAN は未確認。
-4. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。
+1. **画面表示、入力、復帰を実機で試す。** Core i7-14700F の Windows 11 では、Native AOT 版を画面に出した状態で、入力の受け付けまでが中央値 239 ms、p95 269 ms、その後の最初のフレームまでが中央値 287 ms、p95 329 ms だった（[測定](docs/verification.md#画面を出した状態)）。キーボードと日本語 IME を使った入力、スクロールは人の操作で確かめる。Ryzen 7 8840U の Windows 11 では ReadyToRun 版だけを測っており、非表示起動の中央値が 497 ms、p95 が 521 ms、約 1 MiB の初回表示が 1,702 ms、中央の追記反映が 505 ms、同じ内容への復帰が 4.9 ms だった（[生データ](docs/measurements/windows-processes.json)）。試作で原文照合は約 7 ms、時間の大半は WinUI の本文取り込みと挿入にかかった。範囲を隣の文字まで広げた置換は効果がなく採用していない。この PC で Native AOT 版は測っていない。Linux は実機の Wayland、キーリング、外部拡張の隔離を確認する。分割編集時に一度出た GTK の警告は再現でき、原因は GTK のテキスト欄が描画の途中でスクロール位置を更新することだった（[記録](docs/linux.md#分割表示で出る-gtk-の警告)）。内容と保存には影響しない。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
+2. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。Windows と Debian、Linux と Android、macOS と iOS のペアごとのループバック試験は通過。物理端末の同時接続と実際の LAN は未確認。
+3. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。
+4. **CI を実行し、macOS の隔離と Apple 向けのビルドを確かめる。** 今回の変更後はどのワークフローも実行していない。コミット 4ae8d4a の [PC の CI](https://github.com/hckaye/sanukite/actions/runs/50775034697) は、Ubuntu と macOS で外部拡張の試験が「プラグインが失敗しました」で失敗した。このコミットで試験を 2 つの OS に広げたので、bubblewrap と sandbox-exec による隔離を CI で実行したのはこのときが最初だった。Ubuntu の原因は AppArmor で、上の「直近の変更」のとおり対応した。macOS の原因は分かっていない。手元に macOS がなく、隔離したプロセスのエラー出力は捨てていた。次の実行では、試験の最初に `sanukite isolation` が sandbox-exec のメッセージと終了の状態を表示し、失敗したジョブは OS のログからサンドボックスの拒否を出す。その内容を読んで sandbox-exec のプロファイルを直す。Ubuntu のジョブには AppArmor の手順と WebKitGTK での HTML アプリの試験を加えた。同じカーネルと設定の QEMU ゲストでは通ったが、ランナーでは未実行。Windows のジョブは WebView2 ランタイムを使うようになった。Apple 向けは CI でビルドと追加した XCTest を実行する。Swift のコードは手元でビルドできないので、API の定義と共通コアに照らして読み直し、3 件を直した（HTML アプリへの Markdown 形式のリンク、保存の重複、未保存のソースを確認なしで失う経路）。コンパイルエラーは見つからなかったが、読んだだけなので CI の結果で確かめる。Codex と Gemini CLI への「アプリ作成」の依頼も未実施。
 
 ## 手元で再開する
 
@@ -51,9 +58,9 @@ Windows では PowerShell 7.4 以降から次を実行する。
 
 | 範囲 | 入口と確認状況 |
 | --- | --- |
-| Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 35 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
-| ネイティブ UI | [Windows](apps/windows) は WinUI で 49 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件、APK ビルドとエミュレータ 8 件が合格。[Apple](apps/apple) は Xcode のビルドとシミュレータ 10 件が合格。 |
+| Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 44 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
+| ネイティブ UI | [Windows](apps/windows) は Native AOT の配布ビルドで 98 項目。[Linux](apps/linux) は QEMU・Xvfb 上の Debian 12 と Ubuntu 24.04 で、編集、同期、HTML アプリの表示と実行を確認した。[Android](apps/android) はホスト JVM 20 件と APK ビルドが合格し、API 36 のエミュレータで端末上の試験 12 件を実行した。[Apple](apps/apple) の Xcode ビルドとシミュレータ 10 件は、今回の追加より前の結果。 |
 | 外部同期 | [接続コード](crates/providers) と [登録手順](docs/providers.md)。GitHub・Dropbox・OneDrive・Google Drive・Box は実アカウント未検証。Box は認可中継が必要。iCloud は OS のフォルダー連携が使える環境に限る。 |
-| AI と拡張 | PC は AI 専用パネルで Codex・Claude Code・Gemini CLI を選ぶ。3 種の代替 CLI で 2 往復を確認。実アカウントでの許可、停止、送信は未検証。[外部 MCP](docs/clients.md) と [JavaScript 拡張](docs/plugins.md)。Windows は 2 種の外部拡張と権限取り消しを確認。 |
-| 公式 Sync と広告削除 | [サービス](services/sync) は CI で 24 件と dry-run に合格。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |
+| AI と拡張 | PC は AI 専用パネルで Codex・Claude Code・Gemini CLI を選ぶ。3 種の代替 CLI で 2 往復と「アプリ作成」の提案を確認。実物は Claude Code に「アプリ作成」を 1 回送っただけで、Codex と Gemini CLI への送信、許可、停止は未検証。[外部 MCP](docs/clients.md) と [JavaScript 拡張](docs/plugins.md)。Windows は 2 種の外部拡張と権限取り消しを確認。Linux は QEMU のゲストで 1 種の導入、許可、隔離した実行までを確認。macOS の隔離は一度も成功を確認していない。 |
+| 公式 Sync と広告削除 | [サービス](services/sync) は CI で 24 件と dry-run に合格。その後の 4 件を含む 28 件は手元でだけ実行した。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |
 | 権利と配布 | [LICENSE](LICENSE) に適用範囲を記載。共通コア・PC・Server は Apache-2.0。モバイル固有コードは [ストア配布許可制の案](LICENSE-MOBILE)。権利者、損害請求の条件、依存物、プライバシー表示、署名、審査は [配布方針](docs/distribution.md) に沿って確認する。 |

@@ -40,7 +40,7 @@ fn tools(allow: bool) -> Value {
             .collect::<serde_json::Map<_, _>>();
         json!({"name":name,"description":description,
             "inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false},
-            "annotations":{"readOnlyHint":name!="propose_patch","destructiveHint":false,"openWorldHint":false}})
+            "annotations":{"readOnlyHint":!name.starts_with("propose_"),"destructiveHint":false,"openWorldHint":false}})
     };
     let mut tools = vec![
         schema(
@@ -55,9 +55,25 @@ fn tools(allow: bool) -> Value {
             &["query"],
         ),
         schema("backlinks", "Find links to this note", &["path"]),
+        schema(
+            "list_sources",
+            "List HTML, CSS, JavaScript and JSON files of apps in the selected Vault",
+            &[],
+        ),
+        schema(
+            "read_source",
+            "Read a source file of a Vault app and its version",
+            &["path"],
+        ),
+        schema(
+            "app_guide",
+            "Rules and the note API for HTML apps stored in the Vault. Read before writing one.",
+            &[],
+        ),
     ];
     if allow {
         tools.push(schema("propose_patch","Submit complete replacement text for human review, using the version returned by read_note. Does not write the note.",&["path","version","text"]));
+        tools.push(schema("propose_source","Submit the complete text of an HTML, CSS, JavaScript or JSON file of a Vault app for human review. Pass an empty version to create a file, or the version returned by read_source to replace one. Does not write the file.",&["path","version","text"]));
     }
     json!({"tools":tools})
 }
@@ -80,6 +96,21 @@ fn tool_call(base: &Value, params: &Value, allow: bool) -> Result<Value> {
         "search_notes" => {
             r["query"] = json!(field("query")?);
             json!("search")
+        }
+        "list_sources" => json!("sourceList"),
+        "read_source" => {
+            r["path"] = json!(field("path")?);
+            json!("sourceRead")
+        }
+        "app_guide" => return Ok(json!(sanukite::app_guide())),
+        "propose_source" if allow => {
+            let result = Vault::open(base)?.propose_source(
+                field("path")?,
+                field("version")?,
+                field("text")?,
+                "MCP",
+            )?;
+            return Ok(json!({"pending":true,"id":result["id"]}));
         }
         "propose_patch" if allow => {
             let result = Vault::open(base)?.propose(
@@ -199,8 +230,12 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+        Some("isolation") if args.len() == 1 => {
+            sanukite::check_isolation()?;
+            println!("拡張を隔離して実行できます。");
+        }
         _ => println!(
-            "sanukite register NAME FOLDER\nsanukite unregister NAME\nsanukite mcp --vault NAME_OR_ABSOLUTE_PATH [--allow-proposals]\nsanukite call < request.json"
+            "sanukite register NAME FOLDER\nsanukite unregister NAME\nsanukite mcp --vault NAME_OR_ABSOLUTE_PATH [--allow-proposals]\nsanukite call < request.json\nsanukite isolation"
         ),
     }
     Ok(())

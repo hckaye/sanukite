@@ -6,6 +6,7 @@ import android.text.*
 import android.text.style.*
 import android.view.Gravity
 import android.view.GestureDetector
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -175,7 +176,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             isCursorVisible = paintMode != Mode.READ
             decorate()
         }
-        isEnabled = desk.ready && !desk.busy
+        // A page or a source file over the window takes the keys.
+        isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
     }
     private fun decorate() {
         if (composing || !desk.ready || bufferRevision != desk.revision) return
@@ -225,6 +227,18 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         }
         owned = retained
         paintedAccent = accent
+    }
+    /** Inserts a candidate only while the caret still follows the text it was ranked for. */
+    fun complete(candidate: Candidate): Boolean {
+        if (composing || desk.mode == Mode.READ || hasSelection() ||
+            linkQuery(text, selectionStart) != desk.matchingQuery) return false
+        replace("[[" + candidate.insert + "]]", completion = true)
+        return true
+    }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val first = desk.matching.firstOrNull()
+        if (keyCode == KeyEvent.KEYCODE_TAB && event.hasNoModifiers() && first != null && complete(first)) return true
+        return super.onKeyDown(keyCode, event)
     }
     fun replace(value: String, delta: Int = 0, completion: Boolean = false) {
         if (composing || desk.mode == Mode.READ) return

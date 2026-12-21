@@ -14,6 +14,9 @@ cd "$work"
 cleanup() {
     if [ -n "${client:-}" ]; then kill "$client" 2>/dev/null || :; wait "$client" 2>/dev/null || :; fi
     if [ -n "${server:-}" ]; then kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; fi
+    for helper in "${manager:-}" "${listener:-}"; do
+        if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
+    done
     cd /
     rm -rf -- "$work"
 }
@@ -302,3 +305,156 @@ xdotool type --delay 40 longedit
 xdotool key ctrl+s
 printf '%s' longedit >> reference.md
 wait_for cmp reference.md pages/xy1051.md
+
+echo 'Showing an HTML app of the Vault without its scripts'
+sleep 1
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+mkdir -p apps/shelf
+printf '# Card\n\noriginal line\n' > apps/card.md
+# The colour of the page tells what ran: green is the style sheet alone, blue the script,
+# cyan a filed proposal, magenta the saved event and red a request that got an answer.
+cat > apps/shelf/index.html <<'PAGE'
+<!doctype html>
+<meta charset="utf-8">
+<title>shelf</title>
+<link rel="stylesheet" href="style.css">
+<p>shelf</p>
+<script src="main.js"></script>
+PAGE
+printf 'html { background: #00c000; }\n' > apps/shelf/style.css
+cat > apps/shelf/main.js <<'PAGE'
+const root = document.documentElement;
+let leaked = false;
+const paint = colour => { if (!leaked) root.style.background = colour; };
+const leak = () => { leaked = true; root.style.background = '#c00000'; };
+paint('#0000c0');
+for (const url of ['http://127.0.0.1:4999/fetch', 'https://127.0.0.1:4999/fetch']) {
+  try { fetch(url, { mode: 'no-cors' }).then(leak, () => {}); } catch {}
+}
+try { const image = new Image(); image.onload = leak; image.src = 'http://127.0.0.1:4999/image'; } catch {}
+try { const socket = new WebSocket('ws://127.0.0.1:4999/socket'); socket.onopen = leak; } catch {}
+try { navigator.sendBeacon('http://127.0.0.1:4999/beacon', 'x'); } catch {}
+try { const link = document.createElement('a'); link.href = '#'; link.ping = 'http://127.0.0.1:4999/ping'; document.body.append(link); link.click(); } catch {}
+try { const request = new XMLHttpRequest(); request.onload = leak; request.open('GET', 'http://127.0.0.1:4999/xhr'); request.send(); } catch {}
+sanukite.onEvent(event => {
+  if (event.event === 'saved') paint('#c000c0');
+  if (event.event === 'rejected') paint('#c0c000');
+});
+(async () => {
+  const note = await sanukite.pickNote();
+  const { text, version } = await sanukite.readNote(note.id);
+  await sanukite.proposeEdit(note.id, version, text + 'page line\n');
+  paint('#00c0c0');
+})().catch(() => paint('#404040'));
+PAGE
+printf '{"op":"index","root":"%s/apps"}' "$work" | "$bin/sanukite" call | grep -q '"count":1'
+# Any connection to this port leaves a file, whatever the page sees of the answer.
+busybox nc -ll -p 4999 -e /bin/touch "$work/reached" &
+listener=$!
+sleep 0.5
+busybox nc 127.0.0.1 4999 </dev/null >/dev/null 2>&1 || :
+wait_for test -e reached
+rm reached
+# GTK 4 draws a second window only after the configuration event a window manager sends. The
+# window manager gives the newest window the keyboard, so the keys below need no target.
+# A desktop draws with the GL renderer of GTK. With a software GL that takes minutes on an
+# emulated processor, so the renderer above stays unless the caller asks for the other one.
+if [ -n "${SANUKITE_SMOKE_GL:-}" ]; then unset GSK_RENDERER; fi
+"$(command -v dwm || command -v dwm.default)" &
+manager=$!
+sleep 1
+focused() { xdotool getwindowfocus getwindowname 2>/dev/null | grep -q -- "$1"; }
+# A page takes longer than a native window: its web processes start, and an emulated
+# processor draws it in software.
+await() {
+    n=0
+    until "$@" >/dev/null 2>&1; do
+        n=$((n+1))
+        if [ "$n" -gt 200 ]; then
+            echo "Timed out waiting for $*"
+            echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 || :)"
+            return 1
+        fi
+        sleep 0.3
+    done
+}
+word() { hexdump -s "$2" -n 4 -e '4/1 "%u " "\n"' "$1" | awk '{print (($1*256+$2)*256+$3)*256+$4}'; }
+# The colour of the page as rrggbb: one pixel in the lower half of its window, below every
+# dialog the client opens. The dump is of the window itself. GTK gives its windows a depth of
+# 32 on a screen of 24, and a dump of the root window does not hold all of them: the dialogs
+# of the client were missing from it.
+colour() {
+    xwd -id "$sheet" -silent > sheet.xwd
+    offset=$(( $(word sheet.xwd 0) + $(word sheet.xwd 76) * 12 + $(word sheet.xwd 20) * 2 / 3 * $(word sheet.xwd 48) + $(word sheet.xwd 16) / 2 * $(word sheet.xwd 44) / 8 ))
+    hexdump -s "$offset" -n 3 -e '3/1 "%02x" "\n"' sheet.xwd | awk '{print substr($1,5,2) substr($1,3,2) substr($1,1,2)}'
+}
+shows() { test "$(colour)" = "$1"; }
+"$desktop/sanukite-desktop" "$work/apps" &
+client=$!
+await focused 'Sanukite'
+sleep 1
+xdotool key ctrl+p
+await focused '^コマンド$'
+xdotool type --delay 50 HTML
+sleep 1
+xdotool key Return
+await focused '^HTML アプリとソース$'
+xdotool type --delay 50 index
+sleep 1
+xdotool key Return
+await focused 'index.html .*Sanukite'
+sheet=$(xdotool getwindowfocus)
+await shows 00c000
+sleep 3
+shows 00c000
+test ! -e reached
+echo 'Granting this version, then picking a note and approving the change the page proposed'
+xdotool key ctrl+r
+await focused 'を実行$'
+xdotool key Tab
+sleep 0.5
+xdotool key space
+# The script runs only after the client has seen that a page cannot reach two sockets.
+await focused 'に渡すノート'
+await shows 0000c0
+xdotool type --delay 50 card
+sleep 1
+xdotool key Return
+await focused '^提案と変更$'
+sleep 1
+cmp -s apps/card.md - <<'NOTE'
+# Card
+
+original line
+NOTE
+xdotool key space
+sleep 1
+# The button that approves the selection is the last one of the dialog.
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+await grep -q 'page line' apps/card.md
+sleep 1
+xdotool key Escape
+await shows c000c0
+echo 'Stopping the page when one of its files changes, without any request leaving it'
+printf '// changed\n' >> apps/shelf/main.js
+await shows 00c000
+test ! -e reached
+await focused 'index.html .*Sanukite'
+xdotool key ctrl+w
+no_page() { ! pgrep -f WebKitWebProcess; }
+await no_page
+echo 'Opening the app again from a Markdown link of a saved note'
+# The core resolves a Markdown link against the folder of the note and reports "./" and the
+# path from the Vault root, so the note needs a path before the link is followed.
+await focused 'Sanukite'
+xdotool type --delay 50 '[shelf](shelf/index.html)'
+xdotool key ctrl+s
+await focused '\.md .*Sanukite'
+sleep 1
+xdotool key Left ctrl+Return
+await focused 'index.html .*Sanukite'
+xdotool key ctrl+w
+await no_page

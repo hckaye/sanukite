@@ -3,6 +3,8 @@
     <application android:label="Sanukite" android:icon="@drawable/mark"
         android:theme="@style/AppTheme" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
+        <!-- The web view that draws HTML files of a Vault sends no usage statistics or crash reports. -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -16,5 +18,11 @@
                 <data android:scheme="app.sanukite.oauth" android:host="callback"/>
             </intent-filter>
         </activity>
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.attachments"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/attachments" />
+        </provider>
     </application>
 </manifest>

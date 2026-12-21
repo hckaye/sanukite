@@ -111,6 +111,12 @@ impl Ui {
         );
         self.stop_agent().await?;
         ensure!(!self.syncing.get(), "同期の終了をお待ちください");
+        // Pages, grants in use and note references belong to the Vault they were opened in.
+        ensure!(
+            self.close_sheets().await,
+            "保存していないソースがあります。"
+        );
+        self.sources.borrow_mut().clear();
         self.cancel_watch();
         self.reset_chat();
         self.chat.set_visible(false);
@@ -202,6 +208,12 @@ impl Ui {
     pub async fn read(&self, path: &str) -> Result<Page> {
         Ok(serde_json::from_value(
             self.call("read", json!({"path":path})).await?,
+        )?)
+    }
+    // The file a proposal changes: a note, or a source file that may not exist yet.
+    pub async fn target(&self, path: &str) -> Result<Page> {
+        Ok(serde_json::from_value(
+            self.call("proposalTarget", json!({"path":path})).await?,
         )?)
     }
     pub async fn navigate(&self, path: &str, query: &str) -> Result<()> {
@@ -468,13 +480,17 @@ impl Ui {
         if !self.query.text().trim().is_empty() {
             return;
         }
+        // Notes first, then HTML apps and their sources with the file extension.
         let names = self.filenames.borrow();
+        let sources = self.sources.borrow();
         let items: Vec<_> = names
             .iter()
             .map(|p| p.strip_suffix(".md").unwrap_or(p))
+            .chain(sources.iter().map(String::as_str))
             .collect();
         self.results.splice(0, self.results.n_items(), &items);
-        self.paths.replace(names.clone());
+        self.paths
+            .replace(names.iter().chain(sources.iter()).cloned().collect());
         self.select_path(&self.page.borrow().path);
     }
     pub async fn refresh(&self) -> Result<()> {
@@ -484,6 +500,11 @@ impl Ui {
             return Ok(());
         }
         self.filenames.replace(serde_json::from_value(files)?);
+        let sources = self.call("sourceList", json!({})).await?;
+        if root != self.root() {
+            return Ok(());
+        }
+        self.sources.replace(serde_json::from_value(sources)?);
         self.show_filenames();
         self.update_tabs();
         self.call("index", json!({})).await?;
@@ -613,37 +634,96 @@ impl Ui {
             self.text.char_count()
         ));
         self.present_source(view);
+        self.suggest(generation).await
+    }
+    pub fn hide_suggestions(&self) -> bool {
         clear(&self.suggestions);
+        self.completion.take().is_some()
+    }
+    // The core ranks notes, aliases and headings of any note identically on every OS.
+    async fn suggest(&self, generation: u64) -> Result<()> {
+        self.hide_suggestions();
         let caret = self.text.cursor_position();
         let mut prior = self.text.iter_at_offset(caret);
         prior.backward_chars(140);
         let prefix = self
             .text
             .text(&prior, &self.text.iter_at_offset(caret), false);
-        if self.mode.get() != Mode::Read
-            && let Some((_, value)) = prefix.rsplit_once("[[")
-            && !value.contains([']', '[', '\n', '|'])
+        let Some((_, value)) = prefix.rsplit_once("[[") else {
+            return Ok(());
+        };
+        if self.mode.get() == Mode::Read || value.contains([']', '[', '\n', '|']) {
+            return Ok(());
+        }
+        let source = self.snapshot();
+        let mut request = json!({"query":value,"path":self.page.borrow().path,"limit":8});
+        // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
+        if source.len() <= 600_000 {
+            request["text"] = json!(source.as_str());
+        }
+        let found = self.call("linkCandidates", request).await?;
+        if self.generation.get() != generation
+            || self.text.cursor_position() != caret
+            || self.composing.get()
         {
-            for path in self
-                .filenames
-                .borrow()
-                .iter()
-                .filter(|p| p.contains(value))
-                .take(5)
-            {
-                let stem = path.strip_suffix(".md").unwrap_or(path).to_string();
-                let len = value.chars().count() as i32;
-                self.section(&self.suggestions, &stem.clone(), move |ui| {
-                    if ui.generation.get() == generation && ui.text.cursor_position() == caret {
-                        ui.text.select_range(
-                            &ui.text.iter_at_offset(caret - len),
-                            &ui.text.iter_at_offset(caret),
-                        );
-                        ui.insert(&format!("{stem}]]"));
-                    }
-                });
+            return Ok(());
+        }
+        clear(&self.suggestions);
+        let typed = value.chars().count() as i32;
+        for item in found.as_array().into_iter().flatten() {
+            let (Some(insert), Some(label)) = (item["insert"].as_str(), item["label"].as_str())
+            else {
+                continue;
+            };
+            let title = match item["detail"].as_str() {
+                Some(detail) if !detail.is_empty() => format!("{label}    ·    {detail}"),
+                _ => label.to_owned(),
+            };
+            let choice = Completion {
+                generation,
+                caret,
+                typed,
+                insert: insert.to_owned(),
+            };
+            let first = self.suggestions.first_child().is_none();
+            let b = button(
+                &format!("{title:.60}"),
+                if first { "Tab で挿入" } else { insert },
+            );
+            b.set_halign(gtk::Align::Start);
+            if first {
+                self.completion.replace(Some(choice.clone()));
             }
+            let ui = self.clone();
+            b.connect_clicked(move |_| {
+                ui.complete(&choice);
+            });
+            self.suggestions.append(&b);
         }
         Ok(())
     }
+    // False when the text or the caret moved after the candidates were computed.
+    pub fn complete(&self, choice: &Completion) -> bool {
+        if self.generation.get() != choice.generation
+            || self.text.cursor_position() != choice.caret
+            || !self.can_edit()
+        {
+            return false;
+        }
+        self.text.select_range(
+            &self.text.iter_at_offset(choice.caret - choice.typed),
+            &self.text.iter_at_offset(choice.caret),
+        );
+        self.insert(&format!("{}]]", choice.insert));
+        true
+    }
+}
+
+// The first candidate of the suggestion row, accepted with Tab while it is still current.
+#[derive(Clone)]
+pub(crate) struct Completion {
+    generation: u64,
+    caret: i32,
+    typed: i32,
+    insert: String,
 }

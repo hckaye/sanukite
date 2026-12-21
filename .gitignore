@@ -3,6 +3,7 @@
 /outputs/
 /apps/linux/target/
 /.tools/
+/tmp/
 **/build/
 **/.gradle/
 **/.build/

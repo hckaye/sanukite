@@ -24,7 +24,6 @@ public sealed partial class Workspace : UserControl
     private VaultSession session = null!;
     private Note? current;
     private string[] files = [];
-    private string[] aliases = [];
     private sealed record Visit(string Path, Position Pos, string Query, string? Result, double Scroll, string[] PageStarts);
     private readonly Stack<Visit> back = [];
     private readonly SemaphoreSlim saveGate = new(1, 1);
@@ -44,21 +43,27 @@ public sealed partial class Workspace : UserControl
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, in int value, int size);
 
+    // The size the window opens with and the smallest it can take, in pixels.
+    private readonly Windows.Graphics.SizeInt32 opened, smallest;
+
     internal Workspace(Window host, Task<Resume> preparation)
     {
         window = host;
         InitializeComponent();
         window.Title = "Sanukite";
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            double scale = Math.Max(1, GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96d);
-            var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
-            int width = Math.Min((int)(1220 * scale), (int)(work.Width * .96));
-            int height = Math.Min((int)(805 * scale), (int)(work.Height * .95));
-            presenter.PreferredMinimumWidth = Math.Min(width, (int)(570 * scale));
-            presenter.PreferredMinimumHeight = Math.Min(height, (int)(480 * scale));
-            AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height));
-        }
+        // The presenter is made here. Native AOT hands out the one a new window has as its base
+        // type, which carries neither limit, and a test for the overlapped type fails on it.
+        var presenter = OverlappedPresenter.Create();
+        double scale = Math.Max(1, GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96d);
+        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        int width = Math.Min((int)(1220 * scale), (int)(work.Width * .96));
+        int height = Math.Min((int)(805 * scale), (int)(work.Height * .95));
+        presenter.PreferredMinimumWidth = Math.Min(width, (int)(570 * scale));
+        presenter.PreferredMinimumHeight = Math.Min(height, (int)(480 * scale));
+        AppWindow.SetPresenter(presenter);
+        AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height));
+        opened = new(width, height);
+        smallest = new(presenter.PreferredMinimumWidth.Value, presenter.PreferredMinimumHeight.Value);
         resume = preparation.GetAwaiter().GetResult();
         prefs = resume.Preferences;
         Shell.RequestedTheme = prefs.Theme;
@@ -105,7 +110,7 @@ public sealed partial class Workspace : UserControl
         Shell.Loaded += Start;
         autosave.Tick += (_, _) => { autosave.Stop(); Guard(Save); };
         syntax.Tick += (_, _) => { syntax.Stop(); Guard(Render); };
-        monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); };
+        monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); Guard(CheckSheet); };
         lookup.Tick += (_, _) =>
         {
             // A tick queued before Enter/Back must not cancel their newer search.
@@ -192,7 +197,8 @@ public sealed partial class Workspace : UserControl
             PreviewBox.Visibility = Visible(preview);
             PreviewBox.BorderThickness = new(source ? 1 : 0, 0, 0, 0);
         }
-        ModeLabel.Text = prefs.Mode switch { "read" => "閲覧", "live" => "ライブ", "split" when preview => "分割", _ => "編集" };
+        ModeLabel.Text = sheetVisible ? (sheet is { Html: true, ShowSource: false } ? "表示" : "ソース")
+            : prefs.Mode switch { "read" => "閲覧", "live" => "ライブ", "split" when preview => "分割", _ => "編集" };
         LayoutAgent();
     }
 
@@ -268,6 +274,7 @@ public sealed partial class Workspace : UserControl
             Editor.IsReadOnly = true;
             try
             {
+                if (!await LeaveSheet()) return;
                 await Save();
                 Remember();
                 if (!IsSmoke) prefs.Persist();
@@ -289,7 +296,7 @@ public sealed partial class Workspace : UserControl
     // Do not allow content switches or an approval to race with native IME or a pending write.
     private async Task Navigate(Func<Task> operation)
     {
-        if (closed || composing || navigating || closing || dialogOpen) return;
+        if (closed || composing || sourceComposing || navigating || closing || dialogOpen) return;
         navigating = true;
         try
         {
@@ -309,6 +316,7 @@ public sealed partial class Workspace : UserControl
     private async Task Switch(string root)
     {
         if (syncing) throw new IOException("同期の終了後に切り替えてください。");
+        if (!await LeaveSheet()) return;
         var next = new Vault(root);
         var prev = prefs.Vaults.FirstOrDefault(v => v.Root == next.Root);
         Note? initial = null;
@@ -333,7 +341,9 @@ public sealed partial class Workspace : UserControl
         returningTo = null;
         displayedQuery = "";
         files = [];
-        aliases = [];
+        // A page and the note references it was given never follow into another Vault.
+        CloseSheet();
+        sources = [];
         if (temporary)
         {
             prefs.Vaults.Remove(session);
@@ -461,7 +471,8 @@ public sealed partial class Workspace : UserControl
         catch (System.Runtime.InteropServices.COMException) { return false; }
     }
 
-    private void LoadNote(Note note, Position? pos = null)
+    // reveal: false refreshes the note behind an HTML tab without taking its place.
+    private void LoadNote(Note note, Position? pos = null, bool reveal = true)
     {
         syntax.Stop();
         autosave.Stop();
@@ -499,6 +510,7 @@ public sealed partial class Workspace : UserControl
         session.Active = note.Version == "" ? null : note.Path;
         if (!session.Tabs.Contains(note.Path)) session.Tabs.Add(note.Path);
         showNarrowRail = false;
+        if (reveal) RevealNotes();
         Layout();
         FocusEditor();
         if (!panelsReady) return;
@@ -531,7 +543,7 @@ public sealed partial class Workspace : UserControl
     }
     private void FocusEditor()
     {
-        if (prefs.Mode != "read" && !dialogOpen && !composing)
+        if (prefs.Mode != "read" && !dialogOpen && !composing && !sheetVisible)
             Editor.Focus(FocusState.Programmatic);
     }
 
@@ -593,11 +605,14 @@ public sealed partial class Workspace : UserControl
 
     private void BeginMonitor()
     {
-        watcher = new FileSystemWatcher(vault.Root, "*.md")
+        watcher = new FileSystemWatcher(vault.Root)
         {
             IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.DirectoryName
         };
+        // Notes, and the files an HTML app is made of: a changed app has to stop.
+        foreach (string type in (string[])["md", ..SourceTypes, "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg"])
+            watcher.Filters.Add("*." + type);
         void Change(object sender, FileSystemEventArgs args) => DispatcherQueue.TryEnqueue(() =>
         {
             if (sender != watcher || closed) return;
@@ -632,7 +647,7 @@ public sealed partial class Workspace : UserControl
         }
         var returnFocus = Editor.FocusState != FocusState.Unfocused;
         var before = FocusManager.GetFocusedElement(Shell.XamlRoot) as Control;
-        LoadNote(latest, Here);
+        LoadNote(latest, Here, reveal: false);
         if (!returnFocus) before?.Focus(FocusState.Programmatic);
         Message("外部の変更を読み込みました。");
     }
@@ -644,15 +659,14 @@ public sealed partial class Workspace : UserControl
         int ticket = ++scanTicket;
         var owner = vault;
         var list = await owner.Call<string[]>("list");
+        var pages = await owner.Call<string[]>("sourceList");
         if (ticket != scanTicket || owner != vault) return;
         files = list;
+        sources = pages;
         if (Query.Text.Length == 0) RefreshTree();
         TreeTitle.Text = "索引を更新中…";
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
-        var titles = await owner.Call<Row[]>("aliases");
-        if (ticket != scanTicket || owner != vault) return;
-        aliases = titles.Select(a => a.Path[..^3] + "|" + a.Title).ToArray();
         if (Query.Text.Length > 0) await Search();
         else TreeTitle.Text = $"ノート   {files.Length:N0}";
         await UpdateBacklinks();

@@ -2,9 +2,9 @@
 
 [全体計画](../PLAN.md) ｜ [同期](sync.md) ｜ [Windows と共通の AI・公式同期設定](windows.md)
 
-GTK 4 と GtkSourceView 5 を使う Rust クライアント。本文と索引、保存、同期、提案の承認は Rust コアを直接呼び出す。Windows ホストから [クロスビルド](../scripts/linux-cross.ps1) した開発版の起動と基本操作を Debian 12 の仮想環境で確認した。実機での性能や入力環境の確認は別途必要。
+GTK 4 と GtkSourceView 5 を使う Rust クライアント。本文と索引、保存、同期、提案の承認は Rust コアを直接呼び出す。Windows ホストから [クロスビルド](../scripts/linux-cross.ps1) した開発版を QEMU 上の Debian 12 と Ubuntu 24.04 で起動し、[自動試験](#自動試験)の操作が通ることを確認した。実機での性能や入力環境の確認は別途必要。
 
-開発版のアーカイブを使う場合は Linux 上で `tar -xzf Sanukite-Linux-x64.tar.gz` を実行し、`linux-x64` ディレクトリで `./sanukite-desktop` を起動する。Ubuntu 24.04 では `libgtk-4-1`、`libgtksourceview-5-0`、`libsecret-tools`、`bubblewrap` を利用する。実行権限はアーカイブ内に設定済み。初回は Vault のコピーで試す。
+開発版のアーカイブを使う場合は Linux 上で `tar -xzf Sanukite-Linux-x64.tar.gz` を実行し、`linux-x64` ディレクトリで `./sanukite-desktop` を起動する。Ubuntu 24.04 では `libgtk-4-1`、`libgtksourceview-5-0`、`libsecret-tools`、`bubblewrap` を利用する。HTML アプリの表示には `libwebkitgtk-6.0-4` も使う。実行権限はアーカイブ内に設定済み。初回は Vault のコピーで試す。Ubuntu 24.04 で外部拡張と HTML アプリを使うには、先に [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル)を入れる。
 
 ## ビルドと起動
 
@@ -20,6 +20,30 @@ apps/linux/target/release/sanukite-desktop
 
 初回はホームディレクトリの Sanukite を開く。引数に任意の Vault を指定できる。上部の Vault 名を押してフォルダーを選ぶ。最近の Vault、タブ、カーソル、スクロール、接続先の表示名と許可済みの拡張一覧はアプリのデータ領域に保持する。接続用の秘密情報は `secret-tool` を使い Secret Service に保管する。
 
+## Ubuntu 24.04 の AppArmor プロファイル
+
+Ubuntu 24.04 では、AppArmor のプロファイルで許可されていないプログラムが一般ユーザーの権限でユーザー名前空間を作っても、その中で特権の要る操作ができない。Sanukite は外部拡張を bubblewrap で隔離し、WebKitGTK も HTML を描画するプロセスを bubblewrap で隔離する。bubblewrap は作った名前空間の中でネットワークを設定するので、プロファイルがないとここで失敗し、外部拡張の実行と HTML アプリの表示ができない。ノートの編集、検索、同期、同梱コマンドはプロファイルがなくても使える。
+
+[同梱のプロファイル](../apps/linux/sanukite.apparmor)は、`sanukite` と `sanukite-desktop` にユーザー名前空間の利用を許可し、ほかの動作は制限しない。Ubuntu がほかのアプリケーション向けに入れているプロファイルと同じ書き方にした。アーカイブを展開した `linux-x64` ディレクトリで次を実行する。
+
+```sh
+sed "s#@DIR@#$PWD#" sanukite.apparmor | sudo tee /etc/apparmor.d/sanukite > /dev/null
+sudo apparmor_parser --replace /etc/apparmor.d/sanukite
+./sanukite isolation
+```
+
+最後のコマンドが「拡張を隔離して実行できます。」と表示すれば、外部拡張を隔離して動かせる。失敗したときは bubblewrap 自身のメッセージも表示する。プロファイルはプログラムの絶対パスに結び付くので、ディレクトリを移したら同じ手順をやり直す。
+
+ソースからビルドした場合は、リポジトリの直下で 1 行目を次に替える。CLI のある `target/release` と、クライアントのある `apps/linux/target/release` の両方が対象になる。
+
+```sh
+sed "s#@DIR@#$PWD/{target,apps/linux/target}/release#" apps/linux/sanukite.apparmor | sudo tee /etc/apparmor.d/sanukite > /dev/null
+```
+
+プロファイルがない状態では、外部拡張の実行は「bubblewrap がサンドボックスを開始できません」で始まるメッセージを返す。HTML アプリのウィンドウは同じ理由を上部に表示し、ソースの編集と保存だけができる。WebKitGTK は描画プロセスを起動できないとクライアントごと終了するので、Sanukite は HTML を表示する前に bubblewrap を一度動かして確かめている。
+
+確認したのは Ubuntu 24.04 のカーネル 6.8.0-155 と、同じ版の AppArmor の設定を入れた QEMU のゲストである。プロファイルがあれば、一般ユーザーで[自動試験](#自動試験)がすべて通った。24.04 より後の Ubuntu と、ほかのディストリビューションの AppArmor や SELinux の設定では試していない。
+
 ## 主な操作
 
 - Ctrl+N で新規作成、Ctrl+S で保存、Ctrl+W でタブを閉じる。F2 で名前や場所を変更する。
@@ -30,7 +54,28 @@ apps/linux/target/release/sanukite-desktop
 - F2 で改名後、参照先を特定できるリンクがあれば更新案が開く。変更するノートを選び、提案と現在の内容を確認して承認する。改名とリンクの承認は別々に行う。
 - 「下書き・履歴」は過去の版や競合した下書きを別のノートに回収する。Sanukite Sync との接続中は、現在のノートの暗号化履歴も選択できる。本文の復号は端末で行う。同期の設定、認可の更新、競合の解決は右下の状態表示から開く。
 - 自前サーバーは招待文字列で接続する。OS 同期フォルダーは通常のローカルフォルダーとして開く。各社 API には登録済みアプリの設定が必要。公式の試験環境は [PC 共通の手順](windows.md) に従う。
-- 「AI」で Codex、Claude Code、Gemini CLI のいずれかを選び、依頼内容を入力して送信する。直前の回答を選択範囲への変更案として確認し、承認・却下できる。
+- 「AI」で Codex、Claude Code、Gemini CLI のいずれかを選び、依頼内容を入力して送信する。直前の回答を選択範囲への変更案として確認し、承認・却下できる。「アプリ作成」を有効にして依頼すると、回答に含まれるファイルを「生成されたファイルを確認」から差分で確認して保存できる。
+
+## HTML アプリとソース
+
+ファイル一覧には Vault 内の HTML・CSS・JavaScript・JSON も出る。一覧、コマンドの「HTML アプリとソースを開く」、ノート内のリンクから開くと、アプリごとに別のウィンドウを使う。「ソース」でエディタに切り替え、Ctrl+S で保存する。操作と許可の流れは [Windows 版](windows.md#html-アプリとソース)と同じで、「この版を実行…」「停止」「ノートを選ぶ」「許可を取り消す」をウィンドウ上部に置いている。
+
+HTML の表示には WebKitGTK 6.0 を使う。ビルドには不要で、HTML を開いたときに `libwebkitgtk-6.0.so.4` を読み込む。Debian と Ubuntu では次のパッケージで入る。見つからない場合はソースの編集だけができ、必要なパッケージを画面に表示する。ほかのディストリビューションのパッケージ名は確認していない。
+
+```sh
+sudo apt install libwebkitgtk-6.0-4
+```
+
+スクリプトを動かす前に、試験用のページからループバックの TCP と UDP へ接続を試み、どれも届かないことを確かめる。WebRTC を含む WebKitGTK や、5 秒以内に結果が返らない環境では、通信を止められると確認できないため、スクリプトを止めたまま表示する。
+
+[自動試験](#自動試験)が、次の 2 つの組み合わせで表示、許可、ノートの選択、変更提案の承認、ファイル変更による停止までを通している。どちらも QEMU のゲストで、実機では動かしていない。
+
+| ゲスト | GTK | WebKitGTK |
+| --- | --- | --- |
+| Debian 12 | 4.8.3 | 2.50.6 |
+| Ubuntu 24.04 | 4.14.5 | 2.52.6 |
+
+実行の許可と提案の確認のダイアログでは、開いた直後にキーボードの操作先になる部品が GTK の版で違った。GTK 4.14.5 は最初のテキスト、GTK 4.8.3 は最初のボタンになる。そこで、実行の許可では「キャンセル」、提案の確認では一覧の先頭を、クライアントが明示して選んでいる。
 
 ## 選択範囲で拡張を使う
 
@@ -81,12 +126,17 @@ Debian 12、Linux 6.1.0-50-amd64、QEMU 11.2.0 の組み合わせで次の試験
 - ループバック上の Sanukite Server に一時 Vault を 2 つ招待する。CLI で初回承認前に送受信が止まることを確認し、同期状態・送信側と受信側の件数を照合して承認する。TLS 経由でノート 2 件と PNG 1 件を同期し、本文と画像の一致、未送信 0 件、競合 0 件を確認する。
 - 別の一時 Vault で 202 件のノートを検索し、5 ページ目の本文だけが一致する候補を開く。検索語を変えてから戻り、同じ候補を開けること、前ページ移動と 2 文字での再検索を確認する。
 - 1 MiB の日本語ノートで最後のタスクを切り替え、1 回の Undo と分割表示での追記を行う。絵文字、結合文字、CRLF を含む本文をバイト単位で比較する。
+- Vault に置いた HTML アプリをコマンドから開く。許可の前はスタイルシートだけが効き、スクリプトは動かない。Ctrl+R で開いた確認から「この版を実行」を選ぶとスクリプトが動き、ページが求めたノートを選ぶと、ページの変更提案が「提案と変更」に出る。承認するとノートに 1 行が加わり、ページに保存の通知が届く。アプリのファイルを外から書き換えるとスクリプトが止まり、静的な表示に戻る。ページは fetch、画像、WebSocket、sendBeacon、XHR、リンクの ping でループバックの待ち受けに接続を試みるが、最初から最後まで 1 件も届かない。ウィンドウを閉じると WebKitGTK の描画プロセスは残らない。
+
+HTML アプリの試験は、ページが背景色で伝える状態を、ウィンドウの画素から読み取って判定する。この部分は、ウィンドウマネージャーの `dwm`、画面を取り出す `xwd`、待ち受けに使う BusyBox の `nc` を必要とする。
 
 ```sh
-sudo apt install xvfb xauth xdotool
+sudo apt install xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps
 cargo build --release --locked -p sanukite -p sanukite-server --bins
-xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp" sh scripts/linux-smoke.sh apps/linux/target/release target/release
+xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release
 ```
+
+Xvfb は最後のクライアントが切断すると画面を初期化する。`-noreset` はこれを止める。試験は途中でクライアントを終了して起動し直す。この指定がない Xvfb で、クライアントが画面を開けずに失敗したことが 1 回あった。Ubuntu 24.04 では、試験の前に上の [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル)をビルドしたディレクトリに対して入れる。
 
 Windows から実行する場合は PowerShell 7.4 以上で次のコマンドを使う。事前に `scripts/linux-cross.ps1` で作った 4 本の ELF が `dist/linux-x64` に必要。
 
@@ -99,6 +149,10 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1
 
 以降の実行はローカルだけで完結する。QEMU は TCG を使い、専用 initramfs にテスト対象と Debian の実行環境を収める。ゲストにはホストのドライブ、共有フォルダー、ネットワークアダプターを接続しない。仮想化設定の変更や管理者権限は不要。ゲストが `SANUKITE_SMOKE_OK` を返すと終了する。結果は `.tools/linux-vm/serial.log` に残る。
 
+Windows ハイパーバイザー プラットフォームが有効な PC では `-Accel whpx` を付けられる。Core i7-14700F の PC で、全体の所要時間は TCG が 130 秒から 140 秒、WHPX が約 82 秒だった。HTML アプリの部分は、WHPX のとき GTK の既定のレンダラーで描画し、TCG のとき Cairo で描画する。TCG では GL をソフトウェアで処理するので、既定のレンダラーでは描画に数分かかる。
+
+ゲストは起動直後に、initramfs をバインドマウントして「/」に移し、そこへ入り直す。bubblewrap は initramfs の上では pivot_root ができず、単純な chroot の中ではユーザー名前空間を作れない。この入り直しで、外部拡張と WebKitGTK の隔離がゲストの中でも実機と同じように働く。
+
 ### Windows と Debian の同時接続
 
 両方の CLI をビルドした後、PowerShell 7.4 以上で `./scripts/linux-smoke.ps1 -Prepare -CrossSync` を初回に実行する。2 回目からは `-CrossSync` だけでよい。このモードは GTK の操作試験を省き、仮想マシン内の Server に Windows と Linux から同時に接続する。カーネルに対応する Debian のドライバーを追加取得する。QEMU は外向き接続を制限し、Windows の 127.0.0.1 にのみ一時ポートを開く。サーバーの TLS 終端はゲスト内にあり、証明書の検証を通常通り行う。
@@ -108,6 +162,18 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1
 ## 提案をまとめて確認する
 
 「提案と変更」で提案元ごとにノートを選び、差分・変更前・提案・現在の内容を比較する。選択分を承認するか却下できる。承認履歴には作成順に最大 50 件が残り、複数の取り消しや変更前の別名保存ができる。版が変わった場合や未保存の原稿がある場合は該当ノートの処理を保留する。失敗理由を確認して再試行する。
+
+## 分割表示で出る GTK の警告
+
+閲覧と分割を切り替えると編集欄が隠れ、また表示される。この切り替えの直後や、切り替えてすぐに入力したときに、GTK が次の警告を標準エラーに 1 行出すことがある。
+
+```text
+Gtk-WARNING **: Trying to snapshot GtkGizmo 0x… without a current allocation
+```
+
+この行が指すウィジェットは、編集欄のスクロールバーの内側にある溝の部分。GTK のテキスト欄は、行の検証がまだ済んでいないときに描画が始まると、描画の途中で検証を済ませてスクロール位置を更新する。スクロールバーはその更新を受けて溝の再配置を予約するが、同じフレームの配置はもう終わっているので、溝は配置されないまま描画の順番を迎える。GTK は警告を出し、そのフレームでは溝を描画しない。該当する処理は GTK 4.8.3 と 4.14.5 の `gtktextview.c`、`gtkrange.c`、`gtkwidget.c` にある。
+
+Debian 12 のゲストで、閲覧と分割の切り替えと入力を 160 回繰り返して確かめた。描画の途中で編集欄のスクロール位置が変わったのは 1 回で、警告が出たのもその直後の 1 回だけだった。切り替えずに入力だけを 100 回繰り返したときは 1 件も出なかった。Ubuntu 24.04 のユーザーランドでも同じ警告が出る。警告が出た実行でも、入力した文字はすべて保存され、クライアントは動き続けた。アプリ側では対処していない。
 
 ## Linux 実機での確認事項
 

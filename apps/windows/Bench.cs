@@ -6,7 +6,8 @@ namespace Sanukite.Desktop;
 public sealed partial class Workspace
 {
     internal const string FixturePath = "00/00000.md";
-    // Diagnostic only. No OS keyboard events or frame presentation are measured in a hidden window.
+    // Diagnostic only. No OS keyboard events are measured. A hidden window draws no frame: only a
+    // window kept on the screen reports when the frame with the accepted input was drawn.
     private async void MeasureReady(string folder)
     {
         var loaded = DateTime.UtcNow;
@@ -33,9 +34,21 @@ public sealed partial class Workspace
                 ["xamlMs"] = (loaded-App.RuntimeReady).TotalMilliseconds, ["openMs"] = (ready-loaded).TotalMilliseconds,
                 ["workingSet"] = process.WorkingSet64, ["privateBytes"] = process.PrivateMemorySize64
             };
+            if (MeasuresVisible)
+            {
+                var frame = new TaskCompletionSource<DateTime>();
+                void Drawn(object? sender, Microsoft.UI.Xaml.Media.RenderedEventArgs e) => frame.TrySetResult(DateTime.UtcNow);
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendered += Drawn;
+                try { report["shownMs"] = ((await frame.Task.WaitAsync(TimeSpan.FromSeconds(5))) - started).TotalMilliseconds; }
+                catch (TimeoutException) { throw new IOException("No frame was drawn"); }
+                finally { Microsoft.UI.Xaml.Media.CompositionTarget.Rendered -= Drawn; }
+            }
             if (workload is "1" or "memory")
                 await MeasureWorkload(report, process, current, workload == "memory");
             File.WriteAllText(output, report.ToJsonString());
+            // A script that counts the pages of this process keeps it until the count is done.
+            if (Environment.GetEnvironmentVariable("SANUKITE_MEASURE_HOLD") is { Length: > 0 } hold)
+                for (int tick = 0; tick < 600 && File.Exists(hold); tick++) await Task.Delay(100);
             Environment.Exit(0);
         }
         catch (Exception ex)
@@ -54,12 +67,17 @@ public sealed partial class Workspace
         await Task.Delay(500);
         process.Refresh();
         report["noteCount"] = files.Length;
+        // The list and the editor hold what fits in the window, so a sample names the window it was taken in.
+        report["windowWidth"] = AppWindow.Size.Width;
+        report["windowHeight"] = AppWindow.Size.Height;
+        report["scale"] = XamlRoot.RasterizationScale;
         report["workingSetAfterIndex"] = process.WorkingSet64;
         report["privateBytesAfterIndex"] = process.PrivateMemorySize64;
         report["managedHeapAfterIndex"] = GC.GetTotalMemory(false);
-        var tree = BenchMemory.Tree(process);
+        var tree = BenchMemory.Tree(process, null, out long unshared);
         report["processCountAfterIndex"] = tree.Count;
         report["treeWorkingSetAfterIndex"] = tree.WorkingSet;
+        report["treePrivateWorkingSetAfterIndex"] = unshared;
         if (memoryOnly) return;
         if (files.Length != 10000) throw new IOException("Incomplete test Vault");
         string[] words = ["会議の決定", "次回の予定", "設計と試作", "作業記録", "日本語の検索"];

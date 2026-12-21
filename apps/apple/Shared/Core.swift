@@ -15,7 +15,8 @@ struct SearchPage: Decodable {
     let items: [Hit]
     let next: String?
 }
-struct Alias: Decodable { let path, title: String }
+// A completion for the text typed after "[[". Kind is "note", "alias" or "heading".
+struct LinkCandidate: Decodable, Hashable { let insert, label, detail, kind: String }
 struct Version: Decodable, Identifiable {
     let id: String
     let path: String?
@@ -82,6 +83,11 @@ struct SyncPreview: Decodable {
     let action: Action
 }
 struct Attachment: Decodable { let path: String }
+// `file` is the only local path the client may hand to a viewer.
+struct AttachmentFile: Decodable {
+    let path, type, file: String
+    let size: Int64
+}
 struct Span: Decodable {
     let kind: String
     let start, end: Int
@@ -197,21 +203,20 @@ struct Markdown: Decodable {
         guard marker.location != NSNotFound else { return nil }
         return NSRange(location: marker.location, length: caret - marker.location)
     }
-    func completions(in source: String, caret: Int, labels: [Alias], paths: [Hit]) -> [String] {
-        let text = source as NSString
-        guard let marker = Self.completionRange(in: text, caret: caret) else { return [] }
+    // The text typed after "[[", or nil when the core would refuse it as a query.
+    static func completionQuery(in text: NSString, caret: Int) -> String? {
+        guard let marker = completionRange(in: text, caret: caret) else { return nil }
         let typed = text.substring(with: NSRange(location: marker.location + 2, length: marker.length - 2))
-        guard !typed.contains("]"), !typed.contains("\n") else { return [] }
-        var result: [String] = []
-        func add(_ candidate: String) {
-            if (typed.isEmpty || candidate.localizedCaseInsensitiveContains(typed)) && !result.contains(candidate) {
-                result.append(candidate)
-            }
-        }
-        for heading in headings { if result.count >= 5 { break }; add("#" + heading.title) }
-        for alias in labels { if result.count >= 5 { break }; add(String(alias.path.dropLast(3)) + "|" + alias.title) }
-        for file in paths { if result.count >= 5 { break }; add(String(file.path.dropLast(3))) }
-        return result
+        guard typed.utf8.count <= 1024,
+              typed.rangeOfCharacter(from: CharacterSet(charactersIn: "[]|\n\r\0")) == nil else { return nil }
+        return typed
+    }
+    // Lowercase extension of a link target that names a file other than a note.
+    static func attachmentType(_ target: String) -> String? {
+        let file = target.prefix(while: { $0 != "#" && $0 != "|" })
+        guard let name = file.split(separator: "/").last, let dot = name.lastIndex(of: ".") else { return nil }
+        let kind = name[name.index(after: dot)...].trimmingCharacters(in: .whitespaces).lowercased()
+        return kind.isEmpty || kind == "md" ? nil : kind
     }
     func taskAt(_ offset: Int, in text: NSString) -> (NSRange, String)? {
         guard let span = spans.first(where: { $0.kind == "task" && ($0.start..<$0.end).contains(offset) }),
@@ -261,7 +266,7 @@ struct Core {
         if !selectedFolder { try fs.createDirectory(at: root, withIntermediateDirectories: true) }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = operation == "parse" || operation == "cancelSearch" || operation == "inspectInvite"
+        let stateless = ["parse", "cancelSearch", "inspectInvite", "attachmentTypes"].contains(operation)
         if !stateless { try prepare() }
         var request = fields
         request["op"] = operation
@@ -291,7 +296,10 @@ struct Core {
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
-        if ["read", "list", "search", "searchPage", "index", "history", "backlinks", "resolve", "aliases"].contains(operation) {
+        if ["read", "list", "search", "searchPage", "index", "history", "backlinks", "resolve", "linkCandidates",
+            "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
+            "appClose"]
+            .contains(operation) {
             coordinator.coordinate(readingItemAt: root, options: [], error: &error) { url in
                 result = Result { try invoke(url) }
             }

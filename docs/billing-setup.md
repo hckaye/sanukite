@@ -23,7 +23,7 @@
 
 APPLE_ENVIRONMENT に Sandbox または Production を指定する。APPLE_BUNDLE_ID、APPLE_ISSUER_ID、APPLE_KEY_ID、APPLE_PRIVATE_KEY（PKCS#8 PEM）、APPLE_ROOT_PEM（[Apple 公式認証局](https://www.apple.com/certificateauthority/)の対象ルート証明書）、APPLE_SYNC_PRODUCTS（許可する商品 ID のカンマ区切り）を設定する。Production では APPLE_APP_ID も必要。検証用と本番用の保存先を分離する。
 
-StoreKit の appAccountToken に account を渡す。source は apple、reference は originalTransactionId を推奨。[Get All Subscription Statuses](https://developer.apple.com/documentation/appstoreserverapi/get-all-subscription-statuses) から最新の署名付き取引を取得し、署名、証明書チェーン、用途、署名時刻、環境、商品、アカウントを照合する。[Apple の実装](https://github.com/apple/app-store-server-library-node/blob/main/jws_verification.ts)の証明書用途を参照した。支払猶予では署名済み更新情報の猶予期限を使用する。オンライン OCSP 失効照会は未実装。証明書切替、失効、実レシートの検証を提供前に確認する。
+StoreKit の appAccountToken に account を渡す。source は apple、reference は originalTransactionId を推奨。[Get All Subscription Statuses](https://developer.apple.com/documentation/appstoreserverapi/get-all-subscription-statuses) から最新の署名付き取引を取得し、署名、証明書チェーン、用途、署名時刻、環境、商品、アカウントを照合する。[Apple の実装](https://github.com/apple/app-store-server-library-node/blob/main/jws_verification.ts)の証明書用途を参照した。支払猶予では署名済み更新情報の猶予期限を使用する。末端と中間の証明書は、証明書に記載された Apple の OCSP 応答者（`http://ocsp.apple.com` に限る）へ失効を照会する。署名、対象の証明書、更新時刻を確認できた good の応答だけを受け入れ、次の更新時刻まで最長 1 時間使い回す。応答者に届かない間、失効または不明と返された間は、Apple の購入照会を拒否する。照会は代替の応答者と OpenSSL が作る応答で検査した。配備した Worker から平文 HTTP の応答者へ届くこと、証明書切替、実レシートの検証は提供前に確認する。
 
 ## Stripe 直販
 

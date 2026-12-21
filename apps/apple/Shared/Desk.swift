@@ -2,10 +2,8 @@ import Foundation
 import SwiftUI
 
 enum Panel: String, Identifiable {
-    case library, vault, commands, commandList, outline, sync, conflicts, preview, history, syncHistory, ads
-    #if os(macOS)
-    case changes
-    #endif
+    case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
+    case sources, app
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -17,12 +15,12 @@ enum Panel: String, Identifiable {
         case .sync: return "同期"
         case .conflicts: return "同期の競合"
         case .preview: return "提案を確認"
-        #if os(macOS)
         case .changes: return "提案と承認履歴"
-        #endif
         case .history: return "下書きと履歴"
         case .syncHistory: return "Sanukite Sync の履歴"
         case .ads: return "広告"
+        case .sources: return "HTML アプリとソース"
+        case .app: return "HTML アプリ"
         }
     }
 }
@@ -104,6 +102,9 @@ private struct VaultSnapshot {
             if oldValue != panel {
                 panelSession = UUID()
                 if oldValue == .commandList { commandList = nil }
+                if oldValue == .app { endSource() }
+                // A preview belongs to the surface that opened it.
+                closeQuickLook()
             }
         }
     }
@@ -124,7 +125,28 @@ private struct VaultSnapshot {
     @Published var incoming: [String] = []
     @Published var choices: [String] = []
     private var choiceHeading: String?
-    @Published var matching: [String] = []
+    @Published private(set) var matching: [LinkCandidate] = []
+    private var matchingCaret = 0
+    // Quick Look reads the file after the bridge call returns. A selected folder
+    // stays accessible until the preview closes.
+    @Published private(set) var quickLook: URL?
+    // An HTML page of the Vault on display and the source file in its editor.
+    @Published var sources: [String] = []
+    @Published var pageEntry: String?
+    @Published var page: HtmlPage?
+    @Published var pageError = ""
+    @Published var sourceFile: Note?
+    @Published var sourceShown = false
+    @Published var sourceDirty = false
+    @Published var sourceNotice = ""
+    @Published var sourceLeaving = false
+    @Published var sourceLoad = 0
+    var pageHost = ""
+    var sourceText = ""
+    var sourceNext: (@MainActor () -> Void)?
+    var sourceSaving = false
+    var sourceVault: Core?
+    private var quickLookScope: URL?
     @Published var records: [Version] = []
     @Published var proposal: Proposal?
     @Published private(set) var commandList: CommandList?
@@ -154,7 +176,6 @@ private struct VaultSnapshot {
     private var refreshJob: Task<Void, Never>?
     private var listing: Task<Void, Never>?
     private var files: [Hit] = []
-    private var aliases: [Alias] = []
     private var inventoryRevision = 0
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
@@ -220,12 +241,34 @@ private struct VaultSnapshot {
     func present(_ item: Panel) {
         editor?.capture()
         guard !composing else { problem = "日本語入力を確定してください"; return }
-        panel = item
+        // A menu command can arrive over the source of an HTML app: unsaved text is settled first.
+        leaveSource { self.panel = item }
+    }
+    // Menu and hardware-keyboard commands. A key equivalent can arrive during
+    // composition, so each one checks the live state of the editor first.
+    func switchMode(_ next: Editing) {
+        editor?.capture()
+        guard !composing else { problem = "日本語入力を確定してください"; return }
+        mode = next
+    }
+    func insertSnippet(_ text: String) {
+        guard ready, !busy, panel == nil else { return }
+        editor?.insert(text, completion: false)
+    }
+    func syncNow() {
+        if syncPhase == .active { sync() }
+        else if core.selectedFolder && syncPhase == .unlinked { sync(); refreshLibrary() }
+        else if !busy { present(.sync) }
     }
     func transition(_ body: @escaping @MainActor () async throws -> Void) {
         editor?.capture()
         guard !busy else { return }
         guard !composing else { problem = "日本語入力を確定してください"; return }
+        // The same for a command that opens another note or Vault under the panel.
+        if panel == .app, sourceDirty {
+            leaveSource { self.transition(body) }
+            return
+        }
         busy = true
         // An explicit action takes priority even if a previous load has already
         // enqueued its result and the main actor has yet to consume it.
@@ -277,8 +320,8 @@ private struct VaultSnapshot {
         searchJob?.cancel()
         refreshJob?.cancel()
         files = []
-        aliases = []
         resultAnchor = nil
+        closeQuickLook()
         core = next
         defaults.set(bookmark, forKey: "folder")
         if let bookmark {
@@ -485,7 +528,6 @@ private struct VaultSnapshot {
         let rev = revision
         let current = core
         let created = note.version.isEmpty
-        let updateAliases = source.hasPrefix("---") || note.text.hasPrefix("---")
         let fields = ["path": note.path, "text": source, "version": note.version]
         status = "保存中"
         do {
@@ -505,7 +547,7 @@ private struct VaultSnapshot {
                 }
                 search()
             }
-            refresh(updateAliases: updateAliases)
+            refresh()
             if linked { sync() }
         } catch {
             guard !Task.isCancelled, current.root == core.root else { throw CancellationError() }
@@ -516,17 +558,24 @@ private struct VaultSnapshot {
     private func analyze(heading: String? = nil) {
         analysis?.cancel()
         let text = source, current = core, rev = revision, caret = selection.location, path = note.path
+        let completing = mode != .read
         analysis = Task {
             do {
                 try await Task.sleep(for: .milliseconds(70))
-                let paths = files, labels = aliases
                 let parse = Task.detached(priority: .utility) {
                     try Task.checkCancellation()
                     var parsed = try current.decoded(Markdown.self, "parse", ["text": text, "path": path])
                     try Task.checkCancellation()
                     parsed.toUTF16(in: text)
                     try Task.checkCancellation()
-                    let options = parsed.completions(in: text, caret: caret, labels: labels, paths: paths)
+                    var options: [LinkCandidate] = []
+                    // The core ranks notes, aliases and headings identically on every OS.
+                    if completing, let query = Markdown.completionQuery(in: text as NSString, caret: caret) {
+                        var request: [String: Any] = ["query": query, "path": path, "limit": 8]
+                        // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
+                        if text.utf16.count <= 200_000 { request["text"] = text }
+                        options = (try? current.decoded([LinkCandidate].self, "linkCandidates", request)) ?? []
+                    }
                     return (parsed, options)
                 }
                 let (parsed, options) = try await withTaskCancellationHandler {
@@ -537,14 +586,22 @@ private struct VaultSnapshot {
                 structure = parsed
                 paint += 1
                 if let heading { followHeading(heading); return }
-                if selection.location == caret && matching != options { matching = options }
+                if selection.location == caret {
+                    matchingCaret = caret
+                    if matching != options { matching = options }
+                }
             } catch { }
         }
     }
-    private func loadAliases(_ current: Core) async throws {
-        let labels = try await current.get([Alias].self, "aliases")
-        try Task.checkCancellation()
-        aliases = labels
+    func complete(_ candidate: LinkCandidate) {
+        editor?.insert("[[" + candidate.insert + "]]", completion: true)
+    }
+    // Tab accepts the first candidate only at the caret it was computed for.
+    func completeFirst(at caret: NSRange) -> Bool {
+        guard let first = matching.first, caret.length == 0, caret.location == matchingCaret,
+              !composing, !busy, mode != .read, panel == nil else { return false }
+        complete(first)
+        return true
     }
     func refreshLibrary(index: Bool = true) {
         inventoryRevision += 1
@@ -571,7 +628,6 @@ private struct VaultSnapshot {
                     if build { try await current.run("index") }
                     try Task.checkCancellation()
                     build = false
-                    try await loadAliases(current)
                     if generation == inventoryRevision { break }
                 }
                 refresh()
@@ -580,14 +636,13 @@ private struct VaultSnapshot {
             }
         }
     }
-    private func refresh(updateAliases: Bool = false) {
+    private func refresh() {
         refreshJob?.cancel()
         incoming = []
         let current = core, path = note.path
         refreshJob = Task {
             do {
                 try await Task.sleep(for: .milliseconds(100))
-                if updateAliases { try await loadAliases(current) }
                 if !query.isEmpty { search() }
                 let entries = try await current.get([String].self, "backlinks", ["path": path])
                 try Task.checkCancellation()
@@ -657,15 +712,51 @@ private struct VaultSnapshot {
             followHeading(heading ?? "")
             return
         }
-        let generation = document
+        let generation = document, current = core
         perform {
-            let found = try await self.core.get([String].self, "resolve", ["target": link])
+            let found = try await current.get([String].self, "resolve", ["target": link])
             guard self.document == generation else { return }
-            guard !found.isEmpty else { throw Failure("該当するノートはありません") }
+            if found.isEmpty, Source.types.contains(Markdown.attachmentType(link) ?? "") {
+                // HTML pages and their sources are neither notes nor attachments.
+                let from = self.note.path
+                let all = try await current.get([String].self, "sourceList")
+                guard self.document == generation else { return }
+                let files = Source.targets(link, note: from, all: all)
+                if files.count == 1 { try await self.showSource(files[0], in: current) }
+                else if files.isEmpty { throw Failure("該当するファイルはありません") }
+                else { self.sources = files; self.panel = .sources }
+                return
+            }
+            if found.isEmpty {
+                // A link or an embed that names a PDF, audio, video or image file opens in Quick Look.
+                // Any other unresolved target, such as a title with a dot, is a note that does not exist.
+                guard let kind = Markdown.attachmentType(link) else { throw Failure("該当するノートはありません") }
+                let kinds = try await current.get([String].self, "attachmentTypes")
+                guard self.document == generation else { return }
+                guard kinds.contains(kind) else { throw Failure("該当するノートはありません") }
+                let attachment: AttachmentFile
+                do { attachment = try await current.get(AttachmentFile.self, "attachmentFile", ["path": link]) }
+                catch { throw Failure("「\(link)」を開けません。" + error.localizedDescription) }
+                guard self.document == generation else { return }
+                self.showQuickLook(URL(fileURLWithPath: attachment.file), in: current)
+                return
+            }
             self.choiceHeading = heading
             if found.count == 1 { self.chooseLink(found[0]) }
             else { self.choices = found; self.panel = .outline }
         }
+    }
+    // The core has checked that the file is a supported attachment inside this Vault.
+    // Markdown never becomes a path or a URL on this side.
+    private func showQuickLook(_ file: URL, in vault: Core) {
+        closeQuickLook()
+        if vault.selectedFolder && vault.root.startAccessingSecurityScopedResource() { quickLookScope = vault.root }
+        quickLook = file
+    }
+    func closeQuickLook() {
+        if quickLook != nil { quickLook = nil }
+        quickLookScope?.stopAccessingSecurityScopedResource()
+        quickLookScope = nil
     }
     func rename(_ path: String) {
         transition {
@@ -747,7 +838,6 @@ private struct VaultSnapshot {
             self.proposal = nil
         }
     }
-    #if os(macOS)
     var hasUnfinishedEdits: Bool { dirty || composing || saving != nil }
     func reviewBatch(_ items: [Proposal], action: ReviewAction,
                      progress: @escaping @MainActor (String, String, Bool) -> Void) {
@@ -784,7 +874,9 @@ private struct VaultSnapshot {
                         }
                         // Rust checks the on-disk version, drafts and sync conflicts under its file lock.
                         let saved = try await current.get(Note.self, action.rawValue, ["id": item.id])
-                        if action == .approve { self.lastApproval = item.id }
+                        // The menu item that takes back the last approval opens a note, so it keeps to notes.
+                        let code = Source.types.contains(Markdown.attachmentType(item.path) ?? "")
+                        if action == .approve && !code { self.lastApproval = item.id }
                         else if self.lastApproval == item.id { self.lastApproval = nil }
                         if self.note.path == saved.path && !self.hasUnfinishedEdits {
                             self.show(saved, at: self.position, keepPanel: true)
@@ -797,7 +889,6 @@ private struct VaultSnapshot {
             }
         }
     }
-    #endif
     func undoApproval() {
         guard let id = lastApproval else { return }
         transition {

@@ -88,4 +88,102 @@ class LocalTest {
         assertEquals(listOf(path), db.list("list", "includeAttachments" to true).strings())
         assertTrue(db.vault.list().orEmpty().none { it.startsWith(".sanukite-") })
     }
+
+    @Test fun linkCandidatesAndAttachmentsComeFromTheCore() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "test-" + UUID.randomUUID())
+        fun save(path: String, text: String) {
+            db.obj("save", "path" to path, "text" to text, "version" to "")
+        }
+        save("仕事/会議.md", "---\naliases: [定例]\n---\n# 議題\n")
+        save("私用/会議.md", "# 町内会\n")
+        save("日記.md", "# 今日\n")
+        val names = db.linkCandidates("会議", "日記.md", null)
+        assertEquals(listOf("仕事/会議", "私用/会議"), names.map { it.insert })
+        assertEquals(listOf("仕事", "私用"), names.map { it.detail })
+        assertEquals(listOf("仕事/会議|定例"), db.linkCandidates("定例", "日記.md", null).map { it.insert })
+        assertEquals(listOf("仕事/会議#議題"), db.linkCandidates("定例#", "日記.md", null).map { it.insert })
+        assertEquals(listOf("#下書き"), db.linkCandidates("#下", "日記.md", "# 今日\n## 下書き\n").map { it.insert })
+        assertEquals(listOf("#今日"), db.linkCandidates("#", "日記.md", null).map { it.insert })
+
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0)
+        png.inputStream().use { db.saveAttachment("添付/図.png", "", it, png.size.toLong(), null) }
+        val found = db.attachment("図.png|300")
+        assertEquals("添付/図.png", found.path)
+        assertEquals("png", found.type)
+        assertEquals(png.size.toLong(), found.size)
+        assertArrayEquals(png, found.file.readBytes())
+        assertTrue(found.file.canonicalFile.startsWith(db.vault.canonicalFile))
+        assertTrue(runCatching { db.attachment("日記.md") }.isFailure)
+        assertTrue(runCatching { db.attachment("ない.pdf") }.isFailure)
+        // The provider must cover every Vault file the core can return.
+        val shared = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".attachments", found.file)
+        assertArrayEquals(png, context.contentResolver.openInputStream(shared)!!.use { it.readBytes() })
+    }
+
+    @Test fun htmlPagesAreServedWithoutScriptsAndSourcesKeepTheirBytes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "test-" + UUID.randomUUID())
+        val folder = java.io.File(db.vault, "読書/本棚").apply { mkdirs() }
+        val html = "<!doctype html>\r\n<link rel=\"stylesheet\" href=\"style.css\">\r\n<p>本棚 📚</p>\r\n<script src=\"main.js\"></script>\r\n"
+        java.io.File(folder, "index.html").writeText(html)
+        java.io.File(folder, "style.css").writeText("p { color: teal }\n")
+        java.io.File(folder, "main.js").writeText("document.title = '動いた'\n")
+        assertEquals(listOf("読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"), db.sources().sorted())
+
+        val page = db.openPage("読書/本棚/index.html")
+        assertEquals("index.html", page.start)
+        assertTrue(page.scripts)
+        assertEquals(listOf("読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"), page.files.sorted())
+        // This build never grants a page its scripts.
+        val opened = db.obj("appOpen", "path" to "読書/本棚/index.html")
+        assertEquals(false, opened.getBoolean("canGrant"))
+        assertEquals(false, opened.getBoolean("granted"))
+        assertTrue(runCatching { db.obj("appGrant", "session" to opened.getString("session")) }.isFailure)
+
+        val served = db.asset(page, "/index.html")
+        assertEquals("text/html; charset=utf-8", served.type)
+        assertArrayEquals(html.toByteArray(), served.bytes)
+        assertTrue(served.policy.contains("script-src 'none'"))
+        assertTrue(runCatching { db.asset(page, "/../../%E8%AA%AD%E6%9B%B8%E8%A8%98%E9%8C%B2.md") }.isFailure)
+        assertTrue(db.pageCurrent(page))
+
+        // Opening and closing changes nothing. A saved source keeps the line endings of the file.
+        val source = db.source("読書/本棚/index.html")
+        assertEquals(html.replace("\r\n", "\n"), source.text)
+        assertArrayEquals(html.toByteArray(), java.io.File(folder, "index.html").readBytes())
+        val saved = db.saveSource(source, source.text.replace("本棚 📚", "本棚 📚 と積読"))
+        assertEquals(html.replace("本棚 📚", "本棚 📚 と積読"), java.io.File(folder, "index.html").readText())
+        assertTrue(!db.pageCurrent(page))
+        assertTrue(runCatching { db.saveSource(source, "古い版からの保存") }.isFailure)
+        assertEquals(saved.text, db.source("読書/本棚/index.html").text)
+        db.closePage(page)
+        assertTrue(runCatching { db.asset(page, "/index.html") }.isFailure)
+    }
+
+    @Test fun renameSuggestsLinkUpdatesThatWaitForApproval() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "test-" + UUID.randomUUID())
+        fun save(path: String, text: String) = db.obj("save", "path" to path, "text" to text, "version" to "").note()
+        fun text(path: String) = db.obj("read", "path" to path).note().text
+        val base = save("旧名.md", "# 本文\n")
+        save("参照A.md", "[[旧名]] を参照\n")
+        save("参照B.md", "[[旧名]] も参照\n")
+        val renamed = db.obj("rename", "path" to base.path, "version" to base.version, "to" to "新名.md",
+            "suggestLinks" to true)
+        assertEquals("新名.md", renamed.note().path)
+        val suggested = renamed.getJSONArray("proposals").objects().map(::Proposal)
+        assertEquals(setOf("参照A.md", "参照B.md"), suggested.map { it.path }.toSet())
+        assertEquals("[[旧名]] を参照\n", text("参照A.md"))
+        assertEquals(suggested.map { it.id }.toSet(), db.proposals(false).map { it.id }.toSet())
+        val first = suggested.first { it.path == "参照A.md" }
+        assertEquals("1 行目からの置換\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(first.before, first.after))
+        assertEquals("[[新名]] を参照\n", db.obj("approve", "id" to first.id).note().text)
+        db.run("reject", "id" to suggested.first { it.path == "参照B.md" }.id)
+        assertTrue(db.proposals(false).isEmpty())
+        assertEquals("[[旧名]] も参照\n", text("参照B.md"))
+        assertEquals(listOf(first.id), db.proposals(true).map { it.id })
+        assertEquals("[[旧名]] を参照\n", db.obj("undo", "id" to first.id).note().text)
+        assertTrue(db.proposals(true).isEmpty())
+    }
 }

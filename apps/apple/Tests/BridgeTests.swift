@@ -310,4 +310,286 @@ final class BridgeTests: XCTestCase {
         let restored = try await core.get(Note.self, "undo", ["id": proposal.id])
         XCTAssertEqual(restored.text, source)
     }
+
+    func testLinkCandidatesCoverNotesAliasesAndHeadings() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = Core(root: root, external: false)
+        let notes = [
+            "仕事/会議.md": "---\naliases: [定例, ミーティング]\n---\n# 議題\n\n## 決定事項\n\n## 宿題 | 担当\n\n## 決定事項\n",
+            "私用/会議.md": "# 町内会\n",
+            "会議室の予約.md": "# 手順\n",
+            "日記.md": "# 今日\n"
+        ]
+        for (path, text) in notes {
+            try await core.run("save", ["path": path, "version": "", "text": text])
+        }
+        try await core.run("index")
+        func ask(_ fields: [String: Any]) async throws -> [LinkCandidate] {
+            try await core.get([LinkCandidate].self, "linkCandidates", fields)
+        }
+        // Exact titles first. The folder tells same-named notes apart.
+        let names = try await ask(["query": "会議"])
+        XCTAssertEqual(names.map(\.insert), ["仕事/会議", "私用/会議", "会議室の予約"])
+        XCTAssertEqual(names.map(\.label), ["会議", "会議", "会議室の予約"])
+        XCTAssertEqual(names.map(\.detail), ["仕事", "私用", ""])
+        XCTAssertEqual(Set(names.map(\.kind)), ["note"])
+        let limited = try await ask(["query": "会議", "limit": 1])
+        XCTAssertEqual(limited.map(\.insert), ["仕事/会議"])
+        let alias = try await ask(["query": "ミーティ"])
+        XCTAssertEqual(alias, [LinkCandidate(insert: "仕事/会議|ミーティング", label: "ミーティング",
+                                             detail: "仕事/会議", kind: "alias")])
+        // Headings of another note. A title with link syntax cannot be a target.
+        let headings = try await ask(["query": "仕事/会議#"])
+        XCTAssertEqual(headings.map(\.insert), ["仕事/会議#議題", "仕事/会議#決定事項"])
+        XCTAssertEqual(Set(headings.map(\.kind)), ["heading"])
+        let byAlias = try await ask(["query": "定例#決定"])
+        XCTAssertEqual(byAlias.map(\.insert), ["仕事/会議#決定事項"])
+        // Headings of the edited note come from its unsaved text.
+        let unsaved = try await ask(["query": "#下書", "path": "日記.md", "text": "# 今日\n## 下書きの見出し\n"])
+        XCTAssertEqual(unsaved.map(\.insert), ["#下書きの見出し"])
+        let saved = try await ask(["query": "今日", "path": "日記.md"])
+        XCTAssertEqual(saved.map(\.insert), ["#今日"])
+        let none = try await ask(["query": "存在しない"])
+        XCTAssertTrue(none.isEmpty)
+        do { _ = try await ask(["query": "a]]b"]); XCTFail("リンク記法を含む検索語は拒否される必要があります") } catch {}
+    }
+
+    func testCompletionQueryAndAttachmentTypeFollowTheBridgeRules() {
+        XCTAssertEqual(Markdown.completionQuery(in: "本文 [[会議" as NSString, caret: 7), "会議")
+        XCTAssertEqual(Markdown.completionQuery(in: "[[" as NSString, caret: 2), "")
+        XCTAssertEqual(Markdown.completionQuery(in: "[[会議#決定" as NSString, caret: 7), "会議#決定")
+        XCTAssertNil(Markdown.completionQuery(in: "本文" as NSString, caret: 2))
+        XCTAssertNil(Markdown.completionQuery(in: "[[a]]b" as NSString, caret: 6))
+        XCTAssertNil(Markdown.completionQuery(in: "[[a|b" as NSString, caret: 5))
+        XCTAssertNil(Markdown.completionQuery(in: "[[a\nb" as NSString, caret: 5))
+        XCTAssertEqual(Markdown.attachmentType("資料/報告.pdf#page=2"), "pdf")
+        XCTAssertEqual(Markdown.attachmentType("撮影.HEIC|200"), "heic")
+        XCTAssertEqual(Markdown.attachmentType("./添付/動き.gif"), "gif")
+        XCTAssertNil(Markdown.attachmentType("会議#議題"))
+        XCTAssertNil(Markdown.attachmentType("./仕事/会議.md#議題"))
+    }
+
+    func testAttachmentsResolveByLinkTargetAndImagesCheckContent() async throws {
+        struct Picture: Decodable { let path, type, base64: String }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = Core(root: root, external: false)
+        func attach(_ path: String, _ bytes: Data) async throws {
+            try await core.run("attach", ["path": path, "base64": bytes.base64EncodedString()])
+        }
+        func image(_ target: String) async throws -> Picture {
+            try await core.get(Picture.self, "image", ["path": target])
+        }
+        func file(_ target: String) async throws -> AttachmentFile {
+            try await core.get(AttachmentFile.self, "attachmentFile", ["path": target])
+        }
+        let webp = Data("RIFF".utf8) + Data([0x1a, 0, 0, 0]) + Data("WEBPVP8 ".utf8)
+        let report = Data("%PDF-1.7\n".utf8)
+        try await attach("添付/写真.webp", webp)
+        try await attach("添付/撮影.heic", Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8) + Data(count: 4))
+        try await attach("資料/報告.pdf", report)
+        try await attach("別/報告.pdf", Data("%PDF-1.4\n".utf8))
+        try await attach("資料/偽物.gif", Data("<html>".utf8))
+        // A wiki embed may name only the file. A Markdown link arrives as an exact "./" path.
+        let found = try await image("写真.webp")
+        XCTAssertEqual(found.path, "添付/写真.webp")
+        XCTAssertEqual(found.type, "webp")
+        XCTAssertEqual(found.base64, webp.base64EncodedString())
+        let sized = try await image("撮影.heic|200")
+        XCTAssertEqual(sized.path, "添付/撮影.heic")
+        do { _ = try await image("./写真.webp"); XCTFail("./ は Vault 直下の完全なパスです") } catch {}
+        do { _ = try await image("偽物.gif"); XCTFail("内容が拡張子と一致しない画像は拒否される必要があります") } catch {}
+        do { _ = try await image("資料/報告.pdf"); XCTFail("PDF は画像として返せません") } catch {}
+        do { _ = try await image("ない.png"); XCTFail("存在しない画像は拒否される必要があります") } catch {}
+        let opened = try await file("資料/報告.pdf#page=2")
+        XCTAssertEqual(opened.path, "資料/報告.pdf")
+        XCTAssertEqual(opened.type, "pdf")
+        XCTAssertEqual(opened.size, 9)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: opened.file)), report)
+        let bare = try await file("写真.webp")
+        XCTAssertEqual(bare.path, "添付/写真.webp")
+        // Two files share the bare name, so only a path identifies one of them.
+        do { _ = try await file("報告.pdf"); XCTFail("同名の添付は名前だけでは開けません") } catch {}
+        do { _ = try await file("../資料/報告.pdf"); XCTFail("Vault の外は参照できません") } catch {}
+        do { _ = try await file("ない.pdf"); XCTFail("存在しない添付は拒否される必要があります") } catch {}
+        try await core.run("save", ["path": "記録.md", "version": "", "text": "本文"])
+        do { _ = try await file("記録.md"); XCTFail("ノートは添付として開けません") } catch {}
+    }
+
+    @MainActor
+    func testTypingAfterBracketsShowsCoreCandidatesForTheCurrentCaret() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let desk = Desk(defaults: defaults)
+        defer {
+            desk.changed()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "仕事/会議.md", "version": "", "text": "# 議題\n"])
+        desk.note = Note(path: "日記.md", text: "", version: "")
+        desk.ready = true
+        let recorder = InsertRecorder()
+        desk.editor = recorder
+        func edit(_ text: String, caret: Int) async throws {
+            desk.changed()
+            desk.selection = NSRange(location: caret, length: 0)
+            desk.snapshot(text, marked: false)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !desk.annotationsReady && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(desk.annotationsReady)
+        }
+        let text = "次回は [[会"
+        let caret = NSRange(location: (text as NSString).length, length: 0)
+        try await edit(text, caret: caret.location)
+        XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"])
+        XCTAssertEqual(desk.matching.first?.detail, "仕事")
+        // Tab accepts the first candidate only at the caret it was computed for.
+        XCTAssertFalse(desk.completeFirst(at: NSRange(location: 0, length: 0)))
+        XCTAssertTrue(recorder.inserted.isEmpty)
+        XCTAssertTrue(desk.completeFirst(at: caret))
+        XCTAssertEqual(recorder.inserted, ["[[仕事/会議]]"])
+        // Outside an open link the core is not asked and nothing is offered.
+        try await edit(text + "]] の件", caret: caret.location + 5)
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertFalse(desk.completeFirst(at: NSRange(location: caret.location + 5, length: 0)))
+    }
+
+    @MainActor
+    func testFollowingAnAttachmentLinkOpensThePreviewOrReportsTheMissingFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = Desk()
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("attach", [
+            "path": "資料/報告.pdf", "base64": Data("%PDF-1.7\n".utf8).base64EncodedString()
+        ])
+        desk.ready = true
+        func settle() async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while desk.quickLook == nil && desk.problem.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        desk.resolve("報告.pdf#page=2")
+        try await settle()
+        XCTAssertEqual(desk.problem, "")
+        let preview = try XCTUnwrap(desk.quickLook)
+        XCTAssertEqual(try Data(contentsOf: preview), Data("%PDF-1.7\n".utf8))
+        desk.closeQuickLook()
+        XCTAssertNil(desk.quickLook)
+        desk.resolve("ない.pdf")
+        try await settle()
+        XCTAssertNil(desk.quickLook)
+        XCTAssertTrue(desk.problem.contains("ない.pdf"))
+        // A title with a dot is still a note, not a file of an unknown type.
+        for missing in ["存在しないノート", "v1.2 リリース"] {
+            desk.problem = ""
+            desk.resolve(missing)
+            try await settle()
+            XCTAssertEqual(desk.problem, "該当するノートはありません")
+        }
+    }
+
+    func testLinksToHtmlAppsAndSourcesResolveByPathFolderOrName() throws {
+        let all = ["読書/本棚/index.html", "読書/本棚/main.js", "読書/style.css", "別/本棚/index.html", "設定.json"]
+        XCTAssertEqual(Source.targets("設定.json", note: "読書/読書記録.md", all: all), ["設定.json"])
+        XCTAssertEqual(Source.targets("本棚/index.html|表示", note: "読書/読書記録.md", all: all), ["読書/本棚/index.html"])
+        XCTAssertEqual(Source.targets("/読書/本棚/index.html#top", note: "メモ.md", all: all), ["読書/本棚/index.html"])
+        XCTAssertEqual(Source.targets("index.html", note: "メモ.md", all: all),
+                       ["読書/本棚/index.html", "別/本棚/index.html"])
+        XCTAssertEqual(Source.targets("./読書/本棚/index.html#top", note: "メモ.md", all: all), ["読書/本棚/index.html"])
+        XCTAssertEqual(Source.targets("./本棚/index.html", note: "読書/読書記録.md", all: all), [])
+        XCTAssertEqual(Source.targets("無い.css", note: "メモ.md", all: all), [])
+        XCTAssertEqual(Source.targets("読書/本棚/index", note: "メモ.md", all: all), [])
+        XCTAssertTrue(Source.isPage("本棚/INDEX.HTM"))
+        XCTAssertFalse(Source.isPage("本棚/main.js"))
+        let address = try XCTUnwrap(Source.address(host: "ab12", path: "本棚/a b#c?.html"))
+        XCTAssertEqual(address.absoluteString, "sanukite-app://ab12/%E6%9C%AC%E6%A3%9A/a%20b%23c%3F.html")
+        XCTAssertEqual(address.host, "ab12")
+        XCTAssertNotEqual(Source.host(), Source.host())
+    }
+
+    @MainActor
+    func testHtmlPagesOpenWithoutScriptsAndSourcesKeepTheirBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("読書/本棚")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let html = "<!doctype html>\r\n<link rel=\"stylesheet\" href=\"style.css\">\r\n<p>本棚 📚</p>\r\n<script src=\"main.js\"></script>\r\n"
+        let entry = folder.appendingPathComponent("index.html")
+        try Data(html.utf8).write(to: entry)
+        try Data("p { color: teal }\n".utf8).write(to: folder.appendingPathComponent("style.css"))
+        try Data("document.title = '動いた'\n".utf8).write(to: folder.appendingPathComponent("main.js"))
+        try Data("# 読書記録\n\n[[本棚/index.html]]\n".utf8).write(to: root.appendingPathComponent("読書/読書記録.md"))
+        let desk = Desk()
+        let core = Core(root: root, external: false)
+        desk.core = core
+        desk.ready = true
+        func settle(_ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !done() && desk.problem.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        desk.listSources()
+        try await settle { desk.panel == .sources }
+        XCTAssertEqual(desk.sources.sorted(), ["読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"])
+
+        desk.openSource("読書/本棚/index.html")
+        try await settle { desk.panel == .app }
+        XCTAssertEqual(desk.problem, "")
+        let page = try XCTUnwrap(desk.page)
+        XCTAssertEqual(page.start, "index.html")
+        XCTAssertTrue(page.scripts)
+        XCTAssertEqual(page.sources.sorted(), ["読書/本棚/index.html", "読書/本棚/main.js", "読書/本棚/style.css"])
+        XCTAssertFalse(desk.showsSource)
+        // The host asks for every file under the policy that runs no script.
+        let served = try await core.get(PageAsset.self, "appAsset",
+            ["session": page.session, "path": "/index.html", "static": true])
+        XCTAssertEqual(served.type, "text/html; charset=utf-8")
+        XCTAssertEqual(Data(base64Encoded: served.base64), Data(html.utf8))
+        XCTAssertTrue(served.policy.contains("script-src 'none'"))
+        do {
+            _ = try await core.get(PageAsset.self, "appAsset",
+                ["session": page.session, "path": "/../%E8%AA%AD%E6%9B%B8%E8%A8%98%E9%8C%B2.md", "static": true])
+            XCTFail("a file outside the page was served")
+        } catch {}
+        // Looking at the page and its source changes no byte.
+        XCTAssertEqual(try Data(contentsOf: entry), Data(html.utf8))
+        XCTAssertEqual(desk.sourceFile?.text, html.replacingOccurrences(of: "\r\n", with: "\n"))
+
+        desk.showPage(false)
+        XCTAssertTrue(desk.showsSource)
+        desk.sourceText = try XCTUnwrap(desk.sourceFile?.text).replacingOccurrences(of: "本棚 📚", with: "本棚 📚 と積読")
+        desk.sourceDirty = true
+        // Unsaved source keeps the panel open until the person decides.
+        desk.closePanel()
+        XCTAssertEqual(desk.panel, .app)
+        XCTAssertTrue(desk.sourceLeaving)
+        desk.sourceLeaving = false
+        desk.sourceNext = nil
+        desk.saveSource()
+        try await settle { !desk.sourceDirty && desk.page != nil && desk.page?.session != page.session }
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(try String(contentsOf: entry, encoding: .utf8), html.replacingOccurrences(of: "本棚 📚", with: "本棚 📚 と積読"))
+        XCTAssertNotEqual(desk.page?.session, page.session)
+        desk.closePanel()
+        XCTAssertNil(desk.panel)
+        XCTAssertNil(desk.page)
+        XCTAssertNil(desk.sourceFile)
+    }
+}
+
+@MainActor
+private final class InsertRecorder: EditorLink {
+    var inserted: [String] = []
+    func capture() {}
+    func insert(_ value: String, completion: Bool) { if completion { inserted.append(value) } }
+    func undo() {}
 }

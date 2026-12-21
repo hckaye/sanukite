@@ -5,6 +5,8 @@ private struct Reply: Decodable {
     let text: String
     let closed, success: Bool
     let session: String?
+    // Paths of the files a finished answer offers.
+    let files: [String]?
 }
 private struct Turn: Identifiable {
     let id = UUID()
@@ -28,6 +30,8 @@ struct Assistant: View {
     @State private var error = ""
     @State private var request: Task<Void, Never>?
     @State private var finished: String?
+    @State private var appRequest = false
+    @State private var offered = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -44,6 +48,10 @@ struct Assistant: View {
                 Spacer()
                 if let finished {
                     Button("回答を選択位置に提案") { desk.suggest(finished) }
+                    if offered > 0 {
+                        Button("生成されたファイルを確認　\(offered) 件") { desk.offerFiles(finished) }
+                            .help("回答に含まれるファイルと現在の内容の差分を確認してから保存します。")
+                    }
                 }
                 Button("新しい相談") { reset() }.disabled(request != nil)
                 Button("閉じる", action: close)
@@ -69,6 +77,8 @@ struct Assistant: View {
             HStack {
                 TextField("この Vault について質問", text: $draft, axis: .vertical)
                     .lineLimit(1...5).textFieldStyle(.roundedBorder)
+                Toggle("アプリ作成", isOn: $appRequest).toggleStyle(.button).disabled(request != nil)
+                    .help("HTML アプリの作成を依頼します。回答に含まれるファイルは、差分を確認して承認するまで保存しません。")
                 if request != nil {
                     Button("停止") { request?.cancel() }
                 } else {
@@ -96,12 +106,15 @@ struct Assistant: View {
     private func release() {
         guard let finished else { return }
         self.finished = nil
+        offered = 0
         Task { try? await core.run("agentStop", ["id": finished]) }
     }
     private func send() {
         release()
-        var input = ["agent": selected, "prompt": draft]
+        // For an app, the core adds the rules of HTML apps and the form of an answer whose files can be reviewed.
+        var input: [String: Any] = ["agent": selected, "prompt": draft, "app": appRequest]
         if !session.isEmpty { input["session"] = session }
+        let fields = input
         let index = turns.count
         turns.append(Turn(question: draft))
         draft = ""
@@ -109,7 +122,7 @@ struct Assistant: View {
         request = Task { @MainActor in
             var id: String?
             do {
-                let handle = try await core.get(AgentID.self, "agentStart", input)
+                let handle = try await core.get(AgentID.self, "agentStart", fields)
                 id = handle.id
                 while !Task.isCancelled {
                     let reply = try await core.get(Reply.self, "agentRead", ["id": handle.id])
@@ -118,6 +131,7 @@ struct Assistant: View {
                         if reply.success && !Task.isCancelled {
                             session = reply.session ?? ""
                             finished = handle.id
+                            offered = reply.files?.count ?? 0
                             id = nil
                         }
                         else { error = "AI の実行に失敗しました。CLI の認証設定を確認してください。" }
@@ -135,6 +149,13 @@ struct Assistant: View {
 }
 
 extension Desk {
+    // Every file of the answer becomes a proposal. Nothing is written before the review approves it.
+    func offerFiles(_ answer: String) {
+        transition {
+            _ = try await self.core.get([Proposal].self, "agentPropose", ["id": answer, "files": true])
+            self.panel = .changes
+        }
+    }
     func suggest(_ answer: String) {
         editor?.capture()
         let savedSelection = selection

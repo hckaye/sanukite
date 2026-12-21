@@ -30,6 +30,27 @@ class CommandList(data: JSONObject) {
 }
 class Unauthorized : Exception("認証情報を確認してください")
 data class Hit(val path: String, val snippet: String = "")
+/** A link candidate ranked by the core. [insert] replaces the text typed after "[[". */
+data class Candidate(val insert: String, val label: String, val detail: String)
+/** An attachment the core located and checked inside the Vault. */
+class Attachment(val path: String, val type: String, val size: Long, val file: File)
+/**
+ * An HTML page on display. The core holds a fixed copy of its files under [session], and every
+ * display gets an origin of its own. [files] are the sources of the page as Vault paths.
+ */
+class HtmlPage(val vault: Bridge, val session: String, val entry: String, val start: String,
+               val files: List<String>, val skipped: Int, val scripts: Boolean) {
+    val host = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        .joinToString("") { "%02x".format(it) } + ".sanukite-app.invalid"
+}
+class PageAsset(val type: String, val bytes: ByteArray, val policy: String, val features: String)
+class Proposal(data: JSONObject) {
+    val id: String = data.getString("id")
+    val path: String = data.getString("path")
+    val source: String = data.getString("source")
+    val before: String = data.getString("before")
+    val after: String = data.getString("after")
+}
 data class Span(val kind: String, override val start: Int, override val end: Int) : MarkRange
 data class NoteLink(val target: String, override val start: Int, override val end: Int) : MarkRange
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
@@ -80,6 +101,49 @@ class Bridge(context: Context, val name: String) {
         val items = response.getJSONArray("items").objects().map { Hit(it.getString("path"), it.optString("snippet")) }
         return SearchResults(items, if (response.isNull("next")) null else response.getString("next"))
     }
+
+    /** Notes, aliases and headings for the text typed after "[[". Unsaved [text] supplies own headings. */
+    fun linkCandidates(query: String, path: String, text: String?): List<Candidate> {
+        val input = mutableListOf<Pair<String, Any>>("query" to query, "path" to path, "limit" to 8)
+        if (text != null) input += "text" to text
+        return list("linkCandidates", *input.toTypedArray()).objects().map {
+            Candidate(it.getString("insert"), it.getString("label"), it.getString("detail"))
+        }
+    }
+
+    /** Only a path returned here may be decoded or handed to another app. */
+    fun attachment(target: String): Attachment {
+        val found = obj("attachmentFile", "path" to target)
+        return Attachment(found.getString("path"), found.getString("type"), found.getLong("size"),
+            File(found.getString("file")))
+    }
+    fun sources() = list("sourceList").strings()
+    fun source(path: String) = obj("sourceRead", "path" to path).note()
+    fun saveSource(file: Note, text: String) =
+        obj("sourceSave", "path" to file.path, "version" to file.version, "text" to text).note()
+    fun openPage(entry: String): HtmlPage {
+        val opened = obj("appOpen", "path" to entry)
+        val folder = entry.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+        val files = opened.getJSONArray("files").objects()
+            .filter { it.getString("type") in SOURCE_TYPES }.map { folder + it.getString("path") }
+        return HtmlPage(this, opened.getString("session"), entry, opened.getString("start"), files,
+            opened.getJSONArray("missing").length() + opened.getJSONArray("blocked").length(),
+            opened.getBoolean("scripts"))
+    }
+    /** False once a file of the page differs from the copy on display. */
+    fun pageCurrent(page: HtmlPage) = obj("appStatus", "session" to page.session).getBoolean("current")
+    /** One file of the copy on display, under the policy that runs no script. [path] is still escaped. */
+    fun asset(page: HtmlPage, path: String): PageAsset {
+        val found = obj("appAsset", "session" to page.session, "path" to path, "static" to true)
+        return PageAsset(found.getString("type"), Base64.decode(found.getString("base64"), Base64.DEFAULT),
+            found.getString("policy"), found.getString("features"))
+    }
+    /** Without a page, every copy of this Vault is dropped. */
+    fun closePage(page: HtmlPage? = null) {
+        if (page == null) run("appClose") else run("appClose", "session" to page.session)
+    }
+    fun proposals(applied: Boolean) =
+        list(if (applied) "appliedProposals" else "proposals").objects().map(::Proposal)
 
     fun saveAttachment(path: String, version: String, input: InputStream,
                        length: Long, expected: String?, limit: Long = MAX_FOLDER_FILE) =

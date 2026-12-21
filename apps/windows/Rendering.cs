@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -21,9 +22,11 @@ public sealed partial class Workspace
     private Task<Parsed>? parsing;
     private long parsingAt;
     private int linkStart = -1;
+    private int completionTicket;
     private string[] candidates = [];
     private void ToggleReading()
     {
+        if (sheetVisible) { Guard(ToggleSheet); return; }
         if (prefs.Mode != "read") { SelectMode("read"); return; }
         SelectMode(prefs.LastEditingMode switch
         {
@@ -35,6 +38,14 @@ public sealed partial class Workspace
     private void ModeMenu(object sender, RoutedEventArgs e)
     {
         var menu = new MenuFlyout();
+        if (sheetVisible)
+        {
+            if (sheet is not { Html: true } page) return;
+            Item(menu, "表示", () => { if (page == sheet && page.ShowSource) Guard(ToggleSheet); });
+            Item(menu, "ソース", () => { if (page == sheet && !page.ShowSource) Guard(ToggleSheet); });
+            menu.ShowAt(ModeButton);
+            return;
+        }
         Item(menu, "編集", () => SelectMode("source"));
         Item(menu, "ライブプレビュー", () => SelectMode("live"));
         Item(menu, "左右に分割", () => SelectMode("split"));
@@ -43,7 +54,7 @@ public sealed partial class Workspace
     }
     private void SelectMode(string mode)
     {
-        if (composing) return;
+        if (composing || sheetVisible) return;
         if (mode == "split" && ready && PageArea.ActualWidth <= 620)
         {
             if (Shell.ActualWidth > 640) focused = true;
@@ -77,7 +88,7 @@ public sealed partial class Workspace
 
     private void Insert(string value)
     {
-        if (composing || navigating || !ready) return;
+        if (composing || navigating || !ready || sheetVisible) return;
         if (prefs.Mode == "read") ToggleReading();
         var selection = Editor.TextDocument.Selection;
         var end = selection.StartPosition + value.Length;
@@ -370,11 +381,20 @@ public sealed partial class Workspace
                 if (raw.StartsWith('!'))
                 {
                     // Never construct a URI from Markdown. Only the Vault bridge may read bytes.
-                    if (images.Count < 8 && Path.GetExtension(target).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg")
+                    string kind = TargetType(target);
+                    if (images.Count < 8 && InlineImages.Contains(kind))
                     {
                         var slot = new InlineUIContainer { Child = Label(raw) };
                         images.Add((target, slot));
                         rich.Inlines.Add(slot);
+                    }
+                    else if (kind is not ("" or "md"))
+                    {
+                        // PDF, audio, video and images beyond the inline budget open in the OS viewer.
+                        var attachment = new Hyperlink { Foreground = accent };
+                        attachment.Inlines.Add(new Run { Text = "📎 " + TargetName(target) });
+                        attachment.Click += (_, _) => Guard(() => IsSource(TargetName(target)) ? Follow(target) : OpenAttachment(target));
+                        rich.Inlines.Add(attachment);
                     }
                     else rich.Inlines.Add(new Run { Text = raw });
                 }
@@ -400,34 +420,78 @@ public sealed partial class Workspace
             {
                 var result = await vault.Call<JsonElement>("image", new() { ["path"] = path });
                 if (Stale()) break;
-                using var bitmap = await Task.Run(() => DecodeThumbnail(result, path));
-                if (Stale()) break;
-                var source = new SoftwareBitmapSource();
-                await source.SetBitmapAsync(bitmap);
-                if (Stale()) { source.Dispose(); break; }
-                var picture = new Image
+                double limit = Preview.ActualWidth > 0 ? Math.Clamp(Preview.ActualWidth - 8, 32, 480) : 280;
+                ImageSource source;
+                if (result.GetProperty("type").GetString() == "svg")
                 {
-                    Source = source, Stretch = Stretch.Uniform, MaxHeight = 320,
-                    MaxWidth = Preview.ActualWidth > 0 ? Math.Clamp(Preview.ActualWidth - 8, 32, 480) : 280
-                };
+                    // Direct2D draws static SVG only: no script, no external reference.
+                    using var data = new MemoryStream(result.GetProperty("base64").GetBytesFromBase64(), writable: false);
+                    using var input = data.AsRandomAccessStream();
+                    var vector = new SvgImageSource { RasterizePixelWidth = limit * 2 };
+                    if (await vector.SetSourceAsync(input) != SvgImageSourceLoadStatus.Success)
+                        throw new InvalidDataException();
+                    source = vector;
+                }
+                else
+                {
+                    using var bitmap = await Task.Run(() => DecodeThumbnail(result));
+                    if (Stale()) break;
+                    var raster = new SoftwareBitmapSource();
+                    await raster.SetBitmapAsync(bitmap);
+                    if (Stale()) { raster.Dispose(); break; }
+                    source = raster;
+                }
+                if (Stale()) break;
+                var picture = new Image { Source = source, Stretch = Stretch.Uniform, MaxHeight = 320, MaxWidth = limit };
                 AutomationProperties.SetName(picture, path);
                 slot.Child = picture;
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
-                // Keep the original Markdown for missing, oversized or unsupported media.
+                if (Stale()) break;
+                // Without a matching Windows codec, or above the inline size limit, the file
+                // still opens in the OS viewer. A missing file keeps its original Markdown.
+                try { await LocateAttachment(path); }
+                catch (IOException) { continue; }
+                if (Stale()) break;
+                var link = new HyperlinkButton { Content = "📎 " + TargetName(path), Padding = new(2, 0, 2, 0) };
+                link.Click += (_, _) => Guard(() => OpenAttachment(path));
+                ToolTipService.SetToolTip(link, "既定のアプリで開く");
+                slot.Child = link;
             }
         }
     }
 
-    private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result, string path)
+    // Formats handed to a Windows decoder for inline display. HEIC, AVIF and WebP need
+    // the matching Windows image extension; without it the attachment link remains.
+    private static readonly HashSet<string> InlineImages = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "svg"];
+    private static string TargetName(string target) => target.Split('|')[0].Split('#')[0].Split('/')[^1];
+    private static string TargetType(string target)
+    {
+        string name = TargetName(target);
+        int dot = name.LastIndexOf('.');
+        return dot < 0 ? "" : name[(dot + 1)..].ToLowerInvariant();
+    }
+
+    // The core checks that the target is an attachment inside this Vault before
+    // the OS opens it. Markdown never becomes a path or a URI on this side.
+    private Task<AttachmentFile> LocateAttachment(string target) =>
+        vault.Call<AttachmentFile>("attachmentFile", new() { ["path"] = target });
+    private async Task OpenAttachment(string target)
+    {
+        var found = await LocateAttachment(target);
+        var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(found.File);
+        if (!await Launcher.LaunchFileAsync(file))
+            Message($"「{found.Path}」を開けるアプリがありません。");
+    }
+
+    private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result)
     {
         byte[] bytes = result.GetProperty("base64").GetBytesFromBase64();
         using var stream = new MemoryStream(bytes, writable: false);
         using var random = stream.AsRandomAccessStream();
-        Guid codec = path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
-            ? BitmapDecoder.PngDecoderId : BitmapDecoder.JpegDecoderId;
-        var decoder = await BitmapDecoder.CreateAsync(codec, random);
+        // The core matched the leading bytes with the extension. Windows picks the codec.
+        var decoder = await BitmapDecoder.CreateAsync(random);
         uint width = decoder.PixelWidth, height = decoder.PixelHeight;
         if (width is 0 or > 8192 || height is 0 or > 8192 || (long)width * height > 16_000_000)
             throw new InvalidDataException();
@@ -450,6 +514,14 @@ public sealed partial class Workspace
         if (owner != vault) return;
         if (options.Length == 0)
         {
+            // An HTML app or one of its source files opens in its own tab.
+            if (await FollowSource(target)) return;
+            // A link to a PDF, audio, video or image file opens in the OS viewer.
+            if (TargetType(target) is not ("" or "md"))
+            {
+                try { await OpenAttachment(target); return; }
+                catch (IOException) { }
+            }
             Message($"「{target}」に対応するノートがありません。");
             return;
         }
@@ -459,21 +531,44 @@ public sealed partial class Workspace
 
     private void CloseCompletions()
     {
+        ++completionTicket;
         linkStart = -1;
         candidates = [];
         if (Completions != null) Completions.Visibility = Visibility.Collapsed;
     }
-    private void UpdateCompletions(string text, int caret)
+    // Start of the text typed after an open "[[", or -1 outside a link.
+    private static int LinkQueryStart(string text, int caret)
     {
-        if (composing || Editor.FocusState == FocusState.Unfocused || caret < 2) { CloseCompletions(); return; }
+        if (caret < 2 || caret > text.Length) return -1;
         int bracket = text.LastIndexOf("[[", caret - 1, Math.Min(caret, 180), StringComparison.Ordinal);
-        if (bracket < 0 || text[(bracket + 2)..caret].IndexOfAny(['\n',']','[','|']) >= 0)
-        { CloseCompletions(); return; }
-        linkStart = bracket + 2;
-        string prefix = text[linkStart..caret];
-        var headings = parsed?.Headings.Select(h => "#" + h.Title) ?? [];
-        candidates = files.Select(p => p[..^3]).Concat(headings).Concat(aliases)
-            .Where(s => s.Contains(prefix, StringComparison.OrdinalIgnoreCase)).Take(16).ToArray();
+        if (bracket < 0) return -1;
+        return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
+    }
+    // The core ranks notes, aliases and headings of any note identically on every OS.
+    private async Task<string[]> LinkCandidates(Vault owner, string text, int start, int caret)
+    {
+        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 16 };
+        if (current is { } note)
+        {
+            request["path"] = note.Path;
+            // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
+            if (text.Length <= 200_000) request["text"] = text;
+        }
+        var found = await owner.Call<Candidate[]>("linkCandidates", request);
+        return found.Select(c => c.Insert).ToArray();
+    }
+    private async void UpdateCompletions(string text, int caret)
+    {
+        int start = composing || Editor.FocusState == FocusState.Unfocused ? -1 : LinkQueryStart(text, caret);
+        if (start < 0) { CloseCompletions(); return; }
+        int ticket = ++completionTicket;
+        var owner = vault;
+        string[] found;
+        try { found = await LinkCandidates(owner, text, start, caret); }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { found = []; }
+        if (ticket != completionTicket || owner != vault || composing || closed) return;
+        linkStart = start;
+        candidates = found;
         var list = Completions ?? (ListView)FindName(nameof(Completions));
         list.ItemsSource = candidates;
         list.Visibility = Visible(candidates.Length > 0);

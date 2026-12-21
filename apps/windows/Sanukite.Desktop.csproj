@@ -10,9 +10,6 @@
     <!-- CsWinRT needs unsafe code generation for the collections bound to ItemsSource in Native AOT. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <CsWinRTAotOptimizerEnabled>Auto</CsWinRTAotOptimizerEnabled>
-    <!-- The WinUI reference assembly includes the optional WebView2 control.
-         Keep its compile-time type information only. Sanukite never uses it. -->
-    <WebView2EnableCsWinRTProjectionExcludeCoreRef>true</WebView2EnableCsWinRTProjectionExcludeCoreRef>
     <WindowsPackageType>None</WindowsPackageType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -27,7 +24,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" ExcludeAssets="runtime;native" PrivateAssets="all" />
+    <!-- Only an HTML tab creates a WebView2. Its WinRT component ships next to the executable
+         and is loaded on first use; the Evergreen runtime of the OS renders the page. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.12" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" PrivateAssets="all" />
     <None Include="$(NativeDir)\sanukite.dll" Condition="Exists('$(NativeDir)\sanukite.dll')" Link="sanukite.dll" CopyToOutputDirectory="PreserveNewest" />

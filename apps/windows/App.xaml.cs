@@ -29,8 +29,14 @@ public partial class App : Application
         {
             window = new Window();
             window.Content = new Workspace(window, resume);
-            window.Activate();
-            if (Workspace.IsSmoke) window.AppWindow.Hide();
+            // A measurement may keep its window on the screen. The window then appears without
+            // taking the keyboard from the program in use.
+            if (Workspace.MeasuresVisible) window.AppWindow.Show(false);
+            else
+            {
+                window.Activate();
+                if (Workspace.IsSmoke) window.AppWindow.Hide();
+            }
         }
         catch (Exception e) when (Workspace.IsSmoke) { Report(e); }
     }

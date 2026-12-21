@@ -10,6 +10,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("rename", "名前や場所を変更", "F2"),
     ("delete", "削除", ""),
     ("attach", "添付", ""),
+    ("apps", "HTML アプリとソースを開く", ""),
     ("link", "リンクを挿入", "<Ctrl>k"),
     ("task", "タスクを挿入", ""),
     ("toggle-task", "タスクの状態を切り替え   Ctrl+Enter", ""),
@@ -108,6 +109,7 @@ impl Ui {
                 Ok(())
             }),
             "agent" => self.spawn(|ui| async move { ui.toggle_agent().await }),
+            "apps" => self.spawn(|ui| async move { ui.choose_sheet().await }),
             "sync" => self.spawn(|ui| async move { ui.sync_menu().await }),
             // Opening the queue should not commit an unrelated, unfinished edit.
             "changes" | "undo" => self.lock_editor(false, move |ui| async move {
@@ -160,7 +162,7 @@ impl Ui {
     {
         self.lock_editor(true, action);
     }
-    fn lock_editor<F>(&self, save_first: bool, action: impl FnOnce(Ui) -> F + 'static)
+    pub(crate) fn lock_editor<F>(&self, save_first: bool, action: impl FnOnce(Ui) -> F + 'static)
     where
         F: Future<Output = Result<()>> + 'static,
     {
@@ -186,12 +188,27 @@ impl Ui {
         });
     }
     pub fn go(&self, path: String, query: String) {
+        // HTML apps and their sources open beside the notes, in a window of their own.
+        if apps::is_source(&path) {
+            self.open_sheet(path);
+            return;
+        }
         self.transition(move |ui| async move { ui.navigate(&path, &query).await });
     }
     pub async fn follow(&self, target: String) -> Result<()> {
         let paths: Vec<String> =
             serde_json::from_value(self.call("resolve", json!({"target":target})).await?)?;
         let path = match paths.len() {
+            // A link to a PDF, audio, video or image file opens in the OS viewer.
+            0 if !matches!(kind_of(&target).as_str(), "" | "md") => {
+                if self.follow_source(&target).await? {
+                    return Ok(());
+                }
+                return self
+                    .open_attachment(target)
+                    .await
+                    .context("リンク先を開けません");
+            }
             0 => bail!("対象のノートがありません"),
             1 => Some(0),
             _ => self.pick("リンク先", paths.clone()).await,
@@ -206,9 +223,17 @@ impl Ui {
     }
 
     pub(crate) fn dialog(&self, title: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Dialog {
+        self.dialog_in(&self.win, title, widget)
+    }
+    fn dialog_in(
+        &self,
+        parent: &impl IsA<gtk::Window>,
+        title: &str,
+        widget: &impl IsA<gtk::Widget>,
+    ) -> gtk::Dialog {
         let dialog = gtk::Dialog::builder()
             .title(title)
-            .transient_for(&self.win)
+            .transient_for(parent)
             .modal(true)
             .default_width(510)
             .build();
@@ -228,7 +253,17 @@ impl Ui {
         ok: &str,
         other: &str,
     ) -> gtk::ResponseType {
-        let dialog = self.dialog(title, widget);
+        self.ask_in(&self.win, title, widget, ok, other).await
+    }
+    pub async fn ask_in(
+        &self,
+        parent: &impl IsA<gtk::Window>,
+        title: &str,
+        widget: &impl IsA<gtk::Widget>,
+        ok: &str,
+        other: &str,
+    ) -> gtk::ResponseType {
+        let dialog = self.dialog_in(parent, title, widget);
         dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
         if !other.is_empty() {
             dialog.add_button(other, gtk::ResponseType::No);
@@ -238,17 +273,44 @@ impl Ui {
         dialog.close();
         result
     }
+    // A text to read and to accept. GTK 4.14 starts a dialog on its first text and GTK 4.8 on
+    // its first button. The keyboard starts on the button that changes nothing under both.
+    pub async fn agree_in(
+        &self,
+        parent: &impl IsA<gtk::Window>,
+        title: &str,
+        text: &str,
+        ok: &str,
+    ) -> bool {
+        let body = scroll(&message(text));
+        body.set_height_request(300);
+        let dialog = self.dialog_in(parent, title, &body);
+        let cancel = dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+        dialog.add_button(ok, gtk::ResponseType::Accept);
+        gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&cancel));
+        let result = dialog.run_future().await;
+        dialog.close();
+        result == gtk::ResponseType::Accept
+    }
     pub async fn confirm(&self, title: &str, body: &str, ok: &str) -> bool {
         self.ask(title, &message(body), ok, "").await == gtk::ResponseType::Accept
     }
     pub async fn pick(&self, title: &str, options: Vec<String>) -> Option<usize> {
+        self.pick_in(&self.win, title, options).await
+    }
+    pub async fn pick_in(
+        &self,
+        parent: &impl IsA<gtk::Window>,
+        title: &str,
+        options: Vec<String>,
+    ) -> Option<usize> {
         if options.is_empty() {
             self.report("該当する項目はありません。");
             return None;
         }
         let dialog = gtk::Dialog::builder()
             .title(title)
-            .transient_for(&self.win)
+            .transient_for(parent)
             .modal(true)
             .default_width(530)
             .default_height(360)
@@ -332,6 +394,10 @@ impl Ui {
                 self.load(Page::blank(), 0);
             }
             "close" => {
+                ensure!(
+                    self.close_sheets().await,
+                    "保存していないソースがあります。"
+                );
                 self.stop_agent().await?;
                 self.close.set(true);
                 self.win.close();

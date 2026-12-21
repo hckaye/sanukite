@@ -32,6 +32,7 @@ struct ProposalReview: View {
                 ContentUnavailableView(history ? "承認履歴はありません" : "未承認の提案はありません",
                                        systemImage: "checkmark.circle")
             } else {
+                #if os(macOS)
                 HSplitView {
                     grouped.frame(minWidth: 210, idealWidth: 255)
                     if let item = items.first(where: { $0.id == focus }) {
@@ -39,26 +40,54 @@ struct ProposalReview: View {
                             .id(item.id).frame(minWidth: 300)
                     }
                 }
-                HStack {
-                    Text("\(selected.count) 件を選択")
-                    Spacer()
-                    if history {
-                        Button("変更前を別名で保存") { apply(.copy) }
-                        Button("選択した変更を取り消す") { apply(.undo) }
-                    } else {
-                        Button("却下") { confirming = true }
-                            .confirmationDialog("選択した \(selected.count) 件の提案を却下しますか？",
-                                                isPresented: $confirming, titleVisibility: .visible) {
-                                Button("却下", role: .destructive) { apply(.reject) }
-                            }
-                        Button("選択を承認") { apply(.approve) }.buttonStyle(.borderedProminent)
+                #else
+                // A sheet is narrow on iPhone and iPad alike. The list stays above the comparison.
+                grouped
+                if let item = items.first(where: { $0.id == focus }) {
+                    Divider()
+                    Comparison(desk: desk, item: item, history: history).id(item.id)
+                }
+                #endif
+                // One dialog for the bar: the buttons exist in two layouts on a narrow screen.
+                actionBar.disabled(locked || selected.isEmpty).padding()
+                    .confirmationDialog("選択した \(selected.count) 件の提案を却下しますか？",
+                                        isPresented: $confirming, titleVisibility: .visible) {
+                        Button("却下", role: .destructive) { apply(.reject) }
                     }
-                }.disabled(locked || selected.isEmpty).padding()
             }
         }
+        #if os(macOS)
         .frame(minWidth: 650, idealWidth: 810, minHeight: 460, idealHeight: 600)
+        #endif
         .task(id: "\(history)-\(reload)") { await load() }
         .interactiveDismissDisabled(desk.busy)
+    }
+    @ViewBuilder private var actionBar: some View {
+        #if os(macOS)
+        HStack {
+            Text("\(selected.count) 件を選択")
+            Spacer()
+            actions
+        }
+        #else
+        VStack(spacing: 8) {
+            Text("\(selected.count) 件を選択").font(.footnote)
+            // Two labelled buttons do not fit side by side on a narrow iPhone.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { actions }
+                VStack(spacing: 8) { actions }
+            }
+        }
+        #endif
+    }
+    @ViewBuilder private var actions: some View {
+        if history {
+            Button("変更前を別名で保存") { apply(.copy) }
+            Button("選択した変更を取り消す") { apply(.undo) }
+        } else {
+            Button("却下") { confirming = true }
+            Button("選択を承認") { apply(.approve) }.buttonStyle(.borderedProminent)
+        }
     }
     private var grouped: some View {
         let groups = Dictionary(grouping: items, by: \.source)
@@ -96,6 +125,8 @@ struct ProposalReview: View {
                             else { selected.formUnion(ids) }
                         }.disabled(locked || ids.isEmpty)
                     }
+                    // A grouped iOS header would otherwise show the source name in capitals.
+                    .textCase(nil)
                 }
             }
         }
@@ -156,10 +187,11 @@ private struct Comparison: View {
             guard !desk.busy else { return }
             let proposed = item
             if diff.isEmpty { diff = await Task.detached { Self.replacement(proposed) }.value }
-            let note = try? await desk.core.get(Note.self, "read", ["path": item.path])
+            // A note, or a source file of an HTML app that may not exist yet.
+            let note = try? await desk.core.get(Note.self, "proposalTarget", ["path": item.path])
             guard !Task.isCancelled else { return }
             current = note
-            guard let note else { message = "元のノートを読み込めません。"; return }
+            guard let note else { message = "元のファイルを読み込めません。"; return }
             if history {
                 message = note.text == item.after ? "取り消すと変更前の内容に戻ります。" : "承認後に変更があります。元の版は別名で保存できます。"
             } else {

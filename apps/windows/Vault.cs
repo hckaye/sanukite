@@ -67,14 +67,16 @@ internal record SyncItem(string Path, string Operation, long Bytes, string Reaso
 internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total);
 internal record Conflict(string Id, string Path, string? Local, string? Remote);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
-internal record Reading(string Text, bool Closed, bool Success, string Session);
+internal record Reading(string Text, bool Closed, bool Success, string Session, string[]? Files = null);
 internal record ResourceId(string Id);
 internal record Attached(string Path);
+internal record Candidate(string Insert, string Label, string Detail, string Kind);
+internal record AttachmentFile(string Path, string Type, long Size, string File);
 
 public sealed record Row(string Path, string Title, string Detail = "", int Depth = 0,
-    bool IsFolder = false, bool Closed = false)
+    bool IsFolder = false, bool Closed = false, bool Source = false)
 {
-    public string Glyph => IsFolder ? (Closed ? "\uE76C" : "\uE70D") : "\uE8A5";
+    public string Glyph => IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
     public Thickness Indent => new(Math.Min(80, Depth * 14), 0, 0, 0);
     public Visibility Details => Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 }
@@ -136,6 +138,8 @@ internal sealed class Vault(string root)
 
     public Task Run(string op, JsonObject? fields = null) => Call<JsonElement>(op, fields);
     public Task<Note> Read(string path) => Call<Note>("read", new() { ["path"] = path });
+    // The file a proposal changes: a note, or a source file that may not exist yet.
+    public Task<Note> Target(string path) => Call<Note>("proposalTarget", new() { ["path"] = path });
     public async Task<string> InviteOrigin(string invite) =>
         (await Call<JsonElement>("inspectInvite", new() { ["invite"] = invite })).GetProperty("origin").GetString()!;
     public Task<Note> Save(Note note) => Call<Note>("save", new() { ["path"] = note.Path, ["text"] = note.Text, ["version"] = note.Version });

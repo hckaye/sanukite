@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本棚</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>本棚</h1>
+  <p id="status">スクリプトを実行すると、選んだ読書記録の未読の本がカードで並びます。</p>
+  <button id="choose" type="button" hidden>ノートを選ぶ</button>
+</header>
+<main>
+  <section aria-labelledby="unread">
+    <h2 id="unread">未読</h2>
+    <ul id="shelf" class="cards"></ul>
+  </section>
+  <section aria-labelledby="finished">
+    <h2 id="finished">読了</h2>
+    <ul id="done"></ul>
+  </section>
+</main>
+<script src="main.js"></script>
+</body>
+</html>

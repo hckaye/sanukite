@@ -5,18 +5,24 @@ $root = (Resolve-Path "$PSScriptRoot/..").Path
 $dist = Join-Path $root 'dist/linux-x64'
 $archive = Join-Path $root 'dist/Sanukite-Linux-x64.tar.gz'
 $programs = @('sanukite-desktop','sanukite','sanukite-plugin','sanukite-server')
-$documents = @('README.txt','linux.md','server-run.md','LICENSE','LICENSE-APACHE','THIRD-PARTY-NOTICES.txt')
+$documents = @('README.txt','linux.md','server-run.md','sanukite.apparmor','LICENSE','LICENSE-APACHE','THIRD-PARTY-NOTICES.txt')
 & "$PSScriptRoot/notices.ps1" -Linux -Destination $dist
-Copy-Item -LiteralPath "$root/docs/linux.md","$root/docs/server-run.md" -Destination $dist -Force
+Copy-Item -LiteralPath "$root/docs/linux.md","$root/docs/server-run.md","$root/apps/linux/sanukite.apparmor" -Destination $dist -Force
 @'
 Sanukite Linux x86_64 開発版
 
 Linux 向けにクロスビルドした未署名のバイナリです。
-Debian 12 の仮想環境で起動と基本操作を確認しました。実機での動作は未検証です。
+Debian 12 と Ubuntu 24.04 の仮想環境で起動と基本操作を確認しました。実機での動作は未検証です。
 初回はバックアップ済みの Vault のコピーでお試しください。
 
 GTK 4.8 以上と GtkSourceView 5 が必要です。同期の認証情報を保管するには
 libsecret-tools とロック解除済みの Secret Service、外部拡張には bubblewrap を使います。
+HTML アプリの表示には WebKitGTK 6.0（libwebkitgtk-6.0-4）を使います。
+
+Ubuntu 24.04 で外部拡張と HTML アプリを使うには、先に AppArmor のプロファイルを入れます。
+このディレクトリで次を実行してください。詳しくは linux.md にあります。
+  sed "s#@DIR@#$PWD#" sanukite.apparmor | sudo tee /etc/apparmor.d/sanukite > /dev/null
+  sudo apparmor_parser --replace /etc/apparmor.d/sanukite
 
 展開先の linux-x64 ディレクトリで ./sanukite-desktop を実行してください。
 ./sanukite は CLI、sanukite-plugin は同じディレクトリに置く拡張ホストです。

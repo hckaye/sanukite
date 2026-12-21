@@ -166,7 +166,7 @@
                 <Button Grid.Column="5" x:Name="NoteActions" Style="{StaticResource Tool}" Click="NoteMenu" ToolTipService.ToolTip="ノートの操作" AutomationProperties.Name="ノートの操作"><FontIcon Glyph="&#xE712;" FontSize="15"/></Button>
             </Grid>
             <InfoBar x:Name="Notice" x:Load="False" Grid.Row="1" IsOpen="False" Severity="Warning" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
-            <Grid Grid.Row="2">
+            <Grid Grid.Row="2" x:Name="NoteArea">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="Right" Width="238"/></Grid.ColumnDefinitions>
                 <Grid x:Name="PageArea" Padding="24,14,24,8" RowSpacing="12">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="32"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -215,6 +215,29 @@
                     </ScrollViewer>
                 </Border>
             </Grid>
+            <!-- An HTML app or one of its source files. Nothing here loads before such a tab opens,
+                 and the web view itself is created in code only for the displayed page. -->
+            <Grid Grid.Row="2" x:Name="AppPane" x:Load="False" Visibility="Collapsed" Background="{ThemeResource CanvasBrush}">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="44"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid Padding="14,5,12,5" ColumnSpacing="6" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <ComboBox x:Name="AppFiles" Visibility="Collapsed" MaxWidth="240" VerticalAlignment="Center" SelectionChanged="AppFileChanged" AutomationProperties.Name="編集するファイル"/>
+                    <TextBlock x:Name="AppHint" Grid.Column="1" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+                    <Button x:Name="AppRun" Grid.Column="2" Visibility="Collapsed" Click="AppRunClick" Content="この版を実行…"/>
+                    <Button x:Name="AppStop" Grid.Column="3" Visibility="Collapsed" Click="AppStopClick" Content="停止" ToolTipService.ToolTip="スクリプトを止めて静的に表示"/>
+                    <Button x:Name="AppNote" Grid.Column="4" Visibility="Collapsed" Click="AppNoteClick" Content="ノートを選ぶ" ToolTipService.ToolTip="このアプリが読めるノートを追加"/>
+                </Grid>
+                <Grid x:Name="AppSurface" Grid.Row="1"/>
+                <TextBox x:Name="SourceEditor" Grid.Row="1" Visibility="Collapsed" AcceptsReturn="True" TextWrapping="NoWrap" FontSize="14" FontFamily="Cascadia Mono, Consolas, Yu Gothic UI"
+                    IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" BorderThickness="0" Background="Transparent" Padding="18,12,18,12" AutomationProperties.Name="ソース"
+                    ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto">
+                    <TextBox.Resources>
+                        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
+                    </TextBox.Resources>
+                </TextBox>
+            </Grid>
             <Grid Grid.Row="3" x:Name="AgentPane" x:Load="False" Background="{ThemeResource PanelBrush}" Visibility="Collapsed" Padding="14,8,14,10" Height="310" RowSpacing="6">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <Grid ColumnSpacing="8">
@@ -234,9 +257,11 @@
                     <StackPanel x:Name="Messages" Spacing="8" Padding="4,6,14,6"/>
                 </ScrollViewer>
                 <Grid Grid.Row="2" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBox x:Name="Prompt" MaxHeight="100" AcceptsReturn="True" TextWrapping="Wrap" PlaceholderText="AI に依頼する   Ctrl+Enter" AutomationProperties.Name="依頼内容"/>
-                    <Button x:Name="SendButton" Grid.Column="1" VerticalAlignment="Bottom" Click="SendOrStop" Content="送信"/>
+                    <ToggleButton x:Name="AppRequest" Grid.Column="1" VerticalAlignment="Bottom" Content="アプリ作成" AutomationProperties.Name="HTML アプリの作成を依頼"
+                                  ToolTipService.ToolTip="HTML アプリの作成を依頼します。回答に含まれるファイルは、差分を確認して承認するまで保存しません。"/>
+                    <Button x:Name="SendButton" Grid.Column="2" VerticalAlignment="Bottom" Click="SendOrStop" Content="送信"/>
                 </Grid>
             </Grid>
             <Border Grid.Row="4" x:Name="StatusBar" x:Load="False" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,3,12,3">

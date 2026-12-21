@@ -95,6 +95,12 @@ struct Editor: UIViewRepresentable {
                 capture()
             }
         }
+        // Tab accepts the first link candidate. Any other input passes through.
+        func textView(_ editor: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard text == "\t", !applying, document == desk.document, desk.editor === self,
+                  editor.markedTextRange == nil else { return true }
+            return !desk.completeFirst(at: editor.selectedRange)
+        }
         func textViewDidChange(_ editor: UITextView) {
             guard !applying, document == desk.document, desk.editor === self else { return }
             buffer.changed(desk, in: editor.textStorage, marked: editor.markedTextRange != nil)

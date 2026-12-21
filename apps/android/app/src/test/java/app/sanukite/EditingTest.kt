@@ -63,4 +63,64 @@ class EditingTest {
         assertEquals(task, marks.at(900_013) { it.kind == "task" })
         assertNull(marks.at(900_015) { it.kind == "task" })
     }
+
+    @Test fun linkQueryStopsAtCharactersTheCoreRefuses() {
+        val text = "前文 [[讃岐#見出"
+        assertEquals("讃岐#見出", linkQuery(text, text.length))
+        assertEquals("", linkQuery("[[", 2))
+        assertEquals("讃", linkQuery(text, text.indexOf('岐')))
+        assertNull(linkQuery("[[完了]] 続き", 9))
+        assertNull(linkQuery("[[名前|別", 6))
+        assertNull(linkQuery("[[一行目\n二行目", 9))
+        assertNull(linkQuery("リンクなし", 3))
+        assertNull(linkQuery("[[" + "あ".repeat(100), 102))
+        assertNull(linkQuery("[[a", 9))
+    }
+
+    @Test fun onlySupportedAttachmentTargetsLeaveTheNoteResolver() {
+        assertEquals("png", linkExtension("添付/図.PNG|300"))
+        assertEquals("pdf", linkExtension("資料.pdf#page=2"))
+        assertEquals("", linkExtension("フォルダ.v2/ノート"))
+        assertTrue(attachmentLink("添付/図.PNG|300"))
+        assertTrue(attachmentLink("録音.m4a"))
+        assertFalse(attachmentLink("v1.2 メモ"))
+        assertFalse(attachmentLink("ノート.md"))
+        assertFalse(attachmentLink("ノート#見出し.png"))
+        assertEquals("video/x-matroska", mediaType("mkv"))
+        assertNull(mediaType("html"))
+        assertTrue(PREVIEW_IMAGES.all { mediaType(it)!!.startsWith("image/") })
+    }
+
+    @Test fun linksToHtmlAppsAndSourcesResolveByPathFolderOrName() {
+        val all = listOf("読書/本棚/index.html", "読書/本棚/main.js", "読書/style.css", "別/本棚/index.html", "設定.json")
+        assertEquals(listOf("設定.json"), sourceTargets("設定.json", "読書/読書記録.md", all))
+        assertEquals(listOf("読書/本棚/index.html"), sourceTargets("本棚/index.html|表示", "読書/読書記録.md", all))
+        assertEquals(listOf("読書/本棚/index.html"), sourceTargets("/読書/本棚/index.html#top", "メモ.md", all))
+        assertEquals(listOf("読書/本棚/index.html", "別/本棚/index.html"), sourceTargets("index.html", "メモ.md", all))
+        assertEquals(listOf("読書/本棚/index.html"), sourceTargets("./読書/本棚/index.html#top", "メモ.md", all))
+        assertEquals(emptyList<String>(), sourceTargets("./本棚/index.html", "読書/読書記録.md", all))
+        assertEquals(emptyList<String>(), sourceTargets("無い.css", "メモ.md", all))
+        assertEquals(emptyList<String>(), sourceTargets("読書/本棚/index", "メモ.md", all))
+        assertTrue(pageFile("本棚/INDEX.HTM"))
+        assertFalse(pageFile("本棚/main.js"))
+        assertFalse(attachmentLink("本棚/index.html"))
+    }
+
+    @Test fun pageAddressesEscapeEverySegmentAndSplitTheMediaType() {
+        assertEquals("https://ab12.sanukite-app.invalid/%E6%9C%AC%E6%A3%9A/a%20b%23c%3F.html",
+            pageAddress("ab12.sanukite-app.invalid", "本棚/a b#c?.html"))
+        assertEquals("https://h/index.html", pageAddress("h", "index.html"))
+        assertEquals("text/html" to "utf-8", contentType("text/html; charset=utf-8"))
+        assertEquals("image/png" to null, contentType("image/png"))
+    }
+
+    @Test fun proposalDiffShowsOnlyTheReplacedLines() {
+        val before = "# 題\n[[旧名]] を参照\n末尾\n"
+        val after = "# 題\n[[新名]] を参照\n末尾\n"
+        assertEquals("2 行目からの置換\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(before, after))
+        assertEquals("1 行目からの置換\n\n+ 追加\n", replacement("同じ", "追加\n同じ"))
+        assertEquals("2 行目からの置換\n\n− 削除\n", replacement("同じ\n削除\n", "同じ\n"))
+        val long = replacement("a\n".repeat(5_000), "b\n".repeat(5_000), limit = 200)
+        assertTrue(long.endsWith("…（以下省略）") && long.length < 260)
+    }
 }

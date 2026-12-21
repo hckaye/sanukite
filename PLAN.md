@@ -2,7 +2,7 @@
 
 2026-12-21 改訂版 · 実装中　[ビルド手順と検証状況](README.md)
 
-**Windows・iPhone・Android・Linux の 4 環境で、最初の試作から並行開発する。** 既存の Markdown フォルダを開き、圏外でもすぐに書けて、自分で選んだ場所に同期できるメモアプリを作る。アプリの UI、編集、Markdown プレビュー、AI パネルは各 OS のネイティブ部品で描画する。プラグイン言語は **JavaScript** に統一する。将来の [Vault 内の HTML アプリ](docs/vault-apps.md) に限り、HTML を表示するタブで OS の WebView を使う。
+**Windows・iPhone・Android・Linux の 4 環境で、最初の試作から並行開発する。** 既存の Markdown フォルダを開き、圏外でもすぐに書けて、自分で選んだ場所に同期できるメモアプリを作る。アプリの UI、編集、Markdown プレビュー、AI パネルは各 OS のネイティブ部品で描画する。プラグイン言語は **JavaScript** に統一する。[Vault 内の HTML アプリ](docs/vault-apps.md) に限り、HTML を表示するタブで OS の WebView を使う。
 
 [クライアント・性能・AI 連携](docs/clients.md) ｜ [保存・同期・Server](docs/sync.md) ｜ [公式同期の料金と採算](docs/official-sync.md) ｜ [プラグイン SDK](docs/plugins.md) ｜ [課金と配布ライセンス](docs/distribution.md)
 

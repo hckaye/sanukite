@@ -89,6 +89,54 @@ fn preview_only_small_matching_local_images() {
 }
 
 #[test]
+fn attachments_resolve_by_link_target_and_check_content() {
+    use base64::Engine;
+    let d = Device::new();
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let attach = |path: &str, bytes: &[u8]| {
+        d.call(json!({"op":"attach","path":path,"base64":encode(bytes)}));
+    };
+    let image = |target: &str| execute(&d.req(json!({"op":"image","path":target})));
+    let file = |target: &str| execute(&d.req(json!({"op":"attachmentFile","path":target})));
+    let webp = b"RIFF\x1a\0\0\0WEBPVP8 ";
+    attach("添付/動き.gif", b"GIF89a\x01\0\x01\0");
+    attach("添付/写真.webp", webp);
+    attach(
+        "添付/図.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".as_bytes(),
+    );
+    attach("添付/撮影.heic", b"\0\0\0\x18ftypheic\0\0\0\0");
+    attach("資料/報告.pdf", b"%PDF-1.7\n");
+    attach("別/報告.pdf", b"%PDF-1.4\n");
+    attach("資料/偽物.gif", b"<html>");
+    // A wiki embed may name only the file. A Markdown link arrives as an exact "./" path.
+    let found = image("写真.webp").unwrap();
+    assert_eq!(found["path"], "添付/写真.webp");
+    assert_eq!(found["type"], "webp");
+    assert_eq!(found["base64"], encode(webp));
+    assert_eq!(image("./添付/動き.gif").unwrap()["type"], "gif");
+    assert_eq!(image("添付/図.svg").unwrap()["type"], "svg");
+    assert_eq!(image("撮影.heic|200").unwrap()["path"], "添付/撮影.heic");
+    assert!(image("./写真.webp").is_err());
+    assert!(image("偽物.gif").is_err());
+    assert!(image("資料/報告.pdf").is_err());
+    assert!(image("ない.png").is_err());
+    let opened = file("資料/報告.pdf#page=2").unwrap();
+    assert_eq!(opened["path"], "資料/報告.pdf");
+    assert_eq!(opened["type"], "pdf");
+    assert_eq!(opened["size"], 9);
+    let native = opened["file"].as_str().unwrap();
+    assert!(!native.starts_with(r"\\?\"));
+    assert_eq!(fs::read(native).unwrap(), b"%PDF-1.7\n");
+    // Two files share the bare name, so only a path identifies one of them.
+    assert!(file("報告.pdf").is_err());
+    assert!(file("../資料/報告.pdf").is_err());
+    fs::write(d.root.join("記録.md"), "本文").unwrap();
+    assert!(file("記録.md").is_err());
+    assert!(file("C:/Windows/win.ini").is_err());
+}
+
+#[test]
 fn preserve_markdown_and_recover_stale_edits() {
     let d = Device::new();
     let path = d.root.join("記録.md");
@@ -328,7 +376,10 @@ fn mcp_default_read_only_cannot_redirect_or_apply() {
             ("tools/list",json!({})),
             ("tools/call",json!({"name":"read_note","arguments":{"path":"記録.md","op":"delete","root":other.root}})),
             ("tools/call",json!({"name":"propose_patch","arguments":{"path":"記録.md","version":note["version"],"text":"申請"}})),
-            ("tools/call",json!({"name":"approve","arguments":{}}))
+            ("tools/call",json!({"name":"approve","arguments":{}})),
+            ("tools/call",json!({"name":"propose_source","arguments":{"path":"道具/index.html","version":"","text":"<p>申請</p>"}})),
+            ("tools/call",json!({"name":"app_guide","arguments":{}})),
+            ("tools/call",json!({"name":"list_sources","arguments":{}}))
         ].into_iter().enumerate(){
             writeln!(pipe,"{}",json!({"jsonrpc":"2.0","id":index,"method":method,"params":params})).unwrap();
         }
@@ -339,13 +390,18 @@ fn mcp_default_read_only_cannot_redirect_or_apply() {
         .lines()
         .map(|s| serde_json::from_str(s).unwrap())
         .collect();
-    assert_eq!(rows.len(), 5);
-    assert!(!rows[1].to_string().contains("propose_patch"));
+    assert_eq!(rows.len(), 8);
+    assert!(!rows[1].to_string().contains("propose_"));
+    assert!(rows[1].to_string().contains("read_source"));
     assert!(rows[2].to_string().contains("原本"));
-    for row in &rows[3..] {
+    for row in &rows[3..6] {
         assert_eq!(row["result"]["isError"], true);
     }
+    assert_eq!(rows[6]["result"]["isError"], false);
+    assert!(rows[6].to_string().contains("proposeEdit"));
+    assert_eq!(rows[7]["result"]["content"][0]["text"], "[]");
     assert_eq!(d.read(), note);
+    assert!(!d.root.join("道具").exists());
 }
 
 #[test]

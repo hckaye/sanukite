@@ -120,34 +120,56 @@ public sealed partial class Workspace
         finally { if (searchToken == cancel) searchToken = null; }
     }
 
+    // A folder lists its notes in the order of the Vault, then its HTML apps and their sources.
+    private sealed class Branch
+    {
+        public readonly List<(string Path, string Name, Branch? Folder, bool Source)> Items = [];
+        public readonly Dictionary<string, Branch> Folders = [];
+    }
     private void RefreshTree()
     {
         if (!ready || Query.Text.Trim().Length > 0) return;
-        var rows = new List<Row>();
-        var folders = new HashSet<string>();
-        foreach (var path in files)
+        var root = new Branch();
+        void Add(string path, bool source)
         {
-            int depth = 0, start = 0;
-            bool hidden = false;
+            var at = root;
+            int start = 0;
             for (int slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', start))
             {
                 string prefix = path[..slash];
-                hidden = session.Collapsed.Contains(prefix);
-                if (folders.Add(prefix)) rows.Add(new(prefix, path[start..slash], "", depth, true, hidden));
-                if (hidden) break;
-                depth++;
+                if (!at.Folders.TryGetValue(prefix, out var next))
+                {
+                    at.Folders[prefix] = next = new();
+                    at.Items.Add((prefix, path[start..slash], next, false));
+                }
+                at = next;
                 start = slash + 1;
             }
-            if (!hidden) rows.Add(new(path, Path.GetFileNameWithoutExtension(path), "", depth));
+            at.Items.Add((path, source ? path[start..] : Path.GetFileNameWithoutExtension(path), null, source));
         }
+        foreach (var path in files) Add(path, false);
+        foreach (var path in sources) Add(path, true);
+        var rows = new List<Row>();
+        void List(Branch branch, int depth)
+        {
+            foreach (var (path, name, folder, source) in branch.Items)
+            {
+                if (folder == null) { rows.Add(new(path, name, "", depth, Source: source)); continue; }
+                bool hidden = session.Collapsed.Contains(path);
+                rows.Add(new(path, name, "", depth, true, hidden));
+                if (!hidden) List(folder, depth + 1);
+            }
+        }
+        List(root, 0);
         TreeTitle.Text = files.Length == 0 ? "＋ から新規ノートを作成" : $"ノート   {files.Length:N0}";
         FileList.ItemsSource = rows;
         SelectCurrentFile();
     }
     private void SelectCurrentFile()
     {
+        string? shown = sheetVisible ? sheet?.Path : current?.Path;
         if (Query.Text == "" && FileList.ItemsSource is List<Row> rows)
-            FileList.SelectedIndex = rows.FindIndex(row => !row.IsFolder && row.Path == current?.Path);
+            FileList.SelectedIndex = rows.FindIndex(row => !row.IsFolder && row.Path == shown);
     }
     private void SelectRow(Row row)
     {
@@ -158,6 +180,7 @@ public sealed partial class Workspace
             RefreshTree();
             FileList.SelectedIndex = ((List<Row>)FileList.ItemsSource).FindIndex(r => r.Path == row.Path);
         }
+        else if (row.Source) Guard(() => OpenSheet(row.Path));
         else Guard(() => Open(row.Path, query: Query.Text.Trim()));
     }
     private void OpenItem(object sender, ItemClickEventArgs e) => SelectRow((Row)e.ClickedItem);
@@ -253,6 +276,7 @@ public sealed partial class Workspace
             var found = parsed.Headings.FirstOrDefault(h => h.Title.Equals(heading, StringComparison.OrdinalIgnoreCase));
             if (found != null) Jump(found.Start);
         }
+        RevealNotes();
         if (!IsSmoke) prefs.Persist();
     });
     private void GoBack(object? sender = null, RoutedEventArgs? e = null) => Guard(ReturnToPrevious);
@@ -275,7 +299,8 @@ public sealed partial class Workspace
     private void UpdateTitle()
     {
         if (current == null) return;
-        string display = current.Version == "" ? "無題のメモ" : current.Path;
+        string? front = sheetVisible ? sheet?.Path : null;
+        string display = front ?? (current.Version == "" ? "無題のメモ" : current.Path);
         window.Title = $"{display}   ·   {vault.Name}   /   Sanukite";
         Breadcrumb.Text = display.Replace("/", "  /  ");
         BackButton.IsEnabled = back.Count > 0;
@@ -284,15 +309,16 @@ public sealed partial class Workspace
         SelectCurrentFile();
         foreach (string path in session.Tabs)
         {
-            bool active = path == current.Path;
+            bool page = IsSource(path);
+            bool active = path == (front ?? current.Path);
             var tab = new StackPanel { Orientation = Orientation.Horizontal, Padding = new(3,3,3,4),
                 CornerRadius = new(8,8,0,0), Background = active ? Themed("CanvasBrush") : null };
             var label = new TextBlock {
-                Text = active && current.Version == "" ? "無題のメモ" : Path.GetFileNameWithoutExtension(path),
+                Text = page ? Path.GetFileName(path) : active && current.Version == "" ? "無題のメモ" : Path.GetFileNameWithoutExtension(path),
                 FontSize = 13, MaxWidth = 154, TextTrimming = TextTrimming.CharacterEllipsis,
                 FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
             };
-            var open = ToolButton(label, path, () => Open(path));
+            var open = ToolButton(label, path, () => page ? OpenSheet(path) : Open(path));
             if (active) open.Foreground = Themed("JadeBrush");
             tab.Children.Add(open);
             tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, "タブを閉じる", () => CloseTab(path)));
@@ -311,9 +337,15 @@ public sealed partial class Workspace
 
     private Task CloseTab(string path) => Navigate(async () =>
     {
-        if (current?.Path == path)
+        if (IsSource(path))
         {
-            var next = session.Tabs.LastOrDefault(p => p != path);
+            if (sheet?.Path == path && !await LeaveSheet()) return;
+            session.Tabs.Remove(path);
+            UpdateTitle();
+        }
+        else if (current?.Path == path)
+        {
+            var next = session.Tabs.LastOrDefault(p => p != path && !IsSource(p));
             var note = next is null ? Blank() : await vault.Read(next);
             session.Tabs.Remove(path);
             LoadNote(note);
@@ -354,6 +386,7 @@ public sealed partial class Workspace
 
     private void NoteMenu(object sender, RoutedEventArgs e)
     {
+        if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }
         var menu = new MenuFlyout();
         Item(menu, "新規ノート      Ctrl+N", () => NewNote());
         Item(menu, "保存                Ctrl+S", () => Guard(Save));
@@ -369,7 +402,7 @@ public sealed partial class Workspace
     }
     private void Rename(object? sender = null, RoutedEventArgs? e = null) => Guard(() => Navigate(async () =>
     {
-        if (current == null) return;
+        if (current == null || sheetVisible) return;
         var input = new TextBox { Text = current.Path[..^3], Header = "サブフォルダーは / で区切ります" };
         input.SelectAll();
         var box = new StackPanel { Spacing = 12 };

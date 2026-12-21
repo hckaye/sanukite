@@ -1,6 +1,7 @@
 #requires -Version 7.4
 # Use -Prepare once for portable tooling and verified packages. Default mode is offline.
-param([switch]$Prepare, [switch]$CrossSync)
+# -Accel whpx is much faster where the Windows Hypervisor Platform is enabled. The default needs nothing from the host.
+param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -64,12 +65,17 @@ try {
         try {
             while($entry=$reader.GetNextEntry()) {
                 $path=$entry.Name.TrimStart('.','/').TrimEnd('/')
-                if ($path -cnotmatch '^(bin/busybox$|lib(64)?/|usr/lib(/|$)|usr/bin/(Xvfb|xdotool|xkbcomp|bwrap)$|etc/fonts|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5))') {continue}
+                if ($path -cnotmatch '^(bin/busybox$|lib(64)?/|usr/lib(/|$)|usr/bin/(Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default)$|etc/fonts|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d))') {continue}
                 switch ($entry.EntryType.ToString()) {
                     'Directory' { Add-GuestEntry $path 0x41ed }
                     'RegularFile' { Add-GuestEntry $path (0x8000 -bor ([int]$entry.Mode -band 0x1ff)) $entry.DataStream $entry.Length }
                     'SymbolicLink' {
                         $link=[Text.Encoding]::UTF8.GetBytes($entry.LinkName)
+                        Add-GuestEntry $path 0xa1ff ([IO.MemoryStream]::new($link)) $link.Length
+                    }
+                    # Mesa ships one driver under several names. The guest gets the other names as links.
+                    'HardLink' {
+                        $link=[Text.Encoding]::UTF8.GetBytes('/' + $entry.LinkName.TrimStart('.','/'))
                         Add-GuestEntry $path 0xa1ff ([IO.MemoryStream]::new($link)) $link.Length
                     }
                 }
@@ -101,13 +107,20 @@ if ($CrossSync) {
     $nic="user,model=e1000,restrict=on,hostfwd=tcp:127.0.0.1:${port}-10.0.2.15:47173"
     $boot+=" SANUKITE_TEST_PORT=$port"
 }
-$arguments=@('-nodefaults','-accel','tcg','-cpu','max','-m','1024','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append',('"' + $boot + '"'))
+# The initramfs holds WebKitGTK and Mesa beside GTK, and is unpacked into memory. Mesa compiles
+# its software renderer for the processor it finds, and the LLVM it uses refuses the one that
+# "max" describes under TCG.
+$cpu=if ($Accel -eq 'tcg') { 'Nehalem' } else { 'max' }
+# Pages are drawn with the GL renderer of GTK only where the processor is not emulated.
+if ($Accel -ne 'tcg') { $boot+=' SANUKITE_SMOKE_GL=1' }
+$arguments=@('-nodefaults','-accel',$Accel,'-cpu',$cpu,'-m','4096','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append',('"' + $boot + '"'))
 $child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirectory $vm -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$vm/qemu.log"
 try {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $verified=$false
-    # Includes four GTK launches, two pairings, a 202-note search and a 1 MiB edit under TCG.
-    while (!$child.WaitForExit(500) -and $timer.Elapsed.TotalSeconds -lt 210) {
+    # Includes five GTK launches, two pairings, a 202-note search, a 1 MiB edit and a page with
+    # its web processes under TCG.
+    while (!$child.WaitForExit(500) -and $timer.Elapsed.TotalSeconds -lt 300) {
         if ($CrossSync -and !$verified -and (Select-String -LiteralPath $log -Pattern '^SANUKITE_PAIR_READY$' -Quiet)) {
             Test-SanukiteCrossSync -Cli $cli -Log $log -Port $port
             $verified=$true

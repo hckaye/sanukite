@@ -3,13 +3,20 @@
 param([string]$Cli = "$PSScriptRoot/../dist/windows-x64/sanukite.exe")
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
+$Cli = (Resolve-Path -LiteralPath $Cli).Path
 $fixture = [IO.Directory]::CreateTempSubdirectory("sanukite-extensions-")
 $root = $fixture.CreateSubdirectory("vault").FullName
 $state = Join-Path $fixture.FullName "state"
 $examples = (Resolve-Path "$PSScriptRoot/../plugins").Path
-function Invoke-PluginCheck([hashtable]$Request, [switch]$Denied) {
+function Invoke-PluginCheck([hashtable]$Request, [switch]$Denied, [switch]$FromCmd) {
     $requestBody = $Request + @{root = $root; stateDir = $state}
-    $answer = $requestBody | ConvertTo-Json -Compress | & $Cli call | ConvertFrom-Json
+    $json = $requestBody | ConvertTo-Json -Compress
+    $answer = if ($FromCmd) {
+        # cmd.exe hands its per-drive current directories ("=C:") to the child process.
+        $json | & $env:ComSpec /d /c "cd /d `"$root`" && `"$Cli`" call" | ConvertFrom-Json
+    } else {
+        $json | & $Cli call | ConvertFrom-Json
+    }
     if ($Denied) {
         if ($LASTEXITCODE -ne 1 -or $answer.ok -ne $false) { throw "Expected refusal of $($Request.op)" }
         return
@@ -18,6 +25,9 @@ function Invoke-PluginCheck([hashtable]$Request, [switch]$Denied) {
     return $answer.data
 }
 try {
+    # Shows what the sandbox itself reports when it cannot start the worker on this machine.
+    & $Cli isolation
+    if ($LASTEXITCODE -ne 0) { throw "The isolated worker cannot start" }
     foreach ($example in "markdown-list","task-list") {
         if ($example -eq "markdown-list") {
             $prefix = "# 日本語 👨🏽‍💻`n"
@@ -39,6 +49,10 @@ try {
         $elapsed = [Diagnostics.Stopwatch]::GetElapsedTime($started).TotalMilliseconds
         if ($example -eq "task-list") {
             if ($result.items.Count -ne 1 -or $result.items[0].title -ne "資料 🌸" -or $result.id) {throw "Incorrect read-only result"}
+            if ($IsWindows) {
+                $viaShell = Invoke-PluginCheck $action -FromCmd
+                if ($viaShell.items.Count -ne 1 -or $viaShell.items[0].title -ne "資料 🌸") {throw "Isolated worker failed below cmd.exe"}
+            }
         } elseif (!$result.id -or $result.after -cne ($prefix + "- 香川`n- 讃岐`n")) {throw "Incorrect replacement"}
         Write-Host ("Sanukite {0} first granted call (CLI + isolated worker) {1:F2} ms" -f $example,$elapsed)
         Invoke-PluginCheck @{op="revoke";id=$plugin.id}

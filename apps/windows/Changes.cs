@@ -36,6 +36,8 @@ public sealed partial class Workspace
     // editing surface. Also guard an in-flight sync, an external write and IME.
     private string? ChangedReason(Proposal item, Note actual, bool undo)
     {
+        if (sheet is { Loaded: true, Dirty: true } edited && edited.File.Path.Equals(item.Path, StringComparison.OrdinalIgnoreCase))
+            return "編集中のソースを保護しました。保存してから確認してください。";
         if (current != null && current.Path.Equals(item.Path, StringComparison.OrdinalIgnoreCase))
         {
             if (dirty || composing || blockedReason != null || waitingExternal != null || Source() != current.Text)
@@ -68,14 +70,14 @@ public sealed partial class Workspace
                     continue;
                 }
                 bool undo = action == ReviewAction.Undo;
-                var latest = await owner.Read(item.Path);
+                var latest = await owner.Target(item.Path);
                 if (ChangedReason(item, latest, undo) is string reason) throw new IOException(reason);
                 // Rust rechecks the exact version, drafts and conflicts under the
                 // Vault lock. Never write a stale preview using an ordinary save.
                 var saved = await owner.Call<Note>(undo ? "undo" : "approve", new() { ["id"] = item.Id });
                 bool active = current != null && current.Path.Equals(saved.Path, StringComparison.OrdinalIgnoreCase);
                 bool keepDraft = active && (dirty || composing || waitingExternal != null || blockedReason != null);
-                if (active && !keepDraft) LoadNote(saved, Here);
+                if (active && !keepDraft) LoadNote(saved, Here, reveal: false);
                 string status = undo ? "取り消しました" : "承認しました";
                 results.Add(new(item, true, keepDraft ? status + "。未保存の原稿を別途確認してください。" : status));
             }
@@ -91,6 +93,13 @@ public sealed partial class Workspace
             else { approvals.Clear(); approvals.UnionWith(ids); }
             ScheduleSync();
             Guard(UpdateBacklinks);
+        }
+        if (results.Any(r => r.Success)) Guard(NotifySheet);
+        if (action != ReviewAction.Reject && results.Any(r => r.Success && IsSource(r.Item.Path)))
+        {
+            // Code written by an agent: the tree lists a new file, and an open page of it stops.
+            Guard(Refresh);
+            Guard(CheckSheet);
         }
         return results.ToArray();
     }
@@ -147,7 +156,7 @@ public sealed partial class Workspace
         int initial = undo ? Math.Max(0, Array.FindIndex(groups, g => g.Any(p => approvals.Contains(p.Id)))) : 0;
         var sources = new ComboBox
         {
-            ItemsSource = groups.Select(g => $"{g.Key}   ·   {g.Count()} 件").ToArray(), SelectedIndex = initial,
+            ItemsSource = groups.Select(g => $"{SourceLabel(g.Key)}   ·   {g.Count()} 件").ToArray(), SelectedIndex = initial,
             HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 340
         };
         var other = new Button { Content = OtherList(undo), Visibility = Visible(canSwitch) };
@@ -210,7 +219,7 @@ public sealed partial class Workspace
             ShowPage();
             try
             {
-                var saved = await owner.Read(item.Path);
+                var saved = await owner.Target(item.Path);
                 if (stamp != ticket || closed || owner != vault) return;
                 actual = saved.Text;
                 var reason = ChangedReason(item, saved, undo);

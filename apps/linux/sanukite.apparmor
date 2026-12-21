@@ -1,0 +1,19 @@
+# AppArmor profile of the Sanukite programs, for Ubuntu 24.04 and later.
+#
+# Ubuntu gives the capabilities of a user namespace only to a program whose profile allows
+# it. Bubblewrap needs them to isolate a plugin and, for WebKitGTK, the page of an HTML app.
+# Like the profiles Ubuntu ships for other applications, this one confines nothing.
+#
+# Put the directory of the programs in the place of @DIR@ and load the profile:
+#   sed "s#@DIR@#$PWD#" sanukite.apparmor | sudo tee /etc/apparmor.d/sanukite > /dev/null
+#   sudo apparmor_parser --replace /etc/apparmor.d/sanukite
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile sanukite "@DIR@/{sanukite,sanukite-desktop}" flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/sanukite>
+}

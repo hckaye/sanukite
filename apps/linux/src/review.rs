@@ -60,7 +60,7 @@ impl Preview {
         pane.body.append(&message(&item.path));
         pane.body.append(&message("現在の版を確認中…"));
         ui.spawn(move |ui| async move {
-            let current = ui.read(&item.path).await;
+            let current = ui.target(&item.path).await;
             if pane.request.get() != request {
                 return Ok(());
             }
@@ -92,7 +92,7 @@ impl Preview {
             if let Ok(page) = current {
                 add("現在", &page.text)
             }
-            if dirty {
+            if dirty && ui.page.borrow().path == item.path {
                 add("編集中", &ui.contents())
             }
             pane.body.append(&tabs);
@@ -103,8 +103,9 @@ impl Preview {
 
 impl Ui {
     fn unfinished(&self, path: &str) -> bool {
-        self.page.borrow().path == path
-            && (self.dirty.get() || self.composing.get() || self.saving.get())
+        self.editing_source(path)
+            || self.page.borrow().path == path
+                && (self.dirty.get() || self.composing.get() || self.saving.get())
     }
 
     async fn process_proposal(
@@ -134,6 +135,16 @@ impl Ui {
         }
         if self.page.borrow().path == item.path && !self.unfinished(&item.path) {
             self.load(serde_json::from_value(result)?, self.text.cursor_position());
+        }
+        if crate::apps::is_source(&item.path) {
+            // Code an agent wrote: the list shows a created file, and an open page of it stops.
+            if let Ok(sources) = self.call("sourceList", json!({})).await
+                && let Ok(sources) = serde_json::from_value(sources)
+            {
+                self.sources.replace(sources);
+                self.show_filenames();
+            }
+            self.check_sheets();
         }
         Ok(if action == "undo" {
             "取り消し済み"
@@ -167,6 +178,8 @@ impl Ui {
                 .review_dialog(proposals, history, protected.as_deref(), &root)
                 .await;
             if !next {
+                // A page hears what became of the changes it proposed.
+                self.notify_sheets().await;
                 return Ok(());
             }
             history = !history;
@@ -294,6 +307,7 @@ impl Ui {
                 status,
             });
         }
+        let mut first = None;
         for (source, indices) in groups {
             let title = message(&source);
             title.add_css_class("section");
@@ -309,6 +323,7 @@ impl Ui {
                 }
             });
             list.append(&group);
+            first.get_or_insert(group);
             for i in indices {
                 let row = &rows[i];
                 let line = gtk::Box::new(Horizontal, 5);
@@ -326,6 +341,11 @@ impl Ui {
             } else {
                 "確認待ちの提案はありません。"
             }));
+        }
+        // GTK 4.14 starts a dialog on its first text and GTK 4.8 on its first button. The
+        // keyboard starts on the first choice of the list under both.
+        if let Some(group) = &first {
+            gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(group));
         }
         let mut changed = false;
         let switch = loop {

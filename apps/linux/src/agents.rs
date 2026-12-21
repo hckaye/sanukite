@@ -80,10 +80,13 @@ impl Ui {
             &format!("{}\n{name} の CLI に依頼します。参照したノートや入力内容が AI 提供元に送信される場合があります。CLI が直接変更する場合、MCP の承認は適用されません。",root.display()),"送信").await{return Ok(())}
         self.save().await?;
         self.stop_agent().await?;
+        // For an app, the core adds the rules of HTML apps and the form of an answer whose
+        // files can be reviewed.
+        let app = self.app_request.is_active();
         let started = self
             .call(
                 "agentStart",
-                json!({"agent":name,"prompt":prompt,"session":session}),
+                json!({"agent":name,"prompt":prompt,"session":session,"app":app}),
             )
             .await?;
         let id = started["id"]
@@ -116,6 +119,7 @@ impl Ui {
                     );
                     let apply = button("選択範囲に置換を提案", "最新の回答と選択中の本文を比較");
                     let ui = self.clone();
+                    let answer = id.clone();
                     apply.connect_clicked(move |_| {
                         let key = id.clone();
                         ui.transition(move |ui| async move {
@@ -127,6 +131,30 @@ impl Ui {
                         });
                     });
                     self.messages.append(&apply);
+                    let files = result["files"].as_array().map_or(0, Vec::len);
+                    if files > 0 {
+                        // Every file of the answer becomes a proposal. Nothing is written
+                        // before the review approves it.
+                        let offer = button(
+                            &format!("生成されたファイルを確認   {files} 件"),
+                            "回答に含まれるファイルと現在の内容の差分を確認してから保存",
+                        );
+                        let ui = self.clone();
+                        offer.connect_clicked(move |_| {
+                            let key = answer.clone();
+                            ui.transition(move |ui| async move {
+                                ensure!(
+                                    ui.job.borrow().as_ref() == Some(&key),
+                                    "直前の回答だけを利用できます"
+                                );
+                                let offered = ui
+                                    .call("agentPropose", json!({"id":key,"files":true}))
+                                    .await?;
+                                ui.review_changes(false, Some(offered)).await
+                            });
+                        });
+                        self.messages.append(&offer);
+                    }
                     self.check_external().await?;
                 } else {
                     self.stop_agent().await?;

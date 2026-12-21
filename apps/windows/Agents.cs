@@ -90,6 +90,10 @@ public sealed partial class Workspace
         if (conversation == null && !await Confirm(name + " に依頼",
             Label(vault.Root + "\n\n端末の CLI をこの Vault で実行します。依頼内容と参照したノートが AI 提供元へ送信される場合があります。CLI が直接行う変更には MCP の承認が適用されません。"), "送信")) return;
         if (vault != owner) return;
+        await StartPrompt(owner, prompt, name, agent);
+    }
+    private async Task StartPrompt(Vault owner, string prompt, string name, string agent)
+    {
         sending = true;
         Model.IsEnabled = SendButton.IsEnabled = false;
         Activity.Text = "起動中";
@@ -98,7 +102,9 @@ public sealed partial class Workspace
             await Save();
             await ReleaseResult();
             Prompt.IsEnabled = false;
-            var result = await owner.Call<ResourceId>("agentStart", new() { ["agent"] = agent, ["prompt"] = prompt, ["session"] = conversation });
+            // For an app, the core adds the rules of HTML apps and the form of an answer whose files can be reviewed.
+            var result = await owner.Call<ResourceId>("agentStart", new()
+                { ["agent"] = agent, ["prompt"] = prompt, ["session"] = conversation, ["app"] = AppRequest.IsChecked == true });
             if (owner != vault || closed) { await owner.Run("agentStop", new() { ["id"] = result.Id }); return; }
             activeTask = result.Id;
             Prompt.Text = "";
@@ -140,6 +146,9 @@ public sealed partial class Workspace
             if (result.Success && result.Text != "")
                 Messages.Children.Add(ToolButton("選択した範囲に置換を提案", "ノート内の選択箇所と AI の応答の差分を確認",
                     () => ProposeAnswer(id)));
+            if (result.Success && result.Files is { Length: > 0 } files)
+                Messages.Children.Add(ToolButton($"生成されたファイルを確認   {files.Length} 件", "回答に含まれるファイルと現在の内容の差分を確認してから保存",
+                    () => ProposeFiles(id)));
             Activity.Text = result.Success ? "完了" : "失敗 · CLI のログイン状態を確認してください";
             ScheduleCheck();
         }
@@ -155,6 +164,13 @@ public sealed partial class Workspace
         if (start >= end) { Message("置き換えたい箇所をノート内で選択してください。"); return; }
         var proposal = await vault.Call<Proposal>("agentPropose", new() { ["id"] = id, ["path"] = current.Path, ["version"] = current.Version, ["start"] = start, ["end"] = end });
         await Review([proposal]);
+    });
+    // Every file of the answer becomes a proposal. Nothing is written before the review approves it.
+    private Task<Proposal[]> OfferFiles(string id) => vault.Call<Proposal[]>("agentPropose", new() { ["id"] = id, ["files"] = true });
+    private Task ProposeFiles(string id) => Navigate(async () =>
+    {
+        if (id != finished) { Message("直前の応答だけを利用できます。"); return; }
+        await Review(await OfferFiles(id));
     });
     private async Task ReleaseResult()
     {

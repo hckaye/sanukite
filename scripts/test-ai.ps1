@@ -47,6 +47,31 @@ try {
       finally { Invoke-SanukiteTestOperation 'agentStop' @{id=$task.id} }
     }
     Write-Output "$agent verified two local turns"
+
+    # A request for an HTML app: the files of the answer wait for review and nothing is written.
+    $task = Invoke-SanukiteTestOperation 'agentStart' @{ agent=$agent;prompt='依頼アプリ';session='';app=$true }
+    try {
+      foreach ($tick in 1..100) {
+        Start-Sleep -Milliseconds 30
+        $reply = Invoke-SanukiteTestOperation 'agentRead' @{id=$task.id}
+        if ($reply.closed) {break}
+      }
+      if (-not $reply.success -or ($reply.files -join '|') -ne '生成/本棚/index.html|生成/本棚/main.js') {throw "$agent offered no files"}
+      $offered = @(Invoke-SanukiteTestOperation 'agentPropose' @{id=$task.id;files=$true})
+      $script = $offered | Where-Object path -eq '生成/本棚/main.js'
+      if ($offered.Count -ne 2 -or @($offered | Where-Object { $_.source -ne $agent -or $_.version -ne '' }).Count -ne 0 -or
+          $script.after -ne "const fence = '``````';`n" -or (Test-Path -LiteralPath (Join-Path $vault '生成/本棚/main.js'))) {throw "$agent file proposals failed"}
+      foreach ($item in $offered) { Invoke-SanukiteTestOperation 'approve' @{id=$item.id} | Out-Null }
+      $page = [IO.File]::ReadAllText((Join-Path $vault '生成/本棚/index.html'))
+      if ($page -ne "<!doctype html>`n<h1>本棚 📚</h1>`n<script src=`"main.js`"></script>`n") {throw "$agent approved page differs"}
+      # The same answer offers nothing more once its files are saved.
+      $again = try { Invoke-SanukiteTestOperation 'agentPropose' @{id=$task.id;files=$true}; 'offered' } catch { "$_" }
+      if ($again -notmatch '変更はありません') {throw "$agent offered saved files again"}
+      foreach ($item in @(Invoke-SanukiteTestOperation 'appliedProposals' @{})) { Invoke-SanukiteTestOperation 'undo' @{id=$item.id} | Out-Null }
+      if (Test-Path -LiteralPath (Join-Path $vault '生成/本棚/index.html')) {throw "$agent undo left a created file"}
+    }
+    finally { Invoke-SanukiteTestOperation 'agentStop' @{id=$task.id} }
+    Write-Output "$agent offered app files for review"
   }
 }
 finally {

@@ -1,4 +1,5 @@
 import SwiftUI
+import QuickLook
 import UniformTypeIdentifiers
 #if os(iOS)
 import VisionKit
@@ -13,9 +14,73 @@ struct SanukiteApp: App {
                 .frame(minWidth: 760, minHeight: 480)
                 #endif
         }
-        #if os(macOS)
-        .commands { CommandGroup(replacing: .newItem) { } }
-        #endif
+        .commands { WorkspaceCommands() }
+    }
+}
+
+private struct DeskKey: FocusedValueKey { typealias Value = Desk }
+private struct SidebarKey: FocusedValueKey { typealias Value = Binding<NavigationSplitViewVisibility> }
+extension FocusedValues {
+    var desk: Desk? {
+        get { self[DeskKey.self] }
+        set { self[DeskKey.self] = newValue }
+    }
+    var sidebarVisibility: Binding<NavigationSplitViewVisibility>? {
+        get { self[SidebarKey.self] }
+        set { self[SidebarKey.self] = newValue }
+    }
+}
+
+// Menus on macOS and the hardware-keyboard shortcuts on iPad. Each window publishes
+// its own Desk, so a command reaches the focused window only. The Desk is passed as
+// a plain value: its frequent updates while typing must not rebuild the menus.
+struct WorkspaceCommands: Commands {
+    @FocusedValue(\.desk) private var desk: Desk?
+    @FocusedBinding(\.sidebarVisibility) private var sidebar: NavigationSplitViewVisibility?
+
+    var body: some Commands {
+        // ⌘N creates a note, as on the other desktop clients, in place of a new window.
+        CommandGroup(replacing: .newItem) {
+            Group {
+                Button("新規メモ") { desk?.go() }.keyboardShortcut("n")
+                Button("ノートを開く") { show(.library) }.keyboardShortcut("o")
+                Button("保存") {
+                    if desk?.panel == .app { desk?.saveSource() } else { desk?.checkpoint() }
+                }.keyboardShortcut("s")
+            }.disabled(desk == nil)
+        }
+        CommandGroup(before: .sidebar) {
+            Group {
+                Button("ライブ") { desk?.switchMode(.live) }.keyboardShortcut("1")
+                Button("原文") { desk?.switchMode(.source) }.keyboardShortcut("2")
+                Button("閲覧") { desk?.switchMode(.read) }.keyboardShortcut("3")
+            }.disabled(desk == nil)
+            Button("サイドバーを切り替え") { toggleSidebar() }
+                .keyboardShortcut("s", modifiers: [.control, .command]).disabled(sidebar == nil)
+            Divider()
+        }
+        CommandMenu("ノート") {
+            Group {
+                Button("戻る") { desk?.back() }.keyboardShortcut("[")
+                Button("リンクを挿入") { desk?.insertSnippet("[[") }.keyboardShortcut("k")
+                Button("タスクを挿入") { desk?.insertSnippet("- [ ] ") }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Divider()
+                Button("コマンド") { show(.commands) }.keyboardShortcut("p")
+                Button(Panel.changes.title) { show(.changes) }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("同期") { desk?.syncNow() }.keyboardShortcut("r")
+            }.disabled(desk == nil)
+        }
+    }
+    // A busy sheet disables its own buttons. A key equivalent must not replace it either.
+    @MainActor private func show(_ panel: Panel) {
+        guard let desk, !desk.busy else { return }
+        desk.present(panel)
+    }
+    private func toggleSidebar() {
+        let hidden = sidebar == NavigationSplitViewVisibility.detailOnly
+        sidebar = hidden ? NavigationSplitViewVisibility.all : NavigationSplitViewVisibility.detailOnly
     }
 }
 
@@ -38,6 +103,8 @@ struct Workspace: View {
         false
         #endif
     }
+    // A compact window has no sidebar column to toggle.
+    private var sidebar: Binding<NavigationSplitViewVisibility>? { compact ? nil : $side }
 
     var body: some View {
         Group {
@@ -66,17 +133,23 @@ struct Workspace: View {
             }
         }
         .tint(.teal)
+        .focusedSceneValue(\.desk, desk)
+        .focusedSceneValue(\.sidebarVisibility, sidebar)
+        // An open panel presents the preview itself. Only the frontmost surface may present.
+        .quickLookPreview(Binding(get: { desk.panel == nil ? desk.quickLook : nil },
+                                  set: { if $0 == nil { desk.closeQuickLook() } }))
         .sheet(isPresented: Binding(get: { desk.panel != nil }, set: { if !$0 { desk.panel = nil } })) {
             Panels(desk: desk)
                 #if os(iOS)
                 .environmentObject(store)
                 #else
-                .frame(minWidth: 500, minHeight: 440)
+                .frame(minWidth: desk.panel == .app ? 760 : 500, minHeight: desk.panel == .app ? 560 : 440)
                 #endif
         }
         .onChange(of: phase) { _, mode in
             guard desk.ready else { return }
             if mode == .active {
+                desk.checkSource()
                 desk.resumeSync()
                 if desk.core.selectedFolder { desk.refreshLibrary() }
             } else {
@@ -114,7 +187,7 @@ struct Workspace: View {
                 Button(desk.connection) { desk.present(.sync) }.font(.footnote)
                 Button { desk.present(.commands) } label: {
                     Image(systemName: "ellipsis.circle").frame(minWidth: 36, minHeight: 40)
-                }.keyboardShortcut("p").accessibilityLabel("コマンドを開く")
+                }.accessibilityLabel("コマンドを開く")
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
@@ -133,11 +206,18 @@ struct Workspace: View {
             #endif
             if !desk.matching.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(desk.matching, id: \.self) { path in
-                            Button(path) {
-                                desk.editor?.insert("[[" + path + "]]", completion: true)
+                    HStack(spacing: 14) {
+                        ForEach(desk.matching, id: \.self) { item in
+                            Button { desk.complete(item) } label: {
+                                HStack(spacing: 5) {
+                                    Text(verbatim: item.label)
+                                    // The folder or the note tells same-named candidates apart.
+                                    if !item.detail.isEmpty {
+                                        Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
+                            .help(item == desk.matching.first ? item.insert + "　Tab で挿入" : item.insert)
                         }
                     }.padding(.horizontal)
                 }
@@ -147,12 +227,12 @@ struct Workspace: View {
             HStack {
                 icon("chevron.left", "戻る") { desk.back() }
                 Spacer()
-                icon("magnifyingglass", "検索") { desk.present(.library) }.keyboardShortcut("o")
+                icon("magnifyingglass", "検索") { desk.present(.library) }
                 Spacer()
                 Button { desk.go() } label: {
                     Image(systemName: "plus").font(.headline).foregroundStyle(.white)
                         .frame(width: 42, height: 36).background(Color.teal, in: Capsule())
-                }.accessibilityLabel("新規メモ").keyboardShortcut("n")
+                }.accessibilityLabel("新規メモ")
                 Spacer()
                 icon("list.bullet.indent", "見出しとリンク") {
                     if compact { desk.present(.outline) } else { inspector.toggle() }
@@ -315,9 +395,11 @@ struct Panels: View {
                 if !desk.problem.isEmpty { Notice(desk: desk) }
             }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("閉じる") { desk.panel = nil }.disabled(desk.busy) }
+                ToolbarItem(placement: .confirmationAction) { Button("閉じる") { desk.closePanel() }.disabled(desk.busy) }
             }
         }
+        .quickLookPreview(Binding(get: { desk.panel != nil ? desk.quickLook : nil },
+                                  set: { if $0 == nil { desk.closeQuickLook() } }))
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             switch result {
             case .success(let url): if exporting { desk.export(url) } else { desk.choose(url, osSync: osSync) }
@@ -359,6 +441,7 @@ struct Panels: View {
                     Button("OS 同期フォルダを開く") { exporting = false; osSync = true; picking = true }
                     Text("OS 同期フォルダの同期は iCloud Drive など提供元が担当します。").font(.footnote)
                     Button("別のフォルダに書き出す") { exporting = true; picking = true }
+                    Button("HTML アプリとソース") { desk.listSources() }
                     Button("同期設定") { desk.panel = .sync }
                 }
                 #if os(iOS)
@@ -372,7 +455,7 @@ struct Panels: View {
                     ForEach(Editing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
                 #if os(iOS)
-                Text("ライブではタスクの [ ] をタップして完了を切り替え、閲覧ではノートへのリンクをタップして開けます。")
+                Text("ライブではタスクの [ ] をタップして完了を切り替え、閲覧ではリンクや埋め込みをタップしてノートや添付を開けます。")
                     .font(.footnote).foregroundStyle(.secondary)
                 #endif
                 Section("ノート") {
@@ -399,6 +482,10 @@ struct Panels: View {
                 }
                 #if os(macOS)
                 Extensions(desk: desk, session: desk.panelSession).id(desk.panelSession)
+                #else
+                Section("変更の提案") {
+                    Button(Panel.changes.title) { desk.panel = .changes }
+                }
                 #endif
                 Button("ノートを削除", role: .destructive) { confirmDelete = true }
                     .confirmationDialog("このノートを削除しますか？", isPresented: $confirmDelete) {
@@ -426,9 +513,11 @@ struct Panels: View {
                     }
                 }
             }
-        #if os(macOS)
         case .changes:
             ProposalReview(desk: desk, single: nil)
+        case .sources: SourceList(desk: desk)
+        case .app: HtmlApp(desk: desk)
+        #if os(macOS)
         case .preview:
             if let proposal = desk.proposal { ProposalReview(desk: desk, single: proposal).id(proposal.id) }
         #else

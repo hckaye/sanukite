@@ -5,6 +5,7 @@ import { Buffer } from 'node:buffer'
 import { AsnParser } from '@peculiar/asn1-schema'
 import { Certificate } from '@peculiar/asn1-x509'
 import { SignJWT, compactVerify, decodeProtectedHeader, importPKCS8, importX509 } from 'jose'
+import { notRevoked } from './ocsp.js'
 
 const packageId = 'app.sanukite'
 const removeAds = 'sanukite_remove_ads'
@@ -142,6 +143,8 @@ async function appleSignedData(root, jws) {
   for (const cert of [leaf, issuer, root]) {
     requireValid(Date.parse(cert.validFrom) <= signed && signed <= Date.parse(cert.validTo))
   }
+  // Asked last, so only a chain that passed every local check reaches the responder.
+  requireValid((await Promise.all([notRevoked(leaf, issuer), notRevoked(issuer, root)])).every(Boolean))
   return verified
 }
 

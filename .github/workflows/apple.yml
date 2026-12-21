@@ -1,0 +1,62 @@
+name: Apple clients
+
+on:
+  pull_request:
+    paths: &changes
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'plugins/**'
+      - 'apps/apple/**'
+      - 'scripts/mobile-sync.sh'
+      - '.github/workflows/apple.yml'
+  push:
+    branches: [main, master]
+    paths: *changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen and Rust targets
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+      - name: Generate Swift bindings, libraries and Xcode project
+        run: |
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          bash apps/apple/build-native.sh
+      - name: Build unsigned macOS and iPhone/iPad apps
+        working-directory: apps/apple
+        run: |
+          xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - name: Run bridge and macOS sync tests in an installed iPhone simulator
+        run: |
+          device="$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for os, group in devices.items() if ".iOS-" in os
+                     for d in group if d["name"].startswith("iPhone")))
+          ')"
+          bash scripts/mobile-sync.sh iOS "$device"

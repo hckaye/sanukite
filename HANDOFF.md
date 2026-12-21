@@ -6,7 +6,7 @@
 
 ## 直近の変更
 
-- Windows の検索から同じノートへ戻るときに Undo 履歴を維持する。長文で同期・外部変更があった場合、前後の一致部分を除いた UTF-16 範囲だけを更新する。原文と一致しなければ全文を再読込する。Vault 切替時は同じパスでも再利用しない。
+- [PC の最新 CI](https://github.com/hckaye/sanukite/actions/runs/50696722403) は Windows・Ubuntu・macOS の全ジョブ合格。Windows の検索から同じノートへ戻るときに Undo 履歴を維持する。長文で同期・外部変更があった場合、前後の一致部分を除いた UTF-16 範囲だけを更新する。原文と一致しなければ全文を再読込する。Vault 切替時は同じパスでも再利用しない。
 
 - 認証追加後の [PC](https://github.com/hckaye/sanukite/actions/runs/50649783376) と [モバイル・Mac](https://github.com/hckaye/sanukite/actions/runs/50649783435) は全ジョブ合格。iPhone シミュレータの 9 件すべてが通った。[公式 Sync](https://github.com/hckaye/sanukite/actions/runs/50650103157) も 24 件と dry-run が合格。手元では Windows 版を再発行し、Linux の Release 版と双方向 TLS 同期を再確認した。公式 Worker はブラウザ・QR に相当する 2 組の模擬トークンで同一アカウントの契約を共有し、別アカウントと区別する試験が通った。
 
@@ -19,8 +19,8 @@
 
 ## 次の作業順
 
-1. **[モバイルと PC の同期試験](https://github.com/hckaye/sanukite/actions/runs/50695973707) を確認する。** `scripts/mobile-sync.sh` から Android 35 のエミュレータと Linux、iPhone シミュレータと macOS を接続する試験を追加した。Android Keystore・Keychain、再オープン後の承認待ち、改行の保持、双方向の転送を確認する。物理端末のカメラ、IME、SAF、オフライン復帰は別途確認する。
-2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。CI で 1 万件の通常版 122.7 MB に対し Native AOT は 96.4 MB。実機での再評価を優先する。約 1 MiB の初回表示は 1,733 ms、中央の追記反映は 508 ms、同じ内容への復帰は 4.4 ms。計測用ビルドでは本文の取り込みだけで約 1.6〜1.8 秒、レイアウト更新は 0〜16 ms。描画の一括更新では大きな差がなく、採用していない。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
+1. **[モバイルと PC の同期試験](https://github.com/hckaye/sanukite/actions/runs/50695973707) を確認する。** Android の初回実行は ADB がエミュレータを検出できず、端末試験前にタイムアウトした。起動の前倒し、保存領域の指定、終了時のログ採取を追加し、OS 別に CI を分割した。`scripts/mobile-sync.sh` から Android 35 のエミュレータと Linux、iPhone シミュレータと macOS を接続する試験を追加した。Android Keystore・Keychain、再オープン後の承認待ち、改行の保持、双方向の転送を確認する。物理端末のカメラ、IME、SAF、オフライン復帰は別途確認する。
+2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。[Windows CI](https://github.com/hckaye/sanukite/actions/runs/50696722403/job/156436108241) では 1 万件の通常版 123.0 MB に対し Native AOT は 97.2 MB。実機での再評価を優先する。約 1 MiB の初回表示は 1,733 ms、中央の追記反映は 508 ms、同じ内容への復帰は 4.4 ms。計測用ビルドでは本文の取り込みだけで約 1.6〜1.8 秒、レイアウト更新は 0〜16 ms。描画の一括更新では大きな差がなく、採用していない。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
 3. **実際の画面と実機で操作を試す。** Windows の非表示起動は前回の中央値 478 ms、p95 533 ms に対して今回 507 ms、557 ms。中央値は今回未達。表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
 4. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。PC 1 台内の OS 間試験は通過。実ネットワークと物理端末は未確認。
 5. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。

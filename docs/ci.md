@@ -9,11 +9,13 @@
 | [Rust と PC](../.github/workflows/desktop.yml) | Ubuntu 24.04、Windows Server 2025、macOS 26 | ワークスペースのテスト、TLS と同期、外部プロバイダーの模擬応答、CLI・コア・拡張ホスト・単体 Server の Release ビルドと Server の起動引数 |
 | 同上 | Windows | .NET 10 と WinUI の ReadyToRun 版と Native AOT 版を発行し、両方で初回同期と編集を確認。同じ Vault で索引更新後のメモリを比較し、1 万件の条件では長文の読み込み、部分更新、同じ本文への復帰も計測。通常版で AI の模擬 CLI 3 種、外部拡張 2 種と権限取り消しも確認 |
 | 同上 | Ubuntu | GTK 4 と GtkSourceView 5 をリンクし、拡張ホストを同じディレクトリに配置。Xvfb 上で GTK の入力と再起動、ローカル Server との同期を確認 |
-| [モバイルと Mac](../.github/workflows/mobile.yml) | Ubuntu | JDK 21、Android SDK 36、NDK 28.2、cargo-ndk 4.1.2。Kotlin バインディングと arm64-v8a・x86_64 用ライブラリ、単体テスト、デバッグ APK、端末テスト用 APK |
-| 同上 | macOS 26 | Swift バインディング、端末用とシミュレータ用ライブラリ、Mac のユニバーサルバイナリ、XcodeGen。配布署名をせず macOS・iOS アプリをビルドし、iPhone シミュレータで BridgeTests を実行 |
+| [Android](../.github/workflows/android.yml) | Ubuntu | JDK 21、Android SDK 36、NDK 28.2、cargo-ndk 4.1.2。Kotlin バインディングと arm64-v8a・x86_64 用ライブラリ、単体テスト、デバッグ APK、端末テスト用 APK |
+| [Apple](../.github/workflows/apple.yml) | macOS 26 | Swift バインディング、端末用とシミュレータ用ライブラリ、Mac のユニバーサルバイナリ、XcodeGen。配布署名をせず macOS・iOS アプリをビルドし、iPhone シミュレータで BridgeTests を実行 |
 | [公式同期](../.github/workflows/service.yml) | Ubuntu | Node.js 24、OpenSSL、固定バージョンの pnpm。[ローカルの Worker・SQLite・R2 と隔離復元試験](backup-recovery.md)、課金の模擬応答、Wrangler の dry-run |
 
-Android の端末試験は関連ファイルを main・master に push したとき、または **Android and Apple clients** を手動実行して emulator をオンにしたときに走る。プルリクエストでは端末テスト用 APK のビルドまで行う。
+Android と Apple は独立して実行する。片方の OS だけを修正した場合、もう片方のビルドと試験は中断しない。共通コアと同期試験スクリプトの変更は両方で確認する。
+
+Android の端末試験は関連ファイルを main・master に push したとき、または **Android client** を手動実行して emulator をオンにしたときに走る。プルリクエストでは端末テスト用 APK のビルドまで行う。
 
 [端末試験スクリプト](../scripts/mobile-sync.sh) は [GitHub ホストランナー](https://docs.github.com/en/actions/reference/workflows-and-actions/variables) で一時的な Vault を作成し、Server にループバック経由で接続する。サンプルには日本語、絵文字と CRLF が含まれる。アプリで Vault を開き直し、初回承認前の転送が 0 件であること、承認後に元のバイト列が届くこと、返信をホスト側で受信できることを試す。物理端末にはインストールしない。
 

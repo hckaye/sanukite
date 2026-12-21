@@ -9,9 +9,12 @@
 | [Rust と PC](../.github/workflows/desktop.yml) | Ubuntu 24.04、Windows Server 2025、macOS 26 | ワークスペースのテスト、TLS と同期、外部プロバイダーの模擬応答、CLI・コア・拡張ホスト・単体 Server の Release ビルドと Server の起動引数 |
 | 同上 | Windows | [Windows の手順](windows.md#ビルド)で ReadyToRun 版と Native AOT 版をそれぞれ ZIP 化。両方で初回同期、編集、AI の模擬 CLI 3 種、外部拡張 2 種と権限取り消しを確認。同じ 1 万件の Vault で各 20 回の起動、子プロセスを含むメモリ、検索、長文更新を比較 |
 | 同上 | Ubuntu | GTK 4 と GtkSourceView 5 をリンクし、拡張ホストを同じディレクトリに配置。Xvfb 上で GTK の入力と再起動、ローカル Server との同期を確認 |
+| [単体 Server](../.github/workflows/server.yml) | Windows・Linux・macOS の x64 と Arm64 | 各 CPU 向けの Rust を選択し、登録方法、端末失効、復旧、TLS の試験と Server の単体パッケージ作成・起動を確認 |
 | [Android](../.github/workflows/android.yml) | Ubuntu | JDK 21、Android SDK 36、NDK 28.2、cargo-ndk 4.1.2。Kotlin バインディングと arm64-v8a・x86_64 用ライブラリ、単体テスト、デバッグ APK、端末テスト用 APK |
 | [Apple](../.github/workflows/apple.yml) | macOS 26 | Swift バインディング、端末用とシミュレータ用ライブラリ、Mac のユニバーサルバイナリ、XcodeGen。配布署名をせず macOS・iOS アプリをビルドし、iPhone シミュレータで BridgeTests を実行 |
 | [公式同期](../.github/workflows/service.yml) | Ubuntu | Node.js 24、OpenSSL、固定バージョンの pnpm。[ローカルの Worker・SQLite・R2 と隔離復元試験](backup-recovery.md)、課金の模擬応答、Wrangler の dry-run |
+
+[単体 Server の手順](server-run.md#ソースからビルド)は [GitHub のホストランナー](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)と [Rust のホスト対応ターゲット](https://doc.rust-lang.org/rustc/platform-support.html)を使用する。対象は `windows-2025`、`windows-11-arm`、`ubuntu-24.04`、`ubuntu-24.04-arm`、`macos-26-intel`、`macos-26`。アーカイブと SHA-256 の生成はランナー内で行い、バイナリをアップロードしない。
 
 Android と Apple は独立して実行する。片方の OS だけを修正した場合、もう片方のビルドと試験は中断しない。共通コアと同期試験スクリプトの変更は両方で確認する。
 

@@ -93,7 +93,7 @@ Sanukite が送受信するのは、Vault に保存された Markdown と指定�
 
 ## 4. Sanukite Server を 1 コマンドで起動する
 
-**同じ LAN なら、実行ファイルを 1 個ダウンロードし、設定ファイルを書かずに招待 QR を表示できる** ことを P2 の目標にする。Windows・Linux・macOS の OS 別、CPU 別（x86_64／Arm64）に配布する。Rust の実行ファイルに [SQLite](https://github.com/rusqlite/rusqlite)、[rustls](https://rustls.dev/docs/rustls/)、[QR 生成](https://github.com/kennytm/qrcode-rust) を組み込み、Docker、外部 DB、追加のランタイムは不要にする。以下は実装予定の操作。
+**同じ LAN なら、実行ファイルを 1 個ダウンロードし、設定ファイルを書かずに招待 QR を表示できる** ことを P2 の目標にする。Windows・Linux・macOS の OS 別、CPU 別（x86_64／Arm64）に配布する。Rust の実行ファイルに [SQLite](https://github.com/rusqlite/rusqlite)、[rustls](https://rustls.dev/docs/rustls/)、[QR 生成](https://github.com/kennytm/qrcode-rust) を組み込み、Docker、外部 DB、追加のランタイムは不要にする。[単体版の作成方法と起動オプション](server-run.md)を参照。
 
 ### 最初のノートを同期する
 

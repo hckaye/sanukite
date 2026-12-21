@@ -27,20 +27,4 @@ libsecret-tools とロック解除済みの Secret Service、外部拡張には 
 システムの共有ライブラリは同梱していません。
 '@ | Set-Content -LiteralPath "$dist/README.txt" -Encoding utf8NoBOM
 
-$output = [IO.File]::Create($archive)
-try {
-    $gzip = [IO.Compression.GZipStream]::new($output,[IO.Compression.CompressionLevel]::Optimal)
-    $tar = [System.Formats.Tar.TarWriter]::new($gzip)
-    try {
-        foreach ($file in $programs + $documents) {
-            $entry = [System.Formats.Tar.UstarTarEntry]::new('RegularFile',"linux-x64/$file")
-            $entry.Mode = [IO.UnixFileMode]$(if ($file -in $programs) { 493 } else { 420 }) # 0755 / 0644
-            $stream = [IO.File]::OpenRead((Join-Path $dist $file))
-            try {
-                $entry.DataStream = $stream
-                $tar.WriteEntry($entry)
-            } finally { $stream.Dispose() }
-        }
-    } finally { $tar.Dispose() }
-} finally { $output.Dispose() }
-Get-FileHash -LiteralPath $archive -Algorithm SHA256
+& "$PSScriptRoot/write-targz.ps1" -Archive $archive -Dist $dist -Prefix 'linux-x64' -Programs $programs -Documents $documents

@@ -6,6 +6,8 @@
 
 ## 直近の変更
 
+- [単体 Server の作成](docs/server-run.md#ソースからビルド)は PowerShell 7.4 以降で `./scripts/package-server.ps1 -Build`。Windows x64 と Linux x64 の単体アーカイブを手元で作成した。実行ファイル 1 個、手順書とライセンスだけを含み、Server のデータや設定は収録しない。Windows は起動を確認した。3 OS × 2 CPU の [CI](.github/workflows/server.yml) は署名や配布を行わない。
+
 - 自前 Server の招待は、5 OS で接続前に HTTPS の接続先を表示する。共通の [inspectInvite](docs/bridge.md) は通信せず、招待を消費しない。招待の変更で PIN 欄を空にする。Windows の TLS 試験で表示用の URL と登録先が一致した。`--auth qr,pin` と `pair --method pin` の組み合わせでは PIN を含まない招待 QR も表示できる。全員に PIN を必須にする場合は `--auth pin` を使う。
 
 - [自前 Server](docs/server-run.md#登録方法を選ぶ) は初期設定で QR を使う。`--auth qr,pin,oidc --oidc-config ./oidc.json` で 3 方式を併用できる。`--auth pin` の初回は対話端末でそのまま PIN を設定できる。OIDC は管理端末でログインし、UserInfo の `sub` を Vault ごとに照合して使い切りの招待を発行する。

@@ -4,7 +4,7 @@
 
 ## LAN 内で使う
 
-1. Windows では PowerShell で `dist/windows-x64` を開き、`.\sanukite-server.exe` を実行する。Linux・macOS のソースビルドでは `./sanukite-server` を使う。SQLite、HTTPS、QR 表示を組み込んでいる。
+1. 単体版の ZIP または tar.gz を展開し、実行ファイルがあるフォルダーをターミナルで開く。Windows は `.\sanukite-server.exe`、Linux・macOS は `./sanukite-server` を実行する。Windows アプリの `windows-x64` と Linux アプリの `linux-x64` にも同じコマンドがある。実行に必要な SQLite、HTTPS と QR 表示は組み込み済み。
 2. プライベート IPv4 が複数あれば接続する LAN を選ぶ。既定ポートは TCP 47173。同一サブネットからの接続だけを受け付ける。LAN がない場合はその PC 内の接続に限定する。
 3. 既定の設定では初回に表示された招待文字列をクライアントに貼る。スマホでは招待 QR も使える。PIN を入力したり「接続」を押したりする前に、表示された HTTPS の接続先が Server の画面と一致することを確認する。QR が折り返される場合は端末の幅を広げる。招待は 10 分間、1 回だけ有効。招待を見た人は対象 Vault に接続できるため、画面共有やログ収集を止めてから表示する。
 4. 2 台目や期限切れの再発行は、同じ OS ユーザーが別の端末で `.\sanukite-server.exe pair` を実行する。既定の Vault は `main`。別の Vault 用には `.\sanukite-server.exe pair --vault 研究` を使う。未登録名なら新規作成になる。
@@ -90,10 +90,16 @@ Vault 外の非公開ファイルに次の形式で設定する。実際の値�
 
 ## ソースからビルド
 
+エディタや .NET アプリをビルドせずに Server だけを作成できる。ビルド環境には Rust と対象 OS のネイティブ C コンパイラーが必要。リポジトリ直下で以下を実行する。
+
 ```sh
 cargo test -p sanukite-server -p sanukite-transport
-cargo build --release -p sanukite-server
+cargo build --release --locked -p sanukite-server
 ```
+
+実行ファイルは `target/release` に出力される。配布用の単体アーカイブが必要な場合は PowerShell 7.4 以上から `./scripts/package-server.ps1 -Build` を実行する。Windows では [C ランタイムの静的リンク](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)を指定する。出力は `dist/Sanukite-Server-<OS>-<CPU>` の ZIP（Windows）または tar.gz（Linux・macOS）。実行ファイル 1 個と、この手順書、ライセンスと依存物の表示だけを同梱する。起動に PowerShell は不要。
+
+`./scripts/package-server.ps1` は既に作成済みのネイティブ Release を使う。Windows で `./scripts/linux-cross.ps1 -Release` を実行済みの場合は `./scripts/package-server.ps1 -LinuxCross` で Linux x64 版をまとめる。
 
 Windows の LLVM-MinGW 環境で外部 libunwind.dll への依存を除くには、リポジトリのルートで次を実行する。
 
@@ -103,4 +109,4 @@ cargo rustc --release -p sanukite-server --bin sanukite-server -- -Ctarget-featu
 llvm-objdump -p target/release/sanukite-server.exe | Select-String 'DLL Name'
 ```
 
-Windows x64 のループバック試験では HTTPS と WebSocket を実際に使用する。招待の再利用、失効、別サーバーの証明書、競合、再送、空本文と削除、バイナリ、復元を確認する。異なる端末間の LAN 接続、カメラ読み取り、実機での遅延、他 OS のビルドは別途検証が必要。
+Windows x64 のループバック試験では HTTPS と WebSocket を実際に使用する。招待の再利用、失効、別サーバーの証明書、競合、再送、空本文と削除、バイナリ、復元を確認する。異なる端末間の LAN 接続、カメラ読み取り、実機での遅延は別途検証が必要。OS 別の結果は [引き継ぎ](../HANDOFF.md) で管理する。

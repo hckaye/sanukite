@@ -1,0 +1,60 @@
+name: Standalone Server
+
+on:
+  pull_request:
+    paths: &changes
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/server/**'
+      - 'crates/transport/**'
+      - 'crates/providers/**'
+      - 'scripts/notices.ps1'
+      - 'scripts/package-server.ps1'
+      - 'scripts/write-targz.ps1'
+      - '.github/workflows/server.yml'
+  push:
+    branches: [main, master]
+    paths: *changes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-26-intel, target: x86_64-apple-darwin }
+          - { os: macos-26, target: aarch64-apple-darwin }
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      RUSTUP_TOOLCHAIN: stable-${{ matrix.target }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select native Rust
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          if ((rustc -vV) -notcontains 'host: ${{ matrix.target }}') { throw 'Wrong Rust host' }
+      - name: Test Server enrollment and TLS
+        run: cargo test --locked -p sanukite-server
+      - name: Package and launch the standalone Server
+        run: ./scripts/package-server.ps1 -Build

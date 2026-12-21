@@ -140,21 +140,15 @@ jobs:
           request='["function check() { return { items: [] } }","check","x"]'
           own='(allow process-exec (literal (param "WORKER")))(allow file-read* (literal (param "WORKER")))'
           base="(version 1)(deny default)$own"'(allow file-read* (subpath "/usr/lib") (subpath "/System/Library"))(allow file-read-data (literal "/"))'
-          metadata='(allow file-read-metadata)'
-          sysctl='(allow sysctl-read)'
-          cryptex='(allow file-read* (subpath "/System/Volumes/Preboot/Cryptexes") (subpath "/private/var/db/dyld"))'
+          names='(allow sysctl-read (sysctl-name "hw.pagesize_compat") (sysctl-name "kern.osproductversion") (sysctl-name "kern.iossupportversion") (sysctl-name "kern.osvariant_status") (sysctl-name "hw.ephemeral_storage") (sysctl-name "security.mac.lockdown_mode_state") (sysctl-name "kern.bootargs"))'
           attempt() {
             out=$(printf '%s' "$request" | /usr/bin/sandbox-exec -D "WORKER=$worker" -p "$2" "$worker" 2>&1)
             echo "$1: exit $? ${out:0:300}"
           }
           out=$(printf '%s' "$request" | "$worker" 2>&1); echo "no sandbox: exit $? ${out:0:300}"
-          attempt 'profile of the app' "$base"
-          attempt 'with metadata' "$base$metadata"
-          attempt 'with sysctl' "$base$sysctl"
-          attempt 'with cryptex' "$base$cryptex"
-          attempt 'with metadata, sysctl' "$base$metadata$sysctl"
-          attempt 'with metadata, sysctl, cryptex' "$base$metadata$sysctl$cryptex"
-          attempt 'those and mach-lookup' "$base$metadata$sysctl$cryptex(allow mach-lookup)"
+          attempt 'profile of the app' "$base$names"
+          attempt 'only the page size' "$base"'(allow sysctl-read (sysctl-name "hw.pagesize_compat"))'
+          attempt 'every sysctl' "$base"'(allow sysctl-read)'
           attempt 'system.sb' "(version 1)(deny default)(import \"system.sb\")$own"
           sleep 10
           echo '--- sandbox log'

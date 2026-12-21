@@ -133,10 +133,12 @@ fn start(source: &str, command: &str, selection: &str, quiet: bool) -> Result<St
         #[cfg(target_os = "macos")]
         let mut cmd = {
             // The loader of macOS 26 lists the root folder while it looks for its shared
-            // cache, and ends the worker with SIGABRT when the profile refuses that.
+            // cache, and ends the worker with SIGABRT when the profile refuses that. The
+            // runtime then asks the kernel for the size of a page and for facts about the
+            // system. Without the size it cannot map the guard page of its stack.
             let mut cmd = Command::new("/usr/bin/sandbox-exec");
             cmd.arg("-D").arg(format!("WORKER={}",worker.display()))
-                .args(["-p",r#"(version 1)(deny default)(allow process-exec (literal (param "WORKER")))(allow file-read* (literal (param "WORKER")) (subpath "/usr/lib") (subpath "/System/Library"))(allow file-read-data (literal "/"))"#]).arg(&worker);
+                .args(["-p",r#"(version 1)(deny default)(allow process-exec (literal (param "WORKER")))(allow file-read* (literal (param "WORKER")) (subpath "/usr/lib") (subpath "/System/Library"))(allow file-read-data (literal "/"))(allow sysctl-read (sysctl-name "hw.pagesize_compat") (sysctl-name "kern.osproductversion") (sysctl-name "kern.iossupportversion") (sysctl-name "kern.osvariant_status") (sysctl-name "hw.ephemeral_storage") (sysctl-name "security.mac.lockdown_mode_state") (sysctl-name "kern.bootargs"))"#]).arg(&worker);
             cmd
         };
         let mut child = cmd

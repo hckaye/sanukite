@@ -56,6 +56,7 @@ jobs:
           image="system-images;android-35;google_apis;x86_64"
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           mkdir -p "$ANDROID_AVD_HOME"
           sdkmanager "emulator" "$image"
           emulator -accel-check
@@ -103,7 +104,15 @@ jobs:
       - name: Run native bridge and Linux sync tests on a disposable emulator
         if: github.event_name == 'push' || inputs.emulator
         timeout-minutes: 15
-        run: bash scripts/mobile-sync.sh Android
+        run: |
+          adb devices -l
+          timeout 60 adb wait-for-device
+          bash scripts/mobile-sync.sh Android
+      - name: Report emulator state on failure
+        if: failure() && (github.event_name == 'push' || inputs.emulator)
+        run: |
+          df -h "$RUNNER_TEMP"
+          tail -n 40 "$RUNNER_TEMP/emulator.log" || true
       - name: Stop Android emulator
         if: always() && (github.event_name == 'push' || inputs.emulator)
         run: adb emu kill || true

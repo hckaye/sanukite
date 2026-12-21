@@ -6,6 +6,8 @@
 
 ## 直近の変更
 
+- [iPhone シミュレータと macOS](https://github.com/hckaye/sanukite/actions/runs/50695973707/job/156433827871) で双方向同期を確認した。再オープン時の Keychain 復元、承認前の受信 0 件、承認後の日本語と CRLF の保持、返信のバイト一致を確認。Android のエミュレータはジョブを分割して起動を先に確認するよう変更し、[再実行](https://github.com/hckaye/sanukite/actions/runs/50698326249) で起動に成功した。その後の工程で ADB の場所を見失ったため、`GITHUB_PATH` に platform-tools を追加した。
+
 - [PC の最新 CI](https://github.com/hckaye/sanukite/actions/runs/50696722403) は Windows・Ubuntu・macOS の全ジョブ合格。Windows の検索から同じノートへ戻るときに Undo 履歴を維持する。長文で同期・外部変更があった場合、前後の一致部分を除いた UTF-16 範囲だけを更新する。原文と一致しなければ全文を再読込する。Vault 切替時は同じパスでも再利用しない。
 
 - 認証追加後の [PC](https://github.com/hckaye/sanukite/actions/runs/50649783376) と [モバイル・Mac](https://github.com/hckaye/sanukite/actions/runs/50649783435) は全ジョブ合格。iPhone シミュレータの 9 件すべてが通った。[公式 Sync](https://github.com/hckaye/sanukite/actions/runs/50650103157) も 24 件と dry-run が合格。手元では Windows 版を再発行し、Linux の Release 版と双方向 TLS 同期を再確認した。公式 Worker はブラウザ・QR に相当する 2 組の模擬トークンで同一アカウントの契約を共有し、別アカウントと区別する試験が通った。
@@ -49,7 +51,7 @@ Windows では PowerShell 7.4 以降から次を実行する。
 | 範囲 | 入口と確認状況 |
 | --- | --- |
 | Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 34 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
-| ネイティブ UI | [Windows](apps/windows) は WinUI で 45 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件と DLL 経由の 4 件に加えて CI で APK ビルド済み。[Apple](apps/apple) は Xcode のビルドとシミュレータ 9 件が合格。 |
+| ネイティブ UI | [Windows](apps/windows) は WinUI で 45 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件と DLL 経由の 4 件に加えて CI で APK ビルド済み。[Apple](apps/apple) は Xcode のビルドとシミュレータ 10 件が合格。 |
 | 外部同期 | [接続コード](crates/providers) と [登録手順](docs/providers.md)。GitHub・Dropbox・OneDrive・Google Drive・Box は実アカウント未検証。Box は認可中継が必要。iCloud は OS のフォルダー連携が使える環境に限る。 |
 | AI と拡張 | PC は AI 専用パネルで Codex・Claude Code・Gemini CLI を選ぶ。3 種の代替 CLI で 2 往復を確認。実アカウントでの許可、停止、送信は未検証。[外部 MCP](docs/clients.md) と [JavaScript 拡張](docs/plugins.md)。Windows は 2 種の外部拡張と権限取り消しを確認。 |
 | 公式 Sync と広告削除 | [サービス](services/sync) は CI で 24 件と dry-run に合格。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |

@@ -32,6 +32,8 @@ final class BridgeTests: XCTestCase {
         let received = try await reopened.get(SyncResult.self, "sync", credential)
         XCTAssertEqual(received.received, 1)
         XCTAssertEqual(try Data(contentsOf: file), Data("讃岐 🌸\r\n".utf8))
+        let original = try await reopened.get(Note.self, "read", ["path": "旅.md"])
+        try await reopened.run("save", ["path": "旅.md", "text": "iOS で更新 🌸\r\n", "version": original.version])
         try await reopened.run("save", ["path": "返信.md", "text": "iOS で追記 🌸\n", "version": ""])
         let sent = try await reopened.get(SyncResult.self, "sync", credential)
         XCTAssertEqual(sent.pending, 0)

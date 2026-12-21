@@ -37,8 +37,10 @@ class ServerTest {
             reopened.run("approveSync", "token" to preview.getString("token"))
             assertEquals(1, reopened.obj("sync", credential).getInt("received"))
             assertEquals("讃岐 🌸\r\n", File(reopened.vault, "旅.md").readText())
+            val version = reopened.obj("read", "path" to "旅.md").getString("version")
+            reopened.obj("save", "path" to "旅.md", "text" to "Android で更新 🌸\r\n", "version" to version)
             reopened.obj("save", "path" to "返信.md", "text" to "Android で追記 🌸\n", "version" to "")
-            assertEquals(1, reopened.obj("sync", credential).getInt("sent"))
+            assertEquals(2, reopened.obj("sync", credential).getInt("sent"))
         } finally {
             secret.clear()
         }

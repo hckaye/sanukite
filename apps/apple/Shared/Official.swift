@@ -266,6 +266,7 @@ private struct DeviceLogin: View {
         let qr: Data?
         let url, user_code, pending, token, refresh: String?
         let interval: UInt64?
+        let expires: TimeInterval?
     }
     let core: Core
     let cloud: Official
@@ -274,16 +275,27 @@ private struct DeviceLogin: View {
     @State private var image: Image?
     @State private var instructions = ""
     @State private var failed = false
+    @State private var request: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 14) {
             Text("QR ログイン").font(.title2)
-            if let image {
-                image.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 260, maxHeight: 260)
-            } else if !failed { ProgressView() }
-            Text(instructions).multilineTextAlignment(.center)
-            Button(failed ? "閉じる" : "キャンセル") { dismiss() }
-        }.padding(24).frame(minWidth: 290).task { await authenticate() }
+            ScrollView {
+                if let image {
+                    image.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 260, maxHeight: 260)
+                } else if !failed { ProgressView() }
+                Text(instructions).multilineTextAlignment(.center).textSelection(.enabled)
+            }
+            Button(failed ? "閉じる" : "キャンセル") {
+                request?.cancel()
+                dismiss()
+            }
+        }.padding(24).frame(minWidth: 290)
+        #if os(macOS)
+        .frame(width: 410, height: 510)
+        #endif
+        .onAppear { request = Task { await authenticate() } }
+        .onDisappear { request?.cancel() }
     }
 
     @MainActor private func authenticate() async {
@@ -291,7 +303,9 @@ private struct DeviceLogin: View {
             var fields = config.oidc
             fields["redirect_uri"] = "app.sanukite.oauth://callback"
             var step = try await core.get(Step.self, "oidcDeviceBegin", ["settings": fields])
-            guard let data = step.qr, let url = step.url, let code = step.user_code else { throw Failure("QR を取得できません") }
+            try Task.checkCancellation()
+            guard let data = step.qr, let url = step.url, let code = step.user_code,
+                  let expires = step.expires else { throw Failure("QR を取得できません") }
             #if os(iOS)
             guard let bitmap = UIImage(data: data) else { throw Failure("QR を表示できません") }
             image = Image(uiImage: bitmap)
@@ -299,7 +313,8 @@ private struct DeviceLogin: View {
             guard let bitmap = NSImage(data: data) else { throw Failure("QR を表示できません") }
             image = Image(nsImage: bitmap)
             #endif
-            instructions = "別の端末で読み取り、URL とコードを確認して承認してください。\n\(url)\n\(code)"
+            let time = Date(timeIntervalSince1970: expires).formatted(date: .omitted, time: .standard)
+            instructions = "別の端末で読み取り、URL とコードを確認して承認してください。\n\(url)\n\(code)　有効期限 \(time)"
             while let pending = step.pending, let interval = step.interval {
                 try await Task.sleep(nanoseconds: interval * 1_000_000_000)
                 step = try await core.get(Step.self, "oidcDevicePoll", ["pending": pending])

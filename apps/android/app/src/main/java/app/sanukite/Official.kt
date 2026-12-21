@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -170,13 +172,21 @@ class Official(private val context: Context) {
     var image by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var instructions by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
+    var request by remember { mutableStateOf<Job?>(null) }
+    val cancel = {
+        request?.cancel()
+        close()
+    }
     LaunchedEffect(d) {
+        request = currentCoroutineContext().job
         try {
             d.deviceSignIn { step ->
                 val bytes = android.util.Base64.decode(step.getString("qr"), android.util.Base64.DEFAULT)
                 image = checkNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
+                val expires = java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM)
+                    .format(java.util.Date(step.getLong("expires") * 1000L))
                 instructions = "別の端末で読み取り、URL とコードを確認して承認してください。\n" +
-                    step.getString("url") + "\n" + step.getString("user_code")
+                    step.getString("url") + "\n" + step.getString("user_code") + "　有効期限 " + expires
             }
             close()
         } catch (error: CancellationException) { throw error }
@@ -186,14 +196,14 @@ class Official(private val context: Context) {
             instructions = "ログインできませんでした。もう一度お試しください。"
         }
     }
-    AlertDialog(onDismissRequest = close, title = { Text("QR ログイン") }, text = {
-        Column {
+    AlertDialog(onDismissRequest = cancel, title = { Text("QR ログイン") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             val bitmap = image
             if (bitmap != null) androidx.compose.foundation.Image(bitmap, "ログイン用 QR", Modifier.fillMaxWidth().aspectRatio(1f))
             else if (!failed) LinearProgressIndicator()
-            Text(instructions)
+            SelectionContainer { Text(instructions) }
         }
-    }, confirmButton = { TextButton(onClick = close) { Text(if (failed) "閉じる" else "キャンセル") } })
+    }, confirmButton = { TextButton(onClick = cancel) { Text(if (failed) "閉じる" else "キャンセル") } })
 }
 
 @Composable fun OfficialPlan(d: Desk, store: PlayStore) {

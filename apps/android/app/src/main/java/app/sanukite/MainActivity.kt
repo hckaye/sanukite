@@ -436,7 +436,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
 }
 @Composable private fun Sync(d: Desk, store: PlayStore) {
     var invite by remember { mutableStateOf("") }
-    var pin by remember { mutableStateOf("") }
+    var pin by remember(invite) { mutableStateOf("") }
     val context = LocalContext.current
     Header("同期先")
     Text(d.vaultName + "　" + d.connection)
@@ -478,6 +478,10 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     if (!d.linked) {
         Providers(d)
         Header("Sanukite Server")
+        var origin by remember(invite) { mutableStateOf<String?>(null) }
+        LaunchedEffect(invite) {
+            if (invite.isNotBlank()) origin = d.inviteOrigin(invite)
+        }
         Text("接続後に保存先と同期する内容を確認できます。同期後はサーバー管理者が本文と添付を閲覧できる場合があります。")
         Button(onClick = {
             GmsBarcodeScanning.getClient(context).startScan().addOnSuccessListener {
@@ -487,9 +491,15 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         }) { Text("招待 QR を読み取る") }
         OutlinedTextField(invite, { invite = it }, label = { Text("招待文字列") }, singleLine = true,
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-        OutlinedTextField(pin, { if (it.length <= 12) pin = it }, label = { Text("PIN（設定された招待のみ）") },
+        origin?.let {
+            if (it.isEmpty()) Text("招待文字列を確認してください。", color = MaterialTheme.colorScheme.error)
+            else Text("接続先  $it")
+        }
+        val valid = !origin.isNullOrEmpty()
+        OutlinedTextField(pin, { if (it.length <= 12) pin = it }, enabled = valid, label = { Text("PIN（設定された招待のみ）") },
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
             singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-        Button({ d.pair(invite, pin); invite = ""; pin = "" }, enabled = invite.isNotBlank() && !d.busy) { Text("接続して内容を確認") }
+        Button({ d.pair(invite, pin); invite = ""; pin = "" }, enabled = valid && !d.busy) { Text("接続して内容を確認") }
     }
 }
 @Composable private fun Compare(title: String, text: String) {

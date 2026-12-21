@@ -275,9 +275,51 @@ impl Ui {
                 .placeholder_text("PIN（設定された招待のみ）")
                 .build();
             let form = gtk::Box::new(Vertical, 8);
+            let destination = message("招待を貼り付けると接続先を表示します。");
             form.append(&invite);
+            form.append(&destination);
             form.append(&pin);
-            if self.ask("Sanukite Server", &form, "接続", "").await != gtk::ResponseType::Accept {
+            let dialog = self.dialog("Sanukite Server", &form);
+            dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+            let connect = dialog.add_button("接続", gtk::ResponseType::Accept);
+            connect.set_sensitive(false);
+            pin.set_sensitive(false);
+            let entry = pin.clone();
+            let ui = self.clone();
+            invite.connect_changed(move |input| {
+                entry.set_text("");
+                entry.set_sensitive(false);
+                connect.set_sensitive(false);
+                let code = input.text();
+                if code.is_empty() {
+                    destination.set_text("招待を貼り付けると接続先を表示します。");
+                    return;
+                }
+                destination.set_text("接続先を確認中…");
+                let input = input.clone();
+                let (entry, connect, destination) =
+                    (entry.clone(), connect.clone(), destination.clone());
+                ui.spawn(move |ui| async move {
+                    let preview = ui
+                        .call("inspectInvite", json!({"invite":code.as_str()}))
+                        .await
+                        .ok();
+                    if input.text() != code {
+                        return Ok(());
+                    }
+                    if let Some(url) = preview.as_ref().and_then(|p| p["origin"].as_str()) {
+                        destination.set_text(&format!("接続先  {url}"));
+                        entry.set_sensitive(true);
+                        connect.set_sensitive(true);
+                    } else {
+                        destination.set_text("招待文字列を確認してください。");
+                    }
+                    Ok(())
+                });
+            });
+            let response = dialog.run_future().await;
+            dialog.close();
+            if response != gtk::ResponseType::Accept {
                 return Ok(false);
             }
             let paired = self

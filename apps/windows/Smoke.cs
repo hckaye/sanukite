@@ -272,7 +272,9 @@ public sealed partial class Workspace
             long hostBytes = host.WorkingSet64;
             var tree = BenchMemory.Tree(host);
             check(tree.Count >= 2 && tree.WorkingSet > hostBytes, "Memory sample includes local Server");
+            var origin = await vault.InviteOrigin(invite);
             var pair = await vault.Call<Pairing>("pair", new() { ["invite"] = invite, ["device"] = "WinUI test", ["review"] = true });
+            check(origin == pair.Origin && origin.StartsWith("https://127.0.0.1:"), "Local invitation preview matches TLS destination");
             var queued = await vault.Call<SyncDetails>("syncDetails");
             var held = await vault.Call<SyncResult>("sync", new() { ["credentials"] = pair.Credentials });
             var plan = await vault.Call<SyncPreview>("syncPreview", new() { ["credentials"] = pair.Credentials });

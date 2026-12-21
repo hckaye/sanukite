@@ -261,7 +261,7 @@ struct Core {
         if !selectedFolder { try fs.createDirectory(at: root, withIntermediateDirectories: true) }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = operation == "parse" || operation == "cancelSearch"
+        let stateless = operation == "parse" || operation == "cancelSearch" || operation == "inspectInvite"
         if !stateless { try prepare() }
         var request = fields
         request["op"] = operation

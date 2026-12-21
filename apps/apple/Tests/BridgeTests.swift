@@ -14,9 +14,11 @@ final class BridgeTests: XCTestCase {
             try? Secret.put(root.path, nil)
             try? FileManager.default.removeItem(at: root)
         }
+        let target = try await core.get([String: String].self, "inspectInvite", ["invite": invite])
         let pair = try await core.get(Connected.self, "pair", [
             "invite": invite, "device": "iOS Simulator", "review": true
         ])
+        XCTAssertEqual(try XCTUnwrap(target["origin"]), pair.origin)
         try Secret.put(root.path, pair.credentials)
         let reopened = Core(root: root, external: false)
         let credential = ["credentials": try XCTUnwrap(Secret.get(root.path))]

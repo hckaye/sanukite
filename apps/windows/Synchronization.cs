@@ -85,10 +85,34 @@ public sealed partial class Workspace
             {
                 if (session.OsFolder) throw new IOException("OS の同期を解除し、先に「この端末のみ」を選んでください。");
                 var invite = new PasswordBox { Header = "招待文字列", PlaceholderText = "Server の招待を貼り付けてください" };
-                var pin = new PasswordBox { Header = "PIN（設定された招待のみ）", MaxLength = 12 };
+                var destination = Label("招待を貼り付けると接続先を表示します。");
+                var pin = new PasswordBox { Header = "PIN（設定された招待のみ）", MaxLength = 12, IsEnabled = false };
                 var warning = Label(vault.Root + "\n\nこの Vault の Markdown と添付を送受信します。サーバー管理者は内容を読めます。誤削除も他端末へ伝わります。");
-                if (!await Confirm("Sanukite Server", Column(warning, invite, pin), "接続") || invite.Password.Trim() == "") return;
                 var owner = vault;
+                var choice = await Ask("Sanukite Server", Column(warning, invite, destination, pin), "接続", init: dialog =>
+                {
+                    int revision = 0;
+                    dialog.IsPrimaryButtonEnabled = false;
+                    dialog.Closing += (_, _) => ++revision;
+                    invite.PasswordChanged += async (_, _) =>
+                    {
+                        int check = ++revision;
+                        dialog.IsPrimaryButtonEnabled = pin.IsEnabled = false;
+                        pin.Password = "";
+                        string code = invite.Password.Trim();
+                        destination.Text = code == "" ? "招待を貼り付けると接続先を表示します。" : "接続先を確認中…";
+                        if (code == "") return;
+                        try
+                        {
+                            var origin = await owner.InviteOrigin(code);
+                            if (check != revision) return;
+                            destination.Text = $"接続先  {origin}";
+                            dialog.IsPrimaryButtonEnabled = pin.IsEnabled = true;
+                        }
+                        catch (Exception) { if (check == revision) destination.Text = "招待文字列を確認してください。"; }
+                    };
+                });
+                if (choice != ContentDialogResult.Primary || owner != vault || !pin.IsEnabled) return;
                 syncing = true;
                 try
                 {

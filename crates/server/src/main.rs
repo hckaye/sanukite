@@ -91,7 +91,7 @@ fn print_qr(value: &str) -> Result<()> {
     );
     Ok(())
 }
-fn display(invite: &Invite, force: bool, method: Method) -> Result<()> {
+fn display(invite: &Invite, force: bool, method: Method, qr_allowed: bool) -> Result<()> {
     let visible = io::stdout().is_terminal();
     if !visible && !force {
         eprintln!("招待の表示には端末で sanukite-server pair を実行してください。");
@@ -100,9 +100,13 @@ fn display(invite: &Invite, force: bool, method: Method) -> Result<()> {
     let value = invite.encode();
     if visible {
         println!("Sanukite への招待（1 回限り、10 分間有効）");
+        println!("接続先  {}", invite.origin());
+        if qr_allowed && method != Method::Oidc {
+            print_qr(&value)?;
+        }
         match method {
-            Method::Qr => print_qr(&value)?,
-            Method::Pin => println!("招待を貼り付け、設定した PIN を入力してください。"),
+            Method::Qr => (),
+            Method::Pin => println!("招待をアプリで開き、別途設定した PIN を入力してください。"),
             Method::Oidc => {
                 println!("認証が完了しました。招待を登録する端末だけに渡してください。")
             }
@@ -186,7 +190,7 @@ fn pair(dir: &std::path::Path, vault: &str, requested: Option<Method>, show: boo
             })
         }
     }?;
-    display(&invite, show, method)
+    display(&invite, show, method, policy.methods.contains(&Method::Qr))
 }
 
 #[tokio::main]
@@ -261,7 +265,7 @@ async fn main() -> Result<()> {
                 dir.display()
             );
             if let Some(invite) = server.first_invite.take() {
-                display(&invite, args.show_invite, Method::Qr)?;
+                display(&invite, args.show_invite, Method::Qr, true)?;
             }
             let methods = Store::open(&dir)?.policy()?.methods;
             if methods.is_empty() {

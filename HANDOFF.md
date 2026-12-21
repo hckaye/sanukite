@@ -6,6 +6,8 @@
 
 ## 直近の変更
 
+- 自前 Server の招待は、5 OS で接続前に HTTPS の接続先を表示する。共通の [inspectInvite](docs/bridge.md) は通信せず、招待を消費しない。招待の変更で PIN 欄を空にする。Windows の TLS 試験で表示用の URL と登録先が一致した。`--auth qr,pin` と `pair --method pin` の組み合わせでは PIN を含まない招待 QR も表示できる。全員に PIN を必須にする場合は `--auth pin` を使う。
+
 - [自前 Server](docs/server-run.md#登録方法を選ぶ) は初期設定で QR を使う。`--auth qr,pin,oidc --oidc-config ./oidc.json` で 3 方式を併用できる。`--auth pin` の初回は対話端末でそのまま PIN を設定できる。OIDC は管理端末でログインし、UserInfo の `sub` を Vault ごとに照合して使い切りの招待を発行する。
 - `--auth closed` を指定して再起動すると新規登録が止まる。設定を DB に保存し、変更すると未使用の招待が失効する。登録済みの端末は引き続き同期でき、`revoke` で個別に失効できる。Windows で対話入力、登録停止後の招待発行拒否、TLS での既存端末の接続を確認した。
 - [公式 Sync](docs/official-sync-run.md#公式アカウントとqrログイン) はブラウザと QR で同じ認証基盤を使う。5 OS で QR の取得中からキャンセルでき、端末の現地時刻で有効期限を表示する。WinUI の実際のダイアログでキャンセル後に模擬の承認を返し、破棄と再ログインを確認した。[公式 Worker の CI](https://github.com/hckaye/sanukite/actions/runs/50650103157) は 24 件と dry-run が合格。Google・Apple の実アカウントとカメラは未検証。
@@ -46,7 +48,7 @@ Windows では PowerShell 7.4 以降から次を実行する。
 | 範囲 | 入口と確認状況 |
 | --- | --- |
 | Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 35 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
-| ネイティブ UI | [Windows](apps/windows) は WinUI で 48 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件、APK ビルドとエミュレータ 8 件が合格。[Apple](apps/apple) は Xcode のビルドとシミュレータ 10 件が合格。 |
+| ネイティブ UI | [Windows](apps/windows) は WinUI で 49 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件、APK ビルドとエミュレータ 8 件が合格。[Apple](apps/apple) は Xcode のビルドとシミュレータ 10 件が合格。 |
 | 外部同期 | [接続コード](crates/providers) と [登録手順](docs/providers.md)。GitHub・Dropbox・OneDrive・Google Drive・Box は実アカウント未検証。Box は認可中継が必要。iCloud は OS のフォルダー連携が使える環境に限る。 |
 | AI と拡張 | PC は AI 専用パネルで Codex・Claude Code・Gemini CLI を選ぶ。3 種の代替 CLI で 2 往復を確認。実アカウントでの許可、停止、送信は未検証。[外部 MCP](docs/clients.md) と [JavaScript 拡張](docs/plugins.md)。Windows は 2 種の外部拡張と権限取り消しを確認。 |
 | 公式 Sync と広告削除 | [サービス](services/sync) は CI で 24 件と dry-run に合格。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |

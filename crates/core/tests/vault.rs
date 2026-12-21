@@ -433,6 +433,15 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
         ))
         .unwrap();
     let first = host.first_invite.as_ref().unwrap().encode();
+    // Inspect without a Vault or a running listener, then redeem the same invitation.
+    assert_eq!(
+        sanukite::execute(&json!({"op":"inspectInvite","invite":first})).unwrap(),
+        json!({"origin":host.origin})
+    );
+    assert!(
+        sanukite::execute(&json!({"op":"inspectInvite","invite":first.replace("https:", "http:")}))
+            .is_err()
+    );
     let server = runtime.spawn(host.serve());
     let devices: Vec<_> = (0..4)
         .map(|n| {

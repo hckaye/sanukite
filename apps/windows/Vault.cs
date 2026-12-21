@@ -136,6 +136,8 @@ internal sealed class Vault(string root)
 
     public Task Run(string op, JsonObject? fields = null) => Call<JsonElement>(op, fields);
     public Task<Note> Read(string path) => Call<Note>("read", new() { ["path"] = path });
+    public async Task<string> InviteOrigin(string invite) =>
+        (await Call<JsonElement>("inspectInvite", new() { ["invite"] = invite })).GetProperty("origin").GetString()!;
     public Task<Note> Save(Note note) => Call<Note>("save", new() { ["path"] = note.Path, ["text"] = note.Text, ["version"] = note.Version });
     public async Task<Parsed> Parse(string text, string path)
     {

@@ -727,6 +727,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         io { folders.export(uri, it) }
         problem = "フォルダを書き出しました"
     }
+    suspend fun inviteOrigin(invite: String) = io {
+        try { it.obj("inspectInvite", "invite" to invite).getString("origin") }
+        catch (_: IllegalStateException) { "" }
+    }
     fun pair(invite: String, pin: String) = transition {
         check(!linked && !external)
         cancelOAuth()

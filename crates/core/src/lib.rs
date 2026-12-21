@@ -32,6 +32,10 @@ pub fn execute(r: &Value) -> Result<Value> {
     let op = field(r, "op")?;
     match op {
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),
+        "inspectInvite" => {
+            let invite = sanukite_transport::Invite::parse(field(r, "invite")?)?;
+            return Ok(json!({"origin": invite.origin()}));
+        }
         "cancelSearch" => return index::cancel(r),
         "officialKey" => return cloud::new_key(),
         "officialHistory" | "officialRevision" => {

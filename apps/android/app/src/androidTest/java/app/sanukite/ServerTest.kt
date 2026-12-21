@@ -22,8 +22,10 @@ class ServerTest {
         val name = "sync-" + UUID.randomUUID()
         val db = Bridge(context, name)
         val secret = PairKey(context, name)
+        val origin = db.obj("inspectInvite", "invite" to invite).getString("origin")
         val pair = db.obj("pair", "invite" to invite, "device" to "Android emulator", "review" to true)
         try {
+            assertEquals(origin, pair.getString("origin"))
             secret.write(pair.getString("credentials"))
             val reopened = Bridge(context, name)
             val credential = "credentials" to PairKey(context, name).read()

@@ -494,6 +494,8 @@ struct Conflict: View {
 
 struct Connection: View {
     @ObservedObject var desk: Desk
+    @State private var origin: String?
+    @State private var invalidInvite = false
     var body: some View {
         Form {
             Section(desk.core.name) { Text(desk.connection) }
@@ -520,7 +522,29 @@ struct Connection: View {
                 Section("Sanukite Server") {
                     Text("承認後にノートと添付を送信します。サーバーの管理者は内容を閲覧できる場合があります。").font(.footnote)
                     SecureField("招待文字列", text: $desk.invite)
+                        .onChange(of: desk.invite) { _, _ in
+                            origin = nil
+                            invalidInvite = false
+                            desk.pairingPin = ""
+                        }
+                        .task(id: desk.invite) {
+                            let code = desk.invite
+                            guard !code.isEmpty else { return }
+                            let info = try? await desk.core.get([String: String].self, "inspectInvite", ["invite": code])
+                            guard !Task.isCancelled, desk.invite == code else { return }
+                            origin = info?["origin"]
+                            invalidInvite = origin == nil
+                        }
+                    if let origin {
+                        Text("接続先  \(origin)").textSelection(.enabled)
+                    } else if invalidInvite {
+                        Text("招待文字列を確認してください。").foregroundStyle(.red)
+                    }
                     SecureField("PIN（設定された招待のみ）", text: $desk.pairingPin)
+                        #if os(iOS)
+                        .keyboardType(.numberPad)
+                        #endif
+                        .disabled(origin == nil)
                         .onDisappear { desk.pairingPin = "" }
                     #if os(iOS)
                     if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
@@ -528,7 +552,7 @@ struct Connection: View {
                             .sheet(isPresented: $desk.scanner) { InviteScanner(desk: desk) }
                     }
                     #endif
-                    Button("接続して内容を確認") { desk.pair() }.disabled(desk.invite.isEmpty || desk.busy)
+                    Button("接続して内容を確認") { desk.pair() }.disabled(origin == nil || desk.busy)
                 }
             }
         }.formStyle(.grouped)

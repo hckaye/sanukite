@@ -55,8 +55,12 @@ struct WorkspaceCommands: Commands {
                 Button("原文") { desk?.switchMode(.source) }.keyboardShortcut("2")
                 Button("閲覧") { desk?.switchMode(.read) }.keyboardShortcut("3")
             }.disabled(desk == nil)
+            // iPadOS has this command and its shortcut in the menu of every split view, and
+            // ends an app that adds the shortcut a second time.
+            #if os(macOS)
             Button("サイドバーを切り替え") { toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.control, .command]).disabled(sidebar == nil)
+            #endif
             Divider()
         }
         CommandMenu("ノート") {
@@ -78,10 +82,12 @@ struct WorkspaceCommands: Commands {
         guard let desk, !desk.busy else { return }
         desk.present(panel)
     }
+    #if os(macOS)
     private func toggleSidebar() {
         let hidden = sidebar == NavigationSplitViewVisibility.detailOnly
         sidebar = hidden ? NavigationSplitViewVisibility.all : NavigationSplitViewVisibility.detailOnly
     }
+    #endif
 }
 
 struct Workspace: View {

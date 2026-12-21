@@ -6,8 +6,8 @@
 
 | 対象 | この環境で確認した範囲 | 残る確認 |
 | --- | --- | --- |
-| 共通 Rust・Server | `cargo test --locked --workspace --all-targets` で 34 件合格。121 件のファイル名・別名・本文を 1 文字、2 文字、長い語で全ページ検索して重複と欠落なし。初回同期の保留、一覧専用の権限も確認。保存と復旧、添付の版照合と送信待ちの更新、リンク解決・改名、MCP、拡張の承認と取り消し、暗号化、外部同期の模擬応答、TLS・WebSocket、招待・失効、復元。4 組のローカル Vault で競合を再現。PIN の 5 回制限と再利用拒否、認証設定の保持と変更時の招待失効、OIDC の Vault 別許可、模擬の QR 承認応答、下記の Windows から Debian へのバックアップ移行も確認 | 実際の認証基盤でのログイン、4 台の異なる OS と実ネットワークでの再接続、停電・空き容量不足 |
-| Windows | Release の WinUI アプリで 45 項目に合格。同じノート内の検索から戻っても Undo が使えることと、長文の一部を更新して絵文字が変わった後の本文一致を確認。長文末尾の入れ子の書式と UTF-16 位置、編集と Undo 後の本文、模擬した IME 変換中の検索保留、確定後の該当ノートと一致箇所の選択を確認。53 件を 1 文字で検索して別ページの候補へ復帰し、初回同期の確認画面と送信待ち一覧を構築。ループバック TLS 上で承認前の転送 0 件と承認後の全件送信を確認。長文の改行・タブ・書式に似た原文の保持、遅い保存先からの復帰中の入力保護、タスクの切替と取り消し、短い検索、入力変更時の中断、元のカーソル・検索結果への復帰、日本語・絵文字・末尾改行、保存、ライブ表示と Undo・Redo、リンク、ローカル画像、複数の提案の承認・却下・取り消し、タスク一覧、外部変更と下書きなど。別途ブラウザーの認証応答を IPv4・IPv6 のループバックで模擬し 22 項目を確認。配布者のアプリ設定を読み、Vault 内の設定を拒否する動作も CLI で確認 | 実キーボードでの IME 変換、フレーム計測、読み上げ、署名 |
+| 共通 Rust・Server | `cargo test --locked --workspace --all-targets` で 35 件合格。新規登録を閉じる前の招待は失効し、登録済み端末は再起動後も接続できた。Windows の対話端末で初回の PIN 入力が非表示になり、再入力後に招待が出ることも確認。121 件のファイル名・別名・本文を 1 文字、2 文字、長い語で全ページ検索して重複と欠落なし。初回同期の保留、一覧専用の権限も確認。保存と復旧、添付の版照合と送信待ちの更新、リンク解決・改名、MCP、拡張の承認と取り消し、暗号化、外部同期の模擬応答、TLS・WebSocket、招待・失効、復元。4 組のローカル Vault で競合を再現。PIN の 5 回制限と再利用拒否、認証設定の保持と変更時の招待失効、OIDC の Vault 別許可、模擬の QR 承認応答、下記の Windows から Debian へのバックアップ移行も確認 | 実際の認証基盤でのログイン、4 台の異なる OS と実ネットワークでの再接続、停電・空き容量不足 |
+| Windows | Release の WinUI アプリで 48 項目に合格。QR ログイン画面をキャンセルした後の模擬承認の破棄と再ログイン、起動中の Server を含むメモリ集計を確認。同じノート内の検索から戻っても Undo が使えることと、長文の一部を更新して絵文字が変わった後の本文一致を確認。長文末尾の入れ子の書式と UTF-16 位置、編集と Undo 後の本文、模擬した IME 変換中の検索保留、確定後の該当ノートと一致箇所の選択を確認。53 件を 1 文字で検索して別ページの候補へ復帰し、初回同期の確認画面と送信待ち一覧を構築。ループバック TLS 上で承認前の転送 0 件と承認後の全件送信を確認。長文の改行・タブ・書式に似た原文の保持、遅い保存先からの復帰中の入力保護、タスクの切替と取り消し、短い検索、入力変更時の中断、元のカーソル・検索結果への復帰、日本語・絵文字・末尾改行、保存、ライブ表示と Undo・Redo、リンク、ローカル画像、複数の提案の承認・却下・取り消し、タスク一覧、外部変更と下書きなど。別途ブラウザーの認証応答を IPv4・IPv6 のループバックで模擬し 22 項目を確認。配布者のアプリ設定を読み、Vault 内の設定を拒否する動作も CLI で確認 | 実キーボードでの IME 変換、フレーム計測、読み上げ、署名 |
 | JavaScript 拡張 | Windows の Release 版 CLI と隔離ワーカーを `scripts/test-plugins.ps1` で接続。読み取り専用の一覧と編集提案の 2 種をそれぞれ外部拡張として導入。未許可の実行と、権限取り消し後の再実行・提案の承認を拒否し、本文を保持した | Linux・Mac での隔離と権限取り消しの実行試験、各 OS のメモリと初回起動の測定 |
 | AI 専用パネル | `scripts/test-ai.ps1` がテスト用の 3 種の CLI で起動、標準入出力、応答の解釈、2 ターン目への継続を確認。さらに実際の Gemini CLI 0.74.1 でテスト用 Vault への MCP 接続を確認。Gemini CLI と Codex CLI 0.179.0-alpha.5.1 の両方で、Windows DLL からローカル模擬 API への 2 往復を確認 | 実アカウントの Codex・Claude Code・Gemini CLI への送信、許可設定と停止の実地確認 |
 | Linux | Debian 12 x86_64 の仮想環境で Release 版を起動。Xvfb 上の GTK で、クリックと Ctrl+Enter でのタスク切替、未完了タスクの一覧と本文の保持、各 1 回の Undo、コードブロックの保護、保存直後の検索、202 件の 5 ページ目を開いて同じ候補への復帰、カーソルの復元、分割と閲覧での編集制御、再起動後の復帰を確認。試験用の認証情報保管先で初回承認の保留と再起動を確認。CLI と QuickJS ワーカーも起動し、2 つの Vault で Server 経由の TLS 同期 3 件（ノート 2 件と PNG 1 件）、残り 0 件、競合 0 件を確認。1 MiB、4,096 行の日本語・絵文字・結合文字と CRLF を含む文書で最後のタスクを切り替え、Undo と分割編集の結果をバイト単位で照合。GTK 4.8 で分割編集中に GtkGizmo の割り当てに関する警告が 1 回出た。ブラウザー認証は GIO のループバック応答を含む模擬試験 3 件に合格 | 実機、Wayland、IME、キーリング、外部プラグイン隔離、一括承認の画面操作 |
@@ -16,6 +16,8 @@
 | 公式同期 | [公式 CI](https://github.com/hckaye/sanukite/actions/runs/50650103157) で Node.js 24 の 24 件と Wrangler dry-run に合格。模擬の OIDC トークン 2 組で同じ契約を復元し、別の発行元・宛先・期限切れを拒否する試験が通過。テナント間の分離、利用者別と全体の操作枠、復旧枠、残り 1 枠の同時購入、予約の期限切れ、販売停止後の復元と返金、販売時の採算判定、履歴、失効、バックアップ、隔離復元、決済照合、人数別の収支判定を確認。ローカルの workerd と模擬の認証・決済・バックアップ先を使用 | 事業者アカウント、実ストアの審査と購入・返金、実費、予算管理、障害復旧、暗号化と運用の独立レビュー |
 
 ## モバイルと PC の同期
+
+[Android と Linux](https://github.com/hckaye/sanukite/actions/runs/50702722114/job/156455100768) で端末試験 8 件、[iOS と macOS](https://github.com/hckaye/sanukite/actions/runs/50702722099/job/156455100591) で 10 件合格。PC が未送信の編集を保持している間に、スマホ側が同じノートの同じ行を変更して同期した。再接続時に競合が 1 件になり、PC 側で「両方を保持」を実行。再同期後の競合は 0 件で、各版の内容が CRLF と絵文字を含めバイト単位で一致した。実際に使ったのはエミュレータとシミュレータ。
 
 [Linux と Android の往復試験](https://github.com/hckaye/sanukite/actions/runs/50699572458/job/156445092429) では Linux 版 Server に Android 35 エミュレータから ADB のポート転送と TLS を使って接続した。使い切りの招待で登録し、再オープン時に Android Keystore で保護した接続情報を読み直し、初回承認まで受信が 0 件であることを確認した。承認後に日本語、絵文字、CRLF を含む本文を受信し、Android から送信した返信を Linux の CLI で照合した。残りの 7 件は検索、編集提案、タスク、添付、同期の承認条件と送信待ちの区別を扱う。
 
@@ -66,22 +68,25 @@ Windows 11 Home（10.0.26300）、Ryzen 7 8840U、電源設定「バランス」
 
 [前回](measurements/windows-runtime.json)の約 1 MiB の初回表示は 2,004 ms。[初回同期確認を追加した版](measurements/windows-paged.json)の長文は 4,841 ms、[読み込み変更後](measurements/windows-import.json)は 2,175 ms。日本語長文の文字を数値でエスケープして RichEditBox に渡し、元の本文と一致しない場合は読み込み方法を切り替える。別の比較用ビルドでは TextBox に切り替えると 3,982 ms で、途中への挿入にも 645 ms かかったため、RichEditBox を維持した。
 
-[Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 用に JSON の型情報をビルド時に生成するよう変更した。試験版はネイティブオブジェクトまで生成できたが、Microsoft C++ のリンク用ライブラリがこの環境にない。初回の [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50645399222) でリンクに成功したが、ノート一覧の構築で停止した。[C#/WinRT の生成設定](https://github.com/microsoft/CsWinRT/blob/master/docs/aot-trimming.md)を変更し、[2 回目の Windows CI](https://github.com/hckaye/sanukite/actions/runs/50647023593/job/156279833295) で通常版と Native AOT 版ともに初回同期を含む操作試験が通った。配布物は ReadyToRun 版。WinUI に必要なコンポーネントを選び、.NET の部分トリミングを適用した。`Microsoft.Windows.SDK.NET` と `WinRT.Runtime` にトリミングの警告 IL2104 が残る。起動と操作試験は通ったが、実サービス用の認証や OS のダイアログなど、未試験の経路も配布前に確認する。
+[Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 用に JSON の型情報をビルド時に生成するよう変更した。試験版はネイティブオブジェクトまで生成できたが、Microsoft C++ のリンク用ライブラリがこの環境にない。初回の [Windows CI](https://github.com/hckaye/sanukite/actions/runs/50645399222) でリンクに成功したが、ノート一覧の構築で停止した。[C#/WinRT の生成設定](https://github.com/microsoft/CsWinRT/blob/master/docs/aot-trimming.md)を変更し、[2 回目の Windows CI](https://github.com/hckaye/sanukite/actions/runs/50647023593/job/156279833295) で通常版と Native AOT 版ともに初回同期を含む操作試験が通った。このときの配布物は ReadyToRun 版。WinUI に必要なコンポーネントを選び、.NET の部分トリミングを適用した。`Microsoft.Windows.SDK.NET` と `WinRT.Runtime` にトリミングの警告 IL2104 が残る。起動と操作試験は通ったが、実サービス用の認証や OS のダイアログなど、未試験の経路も配布前に確認する。
 
 [メモリ比較用の追加測定](measurements/windows-memory.json)では、通常の配布設定に計測処理を加え、各条件 1 回ずつ索引更新の 500 ms 後に測った。空の Vault は 144.6 MB、1 件で 153.4 MB、1 万件で 159.0 MB。1 万件の .NET 管理ヒープの概算は 5.8 MB。空でも予算を超えるため、一覧の件数に依存しない部分の削減が必要。`./scripts/measure-windows.ps1 -CompareMemory` で再現できる。GPU や共有メモリの内訳は未分離。
 
 Windows Server 2025 の同じ CI ランナーで各 1 回計測した。索引更新後のワーキングセットは空・1 件・1 万件の順に通常版 99.5、117.7、122.7 MB、Native AOT 版 77.8、93.9、96.4 MB。ランナーと手元の PC は環境が異なる。基準機での 20 回の起動、表示中の合計メモリ、IME や入力、認証画面の確認は残る。
 
-### Windows 通常版と Native AOT 版の比較
+### Windows の発行形式による違い
 
-[Windows Server 2025 の CI](https://github.com/hckaye/sanukite/actions/runs/50696722403/job/156436108241) では同じ一時 Vault で両方の発行形式を計測した。各条件は 1 回。単位は MB（100 万バイト）と ms。メモリは索引更新後、長文の操作前に取得したアプリ単独のワーキングセット。
+[同じ Windows Server 2025 での CI](https://github.com/hckaye/sanukite/actions/runs/50702075466/job/156453034860)では、1 万件の Vault で毎回先に起動する方式を替え、各 20 回測定した。[手元の Windows 11 と CI の生データ](measurements/windows-processes.json)はコミット `522787b` 時点のもの。各環境の最終回だけ索引更新、メモリ、長文表示も測った。
 
-| 発行形式 | 空 | 1 件 | 1 万件 | 1 MiB 初回 | 部分更新 | 同じ本文へ復帰 |
+| OS と方式 | 起動中央値 | 起動 p95 | 1 万件の索引更新後 | 1 MiB 初回 | 部分更新 | 同じ本文へ復帰 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ReadyToRun | 99.5 | 117.0 | 123.0 | 727 | 200 | 1.5 |
-| Native AOT | 78.0 | 93.5 | 97.2 | 714 | 208 | 1.4 |
+| Windows Server 2025 · ReadyToRun | 299 ms | 309 ms | 123.9 MB | 991 ms | 297 ms | 2.1 ms |
+| Windows Server 2025 · Native AOT | 217 ms | 232 ms | 97.6 MB | 970 ms | 291 ms | 1.5 ms |
+| Windows 11 · ReadyToRun | 497 ms | 521 ms | 160.4 MB | 1,702 ms | 505 ms | 4.9 ms |
 
-Native AOT では 1 万件の条件で約 25.8 MB 少なかった。基準機の Windows 11 で関連プロセスを含むメモリと、表示・日本語入力を含む起動性能を確認するまで、公開条件の判定は保留する。
+索引更新後のワーキングセットは [本体と生きている子孫プロセスの合計](windows.md#ビルド)。MB は 100 万バイト。この条件では全例で本体だけが動作していた。別途、同期中は Server も集計に含まれることを操作試験で確認した。
+
+CI で Native AOT のほうが起動中央値で約 82 ms 速く、索引更新後のメモリは約 26.3 MB 少なかったため、標準ビルドに採用した。Windows 11 の作業環境は MSVC のリンク用ライブラリがなく、ReadyToRun のみを実行した。実機での Native AOT のメモリ、画面を表示した状態の起動時間、IME を含む応答性の判定は保留する。
 
 ### Linux 仮想環境の参考値
 

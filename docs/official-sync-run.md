@@ -10,7 +10,7 @@
 
 1. 認証基盤の公開クライアントで認可コードと PKCE を有効にする。QR を提供する場合は [Device Authorization Grant](https://www.rfc-editor.org/rfc/rfc8628) も許可する。認可画面、端末の認可、更新のいずれでも同じ API 用の署名済みアクセストークンが必要。[Auth0 の設定例](https://auth0.com/docs/get-started/authentication-and-authorization-flow/device-authorization-flow/call-your-api-using-the-device-authorization-flow) では API の識別子を `audience` に指定する。
 2. [PC](windows.md) または [モバイル・Mac](mobile-build.md) の設定例の `oidc` に `device_url` と `verification_origin` を設定する。後者には確認画面の HTTPS オリジンを末尾のスラッシュなしで指定する。`device_url` を省略すると通常のブラウザ認証だけを表示する。設定は信頼する運営者が配布し、Vault から取り込まない。
-3. 同期先で Sanukite Sync を選び「別の端末で QR ログイン」を選ぶ。別の端末の標準カメラで読み、サイトとコードの一致を確かめて承認する。コード入力が必要な場合は表示された値を入力する。自分で開始した操作だけを承認する。
+3. 同期先で Sanukite Sync を選び「別の端末で QR ログイン」を選ぶ。別の端末の標準カメラで読み、サイトとコードの一致を確かめて承認する。コード入力が必要な場合は表示された値を入力する。アプリの有効期限は端末の現地時刻で表示する。QR の取得中や承認を待つ間にキャンセルすると、もう一度始めるときは新しいコードが発行される。自分で開始した操作だけを承認する。
 4. QR に入れる情報は認証基盤の確認 URL。ポーリング用の `device_code` は要求元端末のメモリにだけ保持する。承認待ちの間は指示された秒数以上待ち、混雑時には間隔を延長する。キャンセル、拒否、期限切れで終了する。接続後の契約確認と復旧キーの扱いはブラウザ認証と同じ。QR で復旧キーを移動することはできない。
 
 実運用には認証基盤、Google と Apple の登録および本番設定が必要。公開前に、同じアカウントでブラウザと QR からログインして契約が一致することと、キャンセル時に資格情報を保存しないことを各 OS で確認する。

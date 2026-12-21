@@ -26,7 +26,7 @@
 
 ## 同期を選ぶ
 
-- **自前 Server**　Windows では PowerShell で `windows-x64` に移動し、`.\sanukite-server.exe` を実行します。LAN 内で表示された使い切りの招待を接続先に貼り付けます。2 台目は `.\sanukite-server.exe pair` で再発行します。[登録方法](docs/server-run.md#登録方法を選ぶ)は起動時に選べます。`--auth qr,pin` で QR と PIN、`--auth oidc --oidc-config ./oidc.json` で OIDC を許可します。管理者は本文を読めます。[起動・失効・バックアップ手順](docs/server-run.md)
+- **自前 Server**　Windows では PowerShell で `windows-x64` に移動し、`.\sanukite-server.exe` を実行します。LAN 内で表示された使い切りの招待を接続先に貼り付けます。2 台目は `.\sanukite-server.exe pair` で再発行します。[登録方法](docs/server-run.md#登録方法を選ぶ)は起動時に選べます。`--auth qr,pin` で QR と PIN、`--auth oidc --oidc-config ./oidc.json` で OIDC を許可します。端末の追加を止めたい場合は `--auth closed` で再起動します。管理者は本文を読めます。[起動・失効・バックアップ手順](docs/server-run.md)
 - **外部同期**　[Dropbox、非公開 GitHub、OneDrive、Google Drive、Box](docs/providers.md) の接続コードがあります。各社の実アカウントでの動作は未確認です。Google Drive の既存ファイルは保護のため自動上書きを避けます。Box の認可には中継が必要です。iCloud は対応 OS が提供するフォルダー経由です。
 - **公式 Sanukite Sync**　[開発用のサービス](services/sync)をローカルで試験できます。[ブラウザと QR でのログイン](docs/official-sync-run.md#公式アカウントとqrログイン)、端末側の暗号化、決済照合、履歴、バックアップと隔離復元を扱います。[販売前の設定と採算判定](docs/official-sync-run.md)に従い、新規販売は無効です。モバイルの広告削除は別の買い切り商品です。
 

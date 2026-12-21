@@ -28,6 +28,47 @@ fn start(rt: &Runtime, dir: &Path) -> Result<Option<String>> {
 }
 
 #[test]
+fn closing_registration_invalidates_invites_but_keeps_connected_devices() -> Result<()> {
+    let tmp = tempdir()?;
+    let dir = tmp.path().join("data");
+    let (credentials, outstanding) = {
+        let rt = runtime();
+        let first = start(&rt, &dir)?.unwrap();
+        let device = Client::pair(&first, "registered")?;
+        (
+            device.credentials(),
+            Store::open(&dir)?.issue("main")?.encode(),
+        )
+    };
+    let addr = Store::previous_lan(&dir)?.unwrap();
+    let rt = runtime();
+    let closed = sanukite_server::Policy {
+        methods: vec![],
+        oidc: None,
+    };
+    let host = rt.block_on(Server::bind_with_policy(
+        &dir,
+        addr,
+        Exposure::Lan,
+        Some(closed),
+    ))?;
+    assert!(host.first_invite.is_none());
+    rt.spawn(host.serve());
+    assert!(Client::connect(&credentials)?.heads(0)?.is_empty());
+    assert!(Store::open(&dir)?.issue("main").is_err());
+    assert!(matches!(
+        Client::pair(&outstanding, "late"),
+        Err(Error::Unauthorized)
+    ));
+    drop(rt);
+    let rt = runtime();
+    let host = rt.block_on(Server::bind(&dir, addr, Exposure::Lan))?;
+    assert!(host.first_invite.is_none());
+    assert!(Store::open(&dir)?.policy()?.methods.is_empty());
+    Ok(())
+}
+
+#[test]
 fn pin_policy_survives_restart_and_limits_each_invitation() -> Result<()> {
     use sanukite_server::{Method, Policy};
     let tmp = tempdir()?;

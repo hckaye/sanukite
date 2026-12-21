@@ -30,16 +30,13 @@ pub struct IdentityProvider {
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub struct Policy {
+    /// An empty list closes enrollment. Registered devices still authenticate normally.
     pub methods: Vec<Method>,
     pub oidc: Option<IdentityProvider>,
 }
 
 impl Policy {
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.methods.is_empty(),
-            "select at least one authentication method"
-        );
         ensure!(
             self.methods.contains(&Method::Oidc) == self.oidc.is_some(),
             "oidc requires both --auth oidc and --oidc-config"

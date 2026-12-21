@@ -96,6 +96,7 @@ pub struct Server {
     gate: Gate,
     store: Store,
     pub origin: String,
+    pub first_start: bool,
     pub first_invite: Option<Invite>,
 }
 
@@ -182,6 +183,7 @@ impl Server {
             gate,
             store,
             origin,
+            first_start: first,
             first_invite,
         })
     }

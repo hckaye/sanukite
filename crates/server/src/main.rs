@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use directories::ProjectDirs;
 use qrcode::{QrCode, render::unicode::Dense1x2};
 use sanukite_server::{Exposure, Method, Policy, Server, Store, addresses, backup, restore};
@@ -25,9 +25,10 @@ struct Args {
     /// Listener port (default 47173, or last LAN port on restart)
     #[arg(long)]
     port: Option<u16>,
-    /// Allowed new registrations, e.g. qr,pin,oidc. Initially qr. Retained across restarts.
-    #[arg(long, value_delimiter = ',', value_enum)]
-    auth: Option<Vec<Method>>,
+    /// Allow qr,pin,oidc in any combination, or closed for existing devices only.
+    /// Initially qr. Retained across restarts.
+    #[arg(long, value_name = "METHODS", value_parser = parse_methods)]
+    auth: Option<Methods>,
     /// Operator's OIDC device flow settings and per-Vault subject allowlist
     #[arg(long, requires = "auth")]
     oidc_config: Option<PathBuf>,
@@ -48,9 +49,10 @@ enum Command {
     Pair {
         #[arg(long, default_value = "main")]
         vault: String,
-        /// Registration method. PIN is entered privately, never on the command line.
-        #[arg(long, value_enum, default_value = "qr")]
-        method: Method,
+        /// Defaults to QR if allowed, or to the only enabled method.
+        /// PIN is entered privately, never on the command line.
+        #[arg(long, value_enum)]
+        method: Option<Method>,
     },
     /// List device IDs and Vaults
     Devices,
@@ -60,6 +62,22 @@ enum Command {
     Backup { destination: PathBuf },
     /// Restore a snapshot to a new --data directory, discarding all credentials
     Restore { source: PathBuf },
+}
+
+#[derive(Clone)]
+struct Methods(Vec<Method>);
+
+fn parse_methods(value: &str) -> Result<Methods, String> {
+    let mut methods = Vec::new();
+    if value != "closed" {
+        for name in value.split(',') {
+            let method = Method::from_str(name, false)?;
+            if !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+    }
+    Ok(Methods(methods))
 }
 
 fn print_qr(value: &str) -> Result<()> {
@@ -125,14 +143,24 @@ fn select_address() -> Result<Ipv4Addr> {
     }
 }
 
-fn pair(dir: &std::path::Path, vault: &str, method: Method) -> Result<Invite> {
+fn pair(dir: &std::path::Path, vault: &str, requested: Option<Method>, show: bool) -> Result<()> {
     let mut store = Store::open(dir)?;
     let policy = store.policy()?;
+    ensure!(
+        !policy.methods.is_empty(),
+        "Server は新規端末の登録を停止しています"
+    );
+    let method = match (requested, policy.methods.as_slice()) {
+        (Some(method), _) => method,
+        (None, [only]) => *only,
+        (None, allowed) if allowed.contains(&Method::Qr) => Method::Qr,
+        _ => anyhow::bail!("--method pin または --method oidc を指定してください"),
+    };
     ensure!(
         policy.methods.contains(&method),
         "Server で許可されていない登録方法です"
     );
-    match method {
+    let invite = match method {
         Method::Qr => store.issue(vault),
         Method::Pin => {
             let pin = zeroize::Zeroizing::new(rpassword::prompt_password(
@@ -157,7 +185,8 @@ fn pair(dir: &std::path::Path, vault: &str, method: Method) -> Result<Invite> {
                 Ok(())
             })
         }
-    }
+    }?;
+    display(&invite, show, method)
 }
 
 #[tokio::main]
@@ -176,8 +205,8 @@ async fn main() -> Result<()> {
     );
     match args.command {
         Some(Command::Pair { vault, method }) => {
-            let invite = tokio::task::spawn_blocking(move || pair(&dir, &vault, method)).await??;
-            display(&invite, args.show_invite, method)?;
+            tokio::task::spawn_blocking(move || pair(&dir, &vault, method, args.show_invite))
+                .await??;
         }
         Some(Command::Devices) => {
             for (id, vault, name) in Store::open(&dir)?.devices()? {
@@ -222,7 +251,7 @@ async fn main() -> Result<()> {
                 .oidc_config
                 .map(|path| -> Result<_> { Ok(serde_json::from_slice(&std::fs::read(path)?)?) })
                 .transpose()?;
-            let policy = args.auth.map(|methods| Policy { methods, oidc });
+            let policy = args.auth.map(|Methods(methods)| Policy { methods, oidc });
             let mut server =
                 Server::bind_with_policy(&dir, SocketAddrV4::new(ip, port), exposure, policy)
                     .await?;
@@ -235,7 +264,33 @@ async fn main() -> Result<()> {
                 display(&invite, args.show_invite, Method::Qr)?;
             }
             let methods = Store::open(&dir)?.policy()?.methods;
-            println!("新規端末の登録方法  {methods:?}   sanukite-server pair --method <方式>");
+            if methods.is_empty() {
+                println!("新規登録を停止中です。登録済みの端末だけが同期できます。");
+            } else {
+                for method in &methods {
+                    let name = method.to_possible_value().context("unknown method")?;
+                    println!(
+                        "端末を追加  sanukite-server pair --method {}",
+                        name.get_name()
+                    );
+                }
+                if server.first_start
+                    && methods == [Method::Pin]
+                    && io::stdin().is_terminal()
+                    && io::stdout().is_terminal()
+                {
+                    println!("最初の端末を登録します。");
+                    let result = tokio::task::spawn_blocking(move || {
+                        pair(&dir, "main", Some(Method::Pin), false)
+                    })
+                    .await?;
+                    if let Err(error) = result {
+                        eprintln!(
+                            "招待を発行できませんでした。{error}。別の端末で sanukite-server pair を実行してください。"
+                        );
+                    }
+                }
+            }
             tokio::select! {
                 result = server.serve() => result?,
                 result = tokio::signal::ctrl_c() => result?,

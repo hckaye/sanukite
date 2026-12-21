@@ -1,10 +1,11 @@
 # Requires the Release Rust binaries built by build-windows.ps1 or desktop CI.
-param([switch]$NativeAot)
+param([switch]$NativeAot = $true, [switch]$SideBySide)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Push-Location "$PSScriptRoot/.."
 try {
-    $variant = if ($NativeAot) {'windows-x64-aot'} else {'windows-x64'}
+    $suffix = if (!$SideBySide) {''} elseif ($NativeAot) {'-aot'} else {'-r2r'}
+    $variant = "windows-x64$suffix"
     # Package from an empty staging directory. A previous untrimmed distribution
     # may contain unused runtimes or a locally installed providers.json.
     $root = (Get-Location).Path
@@ -22,7 +23,7 @@ try {
     ./scripts/test-plugins.ps1 -Cli "$dist/sanukite.exe"
     ./scripts/notices.ps1 -Destination $dist
     Copy-Item -LiteralPath docs/START-HERE.txt,docs/windows.md,docs/server-run.md,docs/verification.md -Destination $dist -Force
-    $zip = if ($NativeAot) {'dist/Sanukite-Windows-x64-AOT.zip'} else {'dist/Sanukite-Windows-x64.zip'}
+    $zip = "dist/Sanukite-Windows-x64$suffix.zip"
     $output = [IO.Directory]::CreateDirectory((Join-Path $root 'dist')).FullName
     $live = Join-Path $output $variant
     if ((Get-Item -LiteralPath $output).LinkType -or (Get-Item -LiteralPath $staging).LinkType) {

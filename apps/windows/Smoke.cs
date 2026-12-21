@@ -221,6 +221,18 @@ public sealed partial class Workspace
             var availability = await vault.Call<AgentList>("agentAvailability");
             ConfigureAgent();
             Check(availability != null && Model.Items.Count == 3, "Local AI availability, no prompts sent");
+            var delayedApproval = new TaskCompletionSource<Token>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken request = default;
+            var login = await WaitForLogin("QR ログイン", Label("確認中"), (dialog, cancel) =>
+            {
+                request = cancel;
+                DispatcherQueue.TryEnqueue(() => dialog.Hide());
+                return delayedApproval.Task;
+            }, TimeSpan.FromSeconds(4));
+            delayedApproval.SetResult(new Token("ignored", "ignored"));
+            Check(request.IsCancellationRequested && login == null && !dialogOpen, "Cancelled QR login discards a late approval");
+            var accepted = await WaitForLogin("QR ログイン", Label("確認中"), (_, _) => Task.FromResult(new Token("new", "")));
+            Check(accepted?.Access == "new" && !dialogOpen, "New login can finish after cancellation");
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_SERVER") == "1")
                 await CheckFirstSync(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")

@@ -199,44 +199,32 @@ public sealed partial class Workspace
         session.Provider = Official;
         prefs.Persist();
     }
-    private async Task<Token?> DeviceLogin(JsonNode settings)
+    private Task<Token?> DeviceLogin(JsonNode settings)
     {
         var owner = vault;
-        var step = await owner.Call<JsonElement>("oidcDeviceBegin", new() { ["settings"] = settings });
-        using var stream = new MemoryStream(step.GetProperty("qr").GetBytesFromBase64());
-        using var source = stream.AsRandomAccessStream();
-        var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-        await bitmap.SetSourceAsync(source);
-        var content = Column(new Image { Source = bitmap, Width = 248, Height = 248 },
-            Label("別の端末で読み取り、URL とコードを確認して承認してください。"),
-            Label(step.GetProperty("url").GetString()! + "\n" + step.GetProperty("user_code").GetString()));
-        using var cancel = new CancellationTokenSource();
-        Token? result = null;
-        Exception? failure = null;
-        await Ask("QR ログイン", content, "", init: dialog =>
+        var preparing = Column(Label("ログイン用の QR を取得しています…"), new ProgressBar { IsIndeterminate = true });
+        return WaitForLogin("QR ログイン", preparing, async (dialog, cancel) =>
         {
-            dialog.Closing += (_, _) => cancel.Cancel();
-            dialog.Opened += async (_, _) =>
+            var step = await owner.Call<JsonElement>("oidcDeviceBegin", new() { ["settings"] = settings }, cancel);
+            cancel.ThrowIfCancellationRequested();
+            using var stream = new MemoryStream(step.GetProperty("qr").GetBytesFromBase64());
+            using var source = stream.AsRandomAccessStream();
+            var bitmap = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            await bitmap.SetSourceAsync(source);
+            cancel.ThrowIfCancellationRequested();
+            var expires = DateTimeOffset.FromUnixTimeSeconds(step.GetProperty("expires").GetInt64()).ToLocalTime();
+            dialog.Content = Column(new Image { Source = bitmap, Width = 248, Height = 248 },
+                Label("別の端末で読み取り、URL とコードを確認して承認してください。"),
+                Label(step.GetProperty("url").GetString()!),
+                Label($"{step.GetProperty("user_code").GetString()}　有効期限 {expires:HH:mm:ss}"));
+            while (true)
             {
-                try
-                {
-                    while (!cancel.IsCancellationRequested && !closed && vault == owner)
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(step.GetProperty("interval").GetInt32()), cancel.Token);
-                        step = await owner.Call<JsonElement>("oidcDevicePoll", new() { ["pending"] = step.GetProperty("pending").GetString() });
-                        if (step.TryGetProperty("token", out _))
-                        {
-                            if (!cancel.IsCancellationRequested && !closed && vault == owner) result = Token.Read(step);
-                            break;
-                        }
-                    }
-                }
-                catch (Exception error) { if (!cancel.IsCancellationRequested) failure = error; }
-                finally { if (!cancel.IsCancellationRequested && !closed) dialog.Hide(); }
-            };
+                await Task.Delay(TimeSpan.FromSeconds(step.GetProperty("interval").GetInt32()), cancel);
+                step = await owner.Call<JsonElement>("oidcDevicePoll", new() { ["pending"] = step.GetProperty("pending").GetString() }, cancel);
+                cancel.ThrowIfCancellationRequested();
+                if (step.TryGetProperty("token", out _)) return Token.Read(step);
+            }
         });
-        if (failure != null) throw failure;
-        return result;
     }
     private static async Task RefreshManaged(Vault owner, string saved)
     {
@@ -338,10 +326,18 @@ public sealed partial class Workspace
 
         var progress = new ProgressBar { IsIndeterminate = true };
         var message = Label("ブラウザーで認証を完了してください。応答を受け取ると自動で続行します。3 分で待機を終了します。");
+        return await WaitForLogin(name, Column(message, progress), (_, cancel) => callback.ReceiveAsync(cancel), TimeSpan.FromMinutes(3));
+    }
+
+    private async Task<T?> WaitForLogin<T>(string title, UIElement content,
+        Func<ContentDialog, CancellationToken, Task<T>> login, TimeSpan? timeout = null) where T : class
+    {
+        var owner = vault;
         var opened = new TaskCompletionSource<ContentDialog>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var deadline = new CancellationTokenSource();
+        if (timeout.HasValue) deadline.CancelAfter(timeout.Value);
         bool cancelled = false, finished = false;
-        var closing = Ask(name, Column(message, progress), "", init: dialog =>
+        var closing = Ask(title, content, "", init: dialog =>
         {
             dialog.Opened += (_, _) => opened.TrySetResult(dialog);
             dialog.Closing += (_, _) =>
@@ -355,8 +351,9 @@ public sealed partial class Workspace
         var waiting = await opened.Task;
         try
         {
-            var result = await callback.ReceiveAsync(deadline.Token);
-            return cancelled ? null : result;
+            // An in-flight native network request can outlive the dialog. Ignore late results.
+            var result = await login(waiting, deadline.Token).WaitAsync(deadline.Token);
+            return cancelled || closed || owner != vault ? null : result;
         }
         catch (OperationCanceledException) when (cancelled) { return null; }
         catch (OperationCanceledException) { throw new IOException("認証の待機時間を過ぎました。もう一度お試しください。"); }

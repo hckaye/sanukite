@@ -166,21 +166,27 @@ impl Ui {
     }
     async fn device_login(&self, settings: &Value) -> Result<Option<Value>> {
         use futures_util::future::{Either, select};
-        let mut step = self
-            .call("oidcDeviceBegin", json!({"settings":settings}))
-            .await?;
-        let texture = crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320)
-            .context("QR を表示できません")?;
         let form = gtk::Box::new(Vertical, 8);
-        form.append(&gtk::Picture::for_paintable(&texture));
-        form.append(&message(&format!(
-            "別の端末で読み取り、URL とコードを確認して承認してください。\n{}\n{}",
-            step["url"].as_str().context("URL がありません")?,
-            step["user_code"].as_str().context("コードがありません")?
-        )));
+        let instructions = message("ログイン用の QR を取得しています…");
+        form.append(&instructions);
         let dialog = self.dialog("QR ログイン", &form);
         dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
         let polling = async {
+            let mut step = self
+                .call("oidcDeviceBegin", json!({"settings":settings}))
+                .await?;
+            let texture = crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320)
+                .context("QR を表示できません")?;
+            form.prepend(&gtk::Picture::for_paintable(&texture));
+            let expires = glib::DateTime::from_unix_local(
+                step["expires"].as_i64().context("有効期限がありません")?,
+            )?
+            .format("%H:%M:%S")?;
+            instructions.set_text(&format!(
+                "別の端末で読み取り、URL とコードを確認して承認してください。\n{}\n{}　有効期限 {expires}",
+                step["url"].as_str().context("URL がありません")?,
+                step["user_code"].as_str().context("コードがありません")?
+            ));
             loop {
                 let seconds = step["interval"]
                     .as_u64()

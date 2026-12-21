@@ -6,18 +6,22 @@
 
 ## 直近の変更
 
+- [Windows の標準ビルド](docs/windows.md#ビルド)を Native AOT に変更。出力先は従来の `dist/windows-x64`。手元の `-PortableLLVM` では ReadyToRun 版を作る。[同じ Windows CI での起動比較](https://github.com/hckaye/sanukite/actions/runs/50702075466/job/156453034860)は各 20 回。ReadyToRun の中央値 299 ms、p95 309 ms、索引後 123.9 MB に対し、Native AOT は 217 ms、232 ms、97.6 MB。実機での AOT 評価は未実施。
+- Windows・Linux でも QR 取得中からキャンセルできるようにした。Windows の Release 版は 48 項目に合格。実際のダイアログでキャンセルした後に模擬の承認結果を返し、破棄と再ログインを確認した。
+- [Android と Linux](https://github.com/hckaye/sanukite/actions/runs/50702722114)、[iPhone シミュレータと macOS](https://github.com/hckaye/sanukite/actions/runs/50702722099) で、承認後の転送に加え競合解決後の両方のファイルのバイト一致を確認した。
+
 - Android と Apple の公式 QR ログインで現地時刻の有効期限を表示する。小さい画面でも案内をスクロールでき、キャンセル操作時に直ちに認証タスクを取り消す。モバイルと PC の[同期試験](scripts/mobile-sync.sh)に同じ行をオフラインで別々に変更するケースを追加した。「両方を保持」で解決した後のファイルをバイト単位で照合する。
 
 - Windows 版の作成手順を[ローカルと CI で共通化](scripts/publish-windows.ps1)した。各版で同梱の Server、CLI、外部拡張ホストを検査する。[計測](docs/windows.md#ビルド)は同じ Vault で通常版と Native AOT を交互に各 20 回起動し、索引更新後の子孫プロセスも集計する。通常の起動時には計測処理を実行しない。手元の通常版で、起動した Server を含むメモリ集計と初回同期、AI・拡張の試験が通った。
 
 - [Android 35 エミュレータと Linux](https://github.com/hckaye/sanukite/actions/runs/50699572458) で端末試験 8 件、[iPhone シミュレータと macOS](https://github.com/hckaye/sanukite/actions/runs/50698326207) で 10 件が合格。両方でアプリから Vault を開き直し、Keystore または Keychain 経由で接続情報を復元した。承認前の受信 0 件、承認後の日本語と CRLF の保持、PC 側で返信のバイト一致を確認した。共通の再現手順は [CI](docs/ci.md) と [スクリプト](scripts/mobile-sync.sh) を参照。
 
-- [PC の最新 CI](https://github.com/hckaye/sanukite/actions/runs/50696722403) は Windows・Ubuntu・macOS の全ジョブ合格。Windows の検索から同じノートへ戻るときに Undo 履歴を維持する。長文で同期・外部変更があった場合、前後の一致部分を除いた UTF-16 範囲だけを更新する。原文と一致しなければ全文を再読込する。Vault 切替時は同じパスでも再利用しない。
+- [同一ノートの更新時の CI](https://github.com/hckaye/sanukite/actions/runs/50696722403) は Windows・Ubuntu・macOS の全ジョブ合格。Windows の検索から同じノートへ戻るときに Undo 履歴を維持する。長文で同期・外部変更があった場合、前後の一致部分を除いた UTF-16 範囲だけを更新する。原文と一致しなければ全文を再読込する。Vault 切替時は同じパスでも再利用しない。
 
 - [公式 Sync](https://github.com/hckaye/sanukite/actions/runs/50650103157) も 24 件と dry-run が合格。手元では Windows 版を再発行し、Linux の Release 版と双方向 TLS 同期を再確認した。公式 Worker はブラウザ・QR に相当する 2 組の模擬トークンで同一アカウントの契約を共有し、別アカウントと区別する試験が通った。
 
 - [自前 Server](docs/server-run.md#登録方法を選ぶ) は初回 QR のみ。`--auth qr,pin,oidc --oidc-config ./oidc.json` で併用、`--auth pin` で PIN のみにできる。DB v2 に設定を保持する。変更時は未使用の招待を無効にする。登録済み端末は個別に失効する。自前 OIDC は管理端末でログインし、UserInfo の `sub` を Vault ごとに照合して招待を発行する方式。
-- [公式 Sync](docs/official-sync-run.md#公式アカウントとqrログイン) は認証基盤のブラウザログインと QR を併用できる。5 OS に QR 表示・承認待ちと自前 PIN 欄を追加。Windows の Rust 試験 34 件で PIN・登録方法の制限・Vault 別許可・認証基盤の模擬応答などが通過。Google と Apple は認証基盤への登録が必要。実アカウント、カメラ、UI のキャンセルは未検証。
+- [公式 Sync](docs/official-sync-run.md#公式アカウントとqrログイン) は認証基盤のブラウザログインと QR を併用できる。5 OS に QR 表示・承認待ちと自前 PIN 欄を追加。Windows の Rust 試験 34 件で PIN・登録方法の制限・Vault 別許可・認証基盤の模擬応答などが通過。Google と Apple は認証基盤への登録が必要。実アカウント、カメラ、全 OS でのキャンセルは未検証。
 
 - Windows と Debian の CLI で同じ Server を使い、初回確認、双方向転送、競合時の両版保持、失効後の拒否を確認した。[再現手順](docs/linux.md)を参照。
 - [Vault 内の HTML アプリ](docs/vault-apps.md) を P7 に追加した。現段階は設計のみ。通常の起動・Markdown 編集に WebView を導入しない。HTML・JS・CSS は既存の添付許可リストに含めず、WebView に汎用ブリッジを直接渡さない。将来は HTML を表示モードで開き、ソース切替、個別の実行許可と同一 Vault 内のノートへの版付き変更提案を扱う。

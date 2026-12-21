@@ -12,7 +12,7 @@
 
 ## まず書いてみる
 
-1. Windows のビルド済み ZIP がある場合は、全体を展開して `windows-x64/desktop/Sanukite.Desktop.exe` を開きます。直接ビルドする場合は PowerShell 7.4 以降でリポジトリ直下から `./scripts/build-windows.ps1` を実行します。
+1. Windows のビルド済み ZIP がある場合は、全体を展開して `windows-x64/desktop/Sanukite.Desktop.exe` を開きます。[ビルド環境](docs/windows.md#ビルド)がある場合は、PowerShell 7.4 以降でリポジトリ直下から `./scripts/build-windows.ps1` を実行します。標準は Native AOT 版です。
 2. 左上で Vault を開きます。Ctrl+N でノートを作り、Ctrl+O で検索します。Ctrl+PageUp と Ctrl+PageDown で前後の 50 件に移動できます。`[[ノート名]]` で別のノートへリンクできます。Ctrl+E で閲覧と編集、F11 で集中モードを切り替えます。
 3. Ctrl+P でコマンドを開きます。「過去の版」から別のノートに復元できます。拡張を試すには「・資料を読む」を選び、「中黒の箇条書きを Markdown に変換」を実行して変更を確認します。
 4. 右下の保存状態から同期先を選びます。新しく接続するときは両側のファイル数と容量、同名ファイルを確認してから送受信を開始します。OS が同期しているフォルダーを開いた場合は別の同期方式を重ねないでください。外部事業者との接続にはアプリ登録や認証が必要です。

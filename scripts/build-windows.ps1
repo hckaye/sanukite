@@ -1,5 +1,5 @@
 # Run with PowerShell 7.4+ and the Windows SDK, MSVC C++ tools, .NET 10 and a stable Rust toolchain.
-param([switch]$PortableLLVM, [switch]$NativeAot)
+param([switch]$PortableLLVM, [switch]$NativeAot = !$PortableLLVM)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 Push-Location "$PSScriptRoot/.."

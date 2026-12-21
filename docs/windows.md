@@ -6,23 +6,24 @@ Windows x64 用の未署名開発版。WinUI 3 の RichEditBox を使う。初�
 
 ## ビルド
 
-Windows の PowerShell 7.4 以降でリポジトリ直下から実行する。必要なものは Rust と Windows ネイティブの C/C++ ビルド環境、.NET 10 SDK。実行ファイルと同じフォルダーに Rust コアと拡張用の別プロセスを配置するため、先に Rust をビルドする。
+Windows の PowerShell 7.4 以降でリポジトリ直下から実行する。標準ビルドには Rust、.NET 10 SDK、[Native AOT の前提条件](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/)を満たす MSVC の C++ ビルドツールと Windows SDK を使う。実行ファイルと同じフォルダーに Rust コアと拡張用の別プロセスを配置するため、先に Rust をビルドする。
 
 配布候補の作成・起動試験・AI 接続のオフライン試験・ライセンス収集・ZIP 化までをまとめて実行するには `./scripts/build-windows.ps1` を使う。次はアプリだけをビルドする手順。
 
 ```powershell
 cargo build --release -p sanukite --lib --bin sanukite-plugin
-dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -o dist/windows-x64/desktop
-./apps/windows/Smoke.ps1 -Desktop dist/windows-x64/desktop
-./dist/windows-x64/desktop/Sanukite.Desktop.exe
+dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishAot=true -p:OptimizationPreference=Speed -o .tools/winui/desktop
+./apps/windows/Smoke.ps1 -Desktop .tools/winui/desktop
+./.tools/winui/desktop/Sanukite.Desktop.exe
 ```
 
-標準の配布ビルドは Windows App SDK の WinUI コンポーネントと複合 ReadyToRun、部分トリミングを使う。前の出力はビルド時に `.tools/publish-*/previous` に保持する。手元の設定ファイルを配布物に混ぜない。比較用の Native AOT 版は Microsoft C++ のビルドツールと Windows SDK を入れた環境で `./scripts/build-windows.ps1 -NativeAot` を実行する。出力先は `dist/windows-x64-aot`。`./scripts/measure-windows.ps1 -Desktop dist/windows-x64-aot/desktop` は同梱の CLI を使うので AOT 版だけで計測できる。[検証記録](verification.md)に実行できた範囲を記載。
+標準ビルドは WinUI の Native AOT 版。出力先は `dist/windows-x64` と `dist/Sanukite-Windows-x64.zip`。`-NativeAot` を指定した場合も同じ場所に出力する。前の出力はビルド時に `.tools/publish-*/previous` に保持し、手元の設定ファイルを配布物に混ぜない。複合 ReadyToRun 版を作る場合は `./scripts/build-windows.ps1 -NativeAot:$false` を使う。作業環境向けの `-PortableLLVM` では ReadyToRun を既定にする。両方式の比較は[検証記録](verification.md)を参照。
 
-両方を作成したときは次のコマンドで比較する。0 件と 1 件は索引更新後のメモリを各 1 回測る。1 万件は同じ Vault で先に起動する版を交互に替え、各 20 回の入力受付時間と最終回のメモリ、検索、長文更新を記録する。`treeWorkingSetAfterIndex` は本体とその時点で生きている子孫プロセスのワーキングセット合計（バイト）。共有ページは重複して数える。非表示起動なので画面表示や IME まで含む合否は判定できない。
+標準ビルドを作成した後、別の PowerShell プロセスで次を実行すると同じ Rust バイナリで ReadyToRun 版を追加作成して比較できる。0 件と 1 件は索引更新後のメモリを各 1 回測る。1 万件は同じ Vault で先に起動する版を交互に替え、各 20 回の入力受付時間と最終回のメモリ、検索、長文更新を記録する。`treeWorkingSetAfterIndex` は本体とその時点で生きている子孫プロセスのワーキングセット合計（バイト）。共有ページは重複して数える。非表示起動なので画面表示や IME まで含む合否は判定できない。
 
 ```powershell
-./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64/desktop,dist/windows-x64-aot/desktop
+./scripts/publish-windows.ps1 -NativeAot:$false -SideBySide
+./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64-r2r/desktop,dist/windows-x64/desktop
 ```
 
 Rust の出力を別の場所にするときは `-p:NativeDir=絶対パス` を指定する。WinUI の XBF、PRI とランタイムを含め、配布試験にはディレクトリ一式を使う。実アプリでのスモーク試験は一時 Vault を使い、通常のセッションを復元しない。テストには日本語・絵文字・末尾改行の往復、保存、検索、リンク、閲覧、ライブ表示中の Undo・Redo と未変更状態の維持、ローカル画像と外部画像の扱い、提案と取り消し、AI 選択肢と CLI の検出、外部変更と競合下書きが含まれる。AI に実際の依頼は送らない。

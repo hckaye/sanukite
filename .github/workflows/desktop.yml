@@ -64,15 +64,15 @@ jobs:
       - name: Package and test Windows ReadyToRun
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/publish-windows.ps1
+        run: ./scripts/publish-windows.ps1 -NativeAot:$false -SideBySide
       - name: Package and test Windows Native AOT
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/publish-windows.ps1 -NativeAot
+        run: ./scripts/publish-windows.ps1
       - name: Compare alternating launches, process memory and long note refresh on the same Vault
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64/desktop,dist/windows-x64-aot/desktop
+        run: ./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64-r2r/desktop,dist/windows-x64/desktop
 
       - name: Install GTK development packages
         if: runner.os == 'Linux'

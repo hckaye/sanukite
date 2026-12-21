@@ -307,7 +307,10 @@ public sealed partial class Workspace
             File.Copy(file, target);
         }
         byte[] code = File.ReadAllBytes(Path.Combine(folder, "実例", "本棚", "main.js"));
-        string reading = File.ReadAllText(Path.Combine(folder, data));
+        // A checkout on Windows may give the note CRLF. The core hands its text out with LF and
+        // writes the line endings of the file back, so the test holds both forms.
+        string stored = File.ReadAllText(Path.Combine(folder, data)), reading = stored.Replace("\r\n", "\n");
+        static string Marked(string text) => text.Replace("- [ ] 銀河鉄道の夜", "- [x] 銀河鉄道の夜");
         await Refresh();
         await OpenSheet(entry);
         var page = sheet!;
@@ -330,14 +333,14 @@ public sealed partial class Workspace
         await Eval("document.querySelectorAll('#shelf button')[1].click(); 1");
         await Until(() => Task.FromResult(page.Waiting.Count == 1), "proposal of the example");
         var proposal = (await vault.Call<Proposal[]>("proposals")).Single(p => p.Source.StartsWith("app/", StringComparison.Ordinal));
-        check(proposal.Path == data && proposal.Before == reading && proposal.After == reading.Replace("- [ ] 銀河鉄道の夜", "- [x] 銀河鉄道の夜") &&
-            File.ReadAllText(Path.Combine(folder, data)) == reading &&
+        check(proposal.Path == data && proposal.Before == reading && proposal.After == Marked(reading) &&
+            File.ReadAllText(Path.Combine(folder, data)) == stored &&
             await Eval("[...document.querySelectorAll('#shelf button')].map(b => b.textContent + (b.disabled ? '-' : '+')).join('|')") == "読了-|確認待ち-|読了-",
             "Marking a book as read proposes one changed checkbox and writes nothing");
         Outcome[] decided = [];
         await Navigate(async () => { decided = await ProcessChanges([proposal], ReviewAction.Approve); });
         await Until(async () => await Eval(Titles("#done li")) == "銀河鉄道の夜|吾輩は猫である", "saved book");
-        check(decided is [{ Success: true }] && File.ReadAllText(Path.Combine(folder, data)) == proposal.After &&
+        check(decided is [{ Success: true }] && File.ReadAllText(Path.Combine(folder, data)) == Marked(stored) &&
             await Eval(Titles("#shelf .title")) == "砂の女|檸檬 🍋" &&
             await Eval("[...document.querySelectorAll('#shelf button')].every(b => !b.disabled)") == "true",
             "Approval saves the Markdown and the example shows the book as read");
@@ -347,7 +350,7 @@ public sealed partial class Workspace
         var second = (await vault.Call<Proposal[]>("proposals")).Single(p => p.Source.StartsWith("app/", StringComparison.Ordinal));
         await Navigate(async () => { decided = await ProcessChanges([second], ReviewAction.Reject); });
         await Until(async () => (await Eval("document.getElementById('status').textContent")).Contains("却下"), "rejected book");
-        check(decided is [{ Success: true }] && File.ReadAllText(Path.Combine(folder, data)) == proposal.After &&
+        check(decided is [{ Success: true }] && File.ReadAllText(Path.Combine(folder, data)) == Marked(stored) &&
             await Eval(Titles("#shelf .title")) == "砂の女|檸檬 🍋" &&
             await Eval("[...document.querySelectorAll('#shelf button')].every(b => !b.disabled && b.textContent === '読了')") == "true",
             "A rejected proposal leaves the note unchanged and the card returns");

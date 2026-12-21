@@ -139,7 +139,7 @@ jobs:
           worker="$PWD/target/release/sanukite-plugin"
           request='["function check() { return { items: [] } }","check","x"]'
           own='(allow process-exec (literal (param "WORKER")))(allow file-read* (literal (param "WORKER")))'
-          base="(version 1)(deny default)$own"'(allow file-read* (subpath "/usr/lib") (subpath "/System/Library"))'
+          base="(version 1)(deny default)$own"'(allow file-read* (subpath "/usr/lib") (subpath "/System/Library"))(allow file-read-data (literal "/"))'
           metadata='(allow file-read-metadata)'
           sysctl='(allow sysctl-read)'
           cryptex='(allow file-read* (subpath "/System/Volumes/Preboot/Cryptexes") (subpath "/private/var/db/dyld"))'
@@ -148,23 +148,17 @@ jobs:
             echo "$1: exit $? ${out:0:300}"
           }
           out=$(printf '%s' "$request" | "$worker" 2>&1); echo "no sandbox: exit $? ${out:0:300}"
-          attempt 'allow everything' '(version 1)(allow default)'
           attempt 'profile of the app' "$base"
           attempt 'with metadata' "$base$metadata"
           attempt 'with sysctl' "$base$sysctl"
           attempt 'with cryptex' "$base$cryptex"
           attempt 'with metadata, sysctl' "$base$metadata$sysctl"
-          attempt 'with metadata, cryptex' "$base$metadata$cryptex"
-          attempt 'with sysctl, cryptex' "$base$sysctl$cryptex"
           attempt 'with metadata, sysctl, cryptex' "$base$metadata$sysctl$cryptex"
           attempt 'those and mach-lookup' "$base$metadata$sysctl$cryptex(allow mach-lookup)"
-          attempt 'those and every read' "$base$metadata$sysctl$cryptex(allow file-read*)"
-          attempt 'those, every read and mach-lookup' "$base$metadata$sysctl$cryptex(allow file-read*)(allow mach-lookup)"
           attempt 'system.sb' "(version 1)(deny default)(import \"system.sb\")$own"
-          attempt 'bsd.sb' "(version 1)(deny default)(import \"bsd.sb\")$own"
           sleep 10
           echo '--- sandbox log'
-          sudo log show --last 3m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' | grep -i 'sanukite\|deny' | tail -n 80
+          sudo log show --last 3m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' | grep -i sanukite | tail -n 80
           echo '--- crash reports'
           ls -lt ~/Library/Logs/DiagnosticReports 2>/dev/null | head -n 8
           report=$(ls -t ~/Library/Logs/DiagnosticReports/*sanukite* 2>/dev/null | head -n 1)

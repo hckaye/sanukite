@@ -132,9 +132,11 @@ fn start(source: &str, command: &str, selection: &str, quiet: bool) -> Result<St
         };
         #[cfg(target_os = "macos")]
         let mut cmd = {
+            // The loader of macOS 26 lists the root folder while it looks for its shared
+            // cache, and ends the worker with SIGABRT when the profile refuses that.
             let mut cmd = Command::new("/usr/bin/sandbox-exec");
             cmd.arg("-D").arg(format!("WORKER={}",worker.display()))
-                .args(["-p",r#"(version 1)(deny default)(allow process-exec (literal (param "WORKER")))(allow file-read* (literal (param "WORKER")) (subpath "/usr/lib") (subpath "/System/Library"))"#]).arg(&worker);
+                .args(["-p",r#"(version 1)(deny default)(allow process-exec (literal (param "WORKER")))(allow file-read* (literal (param "WORKER")) (subpath "/usr/lib") (subpath "/System/Library"))(allow file-read-data (literal "/"))"#]).arg(&worker);
             cmd
         };
         let mut child = cmd

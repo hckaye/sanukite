@@ -6,11 +6,11 @@
 
 ## 直近の変更
 
-- [iPhone シミュレータと macOS](https://github.com/hckaye/sanukite/actions/runs/50695973707/job/156433827871) で双方向同期を確認した。再オープン時の Keychain 復元、承認前の受信 0 件、承認後の日本語と CRLF の保持、返信のバイト一致を確認。Android のエミュレータはジョブを分割して起動を先に確認するよう変更し、[再実行](https://github.com/hckaye/sanukite/actions/runs/50698326249) で起動に成功した。その後の工程で ADB の場所を見失ったため、`GITHUB_PATH` に platform-tools を追加した。
+- [Android 35 エミュレータと Linux](https://github.com/hckaye/sanukite/actions/runs/50699572458) で端末試験 8 件、[iPhone シミュレータと macOS](https://github.com/hckaye/sanukite/actions/runs/50698326207) で 10 件が合格。両方でアプリから Vault を開き直し、Keystore または Keychain 経由で接続情報を復元した。承認前の受信 0 件、承認後の日本語と CRLF の保持、PC 側で返信のバイト一致を確認した。共通の再現手順は [CI](docs/ci.md) と [スクリプト](scripts/mobile-sync.sh) を参照。
 
 - [PC の最新 CI](https://github.com/hckaye/sanukite/actions/runs/50696722403) は Windows・Ubuntu・macOS の全ジョブ合格。Windows の検索から同じノートへ戻るときに Undo 履歴を維持する。長文で同期・外部変更があった場合、前後の一致部分を除いた UTF-16 範囲だけを更新する。原文と一致しなければ全文を再読込する。Vault 切替時は同じパスでも再利用しない。
 
-- 認証追加後の [PC](https://github.com/hckaye/sanukite/actions/runs/50649783376) と [モバイル・Mac](https://github.com/hckaye/sanukite/actions/runs/50649783435) は全ジョブ合格。iPhone シミュレータの 9 件すべてが通った。[公式 Sync](https://github.com/hckaye/sanukite/actions/runs/50650103157) も 24 件と dry-run が合格。手元では Windows 版を再発行し、Linux の Release 版と双方向 TLS 同期を再確認した。公式 Worker はブラウザ・QR に相当する 2 組の模擬トークンで同一アカウントの契約を共有し、別アカウントと区別する試験が通った。
+- [公式 Sync](https://github.com/hckaye/sanukite/actions/runs/50650103157) も 24 件と dry-run が合格。手元では Windows 版を再発行し、Linux の Release 版と双方向 TLS 同期を再確認した。公式 Worker はブラウザ・QR に相当する 2 組の模擬トークンで同一アカウントの契約を共有し、別アカウントと区別する試験が通った。
 
 - [自前 Server](docs/server-run.md#登録方法を選ぶ) は初回 QR のみ。`--auth qr,pin,oidc --oidc-config ./oidc.json` で併用、`--auth pin` で PIN のみにできる。DB v2 に設定を保持する。変更時は未使用の招待を無効にする。登録済み端末は個別に失効する。自前 OIDC は管理端末でログインし、UserInfo の `sub` を Vault ごとに照合して招待を発行する方式。
 - [公式 Sync](docs/official-sync-run.md#公式アカウントとqrログイン) は認証基盤のブラウザログインと QR を併用できる。5 OS に QR 表示・承認待ちと自前 PIN 欄を追加。Windows の Rust 試験 34 件で PIN・登録方法の制限・Vault 別許可・認証基盤の模擬応答などが通過。Google と Apple は認証基盤への登録が必要。実アカウント、カメラ、UI のキャンセルは未検証。
@@ -21,11 +21,10 @@
 
 ## 次の作業順
 
-1. **[モバイルと PC の同期試験](https://github.com/hckaye/sanukite/actions/runs/50695973707) を確認する。** Android の初回実行は ADB がエミュレータを検出できず、端末試験前にタイムアウトした。起動の前倒し、保存領域の指定、終了時のログ採取を追加し、OS 別に CI を分割した。`scripts/mobile-sync.sh` から Android 35 のエミュレータと Linux、iPhone シミュレータと macOS を接続する試験を追加した。Android Keystore・Keychain、再オープン後の承認待ち、改行の保持、双方向の転送を確認する。物理端末のカメラ、IME、SAF、オフライン復帰は別途確認する。
-2. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。[Windows CI](https://github.com/hckaye/sanukite/actions/runs/50696722403/job/156436108241) では 1 万件の通常版 123.0 MB に対し Native AOT は 97.2 MB。実機での再評価を優先する。約 1 MiB の初回表示は 1,733 ms、中央の追記反映は 508 ms、同じ内容への復帰は 4.4 ms。計測用ビルドでは本文の取り込みだけで約 1.6〜1.8 秒、レイアウト更新は 0〜16 ms。描画の一括更新では大きな差がなく、採用していない。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
-3. **実際の画面と実機で操作を試す。** Windows の非表示起動は前回の中央値 478 ms、p95 533 ms に対して今回 507 ms、557 ms。中央値は今回未達。表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
-4. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。PC 1 台内の OS 間試験は通過。実ネットワークと物理端末は未確認。
-5. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。
+1. **Windows のメモリと長文表示を改善する。** 1 万件の索引更新後にアプリ単独で 161.0 MB、目標は関連プロセス合計 100 MB 以下。[追加測定](docs/measurements/windows-memory.json)で空の Vault でも 144.6 MB。件数によらない部分の優先度が高い。[Windows CI](https://github.com/hckaye/sanukite/actions/runs/50696722403/job/156436108241) では 1 万件の通常版 123.0 MB に対し Native AOT は 97.2 MB。実機での再評価を優先する。約 1 MiB の初回表示は 1,733 ms、中央の追記反映は 508 ms、同じ内容への復帰は 4.4 ms。計測用ビルドでは本文の取り込みだけで約 1.6〜1.8 秒、レイアウト更新は 0〜16 ms。描画の一括更新では大きな差がなく、採用していない。編集中の UTF-16 位置、改行、Undo、変更の競合を壊さずに改善し、同じ計測スクリプトで比較する。
+2. **実際の画面と実機で操作を試す。** Windows の非表示起動は前回の中央値 478 ms、p95 533 ms に対して今回 507 ms、557 ms。中央値は今回未達。表示と日本語 IME を含む性能は未判定。Linux は実機の Wayland、キーリング、外部拡張の隔離、および分割編集時に一度出た GTK の警告を確認する。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
+3. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。Windows と Debian、Linux と Android、macOS と iOS のペアごとのループバック試験は通過。物理端末の同時接続と実際の LAN は未確認。
+4. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。
 
 ## 手元で再開する
 
@@ -51,7 +50,7 @@ Windows では PowerShell 7.4 以降から次を実行する。
 | 範囲 | 入口と確認状況 |
 | --- | --- |
 | Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 34 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
-| ネイティブ UI | [Windows](apps/windows) は WinUI で 45 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件と DLL 経由の 4 件に加えて CI で APK ビルド済み。[Apple](apps/apple) は Xcode のビルドとシミュレータ 10 件が合格。 |
+| ネイティブ UI | [Windows](apps/windows) は WinUI で 45 項目、[Linux](apps/linux) は Debian 12 の QEMU・Xvfb で編集と同期を確認。[Android](apps/android) はホスト JVM 18 件、APK ビルドとエミュレータ 8 件が合格。[Apple](apps/apple) は Xcode のビルドとシミュレータ 10 件が合格。 |
 | 外部同期 | [接続コード](crates/providers) と [登録手順](docs/providers.md)。GitHub・Dropbox・OneDrive・Google Drive・Box は実アカウント未検証。Box は認可中継が必要。iCloud は OS のフォルダー連携が使える環境に限る。 |
 | AI と拡張 | PC は AI 専用パネルで Codex・Claude Code・Gemini CLI を選ぶ。3 種の代替 CLI で 2 往復を確認。実アカウントでの許可、停止、送信は未検証。[外部 MCP](docs/clients.md) と [JavaScript 拡張](docs/plugins.md)。Windows は 2 種の外部拡張と権限取り消しを確認。 |
 | 公式 Sync と広告削除 | [サービス](services/sync) は CI で 24 件と dry-run に合格。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |

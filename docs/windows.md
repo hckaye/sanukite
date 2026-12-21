@@ -17,7 +17,13 @@ dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:Windo
 ./dist/windows-x64/desktop/Sanukite.Desktop.exe
 ```
 
-標準の配布ビルドは Windows App SDK の WinUI コンポーネントと複合 ReadyToRun、部分トリミングを使う。前の出力はビルド時に `.tools/publish-*/previous` に保持する。手元の設定ファイルを配布物に混ぜない。比較用の Native AOT 版は Microsoft C++ のビルドツールと Windows SDK を入れた環境で `./scripts/build-windows.ps1 -NativeAot` を実行する。出力先は `dist/windows-x64-aot`。通常版を先に作成し、`./scripts/measure-windows.ps1 -Desktop dist/windows-x64-aot/desktop` で同じ試験用 CLI から計測する。[検証記録](verification.md)に実行できた範囲を記載。
+標準の配布ビルドは Windows App SDK の WinUI コンポーネントと複合 ReadyToRun、部分トリミングを使う。前の出力はビルド時に `.tools/publish-*/previous` に保持する。手元の設定ファイルを配布物に混ぜない。比較用の Native AOT 版は Microsoft C++ のビルドツールと Windows SDK を入れた環境で `./scripts/build-windows.ps1 -NativeAot` を実行する。出力先は `dist/windows-x64-aot`。`./scripts/measure-windows.ps1 -Desktop dist/windows-x64-aot/desktop` は同梱の CLI を使うので AOT 版だけで計測できる。[検証記録](verification.md)に実行できた範囲を記載。
+
+両方を作成したときは次のコマンドで比較する。0 件と 1 件は索引更新後のメモリを各 1 回測る。1 万件は同じ Vault で先に起動する版を交互に替え、各 20 回の入力受付時間と最終回のメモリ、検索、長文更新を記録する。`treeWorkingSetAfterIndex` は本体とその時点で生きている子孫プロセスのワーキングセット合計（バイト）。共有ページは重複して数える。非表示起動なので画面表示や IME まで含む合否は判定できない。
+
+```powershell
+./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64/desktop,dist/windows-x64-aot/desktop
+```
 
 Rust の出力を別の場所にするときは `-p:NativeDir=絶対パス` を指定する。WinUI の XBF、PRI とランタイムを含め、配布試験にはディレクトリ一式を使う。実アプリでのスモーク試験は一時 Vault を使い、通常のセッションを復元しない。テストには日本語・絵文字・末尾改行の往復、保存、検索、リンク、閲覧、ライブ表示中の Undo・Redo と未変更状態の維持、ローカル画像と外部画像の扱い、提案と取り消し、AI 選択肢と CLI の検出、外部変更と競合下書きが含まれる。AI に実際の依頼は送らない。
 

@@ -57,6 +57,9 @@ public sealed partial class Workspace
         report["workingSetAfterIndex"] = process.WorkingSet64;
         report["privateBytesAfterIndex"] = process.PrivateMemorySize64;
         report["managedHeapAfterIndex"] = GC.GetTotalMemory(false);
+        var tree = BenchMemory.Tree(process);
+        report["processCountAfterIndex"] = tree.Count;
+        report["treeWorkingSetAfterIndex"] = tree.WorkingSet;
         if (memoryOnly) return;
         if (files.Length != 10000) throw new IOException("Incomplete test Vault");
         string[] words = ["会議の決定", "次回の予定", "設計と試作", "作業記録", "日本語の検索"];

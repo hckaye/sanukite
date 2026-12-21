@@ -5,7 +5,8 @@ param(
 $ErrorActionPreference = "Stop"
 if (!$CompareMemory -and $Desktop.Count -ne 1) { throw 'Use -CompareMemory for multiple builds' }
 [string[]]$executables = foreach ($dir in $Desktop) { (Resolve-Path (Join-Path $dir 'Sanukite.Desktop.exe')).Path }
-$cli = (Resolve-Path "$PSScriptRoot/../dist/windows-x64/sanukite.exe").Path
+$cli = (Resolve-Path (Join-Path $Desktop[0] '../sanukite.exe')).Path
+if (($executables | Sort-Object -Unique).Count -ne $executables.Count) { throw "Use distinct builds" }
 function Measure-DesktopProcess([string]$Executable, [string]$Workload) {
     $envVars = @{ SANUKITE_MEASURE_WORKLOAD = $Workload }
     $child = Start-Process -FilePath $Executable -ArgumentList @('--smoke','--startup',('"{0}"' -f $vault)) -WindowStyle Hidden -PassThru -Environment $envVars
@@ -25,37 +26,49 @@ $body = ($body+[Environment]::NewLine) * [Math]::Ceiling(10240/[Text.Encoding]::
 try {
     [IO.File]::WriteAllText((Join-Path $vault '.sanukite-bench'), 'test')
     $measurements = [Collections.Generic.List[object]]::new()
-    function Add-MemorySamples([int]$Count) {
-        # MeasureWorkload records memory immediately after indexing and before
-        # edits. Exercise the same long-note changes in both published builds.
-        $sample = if ($Count -eq 10000) { '1' } else { 'memory' }
+    function Measure-Vault([int]$Count, [int]$Rounds) {
+        $series = @{}
+        foreach ($program in $executables) { $series[$program] = [Collections.Generic.List[object]]::new() }
+        for ($round = 0; $round -lt $Rounds; $round++) {
+            # Rotate the first build on each pass over the same fixture.
+            $workload = if ($Count -lt 10000) { 'memory' } elseif ($round -eq $Rounds - 1) { '1' } else { '0' }
+            for ($slot = 0; $slot -lt $executables.Count; $slot++) {
+                $program = $executables[($round + $slot) % $executables.Count]
+                $row = Measure-DesktopProcess $program $workload
+                if ($workload -ne '0' -and ($row.noteCount -ne $Count -or $row.processCountAfterIndex -lt 1 -or
+                    $row.treeWorkingSetAfterIndex -lt $row.workingSetAfterIndex)) { throw "Invalid memory sample for $Count notes" }
+                $series[$program].Add($row)
+            }
+        }
         foreach ($program in $executables) {
-            $row = Measure-DesktopProcess $program $sample
-            if ($row.noteCount -ne $Count) { throw "Expected $Count indexed notes" }
-            $label = Split-Path (Split-Path (Split-Path $program)) -Leaf
-            $measurements.Add([PSCustomObject]@{build=$label; sample=$row})
+            $rows = $series[$program]
+            $result = [ordered]@{}
+            if ($CompareMemory) {
+                $result.build = Split-Path (Split-Path (Split-Path $program)) -Leaf
+                $result.sample = $rows[-1]
+                if ($Rounds -gt 1) { $result.readyMs = $rows.readyMs }
+            } else { $result.samples = $rows }
+            if ($Rounds -gt 1) {
+                $ms = $rows.readyMs | Sort-Object
+                $result.medianMs = ($ms[9]+$ms[10])/2
+                $result.p95Ms = $ms[18]
+            }
+            $measurements.Add([PSCustomObject]$result)
         }
     }
-    if ($CompareMemory) { Add-MemorySamples 0 }
+    if ($CompareMemory) { Measure-Vault 0 1 }
     foreach ($n in 0..9999) {
         if ($n % 100 -eq 0) {
             $sub = [IO.Directory]::CreateDirectory((Join-Path $vault ('{0:D2}' -f [int]($n/100)))).FullName
         }
         [IO.File]::WriteAllText((Join-Path $sub ('{0:D5}.md' -f $n)), "# $n" + [Environment]::NewLine + $body)
-        if ($CompareMemory -and $n -eq 0) { Add-MemorySamples 1 }
+        if ($CompareMemory -and $n -eq 0) { Measure-Vault 1 1 }
     }
     $indexed = @{op='index';root=$vault;stateDir=$state} | ConvertTo-Json -Compress | & $cli call | ConvertFrom-Json
     if ($indexed.data.count -ne 10000) {throw "Fixture index failed"}
-    if ($CompareMemory) {
-        Add-MemorySamples 10000
-        ConvertTo-Json -InputObject $measurements -Depth 4
-        return
-    }
-    $rows = foreach ($i in 1..20) {
-        Measure-DesktopProcess $executables[0] ([string][int]($i -eq 20))
-    }
-    $ms = $rows.readyMs | Sort-Object
-    [PSCustomObject]@{samples=$rows; medianMs=($ms[9]+$ms[10])/2; p95Ms=$ms[18]} | ConvertTo-Json -Depth 4
+    Measure-Vault 10000 20
+    if ($CompareMemory) { ConvertTo-Json -InputObject $measurements -Depth 4 }
+    else { $measurements[0] | ConvertTo-Json -Depth 4 }
 }
 finally {
     $resolved = (Resolve-Path -LiteralPath $fixture.FullName).Path

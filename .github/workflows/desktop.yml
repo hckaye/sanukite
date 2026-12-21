@@ -11,6 +11,8 @@ on:
       - 'apps/linux/**'
       - 'scripts/linux-smoke.sh'
       - 'scripts/build-windows.ps1'
+      - 'scripts/publish-windows.ps1'
+      - 'scripts/notices.ps1'
       - 'scripts/measure-windows.ps1'
       - 'scripts/test-plugins.ps1'
       - 'scripts/test-ai.ps1'
@@ -59,26 +61,15 @@ jobs:
         if: runner.os == 'Windows'
         with:
           dotnet-version: '10.0.x'
-      - name: Publish WinUI into the local build directory
-        if: runner.os == 'Windows'
-        run: dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishReadyToRun=true -p:PublishReadyToRunComposite=true -o dist/windows-x64/desktop
-      - name: Run the Windows smoke test on a temporary Vault
+      - name: Package and test Windows ReadyToRun
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          Copy-Item -LiteralPath target/release/sanukite-server.exe,target/release/sanukite.exe -Destination dist/windows-x64
-          ./apps/windows/Smoke.ps1 -Desktop dist/windows-x64/desktop
-          ./scripts/test-ai.ps1 -Lib dist/windows-x64/desktop/sanukite.dll
-          ./scripts/test-plugins.ps1 -Cli target/release/sanukite.exe
-      - name: Compile, link and exercise the Native AOT variant
+        run: ./scripts/publish-windows.ps1
+      - name: Package and test Windows Native AOT
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -p:PublishAot=true -p:OptimizationPreference=Speed -o dist/windows-x64-aot/desktop
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -LiteralPath target/release/sanukite-server.exe -Destination dist/windows-x64-aot
-          ./apps/windows/Smoke.ps1 -Desktop dist/windows-x64-aot/desktop
-      - name: Compare WinUI memory and long note refresh on the same Vault
+        run: ./scripts/publish-windows.ps1 -NativeAot
+      - name: Compare alternating launches, process memory and long note refresh on the same Vault
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/measure-windows.ps1 -CompareMemory -Desktop dist/windows-x64/desktop,dist/windows-x64-aot/desktop

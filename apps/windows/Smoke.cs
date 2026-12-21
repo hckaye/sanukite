@@ -256,6 +256,10 @@ public sealed partial class Workspace
             string? invite;
             do { invite = await server.StandardOutput.ReadLineAsync(timeout.Token) ?? throw new IOException("Missing invitation"); }
             while (!invite.StartsWith("sanukite://pair#v1|https://127.0.0.1:", StringComparison.Ordinal));
+            using var host = System.Diagnostics.Process.GetCurrentProcess();
+            long hostBytes = host.WorkingSet64;
+            var tree = BenchMemory.Tree(host);
+            check(tree.Count >= 2 && tree.WorkingSet > hostBytes, "Memory sample includes local Server");
             var pair = await vault.Call<Pairing>("pair", new() { ["invite"] = invite, ["device"] = "WinUI test", ["review"] = true });
             var queued = await vault.Call<SyncDetails>("syncDetails");
             var held = await vault.Call<SyncResult>("sync", new() { ["credentials"] = pair.Credentials });

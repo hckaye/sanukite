@@ -6,6 +6,8 @@
 
 ## 直近の変更
 
+- Windows 版の作成手順を[ローカルと CI で共通化](scripts/publish-windows.ps1)した。各版で同梱の Server、CLI、外部拡張ホストを検査する。[計測](docs/windows.md#ビルド)は同じ Vault で通常版と Native AOT を交互に各 20 回起動し、索引更新後の子孫プロセスも集計する。通常の起動時には計測処理を実行しない。手元の通常版で、起動した Server を含むメモリ集計と初回同期、AI・拡張の試験が通った。
+
 - [Android 35 エミュレータと Linux](https://github.com/hckaye/sanukite/actions/runs/50699572458) で端末試験 8 件、[iPhone シミュレータと macOS](https://github.com/hckaye/sanukite/actions/runs/50698326207) で 10 件が合格。両方でアプリから Vault を開き直し、Keystore または Keychain 経由で接続情報を復元した。承認前の受信 0 件、承認後の日本語と CRLF の保持、PC 側で返信のバイト一致を確認した。共通の再現手順は [CI](docs/ci.md) と [スクリプト](scripts/mobile-sync.sh) を参照。
 
 - [PC の最新 CI](https://github.com/hckaye/sanukite/actions/runs/50696722403) は Windows・Ubuntu・macOS の全ジョブ合格。Windows の検索から同じノートへ戻るときに Undo 履歴を維持する。長文で同期・外部変更があった場合、前後の一致部分を除いた UTF-16 範囲だけを更新する。原文と一致しなければ全文を再読込する。Vault 切替時は同じパスでも再利用しない。

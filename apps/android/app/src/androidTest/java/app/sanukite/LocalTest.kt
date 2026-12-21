@@ -41,13 +41,18 @@ class LocalTest {
         fun read() = db.obj("read", "path" to path).note()
         val title = db.parse(source, path).outline.single()
         assertEquals(0, title.second)
+        val started = System.nanoTime()
         val pending = db.command(created, BundledCommand.MARKDOWN_LIST, source.indexOf('・'), source.length)
+        val elapsedUs = (System.nanoTime() - started) / 1_000
         assertEquals(created, read())
         val saved = db.obj("approve", "id" to pending.getString("id")).note()
         assertEquals(saved, read())
-        assertTrue(saved.text.contains("- 香川"))
+        assertEquals("# 日本語 👨🏽‍💻\n- 香川\n- 讃岐\n", saved.text)
         db.run("undo", "id" to pending.getString("id"))
         assertEquals(created.text, read().text)
+        if (InstrumentationRegistry.getArguments().getString("sanukiteSync") == "true") {
+            java.io.File(context.filesDir, "markdown-list-micros").writeText(elapsedUs.toString())
+        }
     }
 
     @Test fun selectedTaskListDoesNotWriteOrCreateProposals() {

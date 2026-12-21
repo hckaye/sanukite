@@ -56,6 +56,9 @@ if [[ "$platform" == Android ]]; then
     adb shell am instrument -w -e sanukiteSync true app.sanukite.test/androidx.test.runner.AndroidJUnitRunner |
         tee "$work/results"
     grep -Eq '^OK \([1-9][0-9]* tests?\)' "$work/results"
+    micros=$(adb shell -T 'run-as app.sanukite cat files/markdown-list-micros')
+    [[ "$micros" =~ ^[0-9]+$ ]]
+    echo "Sanukite markdown-list first bundled command $micros us"
 else
     staged="$PWD/apps/apple/generated/test-invite"
     invite > "$staged"

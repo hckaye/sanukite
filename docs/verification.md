@@ -15,9 +15,17 @@
 | iPhone・iPad・Mac | ローカルでは Swift 構文検査。[Apple CI](https://github.com/hckaye/sanukite/actions/runs/50649783435) で iOS・macOS のビルドと iPhone シミュレータの XCTest 9 件が合格。その後、[macOS 版 Server との接続試験を含む 10 件](https://github.com/hckaye/sanukite/actions/runs/50695973707/job/156433827871) が合格。長文でも短文と同じ順序で下線を描画するよう修正。Files の復帰と再接続、101 件の検索、未完了タスクの一覧、長文の UTF-16 編集、表示範囲の装飾、本文取得前の保存と外部変更の XCTest を追加 | Files／iCloud、StoreKit、実機、署名 |
 | 公式同期 | [公式 CI](https://github.com/hckaye/sanukite/actions/runs/50650103157) で Node.js 24 の 24 件と Wrangler dry-run に合格。模擬の OIDC トークン 2 組で同じ契約を復元し、別の発行元・宛先・期限切れを拒否する試験が通過。テナント間の分離、利用者別と全体の操作枠、復旧枠、残り 1 枠の同時購入、予約の期限切れ、販売停止後の復元と返金、販売時の採算判定、履歴、失効、バックアップ、隔離復元、決済照合、人数別の収支判定を確認。ローカルの workerd と模擬の認証・決済・バックアップ先を使用 | 事業者アカウント、実ストアの審査と購入・返金、実費、予算管理、障害復旧、暗号化と運用の独立レビュー |
 
+### JavaScript コマンドの初回実行
+
+手元の Windows x64 で [拡張の動作試験](../scripts/test-plugins.ps1) を実行した。許可した拡張を初めて呼び出してから結果が返るまで、箇条書きへの変換は 923.13 ms、未完了タスクの抽出は 845.66 ms。いずれも 1 回の参考値。PowerShell での JSON 変換、CLI の起動、隔離した別プロセスでの実行を含む。通常のノート編集や表示の速度はこの試験では判定できない。
+
+### Server の単体パッケージ
+
+Windows x64 は `./scripts/package-server.ps1 -Build` で作成し、起動を確認した。Linux x64 はクロスビルド済みの実行ファイルを `-LinuxCross` でまとめた。Windows ZIP と Linux tar.gz は、それぞれ実行ファイル 1 個と `server-run.md`、ライセンス・依存物の表示 3 ファイルだけを含む。Linux 単体版と同じ SHA-256 の実行ファイルで、Debian 12 の仮想環境と Windows の CLI から TLS 接続し、両側の編集と失効後の接続拒否を確認した。
+
 ## モバイルと PC の同期
 
-[Android と Linux](https://github.com/hckaye/sanukite/actions/runs/50702722114/job/156455100768) で端末試験 8 件、[iOS と macOS](https://github.com/hckaye/sanukite/actions/runs/50702722099/job/156455100591) で 10 件合格。PC が未送信の編集を保持している間に、スマホ側が同じノートの同じ行を変更して同期した。再接続時に競合が 1 件になり、PC 側で「両方を保持」を実行。再同期後の競合は 0 件で、各版の内容が CRLF と絵文字を含めバイト単位で一致した。実際に使ったのはエミュレータとシミュレータ。
+[Android と Linux](https://github.com/hckaye/sanukite/actions/runs/50769620085/job/156668948287) で端末試験 8 件、[iOS と macOS](https://github.com/hckaye/sanukite/actions/runs/50769620056/job/156669001798) で 10 件合格。両方で端末内の招待解析が返す URL と実際の登録先の一致を確認した。PC が未送信の編集を保持している間に、スマホ側が同じノートの同じ行を変更して同期した。再接続時に競合が 1 件になり、PC 側で「両方を保持」を実行。再同期後の競合は 0 件で、各版の内容が CRLF と絵文字を含めバイト単位で一致した。実際に使ったのはエミュレータとシミュレータ。
 
 [Linux と Android の往復試験](https://github.com/hckaye/sanukite/actions/runs/50699572458/job/156445092429) では Linux 版 Server に Android 35 エミュレータから ADB のポート転送と TLS を使って接続した。使い切りの招待で登録し、再オープン時に Android Keystore で保護した接続情報を読み直し、初回承認まで受信が 0 件であることを確認した。承認後に日本語、絵文字、CRLF を含む本文を受信し、Android から送信した返信を Linux の CLI で照合した。残りの 7 件は検索、編集提案、タスク、添付、同期の承認条件と送信待ちの区別を扱う。
 
@@ -87,6 +95,8 @@ Windows Server 2025 の同じ CI ランナーで各 1 回計測した。索引�
 索引更新後のワーキングセットは [本体と生きている子孫プロセスの合計](windows.md#ビルド)。MB は 100 万バイト。この条件では全例で本体だけが動作していた。別途、同期中は Server も集計に含まれることを操作試験で確認した。
 
 CI で Native AOT のほうが起動中央値で約 82 ms 速く、索引更新後のメモリは約 26.3 MB 少なかったため、標準ビルドに採用した。Windows 11 の作業環境は MSVC のリンク用ライブラリがなく、ReadyToRun のみを実行した。実機での Native AOT のメモリ、画面を表示した状態の起動時間、IME を含む応答性の判定は保留する。
+
+[標準ビルド変更後の再測定](https://github.com/hckaye/sanukite/actions/runs/50771006517/job/156673568711)でも各 20 回を交互に起動した。ReadyToRun の中央値は 366 ms、p95 は 390 ms、索引後は 123.1 MB。Native AOT は 267 ms、281 ms、95.9 MB。両方式で招待の接続先と登録先が一致し、キャンセル後の模擬承認を破棄できた。
 
 ### Linux 仮想環境の参考値
 

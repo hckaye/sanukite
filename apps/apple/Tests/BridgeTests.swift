@@ -292,15 +292,18 @@ final class BridgeTests: XCTestCase {
         structure.toUTF16(in: source)
         XCTAssertEqual(structure.headings.first?.start, 0)
         let begin = try XCTUnwrap(source.firstIndex(of: "・"))
+        let started = DispatchTime.now().uptimeNanoseconds
         let result = try await core.get(CommandResult.self, "command", [
             "path": path, "version": created.version, "command": "markdownList",
             "start": source[..<begin].utf8.count, "end": source.utf8.count
         ])
+        let elapsedUs = (DispatchTime.now().uptimeNanoseconds - started) / 1_000
         guard case .proposal(let proposal) = result else { return XCTFail("置換提案が必要です") }
         let current = try await core.get(Note.self, "read", ["path": path])
         XCTAssertEqual(current.text, source)
         let saved = try await core.get(Note.self, "approve", ["id": proposal.id])
-        XCTAssertTrue(saved.text.contains("- 香川"))
+        XCTAssertEqual(saved.text, "# 日本語 👨🏽‍💻\n- 香川\n- 讃岐\n")
+        print("Sanukite markdown-list first bundled command \(elapsedUs) us")
         let history = try await core.get([Proposal].self, "appliedProposals")
         XCTAssertEqual(history.first?.id, proposal.id)
         XCTAssertEqual(history.first?.version, created.version)

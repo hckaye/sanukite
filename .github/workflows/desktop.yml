@@ -79,6 +79,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools bubblewrap xvfb xauth xdotool
+      - name: Test external commands and revocation with the isolated worker
+        if: runner.os != 'Windows'
+        shell: pwsh
+        run: ./scripts/test-plugins.ps1 -Cli ./target/release/sanukite
       - name: Link the GTK client and place its plugin host beside it
         if: runner.os == 'Linux'
         run: |

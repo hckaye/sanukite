@@ -6,15 +6,17 @@
 
 ## 直近の変更
 
+- [拡張の動作試験](docs/ci.md)を 5 OS に広げた。Windows の手元では日本語・絵文字を含むノートで変換後の全文と権限の取り消しを確認した。計測値は [検証記録](docs/verification.md#javascript-コマンドの初回実行) を参照。
+
 - [単体 Server の作成](docs/server-run.md#ソースからビルド)は PowerShell 7.4 以降で `./scripts/package-server.ps1 -Build`。Windows x64 と Linux x64 の単体アーカイブを手元で作成した。実行ファイル 1 個、手順書とライセンスだけを含み、Server のデータや設定は収録しない。Windows は起動を確認した。3 OS × 2 CPU の [CI](.github/workflows/server.yml) は署名や配布を行わない。
 
-- 自前 Server の招待は、5 OS で接続前に HTTPS の接続先を表示する。共通の [inspectInvite](docs/bridge.md) は通信せず、招待を消費しない。招待の変更で PIN 欄を空にする。Windows の TLS 試験で表示用の URL と登録先が一致した。`--auth qr,pin` と `pair --method pin` の組み合わせでは PIN を含まない招待 QR も表示できる。全員に PIN を必須にする場合は `--auth pin` を使う。
+- 自前 Server の招待は、5 OS で接続前に HTTPS の接続先を表示する。共通の [inspectInvite](docs/bridge.md) は通信せず、招待を消費しない。招待の変更で PIN 欄を空にする。Windows、Android エミュレータ、iPhone シミュレータで表示用の URL と登録先が一致した。`--auth qr,pin` と `pair --method pin` の組み合わせでは PIN を含まない招待 QR も表示できる。全員に PIN を必須にする場合は `--auth pin` を使う。
 
 - [自前 Server](docs/server-run.md#登録方法を選ぶ) は初期設定で QR を使う。`--auth qr,pin,oidc --oidc-config ./oidc.json` で 3 方式を併用できる。`--auth pin` の初回は対話端末でそのまま PIN を設定できる。OIDC は管理端末でログインし、UserInfo の `sub` を Vault ごとに照合して使い切りの招待を発行する。
 - `--auth closed` を指定して再起動すると新規登録が止まる。設定を DB に保存し、変更すると未使用の招待が失効する。登録済みの端末は引き続き同期でき、`revoke` で個別に失効できる。Windows で対話入力、登録停止後の招待発行拒否、TLS での既存端末の接続を確認した。
 - [公式 Sync](docs/official-sync-run.md#公式アカウントとqrログイン) はブラウザと QR で同じ認証基盤を使う。5 OS で QR の取得中からキャンセルでき、端末の現地時刻で有効期限を表示する。WinUI の実際のダイアログでキャンセル後に模擬の承認を返し、破棄と再ログインを確認した。[公式 Worker の CI](https://github.com/hckaye/sanukite/actions/runs/50650103157) は 24 件と dry-run が合格。Google・Apple の実アカウントとカメラは未検証。
-- [Linux と Android 35](https://github.com/hckaye/sanukite/actions/runs/50702722114)、[macOS と iPhone](https://github.com/hckaye/sanukite/actions/runs/50702722099) は仮想端末で双方向 TLS 同期が合格。Keystore・Keychain で再接続し、承認前の受信 0 件、競合時の「両方を保持」、解決後の両方のファイルのバイト一致を確認した。[再現手順](docs/ci.md)。
-- [Windows 標準ビルド](docs/windows.md#ビルド)を Native AOT に変更。出力先は `dist/windows-x64`。手元は MSVC のリンク用ライブラリがないため `-PortableLLVM` で ReadyToRun 版を作った。[CI で各 20 回交互に計測](docs/verification.md#windows-の発行形式による違い)した結果、起動中央値は ReadyToRun が 299 ms、Native AOT が 217 ms。索引後のメモリはそれぞれ 123.9 MB、97.6 MB。手元の Windows 11 と異なる環境である点に注意。
+- [Linux と Android 35](https://github.com/hckaye/sanukite/actions/runs/50769620085)、[macOS と iPhone](https://github.com/hckaye/sanukite/actions/runs/50769620056) は仮想端末で双方向 TLS 同期が合格。Keystore・Keychain で再接続し、承認前の受信 0 件、競合時の「両方を保持」、解決後の両方のファイルのバイト一致を確認した。[再現手順](docs/ci.md)。
+- [Windows 標準ビルド](docs/windows.md#ビルド)を Native AOT に変更。出力先は `dist/windows-x64`。手元は MSVC のリンク用ライブラリがないため `-PortableLLVM` で ReadyToRun 版を作った。[PC の CI](https://github.com/hckaye/sanukite/actions/runs/50771006517) は Windows・Ubuntu・macOS の全ジョブ合格。[直近の交互計測](docs/verification.md#windows-の発行形式による違い)で起動中央値は ReadyToRun 366 ms、Native AOT 267 ms。索引後のメモリはそれぞれ 123.1 MB、95.9 MB。手元の Windows 11 と異なる環境である点に注意。
 - Windows は同じノート内の検索から戻っても Undo が効く。外部変更を含む長文の更新では、前後の一致部分を除いた UTF-16 範囲を更新して原文と照合する。Vault 切替時は同じパスでも再利用しない。Windows と Debian の CLI は[競合・失効も含めた往復試験](docs/linux.md)が通った。
 - [Vault 内の HTML アプリ](docs/vault-apps.md) を P7 に追加した。現段階は設計のみ。通常の起動・Markdown 編集に WebView を導入しない。HTML・JS・CSS は既存の添付許可リストに含めず、WebView に汎用ブリッジを直接渡さない。将来は HTML を表示モードで開き、ソース切替、個別の実行許可と同一 Vault 内のノートへの版付き変更提案を扱う。
 - OS 別の修正点は [検証記録](docs/verification.md) に集約した。WinUI の Native AOT には C#/WinRT のコレクション用コード生成が必要。GTK 4.14 では長文の記号を非表示にするとバイト位置を誤るため、透明表示と幅の縮小を併用する。

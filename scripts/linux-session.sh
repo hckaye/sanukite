@@ -1,10 +1,12 @@
 #!/bin/sh
-# Two checks of the GTK client that need more of a desktop session than the smoke test:
-#   ime      Japanese input through IBus with Mozc, inside an isolated Xvfb
+# Three checks of the GTK client that need more of a desktop session than the smoke test:
+#   ibus     Japanese input through IBus with Mozc, inside an isolated Xvfb
+#   fcitx    the same input through Fcitx 5 with Mozc
 #   wayland  typing, saving and the clipboard on the Wayland backend, under a headless sway
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
-# Needs dbus-daemon and procps, then xdotool, dwm, ibus, ibus-gtk4 and ibus-mozc for the
-# first, and sway, wtype and wl-clipboard for the second.
+# Needs dbus-daemon and procps, then xdotool and dwm for the first two, with ibus, ibus-gtk4
+# and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and fcitx5-mozc, and sway, wtype and
+# wl-clipboard for the third.
 set -eu
 desktop=$(cd "$1" && pwd)
 mode=$2
@@ -20,16 +22,20 @@ passed=
 cleanup() {
     if [ -z "$passed" ]; then
         # What the reader of a failed run needs: where the keyboard was and what was saved.
-        if [ "$mode" = ime ]; then
+        if [ "$mode" = ibus ] || [ "$mode" = fcitx ]; then
             echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
             echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
-            echo "Engine: $(ibus engine 2>&1 || :)"
-            echo "Input module in the client: $(grep -c im-ibus "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
-            echo "Name of IBus on the session bus: $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus 2>&1 || :)"
-            echo 'Calls on the bus of IBus:'
+            if [ "$mode" = ibus ]; then
+                echo "Engine: $(ibus engine 2>&1 || :)"
+                echo "Name of IBus on the session bus: $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus 2>&1 || :)"
+            else
+                echo "Input method: $(fcitx5-remote -n 2>&1 || :), state $(fcitx5-remote 2>&1 || :)"
+            fi
+            echo "Input module in the client: $(grep -c "im-$mode" "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
+            echo 'Calls to the input method on its bus:'
             grep -o 'member=[A-Za-z]*' trace.log | sort | uniq -c | sort -rn | head -n 30 || :
             grep -E 'member=(CreateInputContext|FocusIn|FocusOut|ProcessKeyEvent|SetGlobalEngine)|object path "/org/freedesktop/IBus/InputContext|string "(gtk|fake|ibus)' trace.log | sed 's/time=[0-9.]* //' | cut -c1-200 | head -n 60 || :
-            find "$work" -maxdepth 4 \( -path '*mozc*' -o -path '*/ibus/bus/*' \) | head -n 20 || :
+            find "$work" -maxdepth 4 \( -path '*mozc*' -o -path '*/ibus/bus/*' -o -path '*fcitx5*' \) | head -n 20 || :
         elif [ -n "${SWAYSOCK:-}" ]; then
             echo 'Windows:'
             swaymsg -t get_tree 2>&1 | grep -E '"(name|focused)":' || :
@@ -38,10 +44,10 @@ cleanup() {
         for note in notes/*.md; do
             if [ -f "$note" ]; then echo "$note:"; od -c "$note" | head -n 12; fi
         done
-        for log in client.log sway.log ibus.log; do
+        for log in client.log sway.log input.log; do
             if [ -s "$log" ]; then echo "$log:"; grep -v '^ \|^$' "$log" | tail -n 25; fi
         done
-        ps -eo pid,ppid,args | grep -E 'ibus|mozc|sway|sanukite|portal' | grep -v grep || :
+        ps -eo pid,ppid,args | grep -E 'ibus|fcitx|mozc|sway|sanukite|portal' | grep -v grep || :
     fi
     if [ -n "${input:-}" ]; then
         # Mozc leaves its conversion server behind. Only the one of this home is ended.
@@ -90,14 +96,16 @@ set -- $(dbus-daemon --config-file="$work/bus.conf" --fork --print-address=1 --p
 export DBUS_SESSION_BUS_ADDRESS="$1"
 bus=$2
 
-if [ "$mode" = ime ]; then
-    echo "Starting $(ibus version) with Mozc beside GTK on Xvfb"
-    # The mode in which IBus handles keys is left to the client, as in a session of a person.
-    unset IBUS_ENABLE_SYNC_MODE
-    export GDK_BACKEND=x11 GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
-    # Mozc starts in direct input unless its settings for IBus ask for kana.
-    mkdir -p "$XDG_CONFIG_HOME/mozc"
-    cat > "$XDG_CONFIG_HOME/mozc/ibus_config.textproto" <<'MOZC'
+if [ "$mode" = ibus ] || [ "$mode" = fcitx ]; then
+    # The mode in which the input method handles keys is left to the client, as in a session
+    # of a person.
+    unset IBUS_ENABLE_SYNC_MODE FCITX_ENABLE_SYNC_MODE
+    export GDK_BACKEND=x11 GTK_IM_MODULE=$mode XMODIFIERS=@im=$mode
+    if [ "$mode" = ibus ]; then
+        echo "Starting $(ibus version) with Mozc beside GTK on Xvfb"
+        # Mozc starts in direct input unless its settings for IBus ask for kana.
+        mkdir -p "$XDG_CONFIG_HOME/mozc"
+        cat > "$XDG_CONFIG_HOME/mozc/ibus_config.textproto" <<'MOZC'
 engines {
   name : "mozc-jp"
   longname : "Mozc"
@@ -108,12 +116,41 @@ engines {
 }
 active_on_launch: True
 MOZC
-    ibus-daemon --replace --panel=disable > ibus.log 2>&1 &
-    input=$!
-    await ibus list-engine
-    # The messages on the bus of IBus go to a log, which a failed run counts by call.
-    dbus-monitor --address "$(ibus address)" > trace.log 2>&1 &
-    trace=$!
+        ibus-daemon --replace --panel=disable > input.log 2>&1 &
+        input=$!
+        await ibus list-engine
+        # The messages on the bus of IBus go to a log, which a failed run counts by call.
+        dbus-monitor --address "$(ibus address)" > trace.log 2>&1 &
+        trace=$!
+    else
+        echo "Starting Fcitx $(fcitx5 --version) with Mozc beside GTK on Xvfb"
+        # One group of input methods with Mozc as its choice, on in every field from the start.
+        mkdir -p "$XDG_CONFIG_HOME/fcitx5"
+        cat > "$XDG_CONFIG_HOME/fcitx5/profile" <<'PROFILE'
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=mozc
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=mozc
+Layout=
+
+[GroupOrder]
+0=Default
+PROFILE
+        printf '[Behavior]\nActiveByDefault=True\n' > "$XDG_CONFIG_HOME/fcitx5/config"
+        fcitx5 -D > input.log 2>&1 &
+        input=$!
+        await fcitx5-remote --check
+        # Fcitx talks with its clients on the session bus, which is the one of this test.
+        dbus-monitor --session > trace.log 2>&1 &
+        trace=$!
+    fi
     # A window manager gives the window the focus as a desktop does.
     "$(command -v dwm || command -v dwm.default)" &
     manager=$!
@@ -124,10 +161,15 @@ MOZC
     window=$(xdotool search --onlyvisible --name 'Sanukite' | head -1)
     xdotool windowfocus --sync "$window"
     sleep 2
-    # The engine is chosen with the keyboard in the note, as a person switches it. IBus 1.5.29
-    # reports a failure after it has set an engine that keeps the keyboard layout, as Mozc
-    # does, so the engine is read back and the status is left unused.
-    engine() { ibus engine mozc-jp; test "$(ibus engine)" = mozc-jp; }
+    if [ "$mode" = ibus ]; then
+        # The engine is chosen with the keyboard in the note, as a person switches it. IBus
+        # 1.5.29 reports a failure after it has set an engine that keeps the keyboard layout,
+        # as Mozc does, so the engine is read back and the status is left unused.
+        engine() { ibus engine mozc-jp; test "$(ibus engine)" = mozc-jp; }
+    else
+        # Fcitx names the input method of the field that has the keyboard.
+        engine() { test "$(fcitx5-remote -n)" = mozc; }
+    fi
     await engine
     # The engine starts its conversion server before it takes the first key.
     sleep 3

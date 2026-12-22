@@ -75,15 +75,16 @@ public static extern bool GetProcessMemoryInfo(IntPtr process, out Counters coun
 import os, resource, subprocess, sys, time
 
 worker, request = sys.argv[1], sys.argv[2]
-subprocess.run(["/usr/bin/true"])
-idle = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 if sys.platform != "linux":
+    # What the parent counts for its child. On the runners with macOS this was 0.5 to 1.2 MiB
+    # for a program that does nothing and 1.6 to 2.8 MiB for the worker.
     done = subprocess.run([worker], stdin=open(request, "rb"), stdout=subprocess.DEVNULL)
-    after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    print(done.returncode, after, idle, after)
+    print(done.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
     sys.exit(0)
-# The worker stops at the write of its answer, into a pipe that is already full. The most
-# memory it held is then read from the kernel, and the pipe is emptied to let it end.
+# On the runner with Ubuntu that count was 11.5 MiB for a program that does nothing and for
+# the worker alike. So the worker stops at the write of its answer, into a pipe that is
+# already full. The most memory it held is then read from the kernel, and the pipe is
+# emptied to let it end.
 reader, writer = os.pipe()
 os.set_blocking(writer, False)
 for size in (4096, 1):
@@ -115,15 +116,11 @@ while time.monotonic() < limit:
 while os.read(reader, 65536):
     pass
 code = child.wait()
-print(code, peak * 1024, idle * 1024, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024)
+print(code, peak * 1024)
 '@
     $reply = (& python3 -c $code $worker $file) -split " "
     if ($LASTEXITCODE -ne 0 -or $reply[0] -ne "0") { throw "The worker failed when started for the measurement" }
     if ([long]$reply[1] -le 0) { throw "The memory of the worker cannot be read" }
-    if ($reply.Count -gt 2) {
-        Write-Host ("As its parent counts it: a program that does nothing {0:F1} MiB, then the worker {1:F1} MiB" -f
-            ([long]$reply[2] / $megabyte), ([long]$reply[3] / $megabyte))
-    }
     return "{0:F1} MiB of resident memory" -f ([long]$reply[1] / $megabyte)
 }
 try {

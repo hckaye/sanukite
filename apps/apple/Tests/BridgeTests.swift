@@ -584,6 +584,68 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(desk.page)
         XCTAssertNil(desk.sourceFile)
     }
+
+    @MainActor
+    func testCommandsOverUnsavedSourceWaitForTheDecisionAndASecondSaveIsIgnored() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let sheet = root.appendingPathComponent("style.css")
+        let saved = "p { color: teal }\n", edited = "p { color: navy }\n"
+        try Data(saved.utf8).write(to: sheet)
+        let desk = Desk()
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        func settle(_ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !done() && desk.problem.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        desk.openSource("style.css")
+        try await settle { desk.panel == .app }
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.sourceFile?.text, saved)
+
+        // A command of the menu or the keyboard asks for another panel over unsaved source.
+        desk.sourceText = edited
+        desk.sourceDirty = true
+        desk.present(.library)
+        XCTAssertEqual(desk.panel, .app)
+        XCTAssertTrue(desk.sourceLeaving)
+        desk.sourceLeaving = false
+        desk.settleSource(save: false)
+        XCTAssertEqual(desk.panel, .library)
+        XCTAssertNil(desk.sourceFile)
+        XCTAssertEqual(try String(contentsOf: sheet, encoding: .utf8), saved)
+
+        // A command that moves to another note waits the same way, and runs after the save.
+        desk.openSource("style.css")
+        try await settle { desk.panel == .app && desk.sourceFile != nil }
+        XCTAssertEqual(desk.problem, "")
+        desk.sourceText = edited
+        desk.sourceDirty = true
+        let moved = Mark()
+        desk.transition { moved.done = true }
+        XCTAssertTrue(desk.sourceLeaving)
+        XCTAssertFalse(desk.busy)
+        XCTAssertFalse(moved.done)
+        desk.sourceLeaving = false
+        desk.settleSource(save: true)
+        // A second save arrives while the first is in flight. It would send the replaced version.
+        desk.saveSource()
+        try await settle { moved.done }
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertTrue(moved.done)
+        XCTAssertFalse(desk.sourceDirty)
+        XCTAssertEqual(desk.sourceFile?.text, edited)
+        XCTAssertEqual(try String(contentsOf: sheet, encoding: .utf8), edited)
+    }
+}
+
+@MainActor
+private final class Mark {
+    var done = false
 }
 
 @MainActor

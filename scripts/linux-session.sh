@@ -378,6 +378,42 @@ elif [ "$mode" = fcitx-wayland ]; then
         echo 'The text did not come through the text input of Wayland'
         exit 1
     fi
+elif [ "$mode" = fcitx-wayland-start ]; then
+    echo "Starting the client 20 times beside Fcitx $(fcitx5 --version) with Mozc on Wayland under a headless sway"
+    unset IBUS_ENABLE_SYNC_MODE FCITX_ENABLE_SYNC_MODE
+    start_sway
+    export XDG_SESSION_TYPE=wayland
+    fcitx_settings
+    fcitx5 -D > input.log 2>&1 &
+    input=$!
+    await fcitx5-remote --check
+    shown() { titles | grep -Eq -- "$1"; }
+    hidden() { ! shown 'Sanukite'; }
+    # sway tells the text input of the client that its window has the keyboard, and GTK
+    # turns the input method on only after that.
+    offered() { grep -q 'zwp_text_input_v3@[0-9]*\.enter(' wire.log; }
+    reached=0
+    round=0
+    while [ "$round" -lt 20 ]; do
+        round=$((round+1))
+        WAYLAND_DEBUG=1 GDK_BACKEND=wayland GTK_IM_MODULE=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2> wire.log &
+        client=$!
+        await shown 'Sanukite'
+        n=0
+        until offered || [ "$n" -ge 25 ]; do
+            n=$((n+1))
+            sleep 0.2
+        done
+        if offered; then reached=$((reached+1)); fi
+        # The order in which the window got the keyboard and the client asked for its text input.
+        echo "Start $round: $(grep -oE 'wl_keyboard@[0-9]+\.enter|get_text_input|zwp_text_input_v3@[0-9]+\.(enter|enable)' wire.log |
+            sed 's/@[0-9]*//' | head -n 6 | tr '\n' ' ')"
+        kill "$client"
+        wait "$client" 2>/dev/null || :
+        client=
+        await hidden
+    done
+    echo "sway told the text input of the client that it has the keyboard in $reached of 20 starts"
 else
     echo "Unknown check: $mode"
     exit 2

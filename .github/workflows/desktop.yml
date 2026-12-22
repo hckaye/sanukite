@@ -185,6 +185,10 @@ jobs:
         if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
         timeout-minutes: 4
         run: sh scripts/linux-session.sh apps/linux/target/release wayland
+      - name: Count the starts on the Wayland backend in which sway offers the note to the input method
+        if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
+        timeout-minutes: 6
+        run: sh scripts/linux-session.sh apps/linux/target/release fcitx-wayland-start
       - name: Test Japanese input through Fcitx 5 with Mozc on the Wayland backend under a headless sway
         if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
         timeout-minutes: 4

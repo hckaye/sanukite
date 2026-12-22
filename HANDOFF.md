@@ -8,7 +8,7 @@
 
 - [拡張の動作試験](docs/ci.md)を 5 OS に広げた。Windows の手元では日本語・絵文字を含むノートで変換後の全文と権限の取り消しを確認した。計測値は [検証記録](docs/verification.md#javascript-コマンドの初回実行) を参照。
 
-- [単体 Server の作成](docs/server-run.md#ソースからビルド)は PowerShell 7.4 以降で `./scripts/package-server.ps1 -Build`。Windows x64 と Linux x64 の単体アーカイブを手元で作成した。実行ファイル 1 個、手順書とライセンスだけを含み、Server のデータや設定は収録しない。Windows は起動を確認した。3 OS × 2 CPU の [CI](.github/workflows/server.yml) は 6 種とも[通った](https://github.com/hckaye/sanukite/actions/runs/50933824360)。署名や配布は行わない。
+- [単体 Server の作成](docs/server-run.md#ソースからビルド)は PowerShell 7.4 以降で `./scripts/package-server.ps1 -Build`。Windows x64 と Linux x64 の単体アーカイブを手元で作成した。実行ファイル 1 個、手順書とライセンスだけを含み、Server のデータや設定は収録しない。Windows は起動を確認した。3 OS × 2 CPU の [CI](.github/workflows/server.yml) は 6 種とも[通った](https://github.com/hckaye/sanukite/actions/runs/51003533854)。署名や配布は行わない。
 
 - 自前 Server の招待は、5 OS で接続前に HTTPS の接続先を表示する。共通の [inspectInvite](docs/bridge.md) は通信せず、招待を消費しない。招待の変更で PIN 欄を空にする。Windows、Android エミュレータ、iPhone シミュレータで表示用の URL と登録先が一致した。`--auth qr,pin` と `pair --method pin` の組み合わせでは PIN を含まない招待 QR も表示できる。全員に PIN を必須にする場合は `--auth pin` を使う。
 
@@ -31,10 +31,10 @@
 - Windows の操作試験は、例のアプリのノートをファイルの改行のまま比べていて、CRLF でチェックアウトする CI で失敗した。コアが返す LF の本文と比べるように直した。
 - Linux の[操作試験](docs/linux.md#自動試験)に、リンクの候補、添付を開く操作、改名後のリンク更新案の一括承認を加えた。Debian 12 と Ubuntu 24.04 のゲスト、CI のランナーで通った。
 - Linux のクライアントで、日本語入力に関わる不具合を 3 件直した。IBus にキーが届かない、確定した後に保存できない、IBus 1.5.29 で変換した文字が 2 回入る、の 3 件である。パレットが Escape で閉じない不具合も直した。CI の Ubuntu 24.04 に、IBus と Fcitx 5 のそれぞれで Mozc を使う入力と入力メソッドのオンとオフ、Wayland バックエンドでの入力とクリップボード、sway 上の Fcitx 5 と Mozc による入力、gnome-keyring への認証情報の保管とロックの解除、提案の却下と承認の取り消しの試験を加え、すべて通った（[原因と試験の内容](docs/linux.md#日本語入力と-wayland-の試験)）。[GTK の操作試験](docs/linux.md#自動試験)には、ほかのプログラムが開いているノートを置き換える操作と、大小文字だけが異なる名前を持つ Vault も加えた。[合格条件](docs/clients.md)が Linux で特に確認する操作に挙げる 4 つは、どれも自動試験に入った。
-- 保存の途中でプロセスが終了すると、書きかけのファイルが Vault に残っていた。ファイルの名前を変更の ID から作り、次に Vault を開いたときに消すようにした（[経緯](docs/verification.md#保存を途中で終了させたときに残るファイル)）。Linux の操作試験に、空き容量のない Vault への保存と、保存中のプロセスの強制終了を加え、Debian 12 のゲストと CI の Ubuntu 24.04 で通った。
+- 保存の途中でプロセスが終了すると、書きかけのファイルが Vault に残っていた。ファイルの名前を変更の ID から作り、次に Vault を開いたときに消すようにした（[経緯](docs/verification.md#保存を途中で終了させたときに残るファイル)）。Linux の操作試験に、空き容量のない Vault への保存、保存中のプロセスの強制終了、空き容量のない Server、受信中の Server の強制終了を加え、Debian 12 のゲストと CI の Ubuntu 24.04 で通った。
 - Apple の CI に、iPad のシミュレータでの XCTest と、ビルドした macOS 版の起動、キー入力、保存の確認を加えた。HTML アプリのソースについて、保存の重複と、未保存の変更を確認なしで失う経路を確かめる XCTest も加えた。
 - Windows の操作試験は、WebView2 の最初の起動を 20 秒しか待たず、CI で 1 回失敗した。合格したジョブでも表示までに 6.0 秒から 15.7 秒かかっていた。待ち時間を、アプリがランタイムの起動を待つ 30 秒より長い 60 秒にした。
-- CI の 5 つのワークフローが、それぞれの対象ファイルの現在の内容で通っている。[Rust と PC](https://github.com/hckaye/sanukite/actions/runs/50995621011)、[Apple](https://github.com/hckaye/sanukite/actions/runs/50987326653)、[Android](https://github.com/hckaye/sanukite/actions/runs/50987326390)、[単体 Server](https://github.com/hckaye/sanukite/actions/runs/50933824360)、[公式同期](https://github.com/hckaye/sanukite/actions/runs/50920944132)。単体 Server と公式同期は、その実行の後に対象のファイルが変わっていない。Android は単体テスト、両方の APK のビルド、Android 35 のエミュレータでの 12 件に合格した。Apple は macOS と iOS のアプリをビルドし、iPhone のシミュレータで XCTest 18 件、iPad のシミュレータで 17 件に合格した。単体 Server は対象のファイルに変更がなかったので、main で手動実行した。以前の実行では Intel の Mac のジョブが 55 分たっても試験を終えずに中止されていたが、今回は 6 種とも通った。中止の原因は、ログが残っておらず分かっていない。
+- CI の 5 つのワークフローが、それぞれの対象ファイルの現在の内容で通っている。[Rust と PC](https://github.com/hckaye/sanukite/actions/runs/51003533916)、[Apple](https://github.com/hckaye/sanukite/actions/runs/51003533871)、[Android](https://github.com/hckaye/sanukite/actions/runs/51003533864)、[単体 Server](https://github.com/hckaye/sanukite/actions/runs/51003533854)、[公式同期](https://github.com/hckaye/sanukite/actions/runs/50920944132)。公式同期は、その実行の後に対象のファイルが変わっていない。単体 Server は 6 種のターゲットで通った。Android は単体テスト、両方の APK のビルド、Android 35 のエミュレータでの 12 件に合格した。Apple は macOS と iOS のアプリをビルドし、iPhone のシミュレータで XCTest 18 件、iPad のシミュレータで 17 件に合格した。以前の実行では Intel の Mac のジョブが 55 分たっても試験を終えずに中止されていたが、今回は 6 種とも通った。中止の原因は、ログが残っておらず分かっていない。
 - OS 別の修正点は [検証記録](docs/verification.md) に集約した。WinUI の Native AOT には C#/WinRT のコレクション用コード生成が必要。GTK 4.14 では長文の記号を非表示にするとバイト位置を誤るため、透明表示と幅の縮小を併用する。
 
 ## 残っている確認

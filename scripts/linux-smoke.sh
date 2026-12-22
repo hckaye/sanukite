@@ -392,6 +392,20 @@ await() {
         sleep 0.3
     done
 }
+# Runs the command that a search of the palette for Japanese text puts first. xdotool lends
+# one key to each character outside the layout in turn. A slow client reads a key after the
+# next loan, so the search gets few characters, slowly. The palette also missed the first
+# character when the typing began as soon as it had the keyboard: in a guest on WHPX, 3 of
+# 12 such searches for 承認 ran the command that 認 alone puts first, and none of 12 that
+# began a second later.
+palette() {
+    xdotool key ctrl+p
+    await focused '^コマンド$'
+    sleep 1
+    xdotool type --delay 200 "$1"
+    sleep 1
+    xdotool key Return
+}
 word() { hexdump -s "$2" -n 4 -e '4/1 "%u " "\n"' "$1" | awk '{print (($1*256+$2)*256+$3)*256+$4}'; }
 # The colour of the page as rrggbb: one pixel in the lower half of its window, below every
 # dialog the client opens. The dump is of the window itself. GTK gives its windows a depth of
@@ -589,13 +603,7 @@ xdotool key Escape
 
 echo 'Taking back the approved link updates from the list of approvals'
 sleep 1
-xdotool key ctrl+p
-await focused '^コマンド$'
-# xdotool lends one key to each character outside the layout in turn. A slow client reads
-# a key after the next loan, so the search gets few characters, slowly.
-xdotool type --delay 200 承認
-sleep 1
-xdotool key Return
+palette 承認
 await focused '^承認の取り消し$'
 sleep 1
 xdotool key space
@@ -640,11 +648,7 @@ outside() { printf '# Far heading\n\nwritten outside again\n' | cmp -s - links/a
 outside
 printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fq 'typed during the other write'
 # With unsaved text, the command for drafts offers to keep the text at hand as another note.
-xdotool key ctrl+p
-await focused '^コマンド$'
-xdotool type --delay 200 下書き
-sleep 1
-xdotool key Return
+palette 下書き
 await focused '^手元の原稿を保護$'
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
@@ -948,11 +952,7 @@ last_button() {
 client=$!
 await focused 'Sanukite'
 sleep 2
-xdotool key ctrl+p
-await focused '^コマンド$'
-xdotool type --delay 200 同期先
-sleep 1
-xdotool key Return
+palette 同期先
 await focused '^同期先$'
 xdotool type --delay 50 Server
 sleep 1

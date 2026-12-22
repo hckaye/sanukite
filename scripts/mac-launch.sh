@@ -11,6 +11,8 @@ app="$products/Sanukite.app"
 test -x "$app/Contents/MacOS/Sanukite"
 test -x "$app/Contents/MacOS/sanukite-plugin"
 support="$HOME/Library/Application Support/Sanukite"
+# The Rust core keeps the state of each Vault here, for the app and for the command line.
+state="$HOME/Library/Application Support/org.Sanukite.Sanukite/vaults"
 reports="$HOME/Library/Logs/DiagnosticReports"
 [[ ! -e "$support" ]] || { echo 'The home folder already has state of the app'; exit 1; }
 work="$(mktemp -d "$RUNNER_TEMP/sanukite-mac.XXXXXXXX")"
@@ -37,6 +39,7 @@ exit(wide ? 0 : 1)
 SWIFT
 xcrun swiftc -O "$work/windows.swift" -o "$work/windows"
 
+touch "$work/started"
 "$app/Contents/MacOS/Sanukite" > "$work/app.log" 2>&1 &
 pid=$!
 passed=
@@ -44,7 +47,7 @@ cleanup() {
     if [[ -z "$passed" ]]; then
         echo 'Output of the app:'
         tail -n 40 "$work/app.log" || true
-        ls -la "$support" "$support/Vaults" 2>&1 || true
+        ls -la "$support" "$support/Vaults" "$state" 2>&1 || true
         ls -t "$reports" 2>/dev/null | grep -i sanukite | head -n 3 || true
     fi
     kill "$pid" 2>/dev/null || true
@@ -63,9 +66,11 @@ await() {
 }
 await "$work/windows" "$pid"
 "$work/windows" "$pid"
-# The app opens a Vault of its own on the first launch, through the Rust core it links.
+# The app makes a Vault of its own on the first launch and opens it through the Rust core
+# it links, which then keeps a folder of state for that Vault.
 await test -d "$support/Vaults/メモ"
-await test -d "$support/State"
+opened() { [[ -n "$(find "$state" -mindepth 1 -maxdepth 1 -newer "$work/started" 2>/dev/null)" ]]; }
+await opened
 sleep 10
 kill -0 "$pid" 2>/dev/null || { echo 'The app ended'; exit 1; }
 "$work/windows" "$pid" > /dev/null

@@ -771,8 +771,9 @@ echo "Of 30 saves, $replaced had renamed the file, and $partial left a file that
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret
 # Service, so a program that takes the same arguments keeps them in a file there. Elsewhere
-# the test starts a keyring of its own under the temporary home, on a bus of its own that
-# starts no other service, and leaves the keyring of the person alone.
+# the test starts a keyring of its own under the temporary home, on a bus of its own, and
+# leaves the keyring of the person alone. The bus starts one service on demand, the program
+# with which the keyring asks for its password, and no other.
 if [ ! -x /usr/bin/secret-tool ] && [ -n "${SANUKITE_GUEST_ROOT:-}" ]; then
     mkdir "$work/secrets"
     cat > /usr/bin/secret-tool <<TOOL
@@ -790,6 +791,10 @@ esac
 TOOL
     chmod 755 /usr/bin/secret-tool
 else
+    keyring=1
+    prompter=/usr/share/dbus-1/services/org.gnome.keyring.SystemPrompter.service
+    mkdir "$work/services"
+    if [ -f "$prompter" ]; then cp "$prompter" "$work/services/"; fi
     cat > bus.conf <<BUS
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -797,6 +802,7 @@ else
   <type>session</type>
   <keep_umask/>
   <listen>unix:tmpdir=$XDG_RUNTIME_DIR</listen>
+  <servicedir>$work/services</servicedir>
   <auth>EXTERNAL</auth>
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
@@ -876,3 +882,39 @@ sync_call replica sync | grep -q '"sent":1'
 "$desktop/sanukite-desktop" "$work/paired" &
 client=$!
 await cmp -s replica/later.md paired/later.md
+if [ -n "${keyring:-}" ] && [ -f "$work/services/${prompter##*/}" ]; then
+    echo 'Waiting while the keyring asks for its password, and receiving a change once it is given'
+    kill "$client"
+    wait "$client" 2>/dev/null || :
+    client=
+    printf 'written while the keyring was locked\n' > replica/locked.md
+    sync_call replica sync | grep -q '"sent":1'
+    secrets() { dbus-send --session --print-reply --dest=org.freedesktop.secrets "$@"; }
+    # The keyring in which the client keeps its credentials.
+    collection=$(secrets /org/freedesktop/secrets org.freedesktop.Secret.Service.ReadAlias string:default |
+        sed -n 's/.*object path "\(.*\)".*/\1/p')
+    test "${collection#/org/freedesktop/secrets/collection/}" != "$collection"
+    secrets /org/freedesktop/secrets org.freedesktop.Secret.Service.Lock "array:objpath:$collection" > /dev/null
+    locked() {
+        secrets "$collection" org.freedesktop.DBus.Properties.Get \
+            string:org.freedesktop.Secret.Collection string:Locked | grep -q "boolean $1"
+    }
+    locked true
+    "$desktop/sanukite-desktop" "$work/paired" &
+    client=$!
+    asked() { xdotool search --onlyvisible --class gcr-prompter; }
+    if ! await asked; then
+        echo "Windows: $(for w in $(xdotool search --onlyvisible --name . 2>/dev/null); do xdotool getwindowname "$w"; done | tr '\n' '|')"
+        ps -eo pid,args | grep -E '[g]cr-prompter|[s]ecret-tool|[g]nome-keyring' || :
+        exit 1
+    fi
+    sleep 2
+    # Nothing is received while the question is open, and the client goes on running.
+    test ! -e paired/locked.md
+    kill -0 "$client"
+    locked true
+    xdotool type --delay 100 smoke
+    xdotool key Return
+    await locked false
+    await cmp -s replica/locked.md paired/locked.md
+fi

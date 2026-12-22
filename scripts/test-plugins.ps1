@@ -24,8 +24,8 @@ function Invoke-PluginCheck([hashtable]$Request, [switch]$Denied, [switch]$FromC
     if ($LASTEXITCODE -ne 0 -or !$answer.ok) { throw "Failed $($Request.op) $($answer.error)" }
     return $answer.data
 }
-# The most memory the worker held while it ran one command. The worker is started here as
-# the CLI starts it in the sandbox: the same program, source, command and selection.
+# The most memory the worker held while it ran one command. The worker is started here
+# outside the sandbox, with the source, command and selection that the CLI gives it.
 function Measure-WorkerMemory([string]$Source, [string]$Command, [string]$Selection) {
     $worker = Join-Path (Split-Path -Parent $Cli) ("sanukite-plugin" + ($IsWindows ? ".exe" : ""))
     $request = ConvertTo-Json @($Source, $Command, $Selection) -Compress
@@ -72,15 +72,58 @@ public static extern bool GetProcessMemoryInfo(IntPtr process, out Counters coun
     $file = Join-Path $fixture.FullName "worker-input.json"
     [IO.File]::WriteAllText($file, $request)
     $code = @'
-import resource, subprocess, sys
-done = subprocess.run([sys.argv[1]], stdin=open(sys.argv[2], "rb"), stdout=subprocess.DEVNULL)
-print(done.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+import os, resource, subprocess, sys, time
+
+worker, request = sys.argv[1], sys.argv[2]
+if sys.platform != "linux":
+    done = subprocess.run([worker], stdin=open(request, "rb"), stdout=subprocess.DEVNULL)
+    print(done.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+    sys.exit(0)
+subprocess.run(["/bin/true"])
+idle = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+# The worker stops at the write of its answer, into a pipe that is already full. The most
+# memory it held is then read from the kernel, and the pipe is emptied to let it end.
+reader, writer = os.pipe()
+os.set_blocking(writer, False)
+for size in (4096, 1):
+    try:
+        while True:
+            os.write(writer, b"\0" * size)
+    except BlockingIOError:
+        pass
+os.set_blocking(writer, True)
+child = subprocess.Popen([worker], stdin=open(request, "rb"), stdout=writer)
+os.close(writer)
+peak = 0
+limit = time.monotonic() + 10
+while time.monotonic() < limit:
+    time.sleep(0.05)
+    try:
+        with open("/proc/%d/stat" % child.pid) as stat:
+            state = stat.read().rsplit(")", 1)[1].split()[0]
+        with open("/proc/%d/status" % child.pid) as status:
+            held = [line.split()[1] for line in status if line.startswith("VmHWM:")]
+    except OSError:
+        break
+    if state == "Z":
+        break
+    if state == "S" and held:
+        if int(held[0]) == peak:
+            break
+        peak = int(held[0])
+while os.read(reader, 65536):
+    pass
+code = child.wait()
+print(code, peak * 1024, idle * 1024, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024)
 '@
     $reply = (& python3 -c $code $worker $file) -split " "
     if ($LASTEXITCODE -ne 0 -or $reply[0] -ne "0") { throw "The worker failed when started for the measurement" }
-    # Linux counts kilobytes and macOS counts bytes.
-    $bytes = [long]$reply[1] * ($IsMacOS ? 1 : 1024)
-    return "{0:F1} MiB of resident memory" -f ($bytes / $megabyte)
+    if ([long]$reply[1] -le 0) { throw "The memory of the worker cannot be read" }
+    if ($reply.Count -gt 2) {
+        Write-Host ("As its parent counts it: a program that does nothing {0:F1} MiB, then the worker {1:F1} MiB" -f
+            ([long]$reply[2] / $megabyte), ([long]$reply[3] / $megabyte))
+    }
+    return "{0:F1} MiB of resident memory" -f ([long]$reply[1] / $megabyte)
 }
 try {
     # Shows what the sandbox itself reports when it cannot start the worker on this machine.

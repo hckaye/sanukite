@@ -103,7 +103,29 @@ pub(crate) fn caption(s: &str) -> gtk::Label {
     l
 }
 
+// On Wayland, GTK asks the compositor for the text input of the program when one of its input
+// contexts first has something to tell, and the note brought that about while the window
+// was laid out for its first frame. sway tells a text input that its window has the
+// keyboard at the moment the window gets it, which is the arrival of that frame. A request
+// sent here, before the window exists, reaches sway before any frame of the window.
+// A reset makes GTK ask without making this context the one that has the keyboard.
+fn request_text_input() {
+    let wayland = gdk::Display::default().is_some_and(|display| display.backend().is_wayland());
+    if !wayland {
+        return;
+    }
+    let context = gtk::IMMulticontext::new();
+    if context.context_id() != "wayland" {
+        return;
+    }
+    let holder = gtk::Label::new(None);
+    context.set_client_widget(Some(&holder));
+    context.reset();
+    context.set_client_widget(gtk::Widget::NONE);
+}
+
 pub(crate) fn start(app: &gtk::Application) {
+    request_text_input();
     let provider = gtk::CssProvider::new();
     provider.load_from_data(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(

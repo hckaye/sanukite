@@ -1,13 +1,18 @@
 #requires -Version 7.4
 # Use -Prepare once for portable tooling and verified packages. Default mode is offline.
 # -Accel whpx is much faster where the Windows Hypervisor Platform is enabled. The default needs nothing from the host.
-param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg')
+# -Session runs one check of scripts/linux-session.sh in place of the smoke test, in a guest that
+# also has sway, Fcitx 5 and Mozc.
+param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
+    [ValidateSet('','fcitx','wayland','fcitx-wayland','fcitx-wayland-start')][string]$Session='')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 $vm=[IO.Directory]::CreateDirectory("$root/.tools/linux-vm").FullName
 $packages=[IO.Directory]::CreateDirectory("$root/.tools/linux-cross").FullName
+if ($Session -and $CrossSync) { throw 'A session check and the test between two systems run in guests of their own.' }
 $manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
+$sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
 . "$PSScriptRoot/linux-packages.ps1"
 
 function Get-SanukiteArtifact($name, $url, $hash) {
@@ -28,7 +33,7 @@ if ($Prepare) {
     Get-SanukiteArtifact qemu.exe 'https://qemu.weilnetz.de/w64/qemu-w64-setup-20261218.exe' 'ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8'
     & "$vm/7zr.exe" x -y "-o$vm" "$vm/7z2606.exe" 7z.exe 7z.dll | Out-Null
     & "$vm/7z.exe" x -y "-o$vm/qemu" "$vm/qemu.exe" qemu-system-x86_64.exe '*.dll' 'share\*.bin' 'share\*.rom' | Out-Null
-    Get-SanukiteDebianPackages $manifest $packages
+    Get-SanukiteDebianPackages ($manifest + $sessionPackages) $packages
 }
 Get-SanukiteArtifact linux 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/linux' 'd8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d'
 if ($CrossSync) {
@@ -39,6 +44,8 @@ if ($CrossSync) {
     $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
     try { $listener.Start(); $port=$listener.LocalEndpoint.Port } finally { $listener.Stop() }
 }
+
+if ($Session) { $manifest+=$sessionPackages }
 
 # Write newc directly. No guest symlink is ever followed or created on Windows.
 $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -65,7 +72,7 @@ try {
         try {
             while($entry=$reader.GetNextEntry()) {
                 $path=$entry.Name.TrimStart('.','/').TrimEnd('/')
-                if ($path -cnotmatch '^(bin/busybox$|lib(64)?/|usr/lib(/|$)|usr/bin/(Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default)$|etc/fonts|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d))') {continue}
+                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(/|$)|usr/bin/(Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|dbus-daemon|dbus-monitor|pgrep)$|etc/fonts|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5))') {continue}
                 switch ($entry.EntryType.ToString()) {
                     'Directory' { Add-GuestEntry $path 0x41ed }
                     'RegularFile' { Add-GuestEntry $path (0x8000 -bor ([int]$entry.Mode -band 0x1ff)) $entry.DataStream $entry.Length }
@@ -86,7 +93,7 @@ try {
         $file=[IO.File]::OpenRead("$root/dist/linux-x64/$name")
         try {Add-GuestEntry "app/$name" 0x81ed $file $file.Length} finally {$file.Dispose()}
     }
-    foreach ($pair in @(@('init','linux-init.sh'),@('smoke','linux-smoke.sh'))) {
+    foreach ($pair in @(@('init','linux-init.sh'),@('smoke','linux-smoke.sh'),@('session','linux-session.sh'))) {
         $text=[IO.File]::ReadAllText("$PSScriptRoot/$($pair[1])").Replace("`r`n","`n")
         $bytes=[Text.Encoding]::UTF8.GetBytes($text)
         Add-GuestEntry $pair[0] 0x81ed ([IO.MemoryStream]::new($bytes)) $bytes.Length
@@ -113,6 +120,11 @@ if ($CrossSync) {
 $cpu=if ($Accel -eq 'tcg') { 'Nehalem' } else { 'max' }
 # Pages are drawn with the GL renderer of GTK only where the processor is not emulated.
 if ($Accel -ne 'tcg') { $boot+=' SANUKITE_SMOKE_GL=1' }
+$marker='SMOKE'
+if ($Session) {
+    $boot+=" SANUKITE_SESSION=$Session"
+    $marker='SESSION'
+}
 $arguments=@('-nodefaults','-accel',$Accel,'-cpu',$cpu,'-m','4096','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append',('"' + $boot + '"'))
 $child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirectory $vm -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$vm/qemu.log"
 try {
@@ -126,12 +138,12 @@ try {
             $verified=$true
             break
         }
-        if (Select-String -LiteralPath $log -Pattern '^SANUKITE_SMOKE_(OK|FAILED)$' -Quiet) {break}
+        if (Select-String -LiteralPath $log -Pattern "^SANUKITE_${marker}_(OK|FAILED)$" -Quiet) {break}
     }
     Get-Content -LiteralPath $log | Where-Object {$_ -notmatch 'sanukite://pair'}
-    if (($CrossSync -and !$verified) -or (!$CrossSync -and !(Select-String -LiteralPath $log -Pattern '^SANUKITE_SMOKE_OK$' -Quiet))) {
+    if (($CrossSync -and !$verified) -or (!$CrossSync -and !(Select-String -LiteralPath $log -Pattern "^SANUKITE_${marker}_OK$" -Quiet))) {
         Get-Content -LiteralPath "$vm/qemu.log"
-        throw "Linux smoke failed"
+        throw "Linux $($marker.ToLowerInvariant()) failed"
     }
 } finally {
     if (!$child.HasExited) {$child.Kill(); $child.WaitForExit()}

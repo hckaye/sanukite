@@ -31,5 +31,13 @@ echo "Guest $(uname -srmo)"
 Xvfb :77 -screen 0 1400x900x24 -nolisten tcp -extension GLX -noreset &
 export DISPLAY=:77
 sleep 1
-if /bin/sh /smoke /app; then echo SANUKITE_SMOKE_OK; else echo SANUKITE_SMOKE_FAILED; fi
+case "${SANUKITE_SESSION:-}" in
+    '') if /bin/sh /smoke /app; then echo SANUKITE_SMOKE_OK; else echo SANUKITE_SMOKE_FAILED; fi ;;
+    fcitx|wayland|fcitx-wayland|fcitx-wayland-start)
+        # sway does not start for root, so a check of a session runs as a user of its own.
+        printf 'session:x:1000:1000:session:/tmp:/bin/sh\n' >> /etc/passwd
+        printf 'session:x:1000:\n' >> /etc/group
+        su session -c "exec /bin/sh /session /app $SANUKITE_SESSION" || echo SANUKITE_SESSION_FAILED ;;
+    *) echo SANUKITE_SESSION_FAILED ;;
+esac
 while :; do sleep 60; done

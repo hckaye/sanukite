@@ -1,9 +1,10 @@
 #!/bin/sh
-# Four checks of the GTK client that need more of a desktop session than the smoke test:
+# Five checks of the GTK client that need more of a desktop session than the smoke test:
 #   ibus           Japanese input through IBus with Mozc, inside an isolated Xvfb
 #   fcitx          the same input through Fcitx 5 with Mozc
 #   wayland        typing, saving and the clipboard on the Wayland backend, under a headless sway
 #   fcitx-wayland  the Japanese input on that backend, where GTK and Fcitx 5 meet through sway
+#   fcitx-wayland-start  that sway offers the note to the input method in each of 20 starts
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
 # Needs dbus-daemon and procps, then xdotool and dwm for the first two, with ibus, ibus-gtk4
 # and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and fcitx5-mozc, and sway and wtype for
@@ -145,6 +146,9 @@ Layout=
 PROFILE
     printf '[Behavior]\nActiveByDefault=True\n' > "$XDG_CONFIG_HOME/fcitx5/config"
 }
+# Fcitx answers on the bus. Its tool has a check of that from 5.1 on, and 5.0 only tells
+# the state of the input method, which fails as long as nothing answers.
+fcitx_running() { fcitx5-remote --check || fcitx5-remote; }
 start_sway() {
     unset DISPLAY GTK_IM_MODULE XMODIFIERS
     printf 'xwayland disable\n' > sway.conf
@@ -162,7 +166,8 @@ titles() { swaymsg -t get_tree | grep -o '"name": \{0,1\}"[^"]*"' | sed 's/^"nam
 # moment is read with the layout before it, so every call waits first.
 keys() { wtype -s 300 "$@"; }
 # The steps of Japanese input, the same for every input method and display. A session
-# defines engine, type_text, press, with_ctrl, shown, confirm, toggle and state with its tools.
+# defines engine, type_text, press, compose, with_ctrl, shown, confirm, toggle and state with
+# its tools. compose types a text and then presses keys, a second apart, as one composition.
 japanese_input() {
     await engine
     # The engine starts its conversion server before it takes the first key.
@@ -171,16 +176,10 @@ japanese_input() {
     press Hiragana
     sleep 2
     echo 'Committing kana as typed, then a conversion to kanji'
-    type_text nihongo
+    compose nihongo Return
     sleep 1
     press Return
-    sleep 1
-    press Return
-    type_text nihongo
-    sleep 1
-    press space
-    sleep 1
-    press Return
+    compose nihongo space Return
     sleep 1
     with_ctrl s
     await shown '\.md .*Sanukite'
@@ -195,20 +194,14 @@ japanese_input() {
     sleep 1
     # One command alone has this kana in its name. The Return that commits the kana leaves
     # the palette open, and the next one runs the command.
-    type_text ya
-    sleep 1
-    press Return
+    compose ya Return
     sleep 1
     shown '^コマンド$' > /dev/null
     press Return
     await shown '^名前・場所を変更$'
     sleep 1
     # The field starts with the old name selected, so the kanji replace it.
-    type_text nihongo
-    sleep 1
-    press space
-    sleep 1
-    press Return
+    compose nihongo space Return
     sleep 1
     confirm
     await test -f notes/日本語.md
@@ -231,9 +224,7 @@ japanese_input() {
     press Return
     toggle
     await state 2
-    type_text nihongo
-    sleep 1
-    press Return
+    compose nihongo Return
     sleep 1
     with_ctrl s
     await saved direct
@@ -274,7 +265,7 @@ MOZC
         fcitx_settings
         fcitx5 -D > input.log 2>&1 &
         input=$!
-        await fcitx5-remote --check
+        await fcitx_running
         # Fcitx talks with its clients on the session bus, which is the one of this test.
         dbus-monitor --session > trace.log 2>&1 &
         trace=$!
@@ -291,6 +282,14 @@ MOZC
     sleep 2
     type_text() { xdotool type --delay 150 "$1"; }
     press() { xdotool key "$1"; }
+    compose() {
+        type_text "$1"
+        shift
+        for key do
+            sleep 1
+            press "$key"
+        done
+    }
     with_ctrl() { xdotool key "ctrl+$1"; }
     shown() { xdotool search --onlyvisible --name "$1"; }
     # The button that accepts is the last one of the dialog.
@@ -351,13 +350,25 @@ elif [ "$mode" = fcitx-wayland ]; then
     # Fcitx finds sway by the name of its socket and takes the place of its input method.
     fcitx5 -D > input.log 2>&1 &
     input=$!
-    await fcitx5-remote --check
+    await fcitx_running
     # GTK speaks to the input method through sway, with the protocol of Wayland for text
     # input, and not through the module of Fcitx. What the two say goes to a log.
     WAYLAND_DEBUG=1 GDK_BACKEND=wayland GTK_IM_MODULE=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2> wire.log &
     client=$!
     type_text() { keys -d 150 "$1"; }
     press() { keys -k "$1"; }
+    # Under sway 1.7 the window loses the keyboard and gets it back at each call of wtype,
+    # and GTK drops a composition in progress at that moment. So one call types a
+    # composition and ends it.
+    compose() {
+        text=$1
+        shift
+        for key do
+            set -- "$@" -s 1000 -k "$key"
+            shift
+        done
+        keys -d 150 "$text" "$@"
+    }
     with_ctrl() {
         case $1 in
             ?) keys -M ctrl "$1" -m ctrl ;;
@@ -366,8 +377,10 @@ elif [ "$mode" = fcitx-wayland ]; then
     }
     shown() { titles | grep -Eq -- "$1"; }
     # No tool of this session moves a pointer. From the field, the keyboard reaches the
-    # button that cancels and then the one that accepts.
-    confirm() { press Tab; press Tab; press Return; }
+    # button that cancels and then the one that accepts. sway 1.7 ended with a fault in
+    # wlroots when the dialog closed after the keyboard of the last call was gone, so
+    # this call stays until the dialog has closed.
+    confirm() { keys -k Tab -s 300 -k Tab -s 300 -k Return -s 3000; }
     engine() { test "$(fcitx5-remote -n)" = mozc; }
     toggle() { with_ctrl space; }
     state() { test "$(fcitx5-remote)" = "$1"; }
@@ -386,34 +399,35 @@ elif [ "$mode" = fcitx-wayland-start ]; then
     fcitx_settings
     fcitx5 -D > input.log 2>&1 &
     input=$!
-    await fcitx5-remote --check
+    await fcitx_running
     shown() { titles | grep -Eq -- "$1"; }
     hidden() { ! shown 'Sanukite'; }
-    # sway tells the text input of the client that its window has the keyboard, and GTK
-    # turns the input method on only after that.
+    # sway tells the text input of the client that its window has the keyboard, and GTK turns
+    # the input method on only after that. sway tells it when the window gets the keyboard,
+    # so the client has to ask for its text input before the window has a frame to show.
     offered() { grep -q 'zwp_text_input_v3@[0-9]*\.enter(' wire.log; }
-    reached=0
+    # The line of the log with the first message of a kind.
+    first() { grep -n -m 1 -- "$1" wire.log | cut -d: -f1; }
     round=0
     while [ "$round" -lt 20 ]; do
         round=$((round+1))
         WAYLAND_DEBUG=1 GDK_BACKEND=wayland GTK_IM_MODULE=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2> wire.log &
         client=$!
         await shown 'Sanukite'
-        n=0
-        until offered || [ "$n" -ge 25 ]; do
-            n=$((n+1))
-            sleep 0.2
-        done
-        if offered; then reached=$((reached+1)); fi
-        # The order in which the window got the keyboard and the client asked for its text input.
-        echo "Start $round: $(grep -oE 'wl_keyboard@[0-9]+\.enter|get_text_input|zwp_text_input_v3@[0-9]+\.(enter|enable)' wire.log |
-            sed 's/@[0-9]*//' | head -n 6 | tr '\n' ' ')"
+        await offered
+        # The client asks before it accepts the first size of its window, and draws after.
+        asked=$(first 'get_text_input(')
+        sized=$(first 'ack_configure(')
+        if [ -z "$asked" ] || [ -z "$sized" ] || [ "$asked" -gt "$sized" ]; then
+            echo "Start $round: the text input was asked for in line ${asked:-none} and the window was sized in line ${sized:-none}"
+            exit 1
+        fi
         kill "$client"
         wait "$client" 2>/dev/null || :
         client=
         await hidden
     done
-    echo "sway told the text input of the client that it has the keyboard in $reached of 20 starts"
+    echo 'The client asked for its text input before its window had a size, and sway offered it the keyboard, in 20 of 20 starts'
 else
     echo "Unknown check: $mode"
     exit 2

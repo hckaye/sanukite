@@ -16,8 +16,9 @@ private struct Plugin: Identifiable, Codable {
 struct Extensions: View {
     @ObservedObject var desk: Desk
     let session: UUID
+    /// Opens the file panel of the sheet for a folder, and hands over what was chosen.
+    let chooseFolder: (@escaping (Result<URL, Error>) -> Void) -> Void
     @State private var plugins: [Plugin] = []
-    @State private var selecting = false
     @State private var working = false
     @State private var review: (plugin: Plugin, directory: URL)?
     private var preference: String { "permissions." + desk.core.root.path }
@@ -39,8 +40,8 @@ struct Extensions: View {
                 }
                 Button("許可を取り消す") { authorize(plugin, directory: nil) }
             }
-            Button("プラグインフォルダを選択") { selecting = true }
-                .fileImporter(isPresented: $selecting, allowedContentTypes: [.folder]) { result in
+            Button("プラグインフォルダを選択") {
+                chooseFolder { result in
                     update { core in
                         review = nil
                         let directory = try result.get()
@@ -48,6 +49,7 @@ struct Extensions: View {
                         if current { review = (plugin, directory) }
                     }
                 }
+            }
             if let review {
                 let plugin = review.plugin
                 Text(verbatim: plugin.id + "  " + plugin.version)

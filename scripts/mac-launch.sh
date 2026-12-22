@@ -511,6 +511,18 @@ fresh() {
     ui focus AXTextArea 'Markdown 本文'
 }
 bullets() { grep -rqF -- '・香川' "$vault" && ! grep -rqF -- '- 香川' "$vault"; }
+# The file panel of the system, with a path typed into its field for a place.
+choose() {
+    await ui has AXButton 'Cancel'
+    keys folder
+    await ui has AXStaticText 'Go to Folder'
+    keys type "$1"
+    keys enter
+    await ui has AXButton 'Cancel'
+    sleep 2
+    ui dump
+    await ui press AXButton 'Open'
+}
 # The proposal that turns the bullets of the note into a list of Markdown, with its box ticked.
 convert() {
     ui focus AXTextArea 'Markdown 本文'
@@ -669,31 +681,20 @@ left() { ! asked; }
 await left
 STAGE
 
-attempt 'Attaching a file chosen in the panel of the system' <<'STAGE'
-printf 'attached by the check\n' > "$work/attached.txt"
+attempt 'Attaching a file chosen in the file panel of the system' <<'STAGE'
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' |
+    base64 --decode > "$work/attached.png"
 fresh
 keys menu 'コマンド'
 await ui press AXButton '添付を挿入'
-sleep 3
-ui dump
-keys folder
-sleep 1
-ui dump
-keys type "$work/attached.txt"
-sleep 2
-keys enter
-sleep 3
-ui dump
-keys enter
-sleep 3
-ui dump
+choose "$work/attached.png"
 await closed
 keys menu '保存'
-await saved '![[添付/attached.txt]]' "$vault"
-cmp "$work/attached.txt" "$vault/添付/attached.txt"
+await saved '![[添付/attached.png]]' "$vault"
+cmp "$work/attached.png" "$vault/添付/attached.png"
 STAGE
 
-attempt 'Allowing an extension from a folder chosen in the panel of the system, and running it' <<'STAGE'
+attempt 'Allowing an extension from a chosen folder, running it, and taking the permission back' <<'STAGE'
 fresh
 keys menu 'タスクを挿入'
 keys type '14 listed by the extension'
@@ -702,47 +703,40 @@ await saved '- [ ] 14 listed by the extension' "$vault"
 keys all
 keys menu 'コマンド'
 await ui press AXButton 'プラグインフォルダを選択'
-sleep 3
-ui dump
-keys folder
-sleep 1
-keys type "$PWD/plugins/task-list"
-sleep 2
-keys enter
-sleep 3
-ui dump
-keys enter
-sleep 3
-ui dump
+choose "$PWD/plugins/task-list"
 await ui press AXButton 'この版を許可'
+ui dump
 await ui press AXButton '選択範囲の未完了タスク'
 await ui has AXStaticText '14 listed by the extension'
 ui dump
 await ui press AXButton '閉じる' last
 await closed
+keys menu 'コマンド'
+await ui press AXButton '許可を取り消す'
+allowed() { ui has AXButton '選択範囲の未完了タスク' > /dev/null 2>&1; }
+revoked() { ! allowed; }
+await revoked
+await ui press AXButton '閉じる' last
+await closed
 STAGE
 
-attempt 'Opening a folder outside the app as a Vault, writing there, and returning' <<'STAGE'
-mkdir "$work/folder"
+attempt 'Opening a chosen folder as a Vault, writing there, and exporting it to another folder' <<'STAGE'
+mkdir "$work/folder" "$work/exported"
 ui press AXButton 'Vault と設定'
 await ui press AXButton '同期していないローカルフォルダを開く'
-sleep 3
-ui dump
-keys folder
-sleep 1
-keys type "$work/folder"
-sleep 2
-keys enter
-sleep 3
-ui dump
-keys enter
-sleep 3
+choose "$work/folder"
 await closed
 ui focus AXTextArea 'Markdown 本文'
 keys type '13 in the chosen folder'
 keys menu '保存'
 await saved '13 in the chosen folder' "$work/folder"
 ui press AXButton 'Vault と設定'
+await ui press AXButton '別のフォルダに書き出す'
+choose "$work/exported"
+await saved '13 in the chosen folder' "$work/exported"
+await ui has AXStaticText 'フォルダを書き出しました'
+ui dump
+ui press AXButton '閉じる'
 await ui press AXButton 'メモ'
 await closed
 STAGE

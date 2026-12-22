@@ -378,6 +378,9 @@ struct Outline: View {
     }
 }
 
+/// What the file panel of the system is asked for.
+enum FileChoice: Equatable { case vault(osSync: Bool), export, attachment, plugin }
+
 struct Panels: View {
     @ObservedObject var desk: Desk
     #if os(iOS)
@@ -385,10 +388,9 @@ struct Panels: View {
     #endif
     @State private var rename = ""
     @State private var name = ""
-    @State private var picking = false
-    @State private var exporting = false
-    @State private var osSync = true
-    @State private var attaching = false
+    @State private var choosing = false
+    @State private var choice = FileChoice.vault(osSync: true)
+    @State private var pluginChosen: ((Result<URL, Error>) -> Void)?
     @State private var confirmDelete = false
 
     var body: some View {
@@ -406,18 +408,30 @@ struct Panels: View {
         }
         .quickLookPreview(Binding(get: { desk.panel != nil ? desk.quickLook : nil },
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+        // One file panel serves every request of this sheet. When the sheet attached one for
+        // the folder of a Vault, one for an attachment and one for the folder of an
+        // extension, only the one for the attachment opened.
+        .fileImporter(isPresented: $choosing, allowedContentTypes: choice == .attachment ? [.data] : [.folder]) { result in
+            if choice == .plugin {
+                pluginChosen?(result)
+                pluginChosen = nil
+                return
+            }
             switch result {
-            case .success(let url): if exporting { desk.export(url) } else { desk.choose(url, osSync: osSync) }
+            case .success(let url):
+                switch choice {
+                case .vault(let osSync): desk.choose(url, osSync: osSync)
+                case .export: desk.export(url)
+                case .attachment: desk.attach(url)
+                case .plugin: break
+                }
             case .failure(let error): desk.problem = error.localizedDescription
             }
         }
-        .fileImporter(isPresented: $attaching, allowedContentTypes: [.data]) { result in
-            switch result {
-            case .success(let url): desk.attach(url)
-            case .failure(let error): desk.problem = error.localizedDescription
-            }
-        }
+    }
+    private func choose(_ wanted: FileChoice) {
+        choice = wanted
+        choosing = true
     }
     @ViewBuilder private func content(_ panel: Panel) -> some View {
         switch panel {
@@ -442,11 +456,11 @@ struct Panels: View {
                         Button("編集内容を端末の一時メモに保存") { desk.saveLocally() }
                     }
                     #if os(macOS)
-                    Button("同期していないローカルフォルダを開く") { exporting = false; osSync = false; picking = true }
+                    Button("同期していないローカルフォルダを開く") { choose(.vault(osSync: false)) }
                     #endif
-                    Button("OS 同期フォルダを開く") { exporting = false; osSync = true; picking = true }
+                    Button("OS 同期フォルダを開く") { choose(.vault(osSync: true)) }
                     Text("OS 同期フォルダの同期は iCloud Drive など提供元が担当します。").font(.footnote)
-                    Button("別のフォルダに書き出す") { exporting = true; picking = true }
+                    Button("別のフォルダに書き出す") { choose(.export) }
                     Button("HTML アプリとソース") { desk.listSources() }
                     Button("同期設定") { desk.panel = .sync }
                 }
@@ -467,7 +481,7 @@ struct Panels: View {
                 Section("ノート") {
                     TextField("ファイル名", text: $rename)
                     Button("名前を変更") { desk.rename(rename) }.disabled(rename.isEmpty)
-                    Button("添付を挿入") { attaching = true }.disabled(desk.mode == .read)
+                    Button("添付を挿入") { choose(.attachment) }.disabled(desk.mode == .read)
                     Button("下書きと版の履歴") { desk.history() }
                     if desk.hasSyncHistory { Button(Panel.syncHistory.title) { desk.panel = .syncHistory } }
                     if desk.dirty { Button("編集内容を別名で保存") { desk.recover(desk.source) } }
@@ -487,7 +501,10 @@ struct Panels: View {
                     if desk.lastApproval != nil { Button("直前の提案を取り消す") { desk.undoApproval() } }
                 }
                 #if os(macOS)
-                Extensions(desk: desk, session: desk.panelSession).id(desk.panelSession)
+                Extensions(desk: desk, session: desk.panelSession) { chosen in
+                    pluginChosen = chosen
+                    choose(.plugin)
+                }.id(desk.panelSession)
                 #else
                 Section("変更の提案") {
                     Button(Panel.changes.title) { desk.panel = .changes }

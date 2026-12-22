@@ -75,5 +75,5 @@ jobs:
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SANUKITE_SYNC_TEST' \
             -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test
-      - name: Launch the macOS app and wait for its window and its first Vault
+      - name: Launch the macOS app, wait for its window and its first Vault, then type and save a note
         run: bash scripts/mac-launch.sh

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Launch the Mac app that the job built and wait for its window and its first Vault.
-# The app keeps its state in the home folder, so this runs on a disposable runner only.
+# Launch the Mac app that the job built, wait for its window and its first Vault, then type
+# into the note and save it. The app keeps its state in the home folder and the keys go to
+# whatever is in front, so this runs on a disposable runner only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] ||
@@ -47,7 +48,7 @@ cleanup() {
     if [[ -z "$passed" ]]; then
         echo 'Output of the app:'
         tail -n 40 "$work/app.log" || true
-        ls -la "$support" "$support/Vaults" "$state" 2>&1 || true
+        ls -la "$support" "$support/Vaults" "$support/Vaults/メモ" "$state" 2>&1 || true
         ls -t "$reports" 2>/dev/null | grep -i sanukite | head -n 3 || true
     fi
     kill "$pid" 2>/dev/null || true
@@ -74,6 +75,23 @@ await opened
 sleep 10
 kill -0 "$pid" 2>/dev/null || { echo 'The app ended'; exit 1; }
 "$work/windows" "$pid" > /dev/null
+# Keys as from a keyboard, which the images of the hosted runners let osascript send through
+# System Events. The app starts on a new note with the keyboard in its text, and the phrase
+# begins with a digit so that no correction of the system rewrites it.
+osascript - "$pid" '7 keys sent by system events' <<'OSA'
+on run argv
+    tell application "System Events"
+        set frontmost of (first process whose unix id is ((item 1 of argv) as integer)) to true
+        delay 2
+        keystroke (item 2 of argv)
+        delay 1
+        keystroke "s" using command down
+    end tell
+end run
+OSA
+typed() { grep -rqF 'keys sent by system events' "$support/Vaults/メモ"; }
+await typed
+kill -0 "$pid" 2>/dev/null || { echo 'The app ended'; exit 1; }
 if ls "$reports" 2>/dev/null | grep -qi '^Sanukite'; then echo 'The app left a crash report'; exit 1; fi
 passed=1
 echo SANUKITE_MAC_LAUNCH_OK

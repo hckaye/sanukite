@@ -543,6 +543,59 @@ grep -Fxq '# Far heading' links/moved.md
 test ! -e links/destination.md
 xdotool key Escape
 
+echo 'Rejecting the link updates of a second rename, which leaves the three notes as they were'
+pending() { printf '{"op":"proposals","root":"%s/links"}' "$work" | "$bin/sanukite" call; }
+none() { test "$(pending)" = '{"data":[],"ok":true}'; }
+await none
+xdotool key F2
+await focused '^名前・場所を変更$'
+sleep 1
+xdotool type --delay 50 again
+sleep 1
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+await focused '^提案と変更$'
+sleep 1
+if none; then echo 'The second rename proposed no link update'; exit 1; fi
+xdotool key space
+sleep 1
+# Backwards from the first choice, the keyboard passes the two texts above it, which can be
+# selected, then reaches the last button of the dialog, which approves, and the one before
+# it, which rejects.
+for step in 1 2 3 4; do
+    xdotool key shift+Tab
+    sleep 0.3
+done
+xdotool key space
+await none
+grep -Fxq 'See [[moved]]' links/first.md
+grep -Fxq 'Also [[moved]] here' links/second.md
+grep -Fxq '[[moved]]' "$note"
+grep -Fxq '# Far heading' links/again.md
+test ! -e links/moved.md
+xdotool key Escape
+
+echo 'Taking back the approved link updates from the list of approvals'
+sleep 1
+xdotool key ctrl+p
+await focused '^コマンド$'
+# xdotool lends one key to each character outside the layout in turn. A slow client reads
+# a key after the next loan, so the search gets few characters, slowly.
+xdotool type --delay 200 承認
+sleep 1
+xdotool key Return
+await focused '^承認の取り消し$'
+sleep 1
+xdotool key space
+sleep 1
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+await grep -Fxq 'See [[destination]]' links/first.md
+await grep -Fxq 'Also [[destination]] here' links/second.md
+await grep -Fxq '[[destination]]' "$note"
+grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
+xdotool key Escape
+
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret
 # Service, so a program that takes the same arguments keeps them in a file there. Elsewhere
@@ -608,7 +661,7 @@ await focused 'Sanukite'
 sleep 2
 xdotool key ctrl+p
 await focused '^コマンド$'
-xdotool type --delay 50 同期先
+xdotool type --delay 200 同期先
 sleep 1
 xdotool key Return
 await focused '^同期先$'

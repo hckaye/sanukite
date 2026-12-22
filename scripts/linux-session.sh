@@ -23,6 +23,10 @@ cleanup() {
         if [ "$mode" = ime ]; then
             echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
             echo "Engine: $(ibus engine 2>&1 || :)"
+            echo "Input module in the client: $(grep -c im-ibus "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
+            echo 'Calls on the bus of IBus:'
+            grep -o 'member=[A-Za-z]*' ibus.log | sort | uniq -c | sort -rn | head -n 30 || :
+            find "$work" -maxdepth 4 \( -path '*mozc*' -o -path '*/ibus/bus/*' \) | head -n 20 || :
         elif [ -n "${SWAYSOCK:-}" ]; then
             echo 'Windows:'
             swaymsg -t get_tree 2>&1 | grep -E '"(name|focused)":' || :
@@ -32,12 +36,11 @@ cleanup() {
             if [ -f "$note" ]; then echo "$note:"; od -c "$note" | head -n 12; fi
         done
         for log in client.log sway.log ibus.log; do
-            if [ -s "$log" ]; then echo "$log:"; tail -n 25 "$log"; fi
+            if [ -s "$log" ]; then echo "$log:"; grep -v '^ \|^$' "$log" | tail -n 25; fi
         done
         ps -eo pid,ppid,args | grep -E 'ibus|mozc|sway|sanukite|portal' | grep -v grep || :
     fi
     if [ -n "${input:-}" ]; then
-        ibus exit >/dev/null 2>&1 || :
         # Mozc leaves its conversion server behind. Only the one of this home is ended.
         for pid in $(pgrep -x mozc_server || :); do
             if tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" | grep -Fxq "HOME=$work"; then
@@ -45,7 +48,7 @@ cleanup() {
             fi
         done
     fi
-    for helper in "${client:-}" "${compositor:-}" "${bus:-}"; do
+    for helper in "${client:-}" "${compositor:-}" "${input:-}" "${bus:-}"; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
     cd /
@@ -100,19 +103,22 @@ engines {
 }
 active_on_launch: True
 MOZC
-    ibus-daemon --daemonize --replace --panel=disable > ibus.log 2>&1
-    input=1
+    # The messages on the bus of IBus go to a log, which a failed run counts by call.
+    G_MESSAGES_DEBUG=all ibus-daemon --replace --panel=disable --verbose > ibus.log 2>&1 &
+    input=$!
     await ibus list-engine
-    # IBus 1.5.29 reports a failure after it has set an engine that keeps the keyboard
-    # layout, as Mozc does, so the engine is read back and the status is left unused.
-    engine() { ibus engine mozc-jp; test "$(ibus engine)" = mozc-jp; }
-    await engine
     "$desktop/sanukite-desktop" "$work/notes" > client.log 2>&1 &
     client=$!
     await xdotool search --onlyvisible --name 'Sanukite'
     window=$(xdotool search --onlyvisible --name 'Sanukite' | head -1)
     xdotool windowfocus --sync "$window"
-    # The engine starts its conversion server with the first key it is asked about.
+    sleep 2
+    # The engine is chosen with the keyboard in the note, as a person switches it. IBus 1.5.29
+    # reports a failure after it has set an engine that keeps the keyboard layout, as Mozc
+    # does, so the engine is read back and the status is left unused.
+    engine() { ibus engine mozc-jp; test "$(ibus engine)" = mozc-jp; }
+    await engine
+    # The engine starts its conversion server before it takes the first key.
     sleep 3
     # The key that a Japanese keyboard has for kana. It also leaves direct input.
     xdotool key Hiragana
@@ -153,18 +159,21 @@ elif [ "$mode" = wayland ]; then
     await titled 'Sanukite'
     sleep 2
     echo 'Typing, saving and using the clipboard in both directions'
-    wtype -d 60 waylandtest
-    wtype -M ctrl s -m ctrl
+    # wtype brings a keyboard with a layout of its own for each call. A key sent in the same
+    # moment is read with the layout before it, so every call waits first.
+    keys() { wtype -s 300 "$@"; }
+    keys -d 60 waylandtest
+    keys -M ctrl s -m ctrl
     await titled '\.md .*Sanukite'
     await grep -Fxq waylandtest notes/*.md
     printf 'pasted from another program' | wl-copy
-    wtype -k Return
-    wtype -M ctrl v -m ctrl
+    keys -k Return
+    keys -M ctrl v -m ctrl
     sleep 1
-    wtype -M ctrl s -m ctrl
+    keys -M ctrl s -m ctrl
     await grep -Fxq 'pasted from another program' notes/*.md
-    wtype -M ctrl a -m ctrl
-    wtype -M ctrl c -m ctrl
+    keys -M ctrl a -m ctrl
+    keys -M ctrl c -m ctrl
     copied() { test "$(wl-paste --no-newline)" = "$(printf 'waylandtest\npasted from another program')"; }
     await copied
 else

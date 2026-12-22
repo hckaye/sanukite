@@ -25,9 +25,11 @@ public sealed partial class Workspace
     private static async Task PageShown(Sheet page)
     {
         // A page that cannot be displayed (no WebView2 Runtime, for one) reports why instead of timing out.
+        // The app gives the runtime 30 seconds to start, so this wait is the longer of the two. The
+        // first start in a job of the hosted runner took between 6 and 16 seconds where it passed.
         await Until(() => page.Failure is { } failure
             ? throw new InvalidOperationException(failure)
-            : Task.FromResult(!page.Starting && page.View != null), "web view");
+            : Task.FromResult(!page.Starting && page.View != null), "web view", 60);
         await page.Shown.Task.WaitAsync(TimeSpan.FromSeconds(20));
     }
     private static async Task<string> PageEval(Sheet page, string script)

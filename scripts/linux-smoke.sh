@@ -458,3 +458,87 @@ xdotool key Left ctrl+Return
 await focused 'index.html .*Sanukite'
 xdotool key ctrl+w
 await no_page
+
+echo 'Completing a link with Tab, and keeping the typed text after Escape hides the candidates'
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+mkdir -p links "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/mime" "$XDG_CONFIG_HOME"
+printf '# Far heading\n' > links/destination.md
+printf 'See [[destination]]\n' > links/first.md
+printf 'Also [[destination]] here\n' > links/second.md
+cp notes/pixel.png links/pixel.png
+# The desktop of this test knows one type and one program for it. The program records the
+# file it is given instead of showing the picture.
+printf '50:image/png:*.png\n' > "$XDG_DATA_HOME/mime/globs2"
+cat > viewer.sh <<VIEWER
+#!/bin/sh
+printf '%s' "\$1" > "$work/opened"
+VIEWER
+chmod 700 viewer.sh
+cat > "$XDG_DATA_HOME/applications/sanukite-smoke-viewer.desktop" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=Smoke viewer
+Exec=$work/viewer.sh %f
+MimeType=image/png;
+ENTRY
+printf '[Default Applications]\nimage/png=sanukite-smoke-viewer.desktop\n' > "$XDG_CONFIG_HOME/mimeapps.list"
+printf '{"op":"index","root":"%s/links"}' "$work" | "$bin/sanukite" call > /dev/null
+"$desktop/sanukite-desktop" "$work/links" &
+client=$!
+await focused 'Sanukite'
+sleep 2
+xdotool type --delay 50 linknote
+xdotool key Return
+xdotool type --delay 50 '[[dest'
+sleep 2
+xdotool key Tab
+sleep 1
+xdotool key Return
+xdotool type --delay 50 '[[dest'
+sleep 2
+xdotool key Escape Tab
+xdotool type --delay 50 kept
+xdotool key Return
+echo 'Opening an attachment with the program the desktop names for its type'
+xdotool type --delay 50 '![[pixel.png]]'
+xdotool key ctrl+s
+await focused '\.md .*Sanukite'
+sleep 1
+note=$(grep -Fl linknote links/*.md)
+grep -Fxq '[[destination]]' "$note"
+grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
+test ! -e opened
+xdotool key Left ctrl+Return
+await test -s opened
+test "$(cat opened)" = "$work/links/pixel.png"
+echo 'Renaming the linked note and approving the link updates of three notes together'
+xdotool key ctrl+o
+xdotool type --delay 50 destination
+sleep 2
+xdotool key Return
+await focused 'destination.md'
+sleep 1
+xdotool key F2
+await focused '^名前・場所を変更$'
+sleep 1
+# The keyboard is on the field, with the old name selected.
+xdotool type --delay 50 moved
+sleep 1
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+await focused '^提案と変更$'
+sleep 1
+# The keyboard starts on the button that selects every proposal of the group.
+xdotool key space
+sleep 1
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+await grep -Fxq 'See [[moved]]' links/first.md
+await grep -Fxq 'Also [[moved]] here' links/second.md
+await grep -Fxq '[[moved]]' "$note"
+grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
+grep -Fxq '# Far heading' links/moved.md
+test ! -e links/destination.md
+xdotool key Escape

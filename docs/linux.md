@@ -171,22 +171,24 @@ Windows ハイパーバイザー プラットフォームが有効な PC では 
 
 | 引数 | 環境 | 確かめる内容 |
 | --- | --- | --- |
-| `ibus` | Xvfb、IBus、Mozc | かなのまま確定した「にほんご」と、変換して確定した「日本語」が 1 回ずつノートに入り、Ctrl+S で保存される。パレットの絞り込み欄で「や」を確定してもパレットは開いたままで、次の Enter で「名前や場所を変更」が実行される。改名の欄に「日本語」を入力すると、ファイルが `日本語.md` になる。入力メソッドが有効なまま、Escape でパレットが閉じる |
-| `fcitx` | Xvfb、Fcitx 5、Mozc | `ibus` と同じ操作 |
+| `ibus` | Xvfb、IBus、Mozc | かなのまま確定した「にほんご」と、変換して確定した「日本語」が 1 回ずつノートに入り、Ctrl+S で保存される。パレットの絞り込み欄で「や」を確定してもパレットは開いたままで、次の Enter で「名前や場所を変更」が実行される。改名の欄に「日本語」を入力すると、ファイルが `日本語.md` になる。入力メソッドが有効なまま、Escape でパレットが閉じる。最後に、Mozc が受け取る半角/全角キーで入力メソッドを切って英字の 1 行を入力し、同じキーで戻して、かなの 1 行を入力する |
+| `fcitx` | Xvfb、Fcitx 5、Mozc | `ibus` と同じ操作。入力メソッドのオンとオフには、Fcitx の既定の Ctrl+Space を使い、切り替わったことを `fcitx5-remote` で確かめる |
 | `wayland` | 画面のない sway、GTK の Wayland バックエンド | 入力と Ctrl+S での保存。ほかのプログラムがコピーした文字列の貼り付け。全選択してコピーした本文を、ほかのプログラムが受け取れること |
+| `fcitx-wayland` | 画面のない sway、Fcitx 5、Mozc、GTK の Wayland バックエンド | `fcitx` と同じ操作。GTK には `GTK_IM_MODULE=wayland` を指定する。GTK は Fcitx のモジュールを使わず、Wayland のテキスト入力のプロトコル（text-input-v3）で、sway を介して Fcitx とやり取りする。確定した文字がこのプロトコルで届いたことを、クライアントの通信の記録で確かめる。この環境にはポインターを動かす道具がないので、改名のダイアログは Tab と Enter で確定する |
 
 ```sh
-sudo apt install dbus-daemon procps xvfb xauth xdotool dwm ibus ibus-gtk4 ibus-mozc fcitx5 fcitx5-frontend-gtk4 fcitx5-mozc sway wtype wl-clipboard
+sudo apt install dbus-daemon procps xvfb xauth xdotool dwm ibus ibus-gtk4 ibus-mozc fcitx5 fcitx5-modules fcitx5-frontend-gtk4 fcitx5-mozc sway wtype wl-clipboard
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release ibus
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release fcitx
 sh scripts/linux-session.sh apps/linux/target/release wayland
+sh scripts/linux-session.sh apps/linux/target/release fcitx-wayland
 ```
 
-CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入り、[3 つとも通った](https://github.com/hckaye/sanukite/actions/runs/50987326441)。確かめていない範囲は次のとおり。
+CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入り、[4 つとも通った](https://github.com/hckaye/sanukite/actions/runs/50992751470)。確かめていない範囲は次のとおり。
 
-- 入力メソッドは、Mozc が最初から有効になる設定を一時ホームに書いて起動する。入力メソッドを切り替えるキー操作は試していない。
+- 入力メソッドは、Mozc が最初から有効になる設定を一時ホームに書いて起動する。キー操作で確かめたのは、入力メソッドのオンとオフだけである。複数の入力メソッドを順に切り替える操作は試していない。
 - ランナーには日本語のフォントがなく、文字と候補ウィンドウの見え方は確かめていない。
-- `ibus` と `fcitx` は X11 の上で実行する。`wayland` は入力メソッドを使わないので、Wayland 上の日本語入力は確かめていない。
+- Wayland 上の日本語入力は、sway と Fcitx 5 の組み合わせだけを確かめた。GNOME や KDE のセッションと、Wayland 上の IBus は確かめていない。
 
 この試験を通すまでに、クライアントを 4 か所直した。
 
@@ -195,7 +197,7 @@ CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1
 3. **変換して確定した文字が 2 回入った。** 同じ通知が捨てられるので、IBus のライブラリの中では確定済みの文字が変換中の表示として残る。ライブラリは、フォーカスが欄を離れるときにその表示をもう一度確定する。試験では、最初の保存の時点で 1 回だった「日本語」が、パレットと改名の操作の後には「日本語日本語」になっていて、改名したファイルも `日本語日本語.md` になった。IBus には GTK 4 のキーを処理する方法が 3 つあり、環境変数 `IBUS_ENABLE_SYNC_MODE` で選べる。1.5.29 の既定は 1 で、上の通知を捨てる。1.5.27 と 1.5.28 が既定にしていた 2 では通知が届き、試験の全手順が通った。0 では、確定に続けて押した改行の Enter がノートに入らなかった。1.5.30 以降で調べた 4 つの版（1.5.30、1.5.31、1.5.32、1.5.35）は、1 のままでこの通知を処理する。そこでクライアントは、`ibus version` が 1.5.29 か 1.5.29-rc2 を返し、利用者がこの変数を設定していないときに限り、自分のプロセスの中で 2 を選ぶ。Ubuntu 24.04 のパッケージは 1.5.29-rc2 と表示し、このタグは 1.5.29 と同じコミットを指す。変数は IBus のモジュールが読んだ直後に消すので、クライアントが起動するブラウザーや AI の CLI には渡らない。利用者が変数を設定していれば、その値をそのまま使う。
 4. **パレットが Escape で閉じなかった。** 一覧から選ぶダイアログの絞り込み欄（GtkSearchEntry）は、Escape を自分で受け取り、ダイアログに渡さない。欄が Escape を受けたときにダイアログを閉じるようにした。入力メソッドとは関係がなく、Debian 12 のゲストでも再現したので、[GTK の操作試験](#自動試験)に手順を加えた。
 
-Fcitx 5 の試験は、この 4 か所を直した後のクライアントで実行し、最初から全手順が通った。直す前のクライアントでは実行していない。
+Fcitx 5 の試験は、この 4 か所を直した後のクライアントで実行し、最初から全手順が通った。直す前のクライアントでは実行していない。後から加えた Wayland 上の Fcitx 5 の試験と、入力メソッドをオフにしてから戻す手順も、最初の実行で通った。
 
 ### Windows と Debian の同時接続
 
@@ -221,4 +223,4 @@ Debian 12 のゲストで、閲覧と分割の切り替えと入力を 160 回�
 
 ## Linux 実機での確認事項
 
-既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。QR カメラ読取、署名付きパッケージは未対応。
+既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、複数の入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、入力メソッドのオンとオフ、sway 上の Fcitx 5 での入力、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。QR カメラ読取、署名付きパッケージは未対応。

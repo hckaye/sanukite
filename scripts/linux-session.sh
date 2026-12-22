@@ -3,8 +3,8 @@
 #   ime      Japanese input through IBus with Mozc, inside an isolated Xvfb
 #   wayland  typing, saving and the clipboard on the Wayland backend, under a headless sway
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
-# Needs dbus-daemon and procps, then xdotool, ibus, ibus-gtk4 and ibus-mozc for the first,
-# and sway, wtype and wl-clipboard for the second.
+# Needs dbus-daemon and procps, then xdotool, dwm, ibus, ibus-gtk4 and ibus-mozc for the
+# first, and sway, wtype and wl-clipboard for the second.
 set -eu
 desktop=$(cd "$1" && pwd)
 mode=$2
@@ -24,8 +24,10 @@ cleanup() {
             echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
             echo "Engine: $(ibus engine 2>&1 || :)"
             echo "Input module in the client: $(grep -c im-ibus "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
+            echo "Name of IBus on the session bus: $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus 2>&1 || :)"
             echo 'Calls on the bus of IBus:'
-            grep -o 'member=[A-Za-z]*' ibus.log | sort | uniq -c | sort -rn | head -n 30 || :
+            grep -o 'member=[A-Za-z]*' trace.log | sort | uniq -c | sort -rn | head -n 30 || :
+            grep -v 'member=\|^ \|^$' trace.log | head -n 8 || :
             find "$work" -maxdepth 4 \( -path '*mozc*' -o -path '*/ibus/bus/*' \) | head -n 20 || :
         elif [ -n "${SWAYSOCK:-}" ]; then
             echo 'Windows:'
@@ -48,7 +50,7 @@ cleanup() {
             fi
         done
     fi
-    for helper in "${client:-}" "${compositor:-}" "${input:-}" "${bus:-}"; do
+    for helper in "${client:-}" "${compositor:-}" "${trace:-}" "${input:-}" "${manager:-}" "${bus:-}"; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
     cd /
@@ -103,10 +105,16 @@ engines {
 }
 active_on_launch: True
 MOZC
-    # The messages on the bus of IBus go to a log, which a failed run counts by call.
-    G_MESSAGES_DEBUG=all ibus-daemon --replace --panel=disable --verbose > ibus.log 2>&1 &
+    ibus-daemon --replace --panel=disable > ibus.log 2>&1 &
     input=$!
     await ibus list-engine
+    # The messages on the bus of IBus go to a log, which a failed run counts by call.
+    dbus-monitor --address "$(ibus address)" > trace.log 2>&1 &
+    trace=$!
+    # A window manager gives the window the focus as a desktop does.
+    "$(command -v dwm || command -v dwm.default)" &
+    manager=$!
+    sleep 1
     "$desktop/sanukite-desktop" "$work/notes" > client.log 2>&1 &
     client=$!
     await xdotool search --onlyvisible --name 'Sanukite'

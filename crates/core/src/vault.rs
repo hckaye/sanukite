@@ -1,6 +1,6 @@
 use crate::{markdown::key, *};
 use directories::ProjectDirs;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sanukite_transport::MAX_FILE;
 use sha2::{Digest, Sha256};
 use std::{
@@ -104,13 +104,35 @@ pub fn state_home() -> Result<PathBuf> {
 pub fn db(path: &Path, schema: &str) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))? == 0 {
-        db.execute_batch("PRAGMA journal_mode=WAL;")?;
-        db.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {schema} PRAGMA user_version=1; COMMIT;"
-        ))?;
+    let new = |db: &Connection| {
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+            .map(|version| version == 0)
+    };
+    if new(&db)? {
+        // Turning on the write-ahead log reports a busy database at once, without the wait
+        // set above, when another connection opens the same new file. One connection at a
+        // time prepares the file, and the others find it prepared.
+        let gate = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))?;
+        gate.lock()?;
+        if new(&db)? {
+            db.execute_batch("PRAGMA journal_mode=WAL;")?;
+            db.execute_batch(&format!(
+                "BEGIN IMMEDIATE; {schema} PRAGMA user_version=1; COMMIT;"
+            ))?;
+        }
     }
     Ok(db)
+}
+/// A transaction that writes. It takes the write lock when it begins and waits there for
+/// another writer. One that began by reading is refused at its first write, without a
+/// wait, when another connection has written in between.
+pub fn writing(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(db, TransactionBehavior::Immediate)
 }
 impl Vault {
     pub fn open(r: &Value) -> Result<Self> {
@@ -402,7 +424,7 @@ impl Vault {
         Ok(())
     }
     fn finish(&self, path: &str) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = writing(&self.db)?;
         tx.execute("INSERT OR IGNORE INTO history SELECT id,path,version,old FROM staged WHERE path=? AND old IS NOT NULL",[path])?;
         tx.execute("INSERT OR REPLACE INTO outbox SELECT path,id,body FROM staged WHERE path=? AND queued=1",[path])?;
         tx.execute("DELETE FROM drafts WHERE path=?1 AND version=(SELECT version FROM staged WHERE path=?1 AND queued=1)",[path])?;

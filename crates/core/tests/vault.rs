@@ -177,6 +177,40 @@ fn a_save_that_ended_before_the_rename_leaves_no_file_and_keeps_its_text() {
 }
 
 #[test]
+fn operations_that_meet_at_the_first_opening_of_a_vault_all_succeed() {
+    use std::sync::{Arc, Barrier};
+    for _ in 0..12 {
+        let device = Arc::new(Device::new());
+        fs::write(device.root.join("a.md"), "first [[b]]\n").unwrap();
+        let requests = [
+            json!({"op":"index"}),
+            json!({"op":"index"}),
+            json!({"op":"save","path":"b.md","version":"","text":"second\n"}),
+            json!({"op":"draft","path":"a.md","version":"","text":"draft\n"}),
+            json!({"op":"search","query":"first"}),
+            json!({"op":"backlinks","path":"b.md"}),
+            json!({"op":"list"}),
+            json!({"op":"status"}),
+        ];
+        let start = Arc::new(Barrier::new(requests.len()));
+        let running: Vec<_> = requests
+            .into_iter()
+            .map(|request| {
+                let (device, start) = (device.clone(), start.clone());
+                std::thread::spawn(move || {
+                    let request = device.req(request);
+                    start.wait();
+                    execute(&request).map_err(|error| format!("{}: {error}", request["op"]))
+                })
+            })
+            .collect();
+        for thread in running {
+            thread.join().unwrap().unwrap();
+        }
+    }
+}
+
+#[test]
 fn preserve_markdown_and_recover_stale_edits() {
     let d = Device::new();
     let path = d.root.join("記録.md");

@@ -1,6 +1,6 @@
 use crate::{
     markdown::{key, target_key},
-    vault::{db, hash, note_path, text_of},
+    vault::{db, hash, note_path, text_of, writing},
     *,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -57,7 +57,7 @@ impl Vault {
         let index = db(&self.state.join("search.sqlite"), SCHEMA)?;
         if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 2 {
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
-            let tx = index.unchecked_transaction()?;
+            let tx = writing(&index)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
                 CREATE INDEX IF NOT EXISTS alias_keys ON aliases(target);
                 UPDATE files SET modified='';
@@ -116,7 +116,7 @@ impl Vault {
             return Ok(());
         }
         let db = self.index_db()?;
-        let tx = db.unchecked_transaction()?;
+        let tx = writing(&db)?;
         self.index_one(&tx, path, data, "")?;
         tx.commit()?;
         Ok(())
@@ -140,7 +140,7 @@ impl Vault {
             if work.is_empty() {
                 continue;
             }
-            let tx = db.unchecked_transaction()?;
+            let tx = writing(&db)?;
             for (path, stamp) in work {
                 let Ok(Some(bytes)) = self.bytes(path) else {
                     skipped.push(path);
@@ -156,7 +156,7 @@ impl Vault {
             tx.commit()?;
         }
         if !saved.is_empty() {
-            let tx = db.unchecked_transaction()?;
+            let tx = writing(&db)?;
             for p in saved.keys() {
                 if !self.locate(p, false)?.try_exists()? {
                     self.index_one(&tx, p, None, "")?;

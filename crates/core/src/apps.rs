@@ -2,7 +2,7 @@
 //! A session serves one fixed snapshot of the entry page and the files it refers to.
 //! Scripts and note access need a grant for exactly that content on this device.
 use crate::{
-    vault::{hash, original_style, rev, text_of},
+    vault::{hash, original_style, rev, text_of, writing},
     *,
 };
 use regex::Regex;
@@ -544,7 +544,7 @@ impl Vault {
             }
         }
         ensure!(!rows.is_empty(), "変更はありません");
-        let tx = self.db.unchecked_transaction()?;
+        let tx = writing(&self.db)?;
         for row in &rows {
             tx.execute(
                 "INSERT INTO proposals(id,path,source,version,original,replacement) VALUES(?,?,?,?,?,?)",

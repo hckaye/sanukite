@@ -1,6 +1,6 @@
 use crate::cloud::{Official, Remote};
 use crate::{
-    vault::{note_path, rev, text_of},
+    vault::{note_path, rev, text_of, writing},
     *,
 };
 use rusqlite::{OptionalExtension, params};
@@ -65,7 +65,7 @@ impl Vault {
                 )?;
             }
         } else {
-            let tx = self.db.unchecked_transaction()?;
+            let tx = writing(&self.db)?;
             tx.execute("INSERT INTO sync_meta VALUES(?,0)", [vault])?;
             // A deletion recorded against a different destination has no baseline here.
             tx.execute("DELETE FROM outbox WHERE body IS NULL", [])?;
@@ -111,7 +111,7 @@ impl Vault {
         }
         for chunk in changed.chunks(16) {
             let _lock = self.lock()?;
-            let tx = self.db.unchecked_transaction()?;
+            let tx = writing(&self.db)?;
             for (path, stamp) in chunk {
                 let data = self
                     .bytes(path)?
@@ -132,7 +132,7 @@ impl Vault {
             tx.commit()?;
         }
         if !stamps.is_empty() {
-            let tx = self.db.unchecked_transaction()?;
+            let tx = writing(&self.db)?;
             for path in stamps.keys() {
                 tx.execute("DELETE FROM scanned WHERE path=?", [path])?;
             }
@@ -181,7 +181,7 @@ impl Vault {
         {
             self.commit(&path, &rev(local.as_deref()), body.as_deref(), false)?;
         }
-        let tx = self.db.unchecked_transaction()?;
+        let tx = writing(&self.db)?;
         if let Some(body) = merged {
             if body == remote {
                 tx.execute("DELETE FROM outbox WHERE path=?", [&path])?;
@@ -217,7 +217,7 @@ impl Vault {
             .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
     fn ack(&self, path: &str, seq: i64, body: Option<&[u8]>, change: &str) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
+        let tx = writing(&self.db)?;
         tx.execute(
             "INSERT OR REPLACE INTO shadow VALUES(?,?,?)",
             params![path, seq, body],
@@ -496,7 +496,7 @@ impl Vault {
             _ => bail!("解決方法を選択してください"),
         };
         self.commit(&path, &rev(local.as_deref()), body.as_deref(), false)?;
-        let tx = self.db.unchecked_transaction()?;
+        let tx = writing(&self.db)?;
         if body != remote {
             tx.execute(
                 "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",

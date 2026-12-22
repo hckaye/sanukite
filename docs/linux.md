@@ -135,13 +135,14 @@ Debian 12、Linux 6.1.0-50-amd64、QEMU 11.2.0 の組み合わせで次の試験
 - 256 KiB の tmpfs を Vault にして、収まらない大きさの本文を CLI で保存する。保存は失敗を返し、ノートは元の内容のまま残り、ノートの隣に書きかけのファイルは残らない。保存しようとした本文は下書きに残る。下書きを置くアプリの保存領域は Vault の外にある。同じ基準版で小さい本文を保存し直すと成功する。
 - 4 MB のノートの保存を、CLI のプロセスごと SIGKILL で 30 回終了させる。終了までの待ち時間は、名前の置き換えが済んでいた回の次は短く、済んでいなかった回の次は長くして、置き換えの前後に寄せる。どの回でも、ノートは古い本文か新しい本文のどちらかと全体が一致する。Vault を開き直した後は、フォルダーにノート以外のファイルが残らない。
 - 別の一時 Vault を開き、パレットの「同期先」から Sanukite Server を選んで招待を入力する。「同期する内容を確認」で承認するまでは送受信がなく、承認するとノートと PNG が届く。クライアントは認証情報を `secret-tool` で保管する。クライアントを終了してから相手側でノートを書き、起動し直すと、保管した認証情報でそのノートを受信する。
+- 認証情報を保管したキーリングをロックしてから、クライアントを起動する。キーリングがパスワードを尋ねるウィンドウを出す。ウィンドウが出ているあいだ、クライアントは終了せず、相手側の変更を受信しない。試験がパスワードを入力するとキーリングが開き、変更が届く。
 
 HTML アプリの試験は、ページが背景色で伝える状態を、ウィンドウの画素から読み取って判定する。この部分は、ウィンドウマネージャーの `dwm`、画面を取り出す `xwd`、待ち受けに使う BusyBox の `nc` を必要とする。
 
-Server への登録の試験は、一時ホームの下に試験専用のセッションバスと gnome-keyring を起動し、`secret-tool` が実際の Secret Service に保管することを確かめる。利用者のキーリングは使わない。gnome-keyring-daemon の起動コマンドは、デーモンが Secret Service の名前をバスに登録する前に戻る。試験は名前の持ち主が現れるのを待ってから、最初の保管を行う。QEMU のゲストには Secret Service がないので、同じ引数を受け取る代用のプログラムがファイルに保管する。
+Server への登録の試験は、一時ホームの下に試験専用のセッションバスと gnome-keyring を起動し、`secret-tool` が実際の Secret Service に保管することを確かめる。利用者のキーリングは使わない。このバスが要求に応じて起動するサービスは、キーリングがパスワードを尋ねるためのプログラム（`gcr` パッケージの gcr-prompter）だけである。gnome-keyring-daemon の起動コマンドは、デーモンが Secret Service の名前をバスに登録する前に戻る。試験は名前の持ち主が現れるのを待ってから、最初の保管を行う。QEMU のゲストには Secret Service がないので、同じ引数を受け取る代用のプログラムがファイルに保管する。
 
 ```sh
-sudo apt install xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps libsecret-tools gnome-keyring dbus-daemon
+sudo apt install xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps libsecret-tools gnome-keyring gcr dbus-daemon
 cargo build --release --locked -p sanukite -p sanukite-server --bins
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release
 ```
@@ -184,7 +185,7 @@ sh scripts/linux-session.sh apps/linux/target/release wayland
 sh scripts/linux-session.sh apps/linux/target/release fcitx-wayland
 ```
 
-CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入り、[4 つとも通った](https://github.com/hckaye/sanukite/actions/runs/50992751470)。確かめていない範囲は次のとおり。
+CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入り、[4 つとも通った](https://github.com/hckaye/sanukite/actions/runs/50995621011)。確かめていない範囲は次のとおり。
 
 - 入力メソッドは、Mozc が最初から有効になる設定を一時ホームに書いて起動する。キー操作で確かめたのは、入力メソッドのオンとオフだけである。複数の入力メソッドを順に切り替える操作は試していない。
 - ランナーには日本語のフォントがなく、文字と候補ウィンドウの見え方は確かめていない。
@@ -223,4 +224,4 @@ Debian 12 のゲストで、閲覧と分割の切り替えと入力を 160 回�
 
 ## Linux 実機での確認事項
 
-既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、複数の入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、入力メソッドのオンとオフ、sway 上の Fcitx 5 での入力、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。QR カメラ読取、署名付きパッケージは未対応。
+既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、複数の入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、入力メソッドのオンとオフ、sway 上の Fcitx 5 での入力、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管とロックの解除、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。QR カメラ読取、署名付きパッケージは未対応。

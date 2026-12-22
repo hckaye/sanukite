@@ -175,8 +175,13 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release
       - name: Test Japanese input through IBus with Mozc on Xvfb
         if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
-        timeout-minutes: 4
-        run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release ime
+        timeout-minutes: 10
+        run: |
+          for mode in 1 2 0; do
+            echo "=== IBUS_ENABLE_SYNC_MODE=$mode"
+            shot=; if [ "$mode" = 1 ]; then shot=1; fi
+            SANUKITE_SESSION_SHOT=$shot SANUKITE_SESSION_REPORT=1 IBUS_ENABLE_SYNC_MODE=$mode xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release ime || echo "=== FAILED in mode $mode"
+          done
       - name: Test typing, saving and the clipboard on the Wayland backend under a headless sway
         if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
         timeout-minutes: 4

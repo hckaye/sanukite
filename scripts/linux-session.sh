@@ -18,7 +18,7 @@ mkdir "$work/run" "$work/notes"
 cd "$work"
 passed=
 cleanup() {
-    if [ -z "$passed" ]; then
+    if [ -z "$passed" ] || [ -n "${SANUKITE_SESSION_REPORT:-}" ]; then
         # What the reader of a failed run needs: where the keyboard was and what was saved.
         if [ "$mode" = ime ]; then
             echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
@@ -137,6 +137,9 @@ MOZC
     sleep 1
     xdotool key Return
     sleep 1
+    if [ -n "${SANUKITE_SESSION_SHOT:-}" ]; then
+        echo 'SHOT-BEGIN'; xwd -root -silent | gzip -9 | base64 -w 120 | sed 's/^/SHOT:/'; echo 'SHOT-END'
+    fi
     xdotool key Return
     xdotool type --delay 150 nihongo
     sleep 1

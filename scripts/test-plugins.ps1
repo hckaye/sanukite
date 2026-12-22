@@ -75,12 +75,13 @@ public static extern bool GetProcessMemoryInfo(IntPtr process, out Counters coun
 import os, resource, subprocess, sys, time
 
 worker, request = sys.argv[1], sys.argv[2]
+subprocess.run(["/usr/bin/true"])
+idle = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 if sys.platform != "linux":
     done = subprocess.run([worker], stdin=open(request, "rb"), stdout=subprocess.DEVNULL)
-    print(done.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    print(done.returncode, after, idle, after)
     sys.exit(0)
-subprocess.run(["/bin/true"])
-idle = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 # The worker stops at the write of its answer, into a pipe that is already full. The most
 # memory it held is then read from the kernel, and the pipe is emptied to let it end.
 reader, writer = os.pipe()

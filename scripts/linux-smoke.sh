@@ -794,7 +794,15 @@ BUS
     set -- $(dbus-daemon --config-file="$work/bus.conf" --fork --print-address=1 --print-pid=1)
     export DBUS_SESSION_BUS_ADDRESS="$1"
     bus=$2
-    printf smoke | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
+    keyring_state() {
+        echo "Runtime folder: $(ls -A "$XDG_RUNTIME_DIR" 2>&1 | tr '\n' ' ')"
+        ls -la "$XDG_RUNTIME_DIR/keyring" 2>&1 || :
+        ps -eo pid,ppid,user,lstart,args | grep -i '[k]eyring' || :
+        env | grep -i 'keyring\|^DBUS\|^XDG_RUNTIME' || :
+    }
+    keyring_state
+    printf smoke | gnome-keyring-daemon --daemonize --unlock --components=secrets
+    keyring_state
 fi
 printf probe | /usr/bin/secret-tool store --label=probe application org.sanukite.Smoke
 test "$(/usr/bin/secret-tool lookup application org.sanukite.Smoke)" = probe

@@ -72,11 +72,12 @@ trap cleanup EXIT
 await() {
     local limit=$((SECONDS + 90))
     while (( SECONDS < limit )); do
-        if "$@" > /dev/null 2>&1; then return 0; fi
+        if "$@" > "$work/waited" 2>&1; then return 0; fi
         kill -0 "$pid" 2>/dev/null || { echo 'The app ended'; return 1; }
         sleep 0.5
     done
     echo "Timed out waiting for $*"
+    cat "$work/waited" || true
     return 1
 }
 await "$work/windows" "$pid"
@@ -422,7 +423,10 @@ echo 'Ending the connection in the sync panel, which removes the credentials fro
 ui press AXButton '同期済み'
 await ui has AXButton '今すぐ同期'
 await ui press AXButton '接続を解除'
-await ui press AXButton '解除する'
+await ui has AXButton '解除する'
+# The dialog goes away with this press. The run before this change ended the connection
+# here, and the press still reported a failure, so what follows decides.
+ui press AXButton '解除する' || echo 'The press that closes the dialog reported the failure above'
 await ui has AXTextField '招待文字列'
 released() { ! kept; }
 await released

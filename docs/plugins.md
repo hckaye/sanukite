@@ -75,7 +75,7 @@ function countLines({ selection }) {
 
 Windows の配布用ビルドは `scripts/test-plugins.ps1` で 2 つのサンプルを外部拡張として実行し、権限の取り消し、承認前の原稿の保持を確認する。アプリ、CLI と `sanukite-plugin` は同じ版で使う。
 
-`sanukite isolation` は、拡張も Vault も使わない小さなコマンドを隔離したプロセスで 1 回実行し、成功すれば「拡張を隔離して実行できます。」と表示する。失敗したときは、隔離に使う OS の仕組みが出したメッセージと終了の状態を表示する。Linux は bubblewrap、macOS は sandbox-exec を使う。Ubuntu 24.04 では [AppArmor のプロファイル](linux.md#ubuntu-2404-の-apparmor-プロファイル)を先に入れる。macOS の隔離は、成功を一度も確認していない。
+`sanukite isolation` は、拡張も Vault も使わない小さなコマンドを隔離したプロセスで 1 回実行し、成功すれば「拡張を隔離して実行できます。」と表示する。失敗したときは、隔離に使う OS の仕組みが出したメッセージと終了の状態を表示する。Linux は bubblewrap、macOS は sandbox-exec を使う。Ubuntu 24.04 では [AppArmor のプロファイル](linux.md#ubuntu-2404-の-apparmor-プロファイル)を先に入れる。macOS の隔離は、macOS 26（arm64）の CI で成功を確認した。それまではワーカーが起動時に終了していた（[原因と修正](verification.md#macos-26-での外部拡張の隔離)）。
 
 ## 4. 実行環境と制限
 

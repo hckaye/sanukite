@@ -144,7 +144,7 @@ func role(_ element: AXUIElement) -> String { text(attribute(element, "AXRole"))
 // The texts by which a person would name an element. A field of a form is named by the
 // text beside it.
 func labels(_ element: AXUIElement, after before: AXUIElement?) -> [String] {
-    var found = ["AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue"].compactMap {
+    var found = ["AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue", "AXHelp"].compactMap {
         text(attribute(element, $0))
     }
     if let title = attribute(element, "AXTitleUIElement"), CFGetTypeID(title) == AXUIElementGetTypeID() {
@@ -179,10 +179,15 @@ func surface() -> AXUIElement {
     guard let area else { fail("The app has no window") }
     return area
 }
-func find(_ kind: String, _ wanted: String, last: Bool) -> AXUIElement {
+// The last words of a request: "last" takes the last element that fits, and "within" takes
+// one that has the text as a part of what it is named by.
+let options = Set(arguments.dropFirst(5))
+func find(_ kind: String, _ wanted: String) -> AXUIElement {
     var hit: AXUIElement?
     walk(surface()) { element, _, before in
-        if last || hit == nil, role(element) == kind, labels(element, after: before).contains(wanted) {
+        guard options.contains("last") || hit == nil, role(element) == kind else { return }
+        let names = labels(element, after: before)
+        if options.contains("within") ? names.contains(where: { $0.contains(wanted) }) : names.contains(wanted) {
             hit = element
         }
     }
@@ -201,15 +206,15 @@ func center(_ element: AXUIElement) -> CGPoint? {
 }
 
 switch arguments[2] {
-case "has" where arguments.count == 5:
-    _ = find(arguments[3], arguments[4], last: false)
+case "has" where arguments.count >= 5:
+    _ = find(arguments[3], arguments[4])
 case "press" where arguments.count >= 5:
-    let element = find(arguments[3], arguments[4], last: arguments.count > 5 && arguments[5] == "last")
+    let element = find(arguments[3], arguments[4])
     if let enabled = attribute(element, "AXEnabled") as? Bool, !enabled { fail("The element is not enabled") }
     let result = AXUIElementPerformAction(element, "AXPress" as CFString)
     if result != .success { fail("The element was not pressed: error \(result.rawValue)") }
-case "focus" where arguments.count == 5:
-    let element = find(arguments[3], arguments[4], last: false)
+case "focus" where arguments.count >= 5:
+    let element = find(arguments[3], arguments[4])
     _ = AXUIElementSetAttributeValue(element, "AXFocused" as CFString, kCFBooleanTrue)
     usleep(300_000)
     if (attribute(element, "AXFocused") as? Bool) != true {
@@ -297,6 +302,38 @@ on run argv
             delay 1
         end tell
         return "pasted"
+    else if wantedAction is "all" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            keystroke "a" using command down
+            delay 0.5
+        end tell
+        return "selected"
+    else if wantedAction is "tab" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            key code 48
+            delay 0.5
+        end tell
+        return "typed"
+    else if wantedAction is "escape" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            key code 53
+            delay 0.5
+        end tell
+        return "typed"
+    else if wantedAction is "folder" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            keystroke "g" using {command down, shift down}
+            delay 1.5
+        end tell
+        return "typed"
     end if
     error "Unknown request " & wantedAction
 end run
@@ -433,6 +470,218 @@ await released
 ui press AXButton '閉じる' last
 await closed
 await ui has AXButton '端末のみ'
+settled
+
+# Each stage that follows runs by itself. One that fails shows the window, and the next one
+# still runs.
+failed=0
+attempt() {
+    local name="$1" body
+    body="$(cat)"
+    echo "$name"
+    ( eval "$body" ) &
+    if wait $!; then return 0; fi
+    failed=$((failed + 1))
+    echo "FAILED: $name"
+    ui dump || true
+    local turn
+    for turn in 1 2 3 4 5; do
+        if closed; then break; fi
+        keys escape || true
+        ui press AXButton '閉じる' last > /dev/null 2>&1 || true
+        sleep 1
+    done
+    return 0
+}
+fresh() {
+    keys menu '新規メモ'
+    await ui has AXStaticText '新規メモ'
+    ui focus AXTextArea 'Markdown 本文'
+}
+bullets() { grep -rqF -- '・香川' "$vault" && ! grep -rqF -- '- 香川' "$vault"; }
+convert() {
+    ui focus AXTextArea 'Markdown 本文'
+    keys all
+    keys menu 'コマンド'
+    await ui press AXButton '選択した中黒の箇条書きを Markdown に変換'
+    await ui press AXButton '全選択'
+}
+
+attempt 'Listing the open tasks of a selection with a command of the app' <<'STAGE'
+fresh
+keys menu 'タスクを挿入'
+keys type '9 listed by the command'
+keys menu '保存'
+await saved '- [ ] 9 listed by the command' "$vault"
+keys all
+keys menu 'コマンド'
+await ui press AXButton '選択範囲の未完了タスクを一覧表示'
+await ui has AXStaticText '9 listed by the command' within
+ui dump
+await ui press AXButton '閉じる' last
+await closed
+STAGE
+
+attempt 'Converting a selection with a command, approving the proposal, and taking it back' <<'STAGE'
+fresh
+printf '・香川\n・讃岐\n' | LC_ALL=en_US.UTF-8 pbcopy
+keys paste
+pbcopy < /dev/null
+keys menu '保存'
+await saved '・香川' "$vault"
+convert
+ui dump
+await ui press AXButton '選択を承認'
+await ui has AXStaticText '承認済み' within
+await saved '- 香川' "$vault"
+await ui press AXButton '閉じる' last
+await closed
+keys menu 'コマンド'
+await ui press AXButton '直前の提案を取り消す'
+await bullets
+await closed
+STAGE
+
+attempt 'Taking an approved change back in the history of approvals' <<'STAGE'
+convert
+await ui press AXButton '選択を承認'
+await saved '- 香川' "$vault"
+await ui press AXButton '閉じる' last
+await closed
+keys menu '提案と承認履歴'
+await ui has AXButton '再読み込み'
+ui dump
+await ui press AXRadioButton '承認履歴（直近50件）'
+await ui press AXButton '全選択'
+await ui press AXButton '選択した変更を取り消す'
+await ui has AXStaticText '取り消し済み' within
+await bullets
+await ui press AXButton '閉じる' last
+await closed
+STAGE
+
+attempt 'Rejecting a proposal' <<'STAGE'
+convert
+await ui press AXButton '却下'
+sleep 3
+ui dump
+await ui has AXStaticText '却下しますか' within
+ui press AXButton '却下' 2> /dev/null || :
+await ui has AXStaticText '却下済み' within
+await ui press AXButton '閉じる' last
+await closed
+bullets
+STAGE
+
+attempt 'Seeing the earlier versions of the note, renaming it and deleting it' <<'STAGE'
+keys menu 'コマンド'
+await ui press AXButton '下書きと版の履歴'
+await ui has AXButton '新規メモとして復元'
+await ui press AXButton '閉じる' last
+await closed
+old="$(grep -rlF -- '・香川' "$vault" | head -n 1)"
+test -f "$old"
+keys menu 'コマンド'
+await ui has AXTextField 'ファイル名'
+ui dump
+ui focus AXTextField 'ファイル名'
+keys all
+keys type 'Renamed in the panel'
+await ui press AXButton '名前を変更'
+await test -f "$vault/Renamed in the panel.md"
+test ! -e "$old"
+await closed
+keys menu 'コマンド'
+await ui press AXButton 'ノートを削除'
+await ui has AXButton '削除'
+ui press AXButton '削除' 2> /dev/null || :
+await test ! -e "$vault/Renamed in the panel.md"
+await closed
+STAGE
+
+attempt 'Inserting a link from the menu, completing it with Tab, opening a note and going back' <<'STAGE'
+fresh
+keys menu 'リンクを挿入'
+keys type 'from the comm'
+sleep 3
+ui dump
+await ui has AXButton 'Tab で挿入' within
+keys tab
+keys menu '保存'
+await saved '[[from the command line]]' "$vault"
+keys menu 'ノートを開く'
+await ui has AXTextField 'ノート・別名・本文を検索'
+ui focus AXTextField 'ノート・別名・本文を検索'
+keys type 'written by the command'
+sleep 3
+ui dump
+await ui press AXButton 'from the command line.md' within
+await closed
+await ui has AXTextArea 'written by the command line' within
+keys menu '戻る'
+await ui has AXTextField 'ノート・別名・本文を検索'
+await ui press AXButton '閉じる' last
+await closed
+await ui has AXTextArea '[[from the command line]]' within
+STAGE
+
+attempt 'Opening an HTML app of the Vault, and changing its source' <<'STAGE'
+mkdir "$vault/Board"
+printf '<!doctype html>\n<title>Board</title>\n<h1>11 drawn by the page</h1>\n' > "$vault/Board/index.html"
+ui press AXButton 'Vault と設定'
+await ui press AXButton 'HTML アプリとソース'
+await ui press AXButton 'Board/index.html'
+await ui has AXStaticText '静的なページ'
+sleep 3
+ui dump
+await ui has AXStaticText '11 drawn by the page' within
+ui press AXButton 'ソース'
+await ui has AXTextArea 'ソース'
+ui focus AXTextArea 'ソース'
+keys type '<!-- 12 typed in the source -->'
+await ui press AXButton '保存'
+await saved '12 typed in the source' "$vault/Board"
+ui press AXButton '表示'
+await ui has AXStaticText '静的なページ'
+await ui press AXButton '閉じる' last
+await closed
+STAGE
+
+attempt 'Opening the panel that asks an AI tool, and closing it' <<'STAGE'
+ui press AXButton 'AI に相談'
+await ui has AXTextField 'この Vault について質問'
+ui dump
+ui press AXButton '閉じる' last
+sleep 2
+if ui has AXTextField 'この Vault について質問' > /dev/null 2>&1; then echo 'The panel stayed'; exit 1; fi
+STAGE
+
+attempt 'Opening a folder outside the app as a Vault, writing there, and returning' <<'STAGE'
+mkdir "$work/folder"
+ui press AXButton 'Vault と設定'
+await ui press AXButton '同期していないローカルフォルダを開く'
+sleep 3
+ui dump
+keys folder
+ui dump
+keys type "$work/folder"
+sleep 2
+keys enter
+sleep 2
+ui dump
+keys enter
+sleep 3
+ui dump
+await closed
+ui focus AXTextArea 'Markdown 本文'
+keys type '13 in the chosen folder'
+keys menu '保存'
+await saved '13 in the chosen folder' "$work/folder"
+ui press AXButton 'Vault と設定'
+await ui press AXButton 'メモ'
+await closed
+STAGE
+if (( failed > 0 )); then echo "$failed stages failed"; exit 1; fi
 settled
 kill -0 "$pid" 2>/dev/null || { echo 'The app ended'; exit 1; }
 if ls "$reports" 2>/dev/null | grep -qi '^Sanukite'; then echo 'The app left a crash report'; exit 1; fi

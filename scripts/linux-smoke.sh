@@ -17,6 +17,7 @@ cleanup() {
     for helper in "${manager:-}" "${listener:-}" "${bus:-}"; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
+    if [ -n "${small:-}" ]; then $small umount "$work/full" || :; fi
     cd /
     rm -rf -- "$work"
 }
@@ -687,6 +688,71 @@ listing=$(printf '{"op":"list","root":"%s/cases"}' "$work" | "$bin/sanukite" cal
 printf '%s' "$listing" | grep -Fq '"Case.md"'
 printf '%s' "$listing" | grep -Fq '"small.md"'
 test "$(ls cases | wc -l)" -eq 3
+
+echo 'Keeping the note, and the new text as a draft, when the disk of the Vault has no room'
+core() { "$bin/sanukite" call; }
+version_of() { sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }
+mkdir full
+# A disk of 256 KiB takes a mount, which the guest does as root and a hosted runner with sudo.
+if [ "$(id -u)" = 0 ]; then
+    small=env
+elif sudo -n true 2>/dev/null; then
+    small='sudo -n'
+else
+    small=
+    echo 'Skipped: nobody here may mount a small disk'
+fi
+if [ -n "$small" ]; then
+    $small mount -t tmpfs -o "size=256k,uid=$(id -u),gid=$(id -g),mode=700" tmpfs "$work/full"
+    version=$(printf '{"op":"save","root":"%s/full","path":"kept.md","version":"","text":"first text\\n"}' "$work" | core | version_of)
+    test -n "$version"
+    {
+        printf '{"op":"save","root":"%s/full","path":"kept.md","version":"%s","text":"' "$work" "$version"
+        head -c 400000 /dev/zero | tr '\0' x
+        printf '"}'
+    } > request.json
+    if core < request.json > response.json; then echo 'The save went through'; exit 1; fi
+    grep -q '"ok":false' response.json
+    test "$(cat full/kept.md)" = 'first text'
+    # No part of the new file stays beside the note.
+    test "$(ls -A full)" = kept.md
+    test "$(printf '{"op":"drafts","root":"%s/full"}' "$work" | core | wc -c)" -gt 400000
+    printf '{"op":"save","root":"%s/full","path":"kept.md","version":"%s","text":"second text\\n"}' "$work" "$version" | core > /dev/null
+    test "$(cat full/kept.md)" = 'second text'
+    $small umount "$work/full"
+    small=
+fi
+
+echo 'Leaving the note whole, old or new, when the saving process is ended at any moment'
+mkdir crash
+head -c 1000000 /dev/zero | tr '\0' a > old.txt
+head -c 1000000 /dev/zero | tr '\0' b > new.txt
+version=$(printf '{"op":"save","root":"%s/crash","path":"note.md","version":"","text":"%s"}' "$work" "$(cat old.txt)" | core | version_of)
+replaced=0
+for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
+    if cmp -s crash/note.md old.txt; then next=new.txt; else next=old.txt; fi
+    {
+        printf '{"op":"save","root":"%s/crash","path":"note.md","version":"%s","text":"' "$work" "$version"
+        cat "$next"
+        printf '"}'
+    } > request.json
+    core < request.json > /dev/null 2>&1 &
+    saving=$!
+    sleep "0.$(printf '%03d' $((round * 2)))"
+    kill -9 "$saving" 2>/dev/null || :
+    wait "$saving" 2>/dev/null || :
+    if cmp -s crash/note.md "$next"; then
+        replaced=$((replaced + 1))
+    elif ! cmp -s crash/note.md old.txt && ! cmp -s crash/note.md new.txt; then
+        echo "The note is neither text after round $round: $(wc -c < crash/note.md) bytes"
+        exit 1
+    fi
+    # Opening the Vault again settles what the ended process left.
+    version=$(printf '{"op":"read","root":"%s/crash","path":"note.md"}' "$work" | core | version_of)
+    test -n "$version"
+done
+printf '{"op":"list","root":"%s/crash"}' "$work" | core | grep -Fq '"note.md"'
+echo "The note was replaced in $replaced of 24 rounds, with $(ls -A crash | grep -vc '^note\.md$' || :) files left beside it"
 
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret

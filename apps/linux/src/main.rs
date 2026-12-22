@@ -38,8 +38,9 @@ const IBUS_MODE: &str = "IBUS_ENABLE_SYNC_MODE";
 // leaves the text on screen as a composition, and the library commits it a second time when
 // the keyboard leaves the field. The two releases before 1.5.29 used the mode numbered 2 for
 // GTK 4, in which the notice arrives, and the releases after it handle the notice. So this
-// one release is moved to that mode, unless the person has chosen a mode. The variable is
-// set before any other thread exists.
+// one release is moved to that mode, unless the person has chosen a mode. Ubuntu 24.04 has
+// the same source under the name of its second release candidate. The variable is set
+// before any other thread exists.
 fn prefer_ibus_mode() -> bool {
     let module = std::env::var_os("GTK_IM_MODULE");
     if std::env::var_os(IBUS_MODE).is_some() || module.is_some_and(|m| m != "ibus") {
@@ -53,7 +54,7 @@ fn prefer_ibus_mode() -> bool {
     let affected = version.is_ok_and(|out| {
         String::from_utf8_lossy(&out.stdout)
             .split_whitespace()
-            .any(|word| word == "1.5.29")
+            .any(|word| word == "1.5.29" || word == "1.5.29-rc2")
     });
     if affected {
         unsafe { std::env::set_var(IBUS_MODE, "2") }

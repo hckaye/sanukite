@@ -18,7 +18,7 @@ mkdir "$work/run" "$work/notes"
 cd "$work"
 passed=
 cleanup() {
-    if [ -z "$passed" ] || [ -n "${SANUKITE_SESSION_REPORT:-}" ]; then
+    if [ -z "$passed" ]; then
         # What the reader of a failed run needs: where the keyboard was and what was saved.
         if [ "$mode" = ime ]; then
             echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
@@ -91,7 +91,9 @@ export DBUS_SESSION_BUS_ADDRESS="$1"
 bus=$2
 
 if [ "$mode" = ime ]; then
-    echo 'Starting IBus with Mozc beside GTK on Xvfb'
+    echo "Starting $(ibus version) with Mozc beside GTK on Xvfb"
+    # The mode in which IBus handles keys is left to the client, as in a session of a person.
+    unset IBUS_ENABLE_SYNC_MODE
     export GDK_BACKEND=x11 GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
     # Mozc starts in direct input unless its settings for IBus ask for kana.
     mkdir -p "$XDG_CONFIG_HOME/mozc"
@@ -137,9 +139,6 @@ MOZC
     sleep 1
     xdotool key Return
     sleep 1
-    if [ -n "${SANUKITE_SESSION_SHOT:-}" ]; then
-        echo 'SHOT-BEGIN'; xwd -root -silent | gzip -9 | base64 -w 120 | sed 's/^/SHOT:/'; echo 'SHOT-END'
-    fi
     xdotool key Return
     xdotool type --delay 150 nihongo
     sleep 1
@@ -186,6 +185,7 @@ MOZC
     xdotool key Escape
     closed() { ! xdotool search --onlyvisible --name '^コマンド$'; }
     await closed
+    if grep -q 'is not supported' client.log; then echo 'The library of IBus dropped a notice of the engine'; exit 1; fi
 elif [ "$mode" = wayland ]; then
     echo 'Starting GTK on Wayland under a headless sway'
     unset DISPLAY GTK_IM_MODULE XMODIFIERS

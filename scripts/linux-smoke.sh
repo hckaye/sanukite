@@ -794,15 +794,14 @@ BUS
     set -- $(dbus-daemon --config-file="$work/bus.conf" --fork --print-address=1 --print-pid=1)
     export DBUS_SESSION_BUS_ADDRESS="$1"
     bus=$2
-    keyring_state() {
-        echo "Runtime folder: $(ls -A "$XDG_RUNTIME_DIR" 2>&1 | tr '\n' ' ')"
-        ls -la "$XDG_RUNTIME_DIR/keyring" 2>&1 || :
-        ps -eo pid,ppid,user,lstart,args | grep -i '[k]eyring' || :
-        env | grep -i 'keyring\|^DBUS\|^XDG_RUNTIME' || :
+    printf smoke | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
+    # The command returns before the daemon asks the bus for the name of the Secret Service.
+    # A lookup in that moment finds no owner of the name, as one run showed.
+    owned() {
+        dbus-send --session --dest=org.freedesktop.DBus --print-reply /org/freedesktop/DBus \
+            org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets | grep -q 'boolean true'
     }
-    keyring_state
-    printf smoke | gnome-keyring-daemon --daemonize --unlock --components=secrets
-    keyring_state
+    await owned
 fi
 printf probe | /usr/bin/secret-tool store --label=probe application org.sanukite.Smoke
 test "$(/usr/bin/secret-tool lookup application org.sanukite.Smoke)" = probe

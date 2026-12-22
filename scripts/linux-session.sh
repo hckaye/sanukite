@@ -49,19 +49,35 @@ cleanup() {
         done
         ps -eo pid,ppid,args | grep -E 'ibus|fcitx|mozc|sway|sanukite|portal' | grep -v grep || :
     fi
+    # The end of each helper is awaited. In a run with Fcitx, whose helpers were only told to
+    # end, the folder got a new entry while it was being removed.
+    for helper in "${client:-}" "${compositor:-}" "${trace:-}" "${input:-}" "${manager:-}"; do
+        if [ -n "$helper" ]; then
+            kill "$helper" 2>/dev/null || :
+            wait "$helper" 2>/dev/null || :
+        fi
+    done
     if [ -n "${input:-}" ]; then
         # Mozc leaves its conversion server behind. Only the one of this home is ended.
         for pid in $(pgrep -x mozc_server || :); do
             if tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" | grep -Fxq "HOME=$work"; then
                 kill "$pid" 2>/dev/null || :
+                n=0
+                while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 50 ]; do
+                    n=$((n+1))
+                    sleep 0.1
+                done
             fi
         done
     fi
-    for helper in "${client:-}" "${compositor:-}" "${trace:-}" "${input:-}" "${manager:-}" "${bus:-}"; do
-        if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
-    done
+    if [ -n "${bus:-}" ]; then kill "$bus" 2>/dev/null || :; fi
     cd /
-    rm -rf -- "$work"
+    if ! rm -rf -- "$work"; then
+        echo 'Left in the folder of the test:'
+        find "$work" | head -n 20
+        ps -eo pid,ppid,args | grep -E 'ibus|fcitx|mozc|sway|sanukite' | grep -v grep || :
+        exit 1
+    fi
 }
 trap cleanup EXIT
 await() {

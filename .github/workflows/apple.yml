@@ -9,6 +9,7 @@ on:
       - 'plugins/**'
       - 'apps/apple/**'
       - 'scripts/mobile-sync.sh'
+      - 'scripts/mac-launch.sh'
       - '.github/workflows/apple.yml'
   push:
     branches: [main, master]
@@ -60,3 +61,19 @@ jobs:
                      for d in group if d["name"].startswith("iPhone")))
           ')"
           bash scripts/mobile-sync.sh iOS "$device"
+      - name: Run the bridge tests in an installed iPad simulator
+        run: |
+          device="$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for os, group in devices.items() if ".iOS-" in os
+                     for d in group if d["name"].startswith("iPad")))
+          ')"
+          xcrun simctl list devices available | grep -F "$device"
+          # The test of sync needs the Server of the step before, so it stays out here.
+          xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SANUKITE_SYNC_TEST' \
+            -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test
+      - name: Launch the macOS app and wait for its window and its first Vault
+        run: bash scripts/mac-launch.sh

@@ -660,6 +660,34 @@ kept() {
 await kept
 outside
 
+echo 'Refusing to list a Vault with two names that differ only in case, and leaving its files alone'
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+mkdir cases
+printf 'upper\n' > cases/Case.md
+printf 'lower\n' > cases/case.md
+test "$(ls cases | wc -l)" -eq 2
+listing=$(printf '{"op":"list","root":"%s/cases"}' "$work" | "$bin/sanukite" call) && { echo 'The Vault was listed'; exit 1; }
+printf '%s' "$listing" | grep -Fq '同名ファイルがあります'
+# The window still takes a new note, and the two files stay as they were.
+"$desktop/sanukite-desktop" "$work/cases" &
+client=$!
+await focused 'Sanukite'
+sleep 2
+xdotool type --delay 50 'written beside them'
+xdotool key ctrl+s
+await focused '\.md .*Sanukite'
+await grep -rqFx 'written beside them' cases
+test "$(cat cases/Case.md)" = upper
+test "$(cat cases/case.md)" = lower
+# With another name for one of the two, the Vault is listed again.
+mv cases/case.md cases/small.md
+listing=$(printf '{"op":"list","root":"%s/cases"}' "$work" | "$bin/sanukite" call)
+printf '%s' "$listing" | grep -Fq '"Case.md"'
+printf '%s' "$listing" | grep -Fq '"small.md"'
+test "$(ls cases | wc -l)" -eq 3
+
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret
 # Service, so a program that takes the same arguments keeps them in a file there. Elsewhere

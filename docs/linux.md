@@ -132,17 +132,21 @@ Debian 12、Linux 6.1.0-50-amd64、QEMU 11.2.0 の組み合わせで次の試験
 - 同じノートをもう一度改名し、出てきたリンク更新案を「提案と変更」で却下する。3 つのノートのリンクは変わらない。続けてパレットから「承認の取り消し」を開き、先の一括承認を取り消すと、3 つのノートのリンクが最初の名前に戻る。
 - 開いているノートのファイルを、ほかのプログラムが同じ名前の新しいファイルで置き換える。未保存の入力がなければ、クライアントは置き換え後の内容を読み込み、続けて入力して保存しても置き換えた内容が残る。キー入力が続いているあいだにファイルが書き換えられた場合は、ファイルは書き換えられた内容のまま残り、入力した本文は下書きとして残る。「下書き・履歴」を実行すると、手元の本文を別のノートとして保存できる。
 - 大小文字だけが異なる 2 つの名前（`Case.md` と `case.md`）を持つ Vault では、コアが一覧の取得を断り、ファイル名を示す。クライアントはその Vault でも新しいノートを保存でき、2 つのファイルを変更しない。片方の名前を変えると一覧を取得できる。この状態は、大小文字を区別するファイルシステムでしか作れない。
+- 256 KiB の tmpfs を Vault にして、収まらない大きさの本文を CLI で保存する。保存は失敗を返し、ノートは元の内容のまま残り、ノートの隣に書きかけのファイルは残らない。保存しようとした本文は下書きに残る。下書きを置くアプリの保存領域は Vault の外にある。同じ基準版で小さい本文を保存し直すと成功する。
+- 4 MB のノートの保存を、CLI のプロセスごと SIGKILL で 30 回終了させる。終了までの待ち時間は、名前の置き換えが済んでいた回の次は短く、済んでいなかった回の次は長くして、置き換えの前後に寄せる。どの回でも、ノートは古い本文か新しい本文のどちらかと全体が一致する。Vault を開き直した後は、フォルダーにノート以外のファイルが残らない。
 - 別の一時 Vault を開き、パレットの「同期先」から Sanukite Server を選んで招待を入力する。「同期する内容を確認」で承認するまでは送受信がなく、承認するとノートと PNG が届く。クライアントは認証情報を `secret-tool` で保管する。クライアントを終了してから相手側でノートを書き、起動し直すと、保管した認証情報でそのノートを受信する。
 
 HTML アプリの試験は、ページが背景色で伝える状態を、ウィンドウの画素から読み取って判定する。この部分は、ウィンドウマネージャーの `dwm`、画面を取り出す `xwd`、待ち受けに使う BusyBox の `nc` を必要とする。
 
-Server への登録の試験は、一時ホームの下に試験専用のセッションバスと gnome-keyring を起動し、`secret-tool` が実際の Secret Service に保管することを確かめる。利用者のキーリングは使わない。QEMU のゲストには Secret Service がないので、同じ引数を受け取る代用のプログラムがファイルに保管する。
+Server への登録の試験は、一時ホームの下に試験専用のセッションバスと gnome-keyring を起動し、`secret-tool` が実際の Secret Service に保管することを確かめる。利用者のキーリングは使わない。gnome-keyring-daemon の起動コマンドは、デーモンが Secret Service の名前をバスに登録する前に戻る。試験は名前の持ち主が現れるのを待ってから、最初の保管を行う。QEMU のゲストには Secret Service がないので、同じ引数を受け取る代用のプログラムがファイルに保管する。
 
 ```sh
 sudo apt install xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps libsecret-tools gnome-keyring dbus-daemon
 cargo build --release --locked -p sanukite -p sanukite-server --bins
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release
 ```
+
+空き容量の試験は tmpfs をマウントするので、root で実行するか、パスワードなしで `sudo` を使える必要がある。どちらでもないときは、この手順だけを飛ばして理由を表示する。
 
 Xvfb は最後のクライアントが切断すると画面を初期化する。`-noreset` はこれを止める。試験は途中でクライアントを終了して起動し直す。この指定がない Xvfb で、クライアントが画面を開けずに失敗したことが 1 回あった。Ubuntu 24.04 では、試験の前に上の [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル)をビルドしたディレクトリに対して入れる。
 
@@ -157,7 +161,7 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1
 
 以降の実行はローカルだけで完結する。QEMU は TCG を使い、専用 initramfs にテスト対象と Debian の実行環境を収める。ゲストにはホストのドライブ、共有フォルダー、ネットワークアダプターを接続しない。仮想化設定の変更や管理者権限は不要。ゲストが `SANUKITE_SMOKE_OK` を返すと終了する。結果は `.tools/linux-vm/serial.log` に残る。
 
-Windows ハイパーバイザー プラットフォームが有効な PC では `-Accel whpx` を付けられる。Core i7-14700F の PC で、全体の所要時間は TCG が 231 秒、WHPX が 141 秒から 144 秒だった。HTML アプリの部分は、WHPX のとき GTK の既定のレンダラーで描画し、TCG のとき Cairo で描画する。TCG では GL をソフトウェアで処理するので、既定のレンダラーでは描画に数分かかる。
+Windows ハイパーバイザー プラットフォームが有効な PC では `-Accel whpx` を付けられる。Core i7-14700F の PC で、全体の所要時間は TCG が 231 秒、WHPX が 141 秒から 169 秒だった。TCG の値は、空き容量と強制終了の手順を加える前のものである。HTML アプリの部分は、WHPX のとき GTK の既定のレンダラーで描画し、TCG のとき Cairo で描画する。TCG では GL をソフトウェアで処理するので、既定のレンダラーでは描画に数分かかる。
 
 ゲストは起動直後に、initramfs をバインドマウントして「/」に移し、そこへ入り直す。bubblewrap は initramfs の上では pivot_root ができず、単純な chroot の中ではユーザー名前空間を作れない。この入り直しで、外部拡張と WebKitGTK の隔離がゲストの中でも実機と同じように働く。
 
@@ -178,7 +182,7 @@ xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-s
 sh scripts/linux-session.sh apps/linux/target/release wayland
 ```
 
-CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入り、[3 つとも通った](https://github.com/hckaye/sanukite/actions/runs/50978512069)。確かめていない範囲は次のとおり。
+CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入り、[3 つとも通った](https://github.com/hckaye/sanukite/actions/runs/50987326441)。確かめていない範囲は次のとおり。
 
 - 入力メソッドは、Mozc が最初から有効になる設定を一時ホームに書いて起動する。入力メソッドを切り替えるキー操作は試していない。
 - ランナーには日本語のフォントがなく、文字と候補ウィンドウの見え方は確かめていない。

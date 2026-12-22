@@ -606,6 +606,60 @@ await grep -Fxq '[[destination]]' "$note"
 grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
 xdotool key Escape
 
+echo 'Loading what another program wrote to the open note'
+sleep 1
+await focused 'again.md'
+xdotool key ctrl+o
+xdotool type --delay 50 again
+sleep 2
+xdotool key Return
+await focused 'again.md'
+sleep 1
+# An editor replaces the file with a new one of the same name.
+printf '# Far heading\n\nwritten outside\n' > links/.again.new
+mv links/.again.new links/again.md
+sleep 2
+xdotool key ctrl+End
+xdotool type --delay 50 'after reload'
+xdotool key ctrl+s
+await grep -Fxq 'after reload' links/again.md
+grep -Fxq 'written outside' links/again.md
+
+echo 'Keeping both texts when the other program writes during typing'
+xdotool key Return
+# Each key puts the save off, so the note has unsaved text when the file changes.
+xdotool type --delay 120 'typed during the other write' &
+typing=$!
+sleep 1.5
+printf '# Far heading\n\nwritten outside again\n' > links/again.md
+wait "$typing"
+sleep 2
+outside() { printf '# Far heading\n\nwritten outside again\n' | cmp -s - links/again.md; }
+outside
+printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fq 'typed during the other write'
+# With unsaved text, the command for drafts offers to keep the text at hand as another note.
+xdotool key ctrl+p
+await focused '^コマンド$'
+xdotool type --delay 200 下書き
+sleep 1
+xdotool key Return
+await focused '^手元の原稿を保護$'
+sleep 1
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+# The new note has the text of the window: what the first write left and what was typed since.
+kept() {
+    for file in links/*.md; do
+        if [ "$file" != links/again.md ] && grep -Fxq 'typed during the other write' "$file"; then
+            grep -Fxq 'written outside' "$file"
+            return
+        fi
+    done
+    return 1
+}
+await kept
+outside
+
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret
 # Service, so a program that takes the same arguments keeps them in a file there. Elsewhere

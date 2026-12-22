@@ -180,7 +180,7 @@ impl Ui {
             }
             .await;
             ui.busy.set(false);
-            ui.edit.set_editable(ui.mode.get() != Mode::Read);
+            ui.set_editable(ui.mode.get() != Mode::Read);
             if !ui.close.get() {
                 ui.focus_document();
             }

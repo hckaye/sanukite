@@ -154,7 +154,7 @@ impl Ui {
             }
         };
         self.load(page, pos);
-        self.edit.set_editable(self.mode.get() != Mode::Read);
+        self.set_editable(self.mode.get() != Mode::Read);
         self.focus_document();
         self.restore_scroll(offset);
         self.spawn(|ui| async move {

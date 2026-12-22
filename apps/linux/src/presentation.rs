@@ -484,6 +484,19 @@ impl Ui {
             .context("添付を開けるアプリがありません")?;
         Ok(())
     }
+    // GTK tells the input method that a text view has the keyboard when the focus enters
+    // an editable view, and when a view with the focus of an active window turns editable.
+    // A view that took the focus while it was read-only, in a window that was not active
+    // yet, gets neither, and the window turning active later is no new entry of the focus.
+    // The window takes the focus away and gives it back, which is one.
+    pub fn set_editable(&self, on: bool) {
+        let was = self.edit.is_editable();
+        self.edit.set_editable(on);
+        if on && !was && self.edit.is_focus() && !self.edit.has_focus() {
+            gtk::prelude::GtkWindowExt::set_focus(&self.win, gtk::Widget::NONE);
+            self.edit.grab_focus();
+        }
+    }
     pub fn focus_document(&self) {
         if self.mode.get() == Mode::Read {
             self.reader.grab_focus();
@@ -500,8 +513,7 @@ impl Ui {
             self.edit_mode.set(mode);
         }
         self.mode_button.set_label(mode.label());
-        self.edit
-            .set_editable(!self.busy.get() && mode != Mode::Read);
+        self.set_editable(!self.busy.get() && mode != Mode::Read);
         self.source_pane.set_visible(mode != Mode::Read);
         self.read_pane.set_visible(mode.shows_reader());
         let margin = if mode == Mode::Split { 18 } else { 34 };

@@ -22,6 +22,7 @@ cleanup() {
         # What the reader of a failed run needs: where the keyboard was and what was saved.
         if [ "$mode" = ime ]; then
             echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
+            echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
             echo "Engine: $(ibus engine 2>&1 || :)"
             echo "Input module in the client: $(grep -c im-ibus "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
             echo "Name of IBus on the session bus: $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus 2>&1 || :)"
@@ -137,16 +138,6 @@ MOZC
     xdotool key Return
     sleep 1
     xdotool key Return
-    # DIAGNOSTIC: the focus leaves the note for the palette and comes back.
-    xdotool key ctrl+p
-    sleep 2
-    xdotool key Escape
-    sleep 2
-    xdotool type --delay 150 nihongo
-    sleep 1
-    xdotool key Return
-    sleep 1
-    xdotool key Return
     xdotool type --delay 150 nihongo
     sleep 1
     xdotool key space
@@ -160,6 +151,38 @@ MOZC
     await saved '日本語'
     test "$(cat notes/*.md | wc -l)" -le 2
     if grep -q '[a-z]' notes/*.md; then echo 'Keys reached the note without the input method'; exit 1; fi
+    echo 'Choosing a command by kana in the filter of the palette, then naming the note in kanji'
+    xdotool key ctrl+p
+    await xdotool search --onlyvisible --name '^コマンド$'
+    sleep 1
+    # One command alone has this kana in its name. The Return that commits the kana leaves
+    # the palette open, and the next one runs the command.
+    xdotool type --delay 150 ya
+    sleep 1
+    xdotool key Return
+    sleep 1
+    xdotool search --onlyvisible --name '^コマンド$' > /dev/null
+    xdotool key Return
+    await xdotool search --onlyvisible --name '^名前・場所を変更$'
+    sleep 1
+    # The field starts with the old name selected, so the kanji replace it.
+    xdotool type --delay 150 nihongo
+    sleep 1
+    xdotool key space
+    sleep 1
+    xdotool key Return
+    sleep 1
+    eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+    xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+    await test -f notes/日本語.md
+    grep -Fxq 'にほんご' notes/日本語.md
+    echo 'Closing the palette with Escape while the input method is on'
+    xdotool key ctrl+p
+    await xdotool search --onlyvisible --name '^コマンド$'
+    sleep 1
+    xdotool key Escape
+    closed() { ! xdotool search --onlyvisible --name '^コマンド$'; }
+    await closed
 elif [ "$mode" = wayland ]; then
     echo 'Starting GTK on Wayland under a headless sway'
     unset DISPLAY GTK_IM_MODULE XMODIFIERS

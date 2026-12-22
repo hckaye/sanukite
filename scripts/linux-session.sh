@@ -27,7 +27,7 @@ cleanup() {
             echo "Name of IBus on the session bus: $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus 2>&1 || :)"
             echo 'Calls on the bus of IBus:'
             grep -o 'member=[A-Za-z]*' trace.log | sort | uniq -c | sort -rn | head -n 30 || :
-            grep -v 'member=\|^ \|^$' trace.log | head -n 8 || :
+            grep -E 'member=(CreateInputContext|FocusIn|FocusOut|ProcessKeyEvent|SetGlobalEngine)|object path "/org/freedesktop/IBus/InputContext|string "(gtk|fake|ibus)' trace.log | sed 's/time=[0-9.]* //' | cut -c1-200 | head -n 60 || :
             find "$work" -maxdepth 4 \( -path '*mozc*' -o -path '*/ibus/bus/*' \) | head -n 20 || :
         elif [ -n "${SWAYSOCK:-}" ]; then
             echo 'Windows:'
@@ -132,6 +132,16 @@ MOZC
     xdotool key Hiragana
     sleep 2
     echo 'Committing kana as typed, then a conversion to kanji'
+    xdotool type --delay 150 nihongo
+    sleep 1
+    xdotool key Return
+    sleep 1
+    xdotool key Return
+    # DIAGNOSTIC: the focus leaves the note for the palette and comes back.
+    xdotool key ctrl+p
+    sleep 2
+    xdotool key Escape
+    sleep 2
     xdotool type --delay 150 nihongo
     sleep 1
     xdotool key Return

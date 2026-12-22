@@ -135,26 +135,9 @@ jobs:
         run: |
           set +e
           sw_vers
-          uname -m
-          worker="$PWD/target/release/sanukite-plugin"
-          request='["function check() { return { items: [] } }","check","x"]'
-          own='(allow process-exec (literal (param "WORKER")))(allow file-read* (literal (param "WORKER")))'
-          base="(version 1)(deny default)$own"'(allow file-read* (subpath "/usr/lib") (subpath "/System/Library"))(allow file-read-data (literal "/"))'
-          names='(allow sysctl-read (sysctl-name "hw.pagesize_compat") (sysctl-name "kern.osproductversion") (sysctl-name "kern.iossupportversion") (sysctl-name "kern.osvariant_status") (sysctl-name "hw.ephemeral_storage") (sysctl-name "security.mac.lockdown_mode_state") (sysctl-name "kern.bootargs"))'
-          attempt() {
-            out=$(printf '%s' "$request" | /usr/bin/sandbox-exec -D "WORKER=$worker" -p "$2" "$worker" 2>&1)
-            echo "$1: exit $? ${out:0:300}"
-          }
-          out=$(printf '%s' "$request" | "$worker" 2>&1); echo "no sandbox: exit $? ${out:0:300}"
-          attempt 'profile of the app' "$base$names"
-          attempt 'only the page size' "$base"'(allow sysctl-read (sysctl-name "hw.pagesize_compat"))'
-          attempt 'every sysctl' "$base"'(allow sysctl-read)'
-          attempt 'system.sb' "(version 1)(deny default)(import \"system.sb\")$own"
+          # The crash report of a worker that the loader or the runtime ended takes a moment to appear.
           sleep 10
-          echo '--- sandbox log'
           sudo log show --last 3m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS "deny("' | grep -i sanukite | tail -n 80
-          echo '--- crash reports'
-          ls -lt ~/Library/Logs/DiagnosticReports 2>/dev/null | head -n 8
           report=$(ls -t ~/Library/Logs/DiagnosticReports/*sanukite* 2>/dev/null | head -n 1)
           if [ -n "$report" ]; then
             python3 - "$report" <<'PY'

@@ -32,18 +32,25 @@
 - Linux の[操作試験](docs/linux.md#自動試験)に、リンクの候補、添付を開く操作、改名後のリンク更新案の一括承認を加えた。Debian 12 と Ubuntu 24.04 のゲスト、CI のランナーで通った。
 - Linux のクライアントで、日本語入力に関わる不具合を 3 件直した。IBus にキーが届かない、確定した後に保存できない、IBus 1.5.29 で変換した文字が 2 回入る、の 3 件である。パレットが Escape で閉じない不具合も直した。CI の Ubuntu 24.04 に、IBus と Fcitx 5 のそれぞれで Mozc を使う入力と入力メソッドのオンとオフ、Wayland バックエンドでの入力とクリップボード、sway 上の Fcitx 5 と Mozc による入力、gnome-keyring への認証情報の保管とロックの解除、提案の却下と承認の取り消しの試験を加え、すべて通った（[原因と試験の内容](docs/linux.md#日本語入力と-wayland-の試験)）。[GTK の操作試験](docs/linux.md#自動試験)には、ほかのプログラムが開いているノートを置き換える操作と、大小文字だけが異なる名前を持つ Vault も加えた。[合格条件](docs/clients.md)が Linux で特に確認する操作に挙げる 4 つは、どれも自動試験に入った。
 - 保存の途中でプロセスが終了すると、書きかけのファイルが Vault に残っていた。ファイルの名前を変更の ID から作り、次に Vault を開いたときに消すようにした（[経緯](docs/verification.md#保存を途中で終了させたときに残るファイル)）。Linux の操作試験に、空き容量のない Vault への保存、保存中のプロセスの強制終了、空き容量のない Server、受信中の Server の強制終了を加え、Debian 12 のゲストと CI の Ubuntu 24.04 で通った。
-- Apple の CI に、iPad のシミュレータでの XCTest と、ビルドした macOS 版の起動、キー入力、保存の確認を加えた。HTML アプリのソースについて、保存の重複と、未保存の変更を確認なしで失う経路を確かめる XCTest も加えた。
+- Apple の CI に、iPad のシミュレータでの XCTest と、ビルドした macOS 版の起動、キー入力、保存の確認を加えた。macOS 版は続けてメニューとパネルから操作する。メニュー、Vault のパネル、Server との同期、コマンド、提案、版の履歴、リンク、HTML アプリ、AI のパネルを扱う 16 の手順が通った（[手順と結果](docs/verification.md#macos-版の画面操作)）。HTML アプリのソースについて、保存の重複と、未保存の変更を確認なしで失う経路を確かめる XCTest も加えた。
+- macOS 版で、フォルダーを Vault として開く操作と、拡張のフォルダーの選択が、ファイルパネルを開かなかった。シートに付けた 3 つの `fileImporter` のうち、添付のものしか開かなかったためで、1 つにまとめた。直した後のアプリはビルドまで CI で通ったが、動作は確かめていない（[経緯](docs/verification.md#macos-版の画面操作)）。
+- 状態のない Vault を初めて開くときに複数の操作が重なると、「database is locked」で失敗することがあった。macOS 版の最初の起動で画面に出て見つかった。新しいデータベースの準備を 1 接続ずつに限り、書き込むトランザクションが開始時にロックを取るように直した（[原因と確認](docs/verification.md#vault-を初めて開くときに重なる操作)）。
+- 外部拡張のワーカーが 1 回のコマンドのあいだに持つメモリの最大値を、拡張の動作試験で測るようにした。CI のランナーでは 1.6 MiB から 5.8 MiB だった（[測り方と値](docs/verification.md#外部拡張のワーカーのメモリ)）。
+- Linux の Wayland で、ノートの欄が入力メソッドに知らされない起動が CI で 1 回あった。クライアントがテキスト入力を sway に求める時機を、ウィンドウを作る前に移した。日本語入力と Wayland の試験のうち IBus を除く 4 つは、Windows の PC から QEMU のゲストで実行できるようにした（`scripts/linux-smoke.ps1 -Session`）。修正後のクライアントで、この 4 つと GTK の操作試験がゲストで通った（[原因と確認](docs/linux.md#日本語入力と-wayland-の試験)）。
+- Linux の GTK の操作試験は、WHPX のゲストで、パレットを「承認」で絞り込む手順が 8 回のうち 5 回止まった。パレットが開いた直後に打った 1 文字目が欄に入らないためで、1 秒待ってから打つようにした（[測定](docs/linux.md#自動試験)）。
 - Windows の操作試験は、WebView2 の最初の起動を 20 秒しか待たず、CI で 1 回失敗した。合格したジョブでも表示までに 6.0 秒から 15.7 秒かかっていた。待ち時間を、アプリがランタイムの起動を待つ 30 秒より長い 60 秒にした。
-- CI の 5 つのワークフローが、それぞれの対象ファイルの現在の内容で通っている。[Rust と PC](https://github.com/hckaye/sanukite/actions/runs/51003533916)、[Apple](https://github.com/hckaye/sanukite/actions/runs/51003533871)、[Android](https://github.com/hckaye/sanukite/actions/runs/51003533864)、[単体 Server](https://github.com/hckaye/sanukite/actions/runs/51003533854)、[公式同期](https://github.com/hckaye/sanukite/actions/runs/50920944132)。公式同期は、その実行の後に対象のファイルが変わっていない。単体 Server は 6 種のターゲットで通った。Android は単体テスト、両方の APK のビルド、Android 35 のエミュレータでの 12 件に合格した。Apple は macOS と iOS のアプリをビルドし、iPhone のシミュレータで XCTest 18 件、iPad のシミュレータで 17 件に合格した。以前の実行では Intel の Mac のジョブが 55 分たっても試験を終えずに中止されていたが、今回は 6 種とも通った。中止の原因は、ログが残っておらず分かっていない。
+- GitHub Actions のランナーの利用枠を節約するため、2026-12-22 の途中から CI を起動していない。それ以降の確認は手元の PC でできる範囲に限った。関連ファイルを含む push は CI を起動する。各ワークフローが最後に通った実行は、[Rust と PC](https://github.com/hckaye/sanukite/actions/runs/51040986038)（コミット c869056）、[Apple](https://github.com/hckaye/sanukite/actions/runs/51029930075)（c801682）、[Android](https://github.com/hckaye/sanukite/actions/runs/51020017811)（207e878）、[単体 Server](https://github.com/hckaye/sanukite/actions/runs/51003533854)、[公式同期](https://github.com/hckaye/sanukite/actions/runs/50920944132) である。Android、単体 Server、公式同期は、その実行の後に対象のファイルが変わっていない。Rust と PC は、その後の[実行](https://github.com/hckaye/sanukite/actions/runs/51044110079)で Ubuntu のジョブが Wayland 上の Fcitx 5 の試験で失敗し、Windows と macOS のジョブは通った。Apple は、その後に加えた操作の手順のうち 3 つが失敗している。ランナーで確かめていない変更は「残っている確認」の 4 に挙げた。
 - OS 別の修正点は [検証記録](docs/verification.md) に集約した。WinUI の Native AOT には C#/WinRT のコレクション用コード生成が必要。GTK 4.14 では長文の記号を非表示にするとバイト位置を誤るため、透明表示と幅の縮小を併用する。
 
 ## 残っている確認
 
-残りは、実機、人の操作、事業者や各サービスのアカウントのどれかが要る。
+残りは、実機、人の操作、事業者や各サービスのアカウント、CI のランナーのどれかが要る。
 
 1. **画面表示、入力、復帰を実機で試す。** Core i7-14700F の Windows 11 では、Native AOT 版を画面に出した状態で、入力の受け付けまでが中央値 239 ms、p95 269 ms、その後の最初のフレームまでが中央値 287 ms、p95 329 ms だった（[測定](docs/verification.md#画面を出した状態)）。キーボードと日本語 IME を使った入力、スクロールは人の操作で確かめる。Ryzen 7 8840U の Windows 11 では ReadyToRun 版だけを測っており、非表示起動の中央値が 497 ms、p95 が 521 ms、約 1 MiB の初回表示が 1,702 ms、中央の追記反映が 505 ms、同じ内容への復帰が 4.9 ms だった（[生データ](docs/measurements/windows-processes.json)）。試作で原文照合は約 7 ms、時間の大半は WinUI の本文取り込みと挿入にかかった。範囲を隣の文字まで広げた置換は効果がなく採用していない。この PC で Native AOT 版は測っていない。Linux の Wayland、キーリング、IBus と Fcitx 5 の入力、外部拡張の隔離は CI で確かめたが、実機と GNOME や KDE のセッションでは確かめていない。分割編集時に一度出た GTK の警告は再現でき、原因は GTK のテキスト欄が描画の途中でスクロール位置を更新することだった（[記録](docs/linux.md#分割表示で出る-gtk-の警告)）。内容と保存には影響しない。モバイルは外部フォルダーの権限失効と再接続、オフライン編集、中断復帰、競合時の下書き保持を優先する。速度と [Obsidian 利用者による操作比較](docs/ux-study.md) は両方とも必須。
 2. **異なる OS で同じ Server に接続する。** 試験用 LAN で Windows・Linux から始め、iOS・Android を加える。端末ごとに招待を再発行し、確認前の転送 0 件、承認後の本文と添付、切断中の同時編集、再接続、競合コピー、失効を照合する。Windows と Debian、Linux と Android、macOS と iOS のペアごとのループバック試験は通過。物理端末の同時接続と実際の LAN は未確認。
 3. **外部サービスと配布条件を確認する。** 下記の登録、実課金環境の試験、運用費の確定、配布前レビューが済むまで販売を有効化しない。審査、アプリの公開、公式サービスのデプロイは行っていない。Codex と Gemini CLI への「アプリ作成」の依頼は、各サービスの実際のアカウントで送信することになるので実施していない。
+
+4. **ランナーで確かめていない変更を CI で実行する。** Linux は、テキスト入力を求める時機の修正、20 回の起動でその順序を確かめる手順、Debian 12 のゲストに合わせて直した Wayland 上の Fcitx 5 の試験手順を、Ubuntu 24.04 で実行していない。macOS 版は、ファイルパネルをまとめた修正の動作と、ファイルパネルを使う 3 つの手順を実行していない。iPhone と iPad でファイルを選ぶ画面は、自動試験で操作したことがない。
 
 ## 手元で再開する
 
@@ -68,8 +75,8 @@ Windows では PowerShell 7.4 以降から次を実行する。
 
 | 範囲 | 入口と確認状況 |
 | --- | --- |
-| Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 45 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
-| ネイティブ UI | [Windows](apps/windows) は Native AOT の配布ビルドで 98 項目。[Linux](apps/linux) は QEMU・Xvfb 上の Debian 12 と Ubuntu 24.04 で、編集、同期、HTML アプリの表示と実行を確認した。CI の Ubuntu 24.04 では、IBus と Fcitx 5 の日本語入力、Wayland、キーリングも確認した。[Android](apps/android) はホスト JVM 20 件と APK ビルドが合格し、API 36 のエミュレータで端末上の試験 12 件を実行した。[Apple](apps/apple) は CI で macOS と iOS のアプリをビルドし、iPhone のシミュレータで 18 件、iPad のシミュレータで 17 件に合格した。macOS 版は起動、ノートへの入力、保存までを確かめた。 |
+| Vault と同期 | [共通コア](crates/core)、[通信](crates/transport)、[単体 Server](crates/server)。Rust は 46 件合格。[起動・復元手順](docs/server-run.md)。自前 Server の管理者は本文を読める。 |
+| ネイティブ UI | [Windows](apps/windows) は Native AOT の配布ビルドで 98 項目。[Linux](apps/linux) は QEMU・Xvfb 上の Debian 12 と Ubuntu 24.04 で、編集、同期、HTML アプリの表示と実行を確認した。CI の Ubuntu 24.04 では、IBus と Fcitx 5 の日本語入力、Wayland、キーリングも確認した。Fcitx 5 の日本語入力と Wayland の試験は、Debian 12 のゲストでも実行できる。[Android](apps/android) はホスト JVM 20 件と APK ビルドが合格し、API 36 のエミュレータで端末上の試験 12 件を実行した。[Apple](apps/apple) は CI で macOS と iOS のアプリをビルドし、iPhone のシミュレータで 18 件、iPad のシミュレータで 17 件に合格した。macOS 版は起動、ノートへの入力、保存に続けて、メニューとパネルからの 16 の手順を確かめた。ファイルパネルを使う操作は確かめていない。 |
 | 外部同期 | [接続コード](crates/providers) と [登録手順](docs/providers.md)。GitHub・Dropbox・OneDrive・Google Drive・Box は実アカウント未検証。Box は認可中継が必要。iCloud は OS のフォルダー連携が使える環境に限る。 |
 | AI と拡張 | PC は AI 専用パネルで Codex・Claude Code・Gemini CLI を選ぶ。3 種の代替 CLI で 2 往復と「アプリ作成」の提案を確認。実物は Claude Code に「アプリ作成」を 1 回送っただけで、Codex と Gemini CLI への送信、許可、停止は未検証。[外部 MCP](docs/clients.md) と [JavaScript 拡張](docs/plugins.md)。Windows、Linux、macOS の CI で、2 種の外部拡張と権限取り消しを確認した。macOS は 26 と 15 を、それぞれ arm64 と x86_64 で実行した。 |
 | 公式 Sync と広告削除 | [サービス](services/sync) は [CI](https://github.com/hckaye/sanukite/actions/runs/50920944132) で 28 件と dry-run に合格。モバイルの広告削除は買い切り、同期は任意のサブスク。[課金設定](docs/billing-setup.md)、[運用・販売判定](docs/official-sync-run.md)、[収支試算表](docs/Sanukite-Sync.xlsx)。0 人・少人数を含む実費と保守時間が未確定で、全人数での黒字は未証明。 |

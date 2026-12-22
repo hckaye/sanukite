@@ -1,33 +1,50 @@
 #!/bin/sh
-# Japanese input through IBus on an isolated Xvfb, then the Wayland backend of GTK under a
-# headless sway. Only ephemeral fixtures are used, with a bus of the test alone.
-# Needs xdotool, dbus-daemon, ibus, ibus-gtk4, ibus-mozc, sway, wtype and wl-clipboard.
+# Two checks of the GTK client that need more of a desktop session than the smoke test:
+#   ime      Japanese input through IBus with Mozc, inside an isolated Xvfb
+#   wayland  typing, saving and the clipboard on the Wayland backend, under a headless sway
+# Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
+# Needs dbus-daemon and procps, then xdotool, ibus, ibus-gtk4 and ibus-mozc for the first,
+# and sway, wtype and wl-clipboard for the second.
 set -eu
 desktop=$(cd "$1" && pwd)
+mode=$2
 work=$(mktemp -d /tmp/sanukite-session.XXXXXXXX)
 export HOME="$work" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
 export XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run"
 export GSK_RENDERER=cairo GTK_A11Y=none GSETTINGS_BACKEND=memory
 unset SANUKITE_OFFICIAL_CONFIG WAYLAND_DISPLAY SWAYSOCK
 umask 077
-mkdir "$work/run" "$work/ime" "$work/wayland"
+mkdir "$work/run" "$work/notes"
 cd "$work"
 passed=
 cleanup() {
     if [ -z "$passed" ]; then
-        # What the next reader of a failed run needs: where the keyboard was and what was saved.
-        echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 || :)"
-        echo "Engine: $(ibus engine 2>&1 || :)"
-        echo "Engines: $(ibus list-engine 2>&1 | grep -i -A 3 japanese || :)"
-        for note in ime/*.md wayland/*.md; do
+        # What the reader of a failed run needs: where the keyboard was and what was saved.
+        if [ "$mode" = ime ]; then
+            echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
+            echo "Engine: $(ibus engine 2>&1 || :)"
+        elif [ -n "${SWAYSOCK:-}" ]; then
+            echo 'Windows:'
+            swaymsg -t get_tree 2>&1 | grep -E '"(name|focused)":' || :
+            echo "Clipboard: $(wl-paste --no-newline 2>&1 | head -n 5 || :)"
+        fi
+        for note in notes/*.md; do
             if [ -f "$note" ]; then echo "$note:"; od -c "$note" | head -n 12; fi
         done
         for log in client.log sway.log ibus.log; do
             if [ -s "$log" ]; then echo "$log:"; tail -n 25 "$log"; fi
         done
-        if [ -n "${SWAYSOCK:-}" ]; then swaymsg -t get_tree 2>&1 | grep '"name"' || :; fi
+        ps -eo pid,ppid,args | grep -E 'ibus|mozc|sway|sanukite|portal' | grep -v grep || :
     fi
-    if [ -n "${input:-}" ]; then ibus exit >/dev/null 2>&1 || :; fi
+    if [ -n "${input:-}" ]; then
+        ibus exit >/dev/null 2>&1 || :
+        # Mozc leaves its conversion server behind. Only the one of this home is ended.
+        for pid in $(pgrep -x mozc_server || :); do
+            if tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" | grep -Fxq "HOME=$work"; then
+                kill "$pid" 2>/dev/null || :
+            fi
+        done
+    fi
     for helper in "${client:-}" "${compositor:-}" "${bus:-}"; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
@@ -46,15 +63,33 @@ await() {
         sleep 0.3
     done
 }
-set -- "$desktop" $(dbus-daemon --session --fork --print-address=1 --print-pid=1)
-export DBUS_SESSION_BUS_ADDRESS="$2"
-bus=$3
+# The stock session bus starts any service a program asks for, such as the portals of the
+# desktop, which then mount a folder under the runtime directory. This one starts none.
+cat > bus.conf <<BUS
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <keep_umask/>
+  <listen>unix:tmpdir=$XDG_RUNTIME_DIR</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+BUS
+set -- $(dbus-daemon --config-file="$work/bus.conf" --fork --print-address=1 --print-pid=1)
+export DBUS_SESSION_BUS_ADDRESS="$1"
+bus=$2
 
-echo 'Starting IBus with Mozc beside GTK on Xvfb'
-export GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
-# Mozc starts in direct input unless its settings for IBus ask for kana.
-mkdir -p "$XDG_CONFIG_HOME/mozc"
-cat > "$XDG_CONFIG_HOME/mozc/ibus_config.textproto" <<'MOZC'
+if [ "$mode" = ime ]; then
+    echo 'Starting IBus with Mozc beside GTK on Xvfb'
+    export GDK_BACKEND=x11 GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
+    # Mozc starts in direct input unless its settings for IBus ask for kana.
+    mkdir -p "$XDG_CONFIG_HOME/mozc"
+    cat > "$XDG_CONFIG_HOME/mozc/ibus_config.textproto" <<'MOZC'
 engines {
   name : "mozc-jp"
   longname : "Mozc"
@@ -65,72 +100,76 @@ engines {
 }
 active_on_launch: True
 MOZC
-ibus-daemon --daemonize --replace --panel=disable > ibus.log 2>&1
-input=1
-await ibus list-engine
-engine() { ibus engine mozc-jp && test "$(ibus engine)" = mozc-jp; }
-await engine
-"$desktop/sanukite-desktop" "$work/ime" > client.log 2>&1 &
-client=$!
-await xdotool search --onlyvisible --name 'Sanukite'
-window=$(xdotool search --onlyvisible --name 'Sanukite' | head -1)
-xdotool windowfocus --sync "$window"
-# The engine starts with the first key it is asked about.
-sleep 3
-echo 'Committing kana as typed, then a conversion to kanji'
-xdotool type --delay 150 nihongo
-sleep 1
-xdotool key Return
-sleep 1
-xdotool key Return
-xdotool type --delay 150 nihongo
-sleep 1
-xdotool key space
-sleep 1
-xdotool key Return
-sleep 1
-xdotool key ctrl+s
-await xdotool search --onlyvisible --name '\.md .*Sanukite'
-saved() { grep -Fxq "$1" ime/*.md; }
-await saved 'にほんご'
-await saved '日本語'
-test "$(cat ime/*.md | wc -l)" -le 2
-if grep -q nihongo ime/*.md; then echo 'The keys reached the note without the input method'; exit 1; fi
-kill "$client"
-wait "$client" 2>/dev/null || :
-client=
-ibus exit
-input=
-
-echo 'Starting GTK on Wayland under a headless sway'
-unset DISPLAY GTK_IM_MODULE XMODIFIERS
-printf 'xwayland disable\n' > sway.conf
-WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway --config sway.conf > sway.log 2>&1 &
-compositor=$!
-socket() { ls "$XDG_RUNTIME_DIR"/wayland-? "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; }
-await socket
-WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-? | head -1)")
-SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -1)
-export WAYLAND_DISPLAY SWAYSOCK
-GDK_BACKEND=wayland "$desktop/sanukite-desktop" "$work/wayland" > client.log 2>&1 &
-client=$!
-titled() { swaymsg -t get_tree | grep -Eq "\"name\": ?\"[^\"]*$1"; }
-await titled 'Sanukite'
-sleep 2
-echo 'Typing, saving and using the clipboard in both directions'
-wtype -d 60 waylandtest
-wtype -M ctrl s -m ctrl
-await titled '\.md .*Sanukite'
-await grep -Fxq waylandtest wayland/*.md
-printf 'pasted from another program' | wl-copy
-wtype -k Return
-wtype -M ctrl v -m ctrl
-sleep 1
-wtype -M ctrl s -m ctrl
-await grep -Fxq 'pasted from another program' wayland/*.md
-wtype -M ctrl a -m ctrl
-wtype -M ctrl c -m ctrl
-copied() { test "$(wl-paste --no-newline)" = "$(printf 'waylandtest\npasted from another program')"; }
-await copied
+    ibus-daemon --daemonize --replace --panel=disable > ibus.log 2>&1
+    input=1
+    await ibus list-engine
+    # IBus 1.5.29 reports a failure after it has set an engine that keeps the keyboard
+    # layout, as Mozc does, so the engine is read back and the status is left unused.
+    engine() { ibus engine mozc-jp; test "$(ibus engine)" = mozc-jp; }
+    await engine
+    "$desktop/sanukite-desktop" "$work/notes" > client.log 2>&1 &
+    client=$!
+    await xdotool search --onlyvisible --name 'Sanukite'
+    window=$(xdotool search --onlyvisible --name 'Sanukite' | head -1)
+    xdotool windowfocus --sync "$window"
+    # The engine starts its conversion server with the first key it is asked about.
+    sleep 3
+    # The key that a Japanese keyboard has for kana. It also leaves direct input.
+    xdotool key Hiragana
+    sleep 2
+    echo 'Committing kana as typed, then a conversion to kanji'
+    xdotool type --delay 150 nihongo
+    sleep 1
+    xdotool key Return
+    sleep 1
+    xdotool key Return
+    xdotool type --delay 150 nihongo
+    sleep 1
+    xdotool key space
+    sleep 1
+    xdotool key Return
+    sleep 1
+    xdotool key ctrl+s
+    await xdotool search --onlyvisible --name '\.md .*Sanukite'
+    saved() { grep -Fxq "$1" notes/*.md; }
+    await saved 'にほんご'
+    await saved '日本語'
+    test "$(cat notes/*.md | wc -l)" -le 2
+    if grep -q '[a-z]' notes/*.md; then echo 'Keys reached the note without the input method'; exit 1; fi
+elif [ "$mode" = wayland ]; then
+    echo 'Starting GTK on Wayland under a headless sway'
+    unset DISPLAY GTK_IM_MODULE XMODIFIERS
+    printf 'xwayland disable\n' > sway.conf
+    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway --config sway.conf > sway.log 2>&1 &
+    compositor=$!
+    socket() { ls "$XDG_RUNTIME_DIR"/wayland-? "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; }
+    await socket
+    WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-? | head -1)")
+    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -1)
+    export WAYLAND_DISPLAY SWAYSOCK
+    GDK_BACKEND=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2>&1 &
+    client=$!
+    titled() { swaymsg -t get_tree | grep -Eq "\"name\": ?\"[^\"]*$1"; }
+    await titled 'Sanukite'
+    sleep 2
+    echo 'Typing, saving and using the clipboard in both directions'
+    wtype -d 60 waylandtest
+    wtype -M ctrl s -m ctrl
+    await titled '\.md .*Sanukite'
+    await grep -Fxq waylandtest notes/*.md
+    printf 'pasted from another program' | wl-copy
+    wtype -k Return
+    wtype -M ctrl v -m ctrl
+    sleep 1
+    wtype -M ctrl s -m ctrl
+    await grep -Fxq 'pasted from another program' notes/*.md
+    wtype -M ctrl a -m ctrl
+    wtype -M ctrl c -m ctrl
+    copied() { test "$(wl-paste --no-newline)" = "$(printf 'waylandtest\npasted from another program')"; }
+    await copied
+else
+    echo "Unknown check: $mode"
+    exit 2
+fi
 passed=1
 echo SANUKITE_SESSION_OK

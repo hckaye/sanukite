@@ -546,8 +546,8 @@ xdotool key Escape
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret
 # Service, so a program that takes the same arguments keeps them in a file there. Elsewhere
-# the test starts a bus and a keyring of its own under the temporary home, and leaves the
-# keyring of the person alone.
+# the test starts a keyring of its own under the temporary home, on a bus of its own that
+# starts no other service, and leaves the keyring of the person alone.
 if [ ! -x /usr/bin/secret-tool ] && [ -n "${SANUKITE_GUEST_ROOT:-}" ]; then
     mkdir "$work/secrets"
     cat > /usr/bin/secret-tool <<TOOL
@@ -565,7 +565,22 @@ esac
 TOOL
     chmod 755 /usr/bin/secret-tool
 else
-    set -- $(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+    cat > bus.conf <<BUS
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <keep_umask/>
+  <listen>unix:tmpdir=$XDG_RUNTIME_DIR</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+BUS
+    set -- $(dbus-daemon --config-file="$work/bus.conf" --fork --print-address=1 --print-pid=1)
     export DBUS_SESSION_BUS_ADDRESS="$1"
     bus=$2
     printf smoke | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null

@@ -129,6 +129,11 @@ jobs:
             sed "s#@DIR@#$PWD/{target,apps/linux/target}/release#" apps/linux/sanukite.apparmor | sudo tee /etc/apparmor.d/sanukite > /dev/null
             sudo apparmor_parser --replace /etc/apparmor.d/sanukite
           fi
+      - name: Show the version of macOS and the processor
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          uname -m
       - name: Test external commands and revocation with the isolated worker
         if: runner.os != 'Windows'
         shell: pwsh
@@ -158,6 +163,7 @@ jobs:
           fi
           true
       - name: Link the GTK client and place its plugin host beside it
+        id: gtk
         if: runner.os == 'Linux'
         run: |
           cargo +stable build --release --locked --manifest-path apps/linux/Cargo.toml
@@ -167,7 +173,11 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 8
         run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release
-      - name: Test Japanese input through IBus and the Wayland backend under a headless sway
-        if: runner.os == 'Linux'
-        timeout-minutes: 6
-        run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release
+      - name: Test Japanese input through IBus with Mozc on Xvfb
+        if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
+        timeout-minutes: 4
+        run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release ime
+      - name: Test typing, saving and the clipboard on the Wayland backend under a headless sway
+        if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
+        timeout-minutes: 4
+        run: sh scripts/linux-session.sh apps/linux/target/release wayland

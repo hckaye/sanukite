@@ -326,6 +326,14 @@ on run argv
             delay 0.5
         end tell
         return "typed"
+    else if wantedAction is "end" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            key code 125 using command down
+            delay 0.5
+        end tell
+        return "typed"
     else if wantedAction is "folder" then
         tell application "System Events"
             set frontmost of proc to true
@@ -343,6 +351,10 @@ keys() {
     osascript "$work/keys.applescript" "$pid" "$work/request" > /dev/null
 }
 closed() { [[ "$(ui sheets)" == 0 ]]; }
+opened() { [[ "$(ui sheets)" != 0 ]]; }
+# The press of a button of a dialog acts and closes the dialog, and can still report an
+# error: the one that ends the connection reported error -25205. What follows decides.
+confirm() { ui press AXButton "$1" 2> /dev/null || :; }
 saved() { grep -rqF -- "$1" "$2"; }
 vault="$support/Vaults/メモ"
 # The window reports a problem as a line with a button that dismisses it.
@@ -379,6 +391,7 @@ settled
 
 echo 'Opening the list of notes from the menu, and closing it'
 keys menu 'ノートを開く'
+await opened
 await ui has AXTextField 'ノート・別名・本文を検索'
 ui press AXButton '閉じる' last
 await closed
@@ -461,9 +474,7 @@ ui press AXButton '同期済み'
 await ui has AXButton '今すぐ同期'
 await ui press AXButton '接続を解除'
 await ui has AXButton '解除する'
-# This press ends the connection and closes the dialog, and still reports error -25205,
-# so the panel that follows decides.
-ui press AXButton '解除する' 2> /dev/null || :
+confirm '解除する'
 await ui has AXTextField '招待文字列'
 released() { ! kept; }
 await released
@@ -493,12 +504,14 @@ attempt() {
     done
     return 0
 }
+# A new note with the keyboard in its text.
 fresh() {
     keys menu '新規メモ'
     await ui has AXStaticText '新規メモ'
     ui focus AXTextArea 'Markdown 本文'
 }
 bullets() { grep -rqF -- '・香川' "$vault" && ! grep -rqF -- '- 香川' "$vault"; }
+# The proposal that turns the bullets of the note into a list of Markdown, with its box ticked.
 convert() {
     ui focus AXTextArea 'Markdown 本文'
     keys all
@@ -516,8 +529,7 @@ await saved '- [ ] 9 listed by the command' "$vault"
 keys all
 keys menu 'コマンド'
 await ui press AXButton '選択範囲の未完了タスクを一覧表示'
-await ui has AXStaticText '9 listed by the command' within
-ui dump
+await ui has AXStaticText '9 listed by the command'
 await ui press AXButton '閉じる' last
 await closed
 STAGE
@@ -530,7 +542,6 @@ pbcopy < /dev/null
 keys menu '保存'
 await saved '・香川' "$vault"
 convert
-ui dump
 await ui press AXButton '選択を承認'
 await ui has AXStaticText '承認済み' within
 await saved '- 香川' "$vault"
@@ -549,8 +560,6 @@ await saved '- 香川' "$vault"
 await ui press AXButton '閉じる' last
 await closed
 keys menu '提案と承認履歴'
-await ui has AXButton '再読み込み'
-ui dump
 await ui press AXRadioButton '承認履歴（直近50件）'
 await ui press AXButton '全選択'
 await ui press AXButton '選択した変更を取り消す'
@@ -563,10 +572,8 @@ STAGE
 attempt 'Rejecting a proposal' <<'STAGE'
 convert
 await ui press AXButton '却下'
-sleep 3
-ui dump
-await ui has AXStaticText '却下しますか' within
-ui press AXButton '却下' 2> /dev/null || :
+await ui has AXStaticText '選択した 1 件の提案を却下しますか？'
+confirm '却下'
 await ui has AXStaticText '却下済み' within
 await ui press AXButton '閉じる' last
 await closed
@@ -583,7 +590,6 @@ old="$(grep -rlF -- '・香川' "$vault" | head -n 1)"
 test -f "$old"
 keys menu 'コマンド'
 await ui has AXTextField 'ファイル名'
-ui dump
 ui focus AXTextField 'ファイル名'
 keys all
 keys type 'Renamed in the panel'
@@ -594,7 +600,7 @@ await closed
 keys menu 'コマンド'
 await ui press AXButton 'ノートを削除'
 await ui has AXButton '削除'
-ui press AXButton '削除' 2> /dev/null || :
+confirm '削除'
 await test ! -e "$vault/Renamed in the panel.md"
 await closed
 STAGE
@@ -603,57 +609,117 @@ attempt 'Inserting a link from the menu, completing it with Tab, opening a note 
 fresh
 keys menu 'リンクを挿入'
 keys type 'from the comm'
-sleep 3
-ui dump
-await ui has AXButton 'Tab で挿入' within
+await ui has AXButton 'from the command line　Tab で挿入'
 keys tab
 keys menu '保存'
 await saved '[[from the command line]]' "$vault"
 keys menu 'ノートを開く'
-await ui has AXTextField 'ノート・別名・本文を検索'
+await opened
 ui focus AXTextField 'ノート・別名・本文を検索'
 keys type 'written by the command'
-sleep 3
-ui dump
-await ui press AXButton 'from the command line.md' within
+await ui press AXButton 'from the command line.md, written by the command line'
 await closed
 await ui has AXTextArea 'written by the command line' within
+# Going back shows the note with the link, and the list of notes over it again.
 keys menu '戻る'
-await ui has AXTextField 'ノート・別名・本文を検索'
+await opened
+await ui has AXButton 'from the command line.md, written by the command line'
 await ui press AXButton '閉じる' last
 await closed
 await ui has AXTextArea '[[from the command line]]' within
 STAGE
 
-attempt 'Opening an HTML app of the Vault, and changing its source' <<'STAGE'
+attempt 'Opening an HTML app of the Vault, changing its source, and seeing the change' <<'STAGE'
 mkdir "$vault/Board"
 printf '<!doctype html>\n<title>Board</title>\n<h1>11 drawn by the page</h1>\n' > "$vault/Board/index.html"
 ui press AXButton 'Vault と設定'
 await ui press AXButton 'HTML アプリとソース'
 await ui press AXButton 'Board/index.html'
 await ui has AXStaticText '静的なページ'
-sleep 3
-ui dump
-await ui has AXStaticText '11 drawn by the page' within
+await ui has AXStaticText '11 drawn by the page'
 ui press AXButton 'ソース'
 await ui has AXTextArea 'ソース'
 ui focus AXTextArea 'ソース'
-keys type '<!-- 12 typed in the source -->'
+keys end
+keys type '<p>12 typed in the source</p>'
 await ui press AXButton '保存'
-await saved '12 typed in the source' "$vault/Board"
+await saved '<p>12 typed in the source</p>' "$vault/Board"
 ui press AXButton '表示'
-await ui has AXStaticText '静的なページ'
+await ui has AXStaticText '12 typed in the source'
+ui dump
 await ui press AXButton '閉じる' last
 await closed
 STAGE
 
-attempt 'Opening the panel that asks an AI tool, and closing it' <<'STAGE'
+attempt 'Opening the panel that asks an AI tool on a Mac without such a tool' <<'STAGE'
 ui press AXButton 'AI に相談'
 await ui has AXTextField 'この Vault について質問'
+ui press AXCheckBox 'この Vault で選択した AI ツールを使用する'
+ui focus AXTextField 'この Vault について質問'
+keys type '15 asked without a tool'
+await ui has AXPopUpButton 'Codex  未検出'
 ui dump
+if ui press AXButton '送信' > /dev/null 2>&1; then
+    echo 'The request can be sent although the tool is not installed'
+    exit 1
+fi
 ui press AXButton '閉じる' last
+asked() { ui has AXTextField 'この Vault について質問' > /dev/null 2>&1; }
+left() { ! asked; }
+await left
+STAGE
+
+attempt 'Attaching a file chosen in the panel of the system' <<'STAGE'
+printf 'attached by the check\n' > "$work/attached.txt"
+fresh
+keys menu 'コマンド'
+await ui press AXButton '添付を挿入'
+sleep 3
+ui dump
+keys folder
+sleep 1
+ui dump
+keys type "$work/attached.txt"
 sleep 2
-if ui has AXTextField 'この Vault について質問' > /dev/null 2>&1; then echo 'The panel stayed'; exit 1; fi
+keys enter
+sleep 3
+ui dump
+keys enter
+sleep 3
+ui dump
+await closed
+keys menu '保存'
+await saved '![[添付/attached.txt]]' "$vault"
+cmp "$work/attached.txt" "$vault/添付/attached.txt"
+STAGE
+
+attempt 'Allowing an extension from a folder chosen in the panel of the system, and running it' <<'STAGE'
+fresh
+keys menu 'タスクを挿入'
+keys type '14 listed by the extension'
+keys menu '保存'
+await saved '- [ ] 14 listed by the extension' "$vault"
+keys all
+keys menu 'コマンド'
+await ui press AXButton 'プラグインフォルダを選択'
+sleep 3
+ui dump
+keys folder
+sleep 1
+keys type "$PWD/plugins/task-list"
+sleep 2
+keys enter
+sleep 3
+ui dump
+keys enter
+sleep 3
+ui dump
+await ui press AXButton 'この版を許可'
+await ui press AXButton '選択範囲の未完了タスク'
+await ui has AXStaticText '14 listed by the extension'
+ui dump
+await ui press AXButton '閉じる' last
+await closed
 STAGE
 
 attempt 'Opening a folder outside the app as a Vault, writing there, and returning' <<'STAGE'
@@ -663,15 +729,14 @@ await ui press AXButton '同期していないローカルフォルダを開く'
 sleep 3
 ui dump
 keys folder
-ui dump
+sleep 1
 keys type "$work/folder"
 sleep 2
 keys enter
-sleep 2
+sleep 3
 ui dump
 keys enter
 sleep 3
-ui dump
 await closed
 ui focus AXTextArea 'Markdown 本文'
 keys type '13 in the chosen folder'

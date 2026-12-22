@@ -213,8 +213,12 @@ async fn main() -> Result<()> {
                 .await??;
         }
         Some(Command::Devices) => {
+            // A reader such as grep -q may close the pipe before the last line.
+            let mut out = io::stdout().lock();
             for (id, vault, name) in Store::open(&dir)?.devices()? {
-                println!("{id}\t{vault}\t{name}");
+                if writeln!(out, "{id}\t{vault}\t{name}").is_err() {
+                    break;
+                }
             }
         }
         Some(Command::Revoke { id }) => Store::open(&dir)?.revoke(id)?,

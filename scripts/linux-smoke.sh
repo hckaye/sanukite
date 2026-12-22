@@ -17,7 +17,8 @@ cleanup() {
     for helper in "${manager:-}" "${listener:-}" "${bus:-}"; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
-    if [ -n "${small:-}" ]; then $small umount "$work/full" || :; fi
+    if [ -n "${second:-}" ]; then kill "$second" 2>/dev/null || :; wait "$second" 2>/dev/null || :; fi
+    if [ -n "${mounted:-}" ]; then $mounter umount "$work/$mounted" || :; fi
     cd /
     rm -rf -- "$work"
 }
@@ -695,15 +696,16 @@ version_of() { sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }
 mkdir full
 # A disk of 256 KiB takes a mount, which the guest does as root and a hosted runner with sudo.
 if [ "$(id -u)" = 0 ]; then
-    small=env
+    mounter=env
 elif sudo -n true 2>/dev/null; then
-    small='sudo -n'
+    mounter='sudo -n'
 else
-    small=
+    mounter=
     echo 'Skipped: nobody here may mount a small disk'
 fi
-if [ -n "$small" ]; then
-    $small mount -t tmpfs -o "size=256k,uid=$(id -u),gid=$(id -g),mode=700" tmpfs "$work/full"
+if [ -n "$mounter" ]; then
+    $mounter mount -t tmpfs -o "size=256k,uid=$(id -u),gid=$(id -g),mode=700" tmpfs "$work/full"
+    mounted=full
     version=$(printf '{"op":"save","root":"%s/full","path":"kept.md","version":"","text":"first text\\n"}' "$work" | core | version_of)
     test -n "$version"
     {
@@ -719,14 +721,14 @@ if [ -n "$small" ]; then
     test "$(printf '{"op":"drafts","root":"%s/full"}' "$work" | core | wc -c)" -gt 400000
     printf '{"op":"save","root":"%s/full","path":"kept.md","version":"%s","text":"second text\\n"}' "$work" "$version" | core > /dev/null
     test "$(cat full/kept.md)" = 'second text'
-    $small umount "$work/full"
-    small=
+    $mounter umount "$work/full"
+    mounted=
 fi
 
 echo 'Leaving the note whole, old or new, and no other file, when the saving process is ended'
 mkdir crash
-head -c 4000000 /dev/zero | tr '\0' a > old.txt
-head -c 4000000 /dev/zero | tr '\0' b > new.txt
+head -c 16000000 /dev/zero | tr '\0' a > old.txt
+head -c 16000000 /dev/zero | tr '\0' b > new.txt
 request() {
     printf '{"op":"save","root":"%s/crash","path":"note.md","version":"%s","text":"' "$work" "$1"
     cat "$2"
@@ -734,24 +736,30 @@ request() {
 }
 request '' old.txt > request.json
 version=$(core < request.json | version_of)
-# The wait before the end grows after a save that had not renamed the file yet and shrinks
-# after one that had, so the process ends close to the rename in most rounds.
+# The wait before the end doubles until a save has renamed the file. From then on it lies
+# between the longest wait after which the file was not renamed and the shortest after
+# which it was. The moment of the rename moves a little from run to run, so the two bounds
+# are kept a few milliseconds apart.
 wait_ms=8
+lo=0
+hi=
 replaced=0
 partial=0
 for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
     if cmp -s crash/note.md old.txt; then next=new.txt; else next=old.txt; fi
     request "$version" "$next" > request.json
-    core < request.json > /dev/null 2>&1 &
+    # The program itself is started in the background. Behind a function of this script, the
+    # shell would end a copy of itself and leave the program to finish the save.
+    "$bin/sanukite" call < request.json > /dev/null 2>&1 &
     saving=$!
     sleep "$((wait_ms / 1000)).$(printf '%03d' $((wait_ms % 1000)))"
     kill -9 "$saving" 2>/dev/null || :
     wait "$saving" 2>/dev/null || :
     if cmp -s crash/note.md "$next"; then
         replaced=$((replaced + 1))
-        wait_ms=$((wait_ms * 4 / 5))
+        hi=$wait_ms
     elif cmp -s crash/note.md old.txt || cmp -s crash/note.md new.txt; then
-        wait_ms=$((wait_ms * 3 / 2 + 1))
+        lo=$wait_ms
     else
         echo "The note is neither text after round $round: $(wc -c < crash/note.md) bytes"
         exit 1
@@ -764,9 +772,105 @@ for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 2
         echo "A file stays beside the note after round $round: $(ls -A crash | tr '\n' ' ')"
         exit 1
     fi
+    if [ -z "$hi" ]; then
+        wait_ms=$((wait_ms * 2))
+    else
+        if [ $((hi - lo)) -lt 6 ]; then
+            lo=$((lo > 3 ? lo - 3 : 0))
+            hi=$((hi + 3))
+        fi
+        wait_ms=$(((lo + hi) / 2))
+    fi
 done
 printf '{"op":"list","root":"%s/crash"}' "$work" | core | grep -Fq '"note.md"'
 echo "Of 30 saves, $replaced had renamed the file, and $partial left a file that the next start removed"
+
+echo 'Keeping a change on the device while the disk of the Server has no room'
+# A second Server, with its data on a disk of 6 MiB where a mount is possible.
+mkdir tight sender receiver
+if [ -n "$mounter" ]; then
+    $mounter mount -t tmpfs -o "size=6m,uid=$(id -u),gid=$(id -g),mode=700" tmpfs "$work/tight"
+    mounted=tight
+fi
+"$bin/sanukite-server" --data "$work/tight" --bind 127.0.0.1 --port 0 --show-invite > tight.log &
+second=$!
+wait_for grep -q '^sanukite://pair' tight.log
+port=$(sed -n 's/^sanukite:\/\/pair#v1|[^|]*:\([0-9]*\)|.*/\1/p' tight.log | head -n 1)
+test -n "$port"
+join() {
+    printf '{"op":"pair","root":"%s/%s","device":"%s","invite":"%s","review":true}' "$work" "$1" "$1" "$(grep '^sanukite://pair' tight.log)" | core > "$1.json"
+    grep -q '"credentials":' "$1.json"
+}
+waiting() { printf '{"op":"status","root":"%s/sender"}' "$work" | core | grep -q "\"pending\":$1"; }
+printf 'first\n' > sender/small.md
+join sender
+approve_first_sync sender create 1 0
+sync_call sender sync | grep -q '"sent":1'
+"$bin/sanukite-server" --data "$work/tight" --show-invite pair > tight.log
+join receiver
+approve_first_sync receiver open 0 1
+sync_call receiver sync > /dev/null
+cmp sender/small.md receiver/small.md
+if [ -n "$mounter" ]; then
+    head -c 8000000 /dev/zero | tr '\0' x > sender/big.md
+    sync_call sender sync > refused.json || :
+    echo "Reply to the device: $(cut -c1-160 refused.json)"
+    if grep -q '"sent":1' refused.json; then echo 'The Server took a change that its disk cannot hold'; exit 1; fi
+    waiting 1
+    # The Server goes on answering, and the other device is told of nothing new.
+    sync_call receiver sync > /dev/null
+    test ! -e receiver/big.md
+    # The Server keeps every version it was sent, so the rounds below need room as well.
+    $mounter mount -o remount,size=256m "$work/tight"
+    sync_call sender sync | grep -q '"sent":1'
+    waiting 0
+    sync_call receiver sync > /dev/null
+    cmp sender/big.md receiver/big.md
+fi
+
+echo 'Sending a change again after the Server was ended while it received it'
+wait_ms=40
+early=0
+for round in 1 2 3 4 5 6 7 8; do
+    if [ $((round % 2)) = 1 ]; then fill=y; else fill=z; fi
+    head -c 6000000 /dev/zero | tr '\0' "$fill" > sender/huge.md
+    sync_call sender sync > ended.json 2>&1 &
+    sending=$!
+    sleep "$((wait_ms / 1000)).$(printf '%03d' $((wait_ms % 1000)))"
+    kill -9 "$second"
+    wait "$second" 2>/dev/null || :
+    wait "$sending" 2>/dev/null || :
+    # The wait grows after a round in which the change had arrived and shrinks after one in
+    # which it had not, so the Server ends close to the moment it stores the change.
+    if grep -q '"sent":1' ended.json; then
+        wait_ms=$((wait_ms * 4 / 5))
+    else
+        early=$((early + 1))
+        wait_ms=$((wait_ms * 3 / 2 + 1))
+    fi
+    "$bin/sanukite-server" --data "$work/tight" --bind 127.0.0.1 --port "$port" > tight.log 2>&1 &
+    second=$!
+    sent() { sync_call sender sync > again.json && grep -q '"ok":true' again.json; }
+    if ! await sent; then
+        echo "Round $round, after a wait of $wait_ms ms. Reply before the end: $(cut -c1-200 ended.json)"
+        echo "Reply after the restart: $(cut -c1-200 again.json)"
+        echo "Server: $(tail -n 5 tight.log | cut -c1-300)"
+        ls -la tight
+        exit 1
+    fi
+    waiting 0
+    sync_call receiver sync > /dev/null
+    cmp sender/huge.md receiver/huge.md
+done
+"$bin/sanukite-server" --data "$work/tight" devices | grep -q sender
+echo "Of 8 rounds, the Server was ended before it answered in $early"
+kill "$second"
+wait "$second" 2>/dev/null || :
+second=
+if [ -n "${mounted:-}" ]; then
+    $mounter umount "$work/tight"
+    mounted=
+fi
 
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret

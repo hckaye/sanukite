@@ -1,6 +1,7 @@
 use base64::Engine;
 use sanukite::execute;
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 use tempfile::{TempDir, tempdir};
 
@@ -304,6 +305,19 @@ fn sources_keep_their_bytes_and_check_versions() {
             .is_err()
     );
     assert_eq!(created["path"], "新規/page.html");
+    // A save that ended before the rename leaves a file whose name is made from the name of
+    // the source. The next save of that source takes its place and leaves nothing.
+    let left = d.root.join("新規").join(format!(
+        ".sanukite-{:x}.tmp",
+        sha2::Sha256::digest("page.html")
+    ));
+    fs::write(&left, "half").unwrap();
+    d.call(json!({"op":"sourceSave","path":"新規/page.html","version":created["version"],"text":"<p>次</p>\n"}));
+    assert_eq!(
+        fs::read(d.root.join("新規/page.html")).unwrap(),
+        "<p>次</p>\n".as_bytes()
+    );
+    assert_eq!(fs::read_dir(d.root.join("新規")).unwrap().count(), 1);
     for path in [
         "読書/読書記録.md",
         "outside.png",

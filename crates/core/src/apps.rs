@@ -448,7 +448,15 @@ impl Vault {
             let target = self.walk(path, old.is_none())?;
             let parent = target.parent().context("保存先がありません")?;
             std::fs::create_dir_all(parent)?;
-            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            // The name comes from the name of the target. The caller holds the Vault lock, so
+            // a file of this name is what an earlier save left when it ended before the rename.
+            let name = target.file_name().context("保存先がありません")?;
+            let partial = format!(".sanukite-{}.tmp", hash(name.as_encoded_bytes()));
+            let _ = std::fs::remove_file(parent.join(&partial));
+            let mut file = tempfile::Builder::new()
+                .prefix(&partial)
+                .rand_bytes(0)
+                .tempfile_in(parent)?;
             if old.is_some() {
                 file.as_file()
                     .set_permissions(target.metadata()?.permissions())?;

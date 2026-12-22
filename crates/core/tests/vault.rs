@@ -137,6 +137,46 @@ fn attachments_resolve_by_link_target_and_check_content() {
 }
 
 #[test]
+fn a_save_that_ended_before_the_rename_leaves_no_file_and_keeps_its_text() {
+    let d = Device::new();
+    let first = d.save("一\n", &json!(""));
+    // What a save leaves when its process ends after it wrote the new content beside the
+    // note and before it renamed the file: the record of the change, and the file.
+    let change = "0b5c1c2e-6d0c-4f0e-9a51-3f0d6f1e2a77";
+    let partial = d.root.join(format!(".sanukite-{change}.tmp"));
+    fs::write(&partial, "二").unwrap();
+    let vaults: Vec<_> = fs::read_dir(d.state.join("vaults"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(vaults.len(), 1);
+    let db = rusqlite::Connection::open(vaults[0].join("state.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO staged VALUES(?,?,?,?,?,1)",
+        rusqlite::params![
+            "記録.md",
+            change,
+            first["version"].as_str().unwrap(),
+            "一\n".as_bytes(),
+            "二\n".as_bytes()
+        ],
+    )
+    .unwrap();
+    drop(db);
+    // Opening the Vault again settles it.
+    assert_eq!(d.read()["text"], "一\n");
+    let names: Vec<_> = fs::read_dir(&d.root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["記録.md"]);
+    assert_eq!(d.call(json!({"op":"drafts"}))[0]["text"], "二\n");
+    // A later save uses a name of the same form, and leaves nothing when it ends well.
+    d.save("三\n", &first["version"]);
+    assert_eq!(fs::read_dir(&d.root).unwrap().count(), 1);
+}
+
+#[test]
 fn preserve_markdown_and_recover_stale_edits() {
     let d = Device::new();
     let path = d.root.join("記録.md");

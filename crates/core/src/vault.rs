@@ -9,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 
 pub struct Vault {
@@ -90,6 +89,11 @@ fn image_content(kind: &str, bytes: &[u8]) -> bool {
         "svg" => text_of(bytes).is_ok_and(|text| text.contains("<svg")),
         _ => false,
     }
+}
+/// The name under which a save writes the new content before it renames the file. It comes
+/// from the id of the change, so the next start finds what an interrupted save left.
+fn partial(change: &str) -> String {
+    format!(".sanukite-{change}.tmp")
 }
 pub fn state_home() -> Result<PathBuf> {
     Ok(ProjectDirs::from("org", "Sanukite", "Sanukite")
@@ -369,7 +373,10 @@ impl Vault {
         if let Some(bytes) = data {
             let parent = p.parent().context("保存先がありません")?;
             fs::create_dir_all(parent)?;
-            let mut tmp = NamedTempFile::new_in(parent)?;
+            let mut tmp = tempfile::Builder::new()
+                .prefix(&partial(&change))
+                .rand_bytes(0)
+                .tempfile_in(parent)?;
             if old.is_some() {
                 tmp.as_file().set_permissions(p.metadata()?.permissions())?;
             }
@@ -404,18 +411,25 @@ impl Vault {
         Ok(())
     }
     fn recover(&self) -> Result<()> {
-        let mut q = self.db.prepare("SELECT path,version,body FROM staged")?;
+        let mut q = self.db.prepare("SELECT path,id,version,body FROM staged")?;
         let rows = q
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(q);
-        for (path, version, body) in rows {
+        for (path, change, version, body) in rows {
+            // A save that ended between writing and renaming left its file beside the target.
+            if let Ok(target) = self.walk(&path, false)
+                && let Some(parent) = target.parent()
+            {
+                let _ = fs::remove_file(parent.join(partial(&change)));
+            }
             if self.bytes(&path)? == body {
                 self.finish(&path)?;
             } else {

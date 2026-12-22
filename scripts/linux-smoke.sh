@@ -723,36 +723,50 @@ if [ -n "$small" ]; then
     small=
 fi
 
-echo 'Leaving the note whole, old or new, when the saving process is ended at any moment'
+echo 'Leaving the note whole, old or new, and no other file, when the saving process is ended'
 mkdir crash
-head -c 1000000 /dev/zero | tr '\0' a > old.txt
-head -c 1000000 /dev/zero | tr '\0' b > new.txt
-version=$(printf '{"op":"save","root":"%s/crash","path":"note.md","version":"","text":"%s"}' "$work" "$(cat old.txt)" | core | version_of)
+head -c 4000000 /dev/zero | tr '\0' a > old.txt
+head -c 4000000 /dev/zero | tr '\0' b > new.txt
+request() {
+    printf '{"op":"save","root":"%s/crash","path":"note.md","version":"%s","text":"' "$work" "$1"
+    cat "$2"
+    printf '"}'
+}
+request '' old.txt > request.json
+version=$(core < request.json | version_of)
+# The wait before the end grows after a save that had not renamed the file yet and shrinks
+# after one that had, so the process ends close to the rename in most rounds.
+wait_ms=8
 replaced=0
-for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
+partial=0
+for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
     if cmp -s crash/note.md old.txt; then next=new.txt; else next=old.txt; fi
-    {
-        printf '{"op":"save","root":"%s/crash","path":"note.md","version":"%s","text":"' "$work" "$version"
-        cat "$next"
-        printf '"}'
-    } > request.json
+    request "$version" "$next" > request.json
     core < request.json > /dev/null 2>&1 &
     saving=$!
-    sleep "0.$(printf '%03d' $((round * 2)))"
+    sleep "$((wait_ms / 1000)).$(printf '%03d' $((wait_ms % 1000)))"
     kill -9 "$saving" 2>/dev/null || :
     wait "$saving" 2>/dev/null || :
     if cmp -s crash/note.md "$next"; then
         replaced=$((replaced + 1))
-    elif ! cmp -s crash/note.md old.txt && ! cmp -s crash/note.md new.txt; then
+        wait_ms=$((wait_ms * 4 / 5))
+    elif cmp -s crash/note.md old.txt || cmp -s crash/note.md new.txt; then
+        wait_ms=$((wait_ms * 3 / 2 + 1))
+    else
         echo "The note is neither text after round $round: $(wc -c < crash/note.md) bytes"
         exit 1
     fi
+    if [ "$(ls -A crash)" != note.md ]; then partial=$((partial + 1)); fi
     # Opening the Vault again settles what the ended process left.
     version=$(printf '{"op":"read","root":"%s/crash","path":"note.md"}' "$work" | core | version_of)
     test -n "$version"
+    if [ "$(ls -A crash)" != note.md ]; then
+        echo "A file stays beside the note after round $round: $(ls -A crash | tr '\n' ' ')"
+        exit 1
+    fi
 done
 printf '{"op":"list","root":"%s/crash"}' "$work" | core | grep -Fq '"note.md"'
-echo "The note was replaced in $replaced of 24 rounds, with $(ls -A crash | grep -vc '^note\.md$' || :) files left beside it"
+echo "Of 30 saves, $replaced had renamed the file, and $partial left a file that the next start removed"
 
 echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
 # The client stores its credentials with secret-tool. The throwaway guest has no Secret

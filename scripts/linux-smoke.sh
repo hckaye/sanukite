@@ -14,7 +14,7 @@ cd "$work"
 cleanup() {
     if [ -n "${client:-}" ]; then kill "$client" 2>/dev/null || :; wait "$client" 2>/dev/null || :; fi
     if [ -n "${server:-}" ]; then kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; fi
-    for helper in "${manager:-}" "${listener:-}"; do
+    for helper in "${manager:-}" "${listener:-}" "${keyring:-}"; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
     cd /
@@ -542,3 +542,90 @@ grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
 grep -Fxq '# Far heading' links/moved.md
 test ! -e links/destination.md
 xdotool key Escape
+
+echo 'Pairing in the window, approving the first sync there, and keeping the credentials with secret-tool'
+# The client stores its credentials with secret-tool. The throwaway guest has no Secret
+# Service, so a program that takes the same arguments keeps them in a file there. Elsewhere
+# the test starts a bus and a keyring of its own under the temporary home, and leaves the
+# keyring of the person alone.
+if [ ! -x /usr/bin/secret-tool ] && [ -n "${SANUKITE_GUEST_ROOT:-}" ]; then
+    mkdir "$work/secrets"
+    cat > /usr/bin/secret-tool <<TOOL
+#!/bin/sh
+action=\$1
+shift
+[ "\$action" = store ] && shift
+file="$work/secrets/\$(printf '%s' "\$*" | sha256sum | cut -c1-32)"
+case \$action in
+    store) cat > "\$file" ;;
+    lookup) cat "\$file" ;;
+    clear) rm -f "\$file" ;;
+    *) exit 2 ;;
+esac
+TOOL
+    chmod 755 /usr/bin/secret-tool
+else
+    set -- $(dbus-daemon --session --fork --print-address=1 --print-pid=1)
+    export DBUS_SESSION_BUS_ADDRESS="$1"
+    keyring=$2
+    printf smoke | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
+fi
+printf probe | /usr/bin/secret-tool store --label=probe application org.sanukite.Smoke
+test "$(/usr/bin/secret-tool lookup application org.sanukite.Smoke)" = probe
+/usr/bin/secret-tool clear application org.sanukite.Smoke
+if /usr/bin/secret-tool lookup application org.sanukite.Smoke 2>/dev/null; then echo 'The secret was not cleared'; exit 1; fi
+sleep 1
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+mkdir paired
+printf 'written before pairing\n' > paired/first.md
+"$bin/sanukite-server" --data "$work/server" --show-invite pair > server.log
+invite=$(grep '^sanukite://pair' server.log)
+# The button that accepts a dialog is its last one.
+last_button() {
+    eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+    xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+}
+"$desktop/sanukite-desktop" "$work/paired" &
+client=$!
+await focused 'Sanukite'
+sleep 2
+xdotool key ctrl+p
+await focused '^コマンド$'
+xdotool type --delay 50 同期先
+sleep 1
+xdotool key Return
+await focused '^同期先$'
+xdotool type --delay 50 Server
+sleep 1
+xdotool key Return
+await focused '^同期先への接続$'
+sleep 1
+last_button
+await focused '^Sanukite Server$'
+sleep 1
+xdotool type --delay 10 "$invite"
+# The client reads the address out of the invite before it lets the person connect.
+sleep 3
+last_button
+await focused '^同期する内容を確認$'
+sleep 1
+test ! -e paired/target.md
+test ! -e replica/first.md
+last_button
+await cmp -s notes/target.md paired/target.md
+cmp notes/pixel.png paired/pixel.png
+"$bin/sanukite-server" --data "$work/server" devices | grep -q 'Sanukite Linux'
+arrives() { sync_call replica sync > /dev/null && cmp -s "$1" "replica/${1##*/}"; }
+await arrives paired/first.md
+/usr/bin/secret-tool lookup application org.sanukite.Desktop vault "$work/paired" | grep -q .
+echo 'Receiving a later change after a restart, with the credentials the client kept'
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+printf 'written on the other device\n' > replica/later.md
+sync_call replica sync | grep -q '"sent":1'
+"$desktop/sanukite-desktop" "$work/paired" &
+client=$!
+await cmp -s replica/later.md paired/later.md

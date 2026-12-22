@@ -424,9 +424,9 @@ ui press AXButton '同期済み'
 await ui has AXButton '今すぐ同期'
 await ui press AXButton '接続を解除'
 await ui has AXButton '解除する'
-# The dialog goes away with this press. The run before this change ended the connection
-# here, and the press still reported a failure, so what follows decides.
-ui press AXButton '解除する' || echo 'The press that closes the dialog reported the failure above'
+# This press ends the connection and closes the dialog, and still reports error -25205,
+# so the panel that follows decides.
+ui press AXButton '解除する' 2> /dev/null || :
 await ui has AXTextField '招待文字列'
 released() { ! kept; }
 await released

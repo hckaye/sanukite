@@ -46,7 +46,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-26]
+        # The app for the Mac runs on macOS 14 and later, on both processors. GitHub hosts no
+        # macOS 14, so the worker's sandbox is tried on the versions it does host.
+        os: [ubuntu-24.04, windows-2025, macos-26, macos-26-intel, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

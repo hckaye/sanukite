@@ -52,6 +52,9 @@ jobs:
         run: |
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      - name: Launch the macOS app, then use its menus, its Vault panel and its sync panel with a Server on this runner
+        timeout-minutes: 25
+        run: bash scripts/mac-launch.sh
       - name: Run bridge and macOS sync tests in an installed iPhone simulator
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
@@ -75,5 +78,3 @@ jobs:
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SANUKITE_SYNC_TEST' \
             -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test
-      - name: Launch the macOS app, wait for its window and its first Vault, then type and save a note
-        run: bash scripts/mac-launch.sh

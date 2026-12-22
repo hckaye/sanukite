@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Launch the Mac app that the job built, wait for its window and its first Vault, then type
-# into the note and save it. The app keeps its state in the home folder and the keys go to
-# whatever is in front, so this runs on a disposable runner only.
+# Launch the Mac app that the job built, wait for its window and its first Vault, type into
+# the note and save it, then use its menus, its Vault panel and its sync panel through the
+# accessibility interface, as a person at the keyboard would. The app keeps its state in the
+# home folder and in the keychain, and the keys go to whatever is in front, so this runs on
+# a disposable runner only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] ||
@@ -11,6 +13,10 @@ products="$(xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-M
 app="$products/Sanukite.app"
 test -x "$app/Contents/MacOS/Sanukite"
 test -x "$app/Contents/MacOS/sanukite-plugin"
+# The Server that the app connects to, and the command line that acts as a second device.
+cargo build --locked -p sanukite --bin sanukite -p sanukite-server --bin sanukite-server
+server=target/debug/sanukite-server
+cli=target/debug/sanukite
 support="$HOME/Library/Application Support/Sanukite"
 # The Rust core keeps the state of each Vault here, for the app and for the command line.
 state="$HOME/Library/Application Support/org.Sanukite.Sanukite/vaults"
@@ -51,13 +57,21 @@ cleanup() {
         ls -la "$support" "$support/Vaults" "$support/Vaults/メモ" "$state" 2>&1 || true
         ls -t "$reports" 2>/dev/null | grep -i sanukite | head -n 3 || true
     fi
+    if [[ -z "$passed" && -e "$work/ui.applescript" ]] && kill -0 "$pid" 2>/dev/null; then
+        echo 'What the app shows in front:'
+        ui dump || true
+        echo 'Programs with a window:'
+        osascript -e 'tell application "System Events" to get name of every process whose visible is true' || true
+    fi
+    if [[ -n "${serving:-}" ]]; then kill "$serving" 2>/dev/null || true; wait "$serving" 2>/dev/null || true; fi
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
 await() {
-    for _ in {1..120}; do
+    local limit=$((SECONDS + 90))
+    while (( SECONDS < limit )); do
         if "$@" > /dev/null 2>&1; then return 0; fi
         kill -0 "$pid" 2>/dev/null || { echo 'The app ended'; return 1; }
         sleep 0.5
@@ -91,6 +105,378 @@ end run
 OSA
 typed() { grep -rqF 'keys sent by system events' "$support/Vaults/メモ"; }
 await typed
+
+# The menus and the elements of the window, through System Events. A request names an element
+# by its role and by a text a person reads on it. The words of a request reach the script
+# through a file, which it reads as UTF-8.
+cat > "$work/ui.applescript" <<'OSA'
+-- What the app shows in front: its window, or the sheet that covers it.
+on surfaceOf(proc)
+    tell application "System Events"
+        set areaRef to window 1 of proc
+        repeat while (count of sheets of areaRef) > 0
+            set areaRef to sheet 1 of areaRef
+        end repeat
+        return areaRef
+    end tell
+end surfaceOf
+
+on attributeText(elRef, attrName)
+    try
+        tell application "System Events" to return (value of attribute attrName of elRef) as text
+    end try
+    return missing value
+end attributeText
+
+-- The texts by which a person would name an element.
+on labelsOf(elRef, forDisplay)
+    set found to {}
+    repeat with attrRef in {"AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue", "AXHelp"}
+        set attrName to attrRef as text
+        set attrValue to my attributeText(elRef, attrName)
+        if attrValue is not missing value then
+            if forDisplay then
+                if (length of attrValue) > 80 then set attrValue to (text 1 thru 80 of attrValue) & "..."
+                set end of found to attrName & "=" & attrValue
+            else
+                set end of found to attrValue
+            end if
+        end if
+    end repeat
+    return found
+end labelsOf
+
+on elementNamed(proc, roleName, wantedLabel, whichOne)
+    set hitElement to missing value
+    set areaRef to my surfaceOf(proc)
+    tell application "System Events" to set everything to entire contents of areaRef
+    repeat with el in everything
+        set elRef to contents of el
+        set roleText to ""
+        try
+            tell application "System Events" to set roleText to (role of elRef) as text
+        end try
+        if roleText is roleName then
+            if (my labelsOf(elRef, false)) contains wantedLabel then
+                set hitElement to elRef
+                if whichOne is not "last" then exit repeat
+            end if
+        end if
+    end repeat
+    if hitElement is missing value then error "No " & roleName & " is named " & wantedLabel
+    return hitElement
+end elementNamed
+
+on pressElement(elRef)
+    tell application "System Events"
+        set usable to true
+        try
+            set usable to enabled of elRef
+        end try
+        if usable is not true then error "The element is not enabled"
+        try
+            perform action "AXPress" of elRef
+        on error
+            click elRef
+        end try
+    end tell
+end pressElement
+
+on focusElement(proc, elRef)
+    tell application "System Events"
+        set frontmost of proc to true
+        try
+            set focused of elRef to true
+        end try
+        set nowFocused to false
+        try
+            set nowFocused to focused of elRef
+        end try
+        if nowFocused is not true then click elRef
+    end tell
+end focusElement
+
+on chooseMenu(proc, wantedLabel)
+    tell application "System Events"
+        repeat with barItem in (menu bar items of menu bar 1 of proc)
+            set barRef to contents of barItem
+            if exists (menu item wantedLabel of menu 1 of barRef) then
+                set menuEntry to menu item wantedLabel of menu 1 of barRef
+                if (enabled of menuEntry) is not true then error "The menu item " & wantedLabel & " is not enabled"
+                click menuEntry
+                return (name of barRef) as text
+            end if
+        end repeat
+    end tell
+    error "No menu has the item " & wantedLabel
+end chooseMenu
+
+on sheetDepth(proc)
+    set depth to 0
+    tell application "System Events"
+        set areaRef to window 1 of proc
+        repeat while (count of sheets of areaRef) > 0
+            set areaRef to sheet 1 of areaRef
+            set depth to depth + 1
+        end repeat
+    end tell
+    return depth
+end sheetDepth
+
+on describe(proc)
+    set areaRef to my surfaceOf(proc)
+    tell application "System Events"
+        set report to "In front: " & ((role of areaRef) as text) & linefeed
+        set everything to entire contents of areaRef
+    end tell
+    repeat with el in everything
+        set elRef to contents of el
+        set rowText to ""
+        tell application "System Events"
+            try
+                set rowText to (role of elRef) as text
+            end try
+            try
+                set rowText to rowText & " " & ((subrole of elRef) as text)
+            end try
+            try
+                if (enabled of elRef) is not true then set rowText to rowText & " (not enabled)"
+            end try
+        end tell
+        set AppleScript's text item delimiters to "; "
+        set rowText to rowText & " | " & ((my labelsOf(elRef, true)) as text)
+        set AppleScript's text item delimiters to ""
+        set report to report & rowText & linefeed
+    end repeat
+    return report
+end describe
+
+on describeMenus(proc)
+    set report to ""
+    tell application "System Events"
+        repeat with barItem in (menu bar items of menu bar 1 of proc)
+            set barRef to contents of barItem
+            set rowText to ""
+            try
+                set rowText to (name of barRef) as text
+            end try
+            set rowText to rowText & ":"
+            try
+                repeat with menuEntry in (menu items of menu 1 of barRef)
+                    try
+                        set rowText to rowText & " [" & ((name of menuEntry) as text) & "]"
+                    end try
+                end repeat
+            end try
+            set report to report & rowText & linefeed
+        end repeat
+    end tell
+    return report
+end describeMenus
+
+on run argv
+    set request to paragraphs of (do shell script "cat " & quoted form of (item 2 of argv))
+    set wantedAction to item 1 of request
+    tell application "System Events" to set proc to first process whose unix id is ((item 1 of argv) as integer)
+    if wantedAction is "menu" then
+        return my chooseMenu(proc, item 2 of request)
+    else if wantedAction is "has" then
+        my elementNamed(proc, item 2 of request, item 3 of request, "first")
+        return "found"
+    else if wantedAction is "press" then
+        set whichOne to "first"
+        if (count of request) > 3 then set whichOne to item 4 of request
+        my pressElement(my elementNamed(proc, item 2 of request, item 3 of request, whichOne))
+        return "pressed"
+    else if wantedAction is "focus" then
+        my focusElement(proc, my elementNamed(proc, item 2 of request, item 3 of request, "first"))
+        return "focused"
+    else if wantedAction is "type" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            keystroke (item 2 of request)
+            delay 1
+        end tell
+        return "typed"
+    else if wantedAction is "enter" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            key code 36
+            delay 0.5
+        end tell
+        return "typed"
+    else if wantedAction is "paste" then
+        tell application "System Events"
+            set frontmost of proc to true
+            delay 0.5
+            keystroke "v" using command down
+            delay 1
+        end tell
+        return "pasted"
+    else if wantedAction is "sheets" then
+        return my sheetDepth(proc)
+    else if wantedAction is "dump" then
+        return my describe(proc)
+    else if wantedAction is "menus" then
+        return my describeMenus(proc)
+    end if
+    error "Unknown request " & wantedAction
+end run
+OSA
+ui() {
+    printf '%s\n' "$@" > "$work/request"
+    osascript "$work/ui.applescript" "$pid" "$work/request"
+}
+closed() { [[ "$(ui sheets)" == 0 ]]; }
+saved() { grep -rqF -- "$1" "$2"; }
+vault="$support/Vaults/メモ"
+
+# What the menus and the panels are made of, before anything depends on it.
+echo '--- menus'
+ui menus || true
+echo '--- window'
+ui dump || true
+ui menu 'ノートを開く' || true
+sleep 3
+echo '--- list of notes'
+ui dump || true
+ui press AXButton '閉じる' || true
+sleep 2
+ui menu '同期' || true
+sleep 3
+echo '--- sync panel'
+ui dump || true
+ui press AXButton '閉じる' || true
+sleep 2
+ui menu 'コマンド' || true
+sleep 3
+echo '--- commands'
+ui dump || true
+ui press AXButton '閉じる' || true
+sleep 2
+ui press AXButton 'Vault と設定' || true
+sleep 3
+echo '--- Vault panel'
+ui dump || true
+ui press AXButton '閉じる' || true
+sleep 2
+echo "--- sheets: $(ui sheets || true)"
+security list-keychains || true
+security show-keychain-info || true
+
+echo 'Inserting a task from the menu of the note, and saving from the menu'
+ui focus AXTextArea 'Markdown 本文'
+ui enter
+ui menu 'タスクを挿入'
+ui type '4 after the menu'
+ui menu '保存'
+await saved '- [ ] 4 after the menu' "$vault"
+
+echo 'Changing the view from the menu: the reading view takes no text, the source view does'
+ui menu '閲覧'
+ui type '5 typed in the reading view'
+ui menu '原文'
+ui enter
+ui type '6 typed in the source view'
+ui menu '保存'
+await saved '6 typed in the source view' "$vault"
+if grep -rqF '5 typed in the reading view' "$support/Vaults"; then
+    echo 'The reading view took text from the keyboard'
+    exit 1
+fi
+ui menu 'ライブ'
+
+echo 'Opening the list of notes from the menu, and closing it'
+ui menu 'ノートを開く'
+await ui has AXTextField 'ノート・別名・本文を検索'
+ui press AXButton '閉じる'
+await closed
+
+echo 'Making a second Vault in the Vault panel, writing there, and returning to the first'
+ui press AXButton 'Vault と設定'
+await ui has AXTextField '新しい Vault 名'
+ui focus AXTextField '新しい Vault 名'
+ui type Second
+await ui press AXButton '作成'
+await test -d "$support/Vaults/Second"
+await closed
+ui focus AXTextArea 'Markdown 本文'
+ui type '2 in the second vault'
+ui menu '保存'
+await saved '2 in the second vault' "$support/Vaults/Second"
+ui press AXButton 'Vault と設定'
+await ui press AXButton 'メモ'
+await closed
+ui focus AXTextArea 'Markdown 本文'
+ui enter
+ui type '3 back in the first vault'
+ui menu '保存'
+await saved '3 back in the first vault' "$vault"
+if grep -rqF '3 back in the first vault' "$support/Vaults/Second"; then
+    echo 'The text went to the Vault that was left'
+    exit 1
+fi
+
+echo 'Connecting to a Server in the sync panel, and approving the first sync'
+"$server" --data "$work/server" --bind 127.0.0.1 --port 0 --show-invite > "$work/invite" &
+serving=$!
+invited() { grep -q '^sanukite://pair' "$1"; }
+await invited "$work/invite"
+kept() { security find-generic-password -s app.sanukite.server > /dev/null 2>&1; }
+if kept; then echo 'The keychain already has credentials of the app'; exit 1; fi
+await ui has AXButton '端末のみ'
+# The invitation goes through the clipboard, as from a message, and leaves it afterwards.
+grep '^sanukite://pair' "$work/invite" | tr -d '\n' | pbcopy
+ui menu '同期'
+await ui has AXTextField '招待文字列'
+ui focus AXTextField '招待文字列'
+ui paste
+pbcopy < /dev/null
+await ui press AXButton '接続して内容を確認' last
+await ui press AXButton '同期を開始'
+await kept
+listed() { "$server" --data "$work/server" devices | grep -q Apple; }
+await listed
+
+echo 'Receiving the notes of the app on a second device, and a note of that device in the app'
+mkdir "$work/replica"
+export REPLICA="$work/replica"
+"$server" --data "$work/server" --show-invite pair > "$work/second"
+grep '^sanukite://pair' "$work/second" |
+    jq -Rc '{op:"pair",root:env.REPLICA,device:"Checker",invite:.}' | "$cli" call |
+    jq -ec '{op:"sync",root:env.REPLICA,credentials:.data.credentials} | select(.credentials)' > "$work/sync"
+replicate() { "$cli" call < "$work/sync" | jq -e '.ok' > /dev/null; }
+received() { replicate && grep -rqF -- "$1" "$work/replica"; }
+await received '7 keys sent by system events'
+printf 'written by the command line\n' > "$work/replica/from the command line.md"
+replicate
+await cmp -s "$work/replica/from the command line.md" "$vault/from the command line.md"
+
+echo 'Sending a later change with the sync command of the menu'
+ui press AXButton '閉じる'
+await closed
+ui focus AXTextArea 'Markdown 本文'
+ui enter
+ui type '8 sent after the connection'
+ui menu '保存'
+await saved '8 sent after the connection' "$vault"
+ui menu '同期'
+await received '8 sent after the connection'
+await ui has AXButton '同期済み'
+
+echo 'Ending the connection in the sync panel, which removes the credentials from the keychain'
+ui press AXButton '同期済み'
+await ui has AXButton '今すぐ同期'
+await ui press AXButton '接続を解除'
+await ui press AXButton '解除する'
+await ui has AXTextField '招待文字列'
+released() { ! kept; }
+await released
+ui press AXButton '閉じる'
+await closed
+await ui has AXButton '端末のみ'
 kill -0 "$pid" 2>/dev/null || { echo 'The app ended'; exit 1; }
 if ls "$reports" 2>/dev/null | grep -qi '^Sanukite'; then echo 'The app left a crash report'; exit 1; fi
 passed=1

@@ -152,6 +152,16 @@ sleep 1
 echo 'Toggling a parsed task and reverting with one Undo'
 xdotool key --delay 80 ctrl+Home Down Down Down End ctrl+Return
 wait_for grep -Fq -- '- [ ] **keptmarker**' notes/target.md
+echo 'Closing the palette with Escape while its filter has the keyboard'
+xdotool key ctrl+p
+wait_for xdotool search --onlyvisible --name '^コマンド$'
+dialog=$(xdotool search --onlyvisible --name '^コマンド$' | head -1)
+xdotool windowfocus --sync "$dialog"
+xdotool type --delay 50 task
+sleep 0.5
+xdotool key Escape
+closed() { ! xdotool search --onlyvisible --name '^コマンド$'; }
+wait_for closed
 echo 'Showing the selection as a read-only task list without replacing text'
 cp notes/target.md before-list.md
 xdotool key ctrl+a ctrl+p

@@ -349,6 +349,13 @@ impl Ui {
                 d.response(gtk::ResponseType::Accept);
             }
         });
+        // The filter takes Escape for itself and tells of it here, so the dialog never sees the key.
+        let target = dialog.downgrade();
+        query.connect_stop_search(move |_| {
+            if let Some(d) = target.upgrade() {
+                d.response(gtk::ResponseType::Cancel);
+            }
+        });
         let list = menu.clone();
         query.connect_activate(move |_| {
             if let Some(row) = list.first_child().and_downcast::<gtk::ListBoxRow>() {

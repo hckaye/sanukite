@@ -121,25 +121,45 @@ on surfaceOf(proc)
     end tell
 end surfaceOf
 
-on attributeText(elRef, attrName)
-    try
-        tell application "System Events" to return (value of attribute attrName of elRef) as text
-    end try
-    return missing value
-end attributeText
+on clipped(longText)
+    if (length of longText) > 80 then return (text 1 thru 80 of longText) & "..."
+    return longText
+end clipped
 
 -- The texts by which a person would name an element.
 on labelsOf(elRef, forDisplay)
     set found to {}
-    repeat with attrRef in {"AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue", "AXHelp"}
-        set attrName to attrRef as text
-        set attrValue to my attributeText(elRef, attrName)
-        if attrValue is not missing value then
-            if forDisplay then
-                if (length of attrValue) > 80 then set attrValue to (text 1 thru 80 of attrValue) & "..."
-                set end of found to attrName & "=" & attrValue
-            else
-                set end of found to attrValue
+    set labelKinds to {"name", "description", "title", "value", "help", "placeholder"}
+    repeat with n from 1 to 6
+        set rawValue to missing value
+        try
+            tell application "System Events"
+                if n is 1 then
+                    set rawValue to name of elRef
+                else if n is 2 then
+                    set rawValue to description of elRef
+                else if n is 3 then
+                    set rawValue to title of elRef
+                else if n is 4 then
+                    set rawValue to value of elRef
+                else if n is 5 then
+                    set rawValue to help of elRef
+                else
+                    set rawValue to value of attribute "AXPlaceholderValue" of elRef
+                end if
+            end tell
+        end try
+        if rawValue is not missing value then
+            set shown to missing value
+            try
+                set shown to rawValue as text
+            end try
+            if shown is not missing value then
+                if forDisplay then
+                    set end of found to (item n of labelKinds) & "=" & my clipped(shown)
+                else
+                    set end of found to shown
+                end if
             end if
         end if
     end repeat
@@ -246,6 +266,15 @@ on describe(proc)
         set AppleScript's text item delimiters to "; "
         set rowText to rowText & " | " & ((my labelsOf(elRef, true)) as text)
         set AppleScript's text item delimiters to ""
+        if rowText starts with "AXButton" then
+            try
+                tell application "System Events" to set attrNames to name of every attribute of elRef
+                tell application "System Events" to set actionNames to name of every action of elRef
+                set AppleScript's text item delimiters to ","
+                set rowText to rowText & " <" & (attrNames as text) & "> <" & (actionNames as text) & ">"
+                set AppleScript's text item delimiters to ""
+            end try
+        end if
         set report to report & rowText & linefeed
     end repeat
     return report
@@ -330,6 +359,47 @@ ui() {
     osascript "$work/ui.applescript" "$pid" "$work/request"
 }
 closed() { [[ "$(ui sheets)" == 0 ]]; }
+# The same elements read with the accessibility interface itself, to compare.
+cat > "$work/ax.swift" <<'SWIFT'
+import ApplicationServices
+import Foundation
+
+let pid = pid_t(CommandLine.arguments[1])!
+print("trusted \(AXIsProcessTrusted())")
+let app = AXUIElementCreateApplication(pid)
+func attr(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+}
+func text(_ value: CFTypeRef?) -> String? {
+    if let string = value as? String { return string }
+    if let string = value as? NSAttributedString { return string.string }
+    if let number = value as? NSNumber { return number.stringValue }
+    return nil
+}
+func walk(_ element: AXUIElement, _ depth: Int) {
+    let role = text(attr(element, "AXRole")) ?? "?"
+    var parts: [String] = []
+    for key in ["AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue", "AXIdentifier", "AXHelp"] {
+        if let found = text(attr(element, key)), !found.isEmpty { parts.append("\(key)=\(found.prefix(60))") }
+    }
+    if role == "AXButton" {
+        var names: CFArray?
+        AXUIElementCopyAttributeNames(element, &names)
+        parts.append("names=" + ((names as? [String]) ?? []).joined(separator: ","))
+    }
+    print(String(repeating: "  ", count: depth) + role + " " + parts.joined(separator: "; "))
+    if depth < 40, let children = attr(element, "AXChildren") as? [AXUIElement] {
+        for child in children { walk(child, depth + 1) }
+    }
+}
+if let windows = attr(app, "AXWindows") as? [AXUIElement] {
+    for window in windows { walk(window, 0) }
+} else {
+    print("no windows")
+}
+SWIFT
+xcrun swiftc -O "$work/ax.swift" -o "$work/ax" || true
 saved() { grep -rqF -- "$1" "$2"; }
 vault="$support/Vaults/メモ"
 
@@ -342,25 +412,27 @@ ui menu 'ノートを開く' || true
 sleep 3
 echo '--- list of notes'
 ui dump || true
-ui press AXButton '閉じる' || true
+ui press AXButton '閉じる' || ui enter || true
 sleep 2
 ui menu '同期' || true
 sleep 3
 echo '--- sync panel'
 ui dump || true
-ui press AXButton '閉じる' || true
+echo '--- the same through the accessibility interface'
+if [[ -x "$work/ax" ]]; then "$work/ax" "$pid" || true; fi
+ui press AXButton '閉じる' || ui enter || true
 sleep 2
 ui menu 'コマンド' || true
 sleep 3
 echo '--- commands'
 ui dump || true
-ui press AXButton '閉じる' || true
+ui press AXButton '閉じる' || ui enter || true
 sleep 2
 ui press AXButton 'Vault と設定' || true
 sleep 3
 echo '--- Vault panel'
 ui dump || true
-ui press AXButton '閉じる' || true
+ui press AXButton '閉じる' || ui enter || true
 sleep 2
 echo "--- sheets: $(ui sheets || true)"
 security list-keychains || true

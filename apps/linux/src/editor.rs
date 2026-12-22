@@ -541,6 +541,11 @@ impl Ui {
             Duration::from_millis(320),
             move || {
                 ui.debounce.take();
+                // An input method that commits its text and reports nothing more about
+                // the composition has ended it.
+                if ui.committed.take() {
+                    ui.composing.set(false);
+                }
                 if !ui.composing.get() {
                     ui.spawn(|ui| async move { ui.render().await });
                     ui.spawn(|ui| async move { ui.save().await });
@@ -557,6 +562,10 @@ impl Ui {
             if ui.injecting.get() {
                 return;
             }
+            // Text that arrives during a composition is what the input method commits.
+            if ui.composing.get() {
+                ui.committed.set(true);
+            }
             ui.generation.set(ui.generation.get() + 1);
             if !ui.dirty.replace(true) {
                 ui.state.set_label("編集中");
@@ -565,6 +574,7 @@ impl Ui {
         });
         let ui = self.clone();
         self.edit.connect_preedit_changed(move |_, s| {
+            ui.committed.set(false);
             ui.composing.set(!s.is_empty());
             if s.is_empty() && ui.dirty.get() {
                 ui.schedule_edit()

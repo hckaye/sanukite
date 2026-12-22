@@ -24,6 +24,64 @@ function Invoke-PluginCheck([hashtable]$Request, [switch]$Denied, [switch]$FromC
     if ($LASTEXITCODE -ne 0 -or !$answer.ok) { throw "Failed $($Request.op) $($answer.error)" }
     return $answer.data
 }
+# The most memory the worker held while it ran one command. The worker is started here as
+# the CLI starts it in the sandbox: the same program, source, command and selection.
+function Measure-WorkerMemory([string]$Source, [string]$Command, [string]$Selection) {
+    $worker = Join-Path (Split-Path -Parent $Cli) ("sanukite-plugin" + ($IsWindows ? ".exe" : ""))
+    $request = ConvertTo-Json @($Source, $Command, $Selection) -Compress
+    $megabyte = 1024 * 1024
+    if ($IsWindows) {
+        Add-Type -Namespace Sanukite -Name Memory -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+public struct Counters {
+    public uint Size;
+    public uint PageFaultCount;
+    public UIntPtr PeakWorkingSetSize;
+    public UIntPtr WorkingSetSize;
+    public UIntPtr QuotaPeakPagedPoolUsage;
+    public UIntPtr QuotaPagedPoolUsage;
+    public UIntPtr QuotaPeakNonPagedPoolUsage;
+    public UIntPtr QuotaNonPagedPoolUsage;
+    public UIntPtr PagefileUsage;
+    public UIntPtr PeakPagefileUsage;
+}
+[DllImport("psapi.dll", SetLastError = true)]
+public static extern bool GetProcessMemoryInfo(IntPtr process, out Counters counters, uint size);
+'@
+        $info = [Diagnostics.ProcessStartInfo]::new($worker)
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+        $process = [Diagnostics.Process]::Start($info)
+        # The handle stays open after the worker ends, and its counters stay readable.
+        $handle = $process.Handle
+        $process.StandardInput.Write($request)
+        $process.StandardInput.Close()
+        $null = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "The worker failed when started for the measurement" }
+        $counters = [Sanukite.Memory+Counters]::new()
+        $size = [Runtime.InteropServices.Marshal]::SizeOf($counters)
+        if (![Sanukite.Memory]::GetProcessMemoryInfo($handle, [ref]$counters, $size)) {
+            throw "The memory of the worker cannot be read"
+        }
+        return "{0:F1} MiB of working set and {1:F1} MiB of private memory" -f
+            ($counters.PeakWorkingSetSize.ToUInt64() / $megabyte), ($counters.PeakPagefileUsage.ToUInt64() / $megabyte)
+    }
+    $file = Join-Path $fixture.FullName "worker-input.json"
+    [IO.File]::WriteAllText($file, $request)
+    $code = @'
+import resource, subprocess, sys
+done = subprocess.run([sys.argv[1]], stdin=open(sys.argv[2], "rb"), stdout=subprocess.DEVNULL)
+print(done.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+'@
+    $reply = (& python3 -c $code $worker $file) -split " "
+    if ($LASTEXITCODE -ne 0 -or $reply[0] -ne "0") { throw "The worker failed when started for the measurement" }
+    # Linux counts kilobytes and macOS counts bytes.
+    $bytes = [long]$reply[1] * ($IsMacOS ? 1 : 1024)
+    return "{0:F1} MiB of resident memory" -f ($bytes / $megabyte)
+}
 try {
     # Shows what the sandbox itself reports when it cannot start the worker on this machine.
     & $Cli isolation
@@ -55,6 +113,9 @@ try {
             }
         } elseif (!$result.id -or $result.after -cne ($prefix + "- 香川`n- 讃岐`n")) {throw "Incorrect replacement"}
         Write-Host ("Sanukite {0} first granted call (CLI + isolated worker) {1:F2} ms" -f $example,$elapsed)
+        $source = [IO.File]::ReadAllText((Join-Path $directory "main.js"))
+        $peak = Measure-WorkerMemory $source $plugin.commands[0].id $text.Substring($prefix.Length)
+        Write-Host ("Sanukite {0} worker held at most {1}" -f $example,$peak)
         Invoke-PluginCheck @{op="revoke";id=$plugin.id}
         Invoke-PluginCheck $action -Denied
         if ($result.id) {Invoke-PluginCheck @{op="approve";id=$result.id} -Denied}

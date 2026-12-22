@@ -3,16 +3,24 @@
 # -Accel whpx is much faster where the Windows Hypervisor Platform is enabled. The default needs nothing from the host.
 # -Session runs one check of scripts/linux-session.sh in place of the smoke test, in a guest that
 # also has sway, Fcitx 5 and Mozc.
+# -Ubuntu fills the guest with the programs and libraries of Ubuntu 24.04 in place of those of
+# Debian 12, on the same kernel, for the smoke test or a session check. Only that guest has
+# IBus. -Prepare fetches these packages when -Ubuntu is given too.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
-    [ValidateSet('','fcitx','wayland','fcitx-wayland','fcitx-wayland-start')][string]$Session='')
+    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start')][string]$Session='',
+    [switch]$Ubuntu)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 $vm=[IO.Directory]::CreateDirectory("$root/.tools/linux-vm").FullName
 $packages=[IO.Directory]::CreateDirectory("$root/.tools/linux-cross").FullName
 if ($Session -and $CrossSync) { throw 'A session check and the test between two systems run in guests of their own.' }
+if ($Ubuntu -and $CrossSync) { throw 'The test between two systems runs in the guest with the packages of Debian.' }
+if ($Session -eq 'ibus' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
 $manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
 $sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
+$ubuntuPackages=Get-Content "$PSScriptRoot/linux-ubuntu.debs"
+$ubuntuCache=[IO.Directory]::CreateDirectory("$root/.tools/linux-ubuntu").FullName
 . "$PSScriptRoot/linux-packages.ps1"
 
 function Get-SanukiteArtifact($name, $url, $hash) {
@@ -34,6 +42,7 @@ if ($Prepare) {
     & "$vm/7zr.exe" x -y "-o$vm" "$vm/7z2606.exe" 7z.exe 7z.dll | Out-Null
     & "$vm/7z.exe" x -y "-o$vm/qemu" "$vm/qemu.exe" qemu-system-x86_64.exe '*.dll' 'share\*.bin' 'share\*.rom' | Out-Null
     Get-SanukiteDebianPackages ($manifest + $sessionPackages) $packages
+    if ($Ubuntu) { Get-SanukiteDebianPackages $ubuntuPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' }
 }
 Get-SanukiteArtifact linux 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/linux' 'd8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d'
 if ($CrossSync) {
@@ -46,6 +55,10 @@ if ($CrossSync) {
 }
 
 if ($Session) { $manifest+=$sessionPackages }
+if ($Ubuntu) {
+    $manifest=$ubuntuPackages
+    $packages=$ubuntuCache
+}
 
 # Write newc directly. No guest symlink is ever followed or created on Windows.
 $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -63,8 +76,18 @@ function Add-GuestEntry([string]$name,[int]$mode,[IO.Stream]$data=$null,[long]$s
 
 $image=[IO.File]::Create("$vm/guest.cpio")
 try {
-    foreach($directory in 'bin','usr','usr/bin','usr/share','lib','lib64','proc','dev','sys','tmp','etc','run','var','root','app') {
+    foreach($directory in 'usr','usr/bin','usr/share','proc','dev','sys','tmp','etc','run','var','root','app') {
         Add-GuestEntry $directory 0x41ed
+    }
+    # Ubuntu keeps these folders under /usr and reaches them through links.
+    foreach($directory in 'bin','lib','lib64') {
+        if ($Ubuntu) {
+            Add-GuestEntry "usr/$directory" 0x41ed
+            $link=[Text.Encoding]::UTF8.GetBytes("usr/$directory")
+            Add-GuestEntry $directory 0xa1ff ([IO.MemoryStream]::new($link)) $link.Length
+        } else {
+            Add-GuestEntry $directory 0x41ed
+        }
     }
     foreach($line in $manifest) {
         $name=$line.Split(' ')[0]
@@ -72,7 +95,9 @@ try {
         try {
             while($entry=$reader.GetNextEntry()) {
                 $path=$entry.Name.TrimStart('.','/').TrimEnd('/')
-                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(/|$)|usr/bin/(Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|dbus-daemon|dbus-monitor|pgrep)$|etc/fonts|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5))') {continue}
+                # A few packages of Ubuntu still name a folder that is a link there.
+                if ($Ubuntu -and $path -cmatch '^(bin|lib|lib64)(/|$)') { $path="usr/$path" }
+                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus))') {continue}
                 switch ($entry.EntryType.ToString()) {
                     'Directory' { Add-GuestEntry $path 0x41ed }
                     'RegularFile' { Add-GuestEntry $path (0x8000 -bor ([int]$entry.Mode -band 0x1ff)) $entry.DataStream $entry.Length }
@@ -125,7 +150,11 @@ if ($Session) {
     $boot+=" SANUKITE_SESSION=$Session"
     $marker='SESSION'
 }
-$arguments=@('-nodefaults','-accel',$Accel,'-cpu',$cpu,'-m','4096','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append',('"' + $boot + '"'))
+# A session check gets four processors. A client that asked sway for its text input after its
+# window had a size was offered the keyboard in each of 40 starts with one processor, and in
+# 30 of 40 with four, on the packages of Ubuntu.
+$processors=if ($Session) {'4'} else {'1'}
+$arguments=@('-nodefaults','-accel',$Accel,'-cpu',$cpu,'-smp',$processors,'-m','4096','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append',('"' + $boot + '"'))
 $child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirectory $vm -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$vm/qemu.log"
 try {
     $timer=[Diagnostics.Stopwatch]::StartNew()

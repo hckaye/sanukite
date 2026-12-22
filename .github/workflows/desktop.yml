@@ -118,7 +118,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools gnome-keyring dbus-daemon bubblewrap xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps ibus ibus-gtk4 ibus-mozc fcitx5 fcitx5-frontend-gtk4 fcitx5-mozc sway wtype wl-clipboard
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools gnome-keyring dbus-daemon bubblewrap xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps ibus ibus-gtk4 ibus-mozc fcitx5 fcitx5-modules fcitx5-frontend-gtk4 fcitx5-mozc sway wtype wl-clipboard
       - name: Allow the built programs the user namespaces of their sandboxes
         if: runner.os == 'Linux'
         run: |
@@ -185,3 +185,7 @@ jobs:
         if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
         timeout-minutes: 4
         run: sh scripts/linux-session.sh apps/linux/target/release wayland
+      - name: Test Japanese input through Fcitx 5 with Mozc on the Wayland backend under a headless sway
+        if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}
+        timeout-minutes: 4
+        run: sh scripts/linux-session.sh apps/linux/target/release fcitx-wayland

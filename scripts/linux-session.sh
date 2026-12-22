@@ -1,12 +1,14 @@
 #!/bin/sh
-# Three checks of the GTK client that need more of a desktop session than the smoke test:
-#   ibus     Japanese input through IBus with Mozc, inside an isolated Xvfb
-#   fcitx    the same input through Fcitx 5 with Mozc
-#   wayland  typing, saving and the clipboard on the Wayland backend, under a headless sway
+# Four checks of the GTK client that need more of a desktop session than the smoke test:
+#   ibus           Japanese input through IBus with Mozc, inside an isolated Xvfb
+#   fcitx          the same input through Fcitx 5 with Mozc
+#   wayland        typing, saving and the clipboard on the Wayland backend, under a headless sway
+#   fcitx-wayland  the Japanese input on that backend, where GTK and Fcitx 5 meet through sway
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
 # Needs dbus-daemon and procps, then xdotool and dwm for the first two, with ibus, ibus-gtk4
-# and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and fcitx5-mozc, and sway, wtype and
-# wl-clipboard for the third.
+# and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and fcitx5-mozc, and sway and wtype for
+# the last two, with wl-clipboard for the third and fcitx5, fcitx5-modules and fcitx5-mozc
+# for the fourth.
 set -eu
 desktop=$(cd "$1" && pwd)
 mode=$2
@@ -39,7 +41,16 @@ cleanup() {
         elif [ -n "${SWAYSOCK:-}" ]; then
             echo 'Windows:'
             swaymsg -t get_tree 2>&1 | grep -E '"(name|focused)":' || :
-            echo "Clipboard: $(wl-paste --no-newline 2>&1 | head -n 5 || :)"
+            if [ "$mode" = wayland ]; then
+                echo "Clipboard: $(wl-paste --no-newline 2>&1 | head -n 5 || :)"
+            else
+                echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
+                echo "Input method: $(fcitx5-remote -n 2>&1 || :), state $(fcitx5-remote 2>&1 || :)"
+                echo 'Text input between the client and sway:'
+                grep 'zwp_text_input_v3' wire.log | sed 's/^\[[ 0-9.]*\] *//' | tail -n 60 || :
+                echo 'Other output of the client:'
+                grep -v '^\[' wire.log | tail -n 25 || :
+            fi
         fi
         for note in notes/*.md; do
             if [ -f "$note" ]; then echo "$note:"; od -c "$note" | head -n 12; fi
@@ -112,6 +123,126 @@ set -- $(dbus-daemon --config-file="$work/bus.conf" --fork --print-address=1 --p
 export DBUS_SESSION_BUS_ADDRESS="$1"
 bus=$2
 
+fcitx_settings() {
+    # One group of input methods with Mozc as its choice, on in every field from the start.
+    mkdir -p "$XDG_CONFIG_HOME/fcitx5"
+    cat > "$XDG_CONFIG_HOME/fcitx5/profile" <<'PROFILE'
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=mozc
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=mozc
+Layout=
+
+[GroupOrder]
+0=Default
+PROFILE
+    printf '[Behavior]\nActiveByDefault=True\n' > "$XDG_CONFIG_HOME/fcitx5/config"
+}
+start_sway() {
+    unset DISPLAY GTK_IM_MODULE XMODIFIERS
+    printf 'xwayland disable\n' > sway.conf
+    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway --config sway.conf > sway.log 2>&1 &
+    compositor=$!
+    socket() { ls "$XDG_RUNTIME_DIR"/wayland-? "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; }
+    await socket
+    WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-? | head -1)")
+    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -1)
+    export WAYLAND_DISPLAY SWAYSOCK
+}
+# The titles of the windows that sway has, one in a line.
+titles() { swaymsg -t get_tree | grep -o '"name": \{0,1\}"[^"]*"' | sed 's/^"name": \{0,1\}"//; s/"$//'; }
+# wtype brings a keyboard with a layout of its own for each call. A key sent in the same
+# moment is read with the layout before it, so every call waits first.
+keys() { wtype -s 300 "$@"; }
+# The steps of Japanese input, the same for every input method and display. A session
+# defines engine, type_text, press, with_ctrl, shown, confirm, toggle and state with its tools.
+japanese_input() {
+    await engine
+    # The engine starts its conversion server before it takes the first key.
+    sleep 3
+    # The key that a Japanese keyboard has for kana. It also leaves direct input.
+    press Hiragana
+    sleep 2
+    echo 'Committing kana as typed, then a conversion to kanji'
+    type_text nihongo
+    sleep 1
+    press Return
+    sleep 1
+    press Return
+    type_text nihongo
+    sleep 1
+    press space
+    sleep 1
+    press Return
+    sleep 1
+    with_ctrl s
+    await shown '\.md .*Sanukite'
+    saved() { grep -Fxq "$1" notes/*.md; }
+    await saved 'にほんご'
+    await saved '日本語'
+    test "$(cat notes/*.md | wc -l)" -le 2
+    if grep -q '[a-z]' notes/*.md; then echo 'Keys reached the note without the input method'; exit 1; fi
+    echo 'Choosing a command by kana in the filter of the palette, then naming the note in kanji'
+    with_ctrl p
+    await shown '^コマンド$'
+    sleep 1
+    # One command alone has this kana in its name. The Return that commits the kana leaves
+    # the palette open, and the next one runs the command.
+    type_text ya
+    sleep 1
+    press Return
+    sleep 1
+    shown '^コマンド$' > /dev/null
+    press Return
+    await shown '^名前・場所を変更$'
+    sleep 1
+    # The field starts with the old name selected, so the kanji replace it.
+    type_text nihongo
+    sleep 1
+    press space
+    sleep 1
+    press Return
+    sleep 1
+    confirm
+    await test -f notes/日本語.md
+    grep -Fxq 'にほんご' notes/日本語.md
+    echo 'Closing the palette with Escape while the input method is on'
+    with_ctrl p
+    await shown '^コマンド$'
+    sleep 1
+    press Escape
+    closed() { ! shown '^コマンド$'; }
+    await closed
+    echo 'Turning the input method off with its key for one line, and on again'
+    sleep 1
+    with_ctrl End
+    press Return
+    toggle
+    await state 1
+    type_text direct
+    sleep 1
+    press Return
+    toggle
+    await state 2
+    type_text nihongo
+    sleep 1
+    press Return
+    sleep 1
+    with_ctrl s
+    await saved direct
+    twice() { test "$(grep -Fxc 'にほんご' notes/日本語.md)" = 2; }
+    await twice
+    # The line typed with the input method off is the only one with letters.
+    test "$(grep -c '[a-z]' notes/日本語.md)" = 1
+}
+
 if [ "$mode" = ibus ] || [ "$mode" = fcitx ]; then
     # The mode in which the input method handles keys is left to the client, as in a session
     # of a person.
@@ -140,26 +271,7 @@ MOZC
         trace=$!
     else
         echo "Starting Fcitx $(fcitx5 --version) with Mozc beside GTK on Xvfb"
-        # One group of input methods with Mozc as its choice, on in every field from the start.
-        mkdir -p "$XDG_CONFIG_HOME/fcitx5"
-        cat > "$XDG_CONFIG_HOME/fcitx5/profile" <<'PROFILE'
-[Groups/0]
-Name=Default
-Default Layout=us
-DefaultIM=mozc
-
-[Groups/0/Items/0]
-Name=keyboard-us
-Layout=
-
-[Groups/0/Items/1]
-Name=mozc
-Layout=
-
-[GroupOrder]
-0=Default
-PROFILE
-        printf '[Behavior]\nActiveByDefault=True\n' > "$XDG_CONFIG_HOME/fcitx5/config"
+        fcitx_settings
         fcitx5 -D > input.log 2>&1 &
         input=$!
         await fcitx5-remote --check
@@ -177,93 +289,44 @@ PROFILE
     window=$(xdotool search --onlyvisible --name 'Sanukite' | head -1)
     xdotool windowfocus --sync "$window"
     sleep 2
+    type_text() { xdotool type --delay 150 "$1"; }
+    press() { xdotool key "$1"; }
+    with_ctrl() { xdotool key "ctrl+$1"; }
+    shown() { xdotool search --onlyvisible --name "$1"; }
+    # The button that accepts is the last one of the dialog.
+    confirm() {
+        eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+        xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+    }
     if [ "$mode" = ibus ]; then
         # The engine is chosen with the keyboard in the note, as a person switches it. IBus
         # 1.5.29 reports a failure after it has set an engine that keeps the keyboard layout,
         # as Mozc does, so the engine is read back and the status is left unused.
         engine() { ibus engine mozc-jp; test "$(ibus engine)" = mozc-jp; }
+        # The key of a Japanese keyboard that Mozc takes to leave kana and to come back. The
+        # layout of the test has no such key, so xdotool lends it one for the time of the
+        # delay, which leaves GTK the time to read the name of the key.
+        toggle() { xdotool key --delay 200 Zenkaku_Hankaku; }
+        # Mozc does not tell which of the two it is in.
+        state() { sleep 1; }
     else
         # Fcitx names the input method of the field that has the keyboard.
         engine() { test "$(fcitx5-remote -n)" = mozc; }
+        toggle() { with_ctrl space; }
+        # 1 with the input method off in the field that has the keyboard, 2 with it on.
+        state() { test "$(fcitx5-remote)" = "$1"; }
     fi
-    await engine
-    # The engine starts its conversion server before it takes the first key.
-    sleep 3
-    # The key that a Japanese keyboard has for kana. It also leaves direct input.
-    xdotool key Hiragana
-    sleep 2
-    echo 'Committing kana as typed, then a conversion to kanji'
-    xdotool type --delay 150 nihongo
-    sleep 1
-    xdotool key Return
-    sleep 1
-    xdotool key Return
-    xdotool type --delay 150 nihongo
-    sleep 1
-    xdotool key space
-    sleep 1
-    xdotool key Return
-    sleep 1
-    xdotool key ctrl+s
-    await xdotool search --onlyvisible --name '\.md .*Sanukite'
-    saved() { grep -Fxq "$1" notes/*.md; }
-    await saved 'にほんご'
-    await saved '日本語'
-    test "$(cat notes/*.md | wc -l)" -le 2
-    if grep -q '[a-z]' notes/*.md; then echo 'Keys reached the note without the input method'; exit 1; fi
-    echo 'Choosing a command by kana in the filter of the palette, then naming the note in kanji'
-    xdotool key ctrl+p
-    await xdotool search --onlyvisible --name '^コマンド$'
-    sleep 1
-    # One command alone has this kana in its name. The Return that commits the kana leaves
-    # the palette open, and the next one runs the command.
-    xdotool type --delay 150 ya
-    sleep 1
-    xdotool key Return
-    sleep 1
-    xdotool search --onlyvisible --name '^コマンド$' > /dev/null
-    xdotool key Return
-    await xdotool search --onlyvisible --name '^名前・場所を変更$'
-    sleep 1
-    # The field starts with the old name selected, so the kanji replace it.
-    xdotool type --delay 150 nihongo
-    sleep 1
-    xdotool key space
-    sleep 1
-    xdotool key Return
-    sleep 1
-    eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
-    xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-    await test -f notes/日本語.md
-    grep -Fxq 'にほんご' notes/日本語.md
-    echo 'Closing the palette with Escape while the input method is on'
-    xdotool key ctrl+p
-    await xdotool search --onlyvisible --name '^コマンド$'
-    sleep 1
-    xdotool key Escape
-    closed() { ! xdotool search --onlyvisible --name '^コマンド$'; }
-    await closed
+    japanese_input
     if grep -q 'is not supported' client.log; then echo 'The library of IBus dropped a notice of the engine'; exit 1; fi
 elif [ "$mode" = wayland ]; then
     echo 'Starting GTK on Wayland under a headless sway'
-    unset DISPLAY GTK_IM_MODULE XMODIFIERS
-    printf 'xwayland disable\n' > sway.conf
-    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman sway --config sway.conf > sway.log 2>&1 &
-    compositor=$!
-    socket() { ls "$XDG_RUNTIME_DIR"/wayland-? "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; }
-    await socket
-    WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-? | head -1)")
-    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock | head -1)
-    export WAYLAND_DISPLAY SWAYSOCK
+    start_sway
     GDK_BACKEND=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2>&1 &
     client=$!
-    titled() { swaymsg -t get_tree | grep -Eq "\"name\": ?\"[^\"]*$1"; }
+    titled() { titles | grep -Eq -- "$1"; }
     await titled 'Sanukite'
     sleep 2
     echo 'Typing, saving and using the clipboard in both directions'
-    # wtype brings a keyboard with a layout of its own for each call. A key sent in the same
-    # moment is read with the layout before it, so every call waits first.
-    keys() { wtype -s 300 "$@"; }
     keys -d 60 waylandtest
     keys -M ctrl s -m ctrl
     await titled '\.md .*Sanukite'
@@ -278,6 +341,43 @@ elif [ "$mode" = wayland ]; then
     keys -M ctrl c -m ctrl
     copied() { test "$(wl-paste --no-newline)" = "$(printf 'waylandtest\npasted from another program')"; }
     await copied
+elif [ "$mode" = fcitx-wayland ]; then
+    echo "Starting Fcitx $(fcitx5 --version) with Mozc beside GTK on Wayland under a headless sway"
+    unset IBUS_ENABLE_SYNC_MODE FCITX_ENABLE_SYNC_MODE
+    start_sway
+    # A session on Wayland tells its programs so.
+    export XDG_SESSION_TYPE=wayland
+    fcitx_settings
+    # Fcitx finds sway by the name of its socket and takes the place of its input method.
+    fcitx5 -D > input.log 2>&1 &
+    input=$!
+    await fcitx5-remote --check
+    # GTK speaks to the input method through sway, with the protocol of Wayland for text
+    # input, and not through the module of Fcitx. What the two say goes to a log.
+    WAYLAND_DEBUG=1 GDK_BACKEND=wayland GTK_IM_MODULE=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2> wire.log &
+    client=$!
+    type_text() { keys -d 150 "$1"; }
+    press() { keys -k "$1"; }
+    with_ctrl() {
+        case $1 in
+            ?) keys -M ctrl "$1" -m ctrl ;;
+            *) keys -M ctrl -k "$1" -m ctrl ;;
+        esac
+    }
+    shown() { titles | grep -Eq -- "$1"; }
+    # No tool of this session moves a pointer. From the field, the keyboard reaches the
+    # button that cancels and then the one that accepts.
+    confirm() { press Tab; press Tab; press Return; }
+    engine() { test "$(fcitx5-remote -n)" = mozc; }
+    toggle() { with_ctrl space; }
+    state() { test "$(fcitx5-remote)" = "$1"; }
+    await shown 'Sanukite'
+    sleep 2
+    japanese_input
+    if ! grep -q 'zwp_text_input_v3[@#][0-9]*\.commit_string' wire.log; then
+        echo 'The text did not come through the text input of Wayland'
+        exit 1
+    fi
 else
     echo "Unknown check: $mode"
     exit 2

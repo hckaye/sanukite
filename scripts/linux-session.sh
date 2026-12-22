@@ -1,7 +1,7 @@
 #!/bin/sh
 # Japanese input through IBus on an isolated Xvfb, then the Wayland backend of GTK under a
 # headless sway. Only ephemeral fixtures are used, with a bus of the test alone.
-# Needs xdotool, dbus-daemon, ibus, ibus-gtk4, ibus-anthy, sway, wtype and wl-clipboard.
+# Needs xdotool, dbus-daemon, ibus, ibus-gtk4, ibus-mozc, sway, wtype and wl-clipboard.
 set -eu
 desktop=$(cd "$1" && pwd)
 work=$(mktemp -d /tmp/sanukite-session.XXXXXXXX)
@@ -18,6 +18,7 @@ cleanup() {
         # What the next reader of a failed run needs: where the keyboard was and what was saved.
         echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 || :)"
         echo "Engine: $(ibus engine 2>&1 || :)"
+        echo "Engines: $(ibus list-engine 2>&1 | grep -i -A 3 japanese || :)"
         for note in ime/*.md wayland/*.md; do
             if [ -f "$note" ]; then echo "$note:"; od -c "$note" | head -n 12; fi
         done
@@ -49,13 +50,26 @@ set -- "$desktop" $(dbus-daemon --session --fork --print-address=1 --print-pid=1
 export DBUS_SESSION_BUS_ADDRESS="$2"
 bus=$3
 
-echo 'Starting IBus with Anthy beside GTK on Xvfb'
+echo 'Starting IBus with Mozc beside GTK on Xvfb'
 export GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
+# Mozc starts in direct input unless its settings for IBus ask for kana.
+mkdir -p "$XDG_CONFIG_HOME/mozc"
+cat > "$XDG_CONFIG_HOME/mozc/ibus_config.textproto" <<'MOZC'
+engines {
+  name : "mozc-jp"
+  longname : "Mozc"
+  layout : "default"
+  layout_variant : ""
+  layout_option : ""
+  rank : 80
+}
+active_on_launch: True
+MOZC
 ibus-daemon --daemonize --replace --panel=disable > ibus.log 2>&1
 input=1
 await ibus list-engine
-anthy() { ibus engine anthy && test "$(ibus engine)" = anthy; }
-await anthy
+engine() { ibus engine mozc-jp && test "$(ibus engine)" = mozc-jp; }
+await engine
 "$desktop/sanukite-desktop" "$work/ime" > client.log 2>&1 &
 client=$!
 await xdotool search --onlyvisible --name 'Sanukite'

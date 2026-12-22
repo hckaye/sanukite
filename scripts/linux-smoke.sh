@@ -14,7 +14,7 @@ cd "$work"
 cleanup() {
     if [ -n "${client:-}" ]; then kill "$client" 2>/dev/null || :; wait "$client" 2>/dev/null || :; fi
     if [ -n "${server:-}" ]; then kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; fi
-    for helper in "${manager:-}" "${listener:-}" "${keyring:-}"; do
+    for helper in "${manager:-}" "${listener:-}" "${bus:-}"; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
     cd /
@@ -567,7 +567,7 @@ TOOL
 else
     set -- $(dbus-daemon --session --fork --print-address=1 --print-pid=1)
     export DBUS_SESSION_BUS_ADDRESS="$1"
-    keyring=$2
+    bus=$2
     printf smoke | gnome-keyring-daemon --daemonize --unlock --components=secrets > /dev/null
 fi
 printf probe | /usr/bin/secret-tool store --label=probe application org.sanukite.Smoke

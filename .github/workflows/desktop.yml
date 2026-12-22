@@ -118,7 +118,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools gnome-keyring dbus-daemon bubblewrap xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps ibus ibus-gtk4 ibus-anthy sway wtype wl-clipboard
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libgtksourceview-5-dev libsecret-tools gnome-keyring dbus-daemon bubblewrap xvfb xauth xdotool libwebkitgtk-6.0-4 dwm x11-apps busybox-static bsdextrautils procps ibus ibus-gtk4 ibus-mozc sway wtype wl-clipboard
       - name: Allow the built programs the user namespaces of their sandboxes
         if: runner.os == 'Linux'
         run: |

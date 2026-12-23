@@ -301,7 +301,9 @@ struct Core {
             "appClose"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
-            // to save.
+            // to save. With reads that did, the file panel of the iPhone simulator could not
+            // choose a file of the folder. The panel of the iPad simulator cannot in either case
+            // (docs/verification.md).
             #if os(iOS)
             let options = NSFileCoordinator.ReadingOptions.withoutChanges
             #else

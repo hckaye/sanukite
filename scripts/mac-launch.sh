@@ -511,11 +511,17 @@ fresh() {
     ui focus AXTextArea 'Markdown 本文'
 }
 bullets() { grep -rqF -- '・香川' "$vault" && ! grep -rqF -- '- 香川' "$vault"; }
-# The file panel of the system, with a path typed into its field for a place.
+# The file panel of the system, with a path typed into its field for a place. The field comes
+# on a sheet of its own. The first time, the sheet has the text Go to Folder. Later it opens on
+# the path typed before, and that text is empty.
 choose() {
     await ui has AXButton 'Cancel'
+    local before
+    before="$(ui sheets)"
     keys folder
-    await ui has AXStaticText 'Go to Folder'
+    deeper() { (( $(ui sheets) > before )); }
+    await deeper
+    keys all
     keys type "$1"
     keys enter
     await ui has AXButton 'Cancel'

@@ -1,52 +1,76 @@
 import XCTest
 
-/// Chooses folders and a file in the file panel of the system from the iPhone and iPad app.
-/// Before the test, scripts/ios-files.sh puts the folder "Sanukite UI", with a note and a
-/// picture, and the empty folder "Sanukite Export" in the place that the Files app shows as
-/// "On My iPhone" or "On My iPad". After the test, the script reads what the app wrote there.
+/// Chooses folders and files in the file panel of the system from the iPhone and iPad app.
+/// Before the tests, scripts/ios-files.sh puts the folder "Sanukite UI", with a note and two
+/// pictures, and the empty folders "Sanukite Export" and "Sanukite Again" in the place that the
+/// Files app shows as "On My iPhone" or "On My iPad". After the tests, the script reads what the
+/// app wrote there. The tests run in the order of their names. Each one launches the app again,
+/// and the app then opens the folder chosen last.
 final class FilePanelTests: XCTestCase {
     private let app = XCUIApplication()
     /// The place of the device in the file panel, in English and in Japanese.
     private let places = ["On My iPhone", "On My iPad", "このiPhone内", "このiPad内"]
-    private var described = false
 
     override func setUpWithError() throws {
         continueAfterFailure = false
     }
 
-    func testChoosingFoldersAndAFile() {
-        app.launch()
-        let settings = app.buttons["Vault と設定"]
-        expect(settings, "the button of the Vault and the settings")
+    func test1ChoosingAFolderAsAVault() {
+        launch()
+        choose("Sanukite UI")
+        // A folder that no note of the app was opened in before opens on the list of its notes.
+        _ = element(starting(["既存のノート.md"]), "the note of the folder in the list")
+        closePanel()
+        let editor = app.textViews["Markdown 本文"]
+        tap(editor, "the text of the note")
+        editor.typeText("12 typed in the chosen folder")
+        saved("12 typed in the chosen folder")
+    }
 
-        XCTContext.runActivity(named: "Opening a chosen folder as a Vault") { _ in
-            settings.tap()
-            tap(app.buttons["OS 同期フォルダを開く"], "the button that opens a folder")
-            browse(to: "Sanukite UI")
-            tap(element(exactly(["Open", "開く"]), "the button that opens the folder"), "the button Open")
-            // A folder that no note of the app was opened in before opens on the list of its notes.
-            _ = element(starting(["既存のノート.md"]), "the note of the folder in the list")
-            closePanel()
-            let editor = app.textViews["Markdown 本文"]
-            tap(editor, "the text of the note")
-            editor.typeText("12 typed in the chosen folder")
-            saved("12 typed in the chosen folder")
-        }
-        XCTContext.runActivity(named: "Attaching a picture chosen in the file panel") { _ in
-            tap(app.buttons["コマンドを開く"], "the button of the commands")
-            tap(app.buttons["添付を挿入"], "the button that inserts an attachment")
-            browse(to: "Sanukite UI")
-            tap(element(starting(["attached"]), "the picture in the folder"), "the picture")
-            saved("![[添付/attached.png]]")
-        }
-        XCTContext.runActivity(named: "Exporting the Vault to a chosen folder") { _ in
-            settings.tap()
-            tap(app.buttons["別のフォルダに書き出す"], "the button that exports the Vault")
-            browse(to: "Sanukite Export")
-            tap(element(exactly(["Open", "開く"]), "the button that chooses the folder"), "the button Open")
-            expect(app.staticTexts["フォルダを書き出しました"], "the report of the export")
-            closePanel()
-        }
+    func test2AttachingAPicture() {
+        launch()
+        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        attach("attached")
+    }
+
+    func test3ExportingTheVault() {
+        launch()
+        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        tap(app.buttons["Vault と設定"], "the button of the Vault and the settings")
+        tap(app.buttons["別のフォルダに書き出す"], "the button that exports the Vault")
+        browse(to: "Sanukite Export")
+        tap(element(exactly(["Open", "開く"]), "the button that chooses the folder"), "the button Open")
+        expect(app.staticTexts["フォルダを書き出しました"], "the report of the export")
+        closePanel()
+    }
+
+    /// The panel opens twice in one launch of the app: for a folder, then for a picture.
+    func test4AttachingAfterChoosingAFolder() {
+        launch()
+        choose("Sanukite Again")
+        expect(app.navigationBars["ノートを開く"], "the list of the notes of the folder")
+        closePanel()
+        attach("second")
+    }
+
+    private func launch() {
+        app.launch()
+        expect(app.buttons["Vault と設定"], "the button of the Vault and the settings")
+    }
+    /// Opens a folder in the place of the device as the Vault.
+    private func choose(_ folder: String) {
+        tap(app.buttons["Vault と設定"], "the button of the Vault and the settings")
+        tap(app.buttons["OS 同期フォルダを開く"], "the button that opens a folder")
+        browse(to: folder)
+        tap(element(exactly(["Open", "開く"]), "the button that opens the folder"), "the button Open")
+    }
+    /// Inserts a picture of the folder "Sanukite UI" into the note, which is then saved.
+    private func attach(_ name: String) {
+        tap(app.buttons["コマンドを開く"], "the button of the commands")
+        tap(app.buttons["添付を挿入"], "the button that inserts an attachment")
+        browse(to: "Sanukite UI")
+        pick(name)
+        saved("![[添付/\(name).png]]")
     }
 
     /// Goes in the file panel to the place of the device, and into the folder there.
@@ -55,10 +79,6 @@ final class FilePanelTests: XCTestCase {
             exactly(["Cancel", "キャンセル", "Open", "開く", "Browse", "ブラウズ"]), starting(places),
         ])
         if find(panel, timeout: 30) == nil { XCTFail("No file panel opened\n\(app.debugDescription)") }
-        if !described {
-            described = true
-            print("The file panel as it opened\n\(app.debugDescription)")
-        }
         var place = find(starting(places), timeout: 5)
         // When the panel shows no place of the device, its tab that browses is tried, twice
         // at most.
@@ -73,6 +93,24 @@ final class FilePanelTests: XCTestCase {
         }
         found.tap()
         tap(element(starting([folder]), "the folder \(folder)"), "the folder \(folder)")
+    }
+    /// Chooses a file of the folder that the panel shows, by a tap on the file. When the panel
+    /// stays open, what it shows is printed and the picture of the file is tapped.
+    private func pick(_ name: String) {
+        let file = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", argumentArray: [name + ", "]))
+            .firstMatch
+        tap(file, "the file \(name)")
+        if gone(file) {
+            print("The file panel took a tap on the middle of the file \(name)")
+            return
+        }
+        print("The file panel stays open after a tap on the middle of the file \(name)\n\(app.debugDescription)")
+        tap(file.images.firstMatch, "the picture of the file \(name)")
+        if gone(file) {
+            print("The file panel took a tap on the picture of the file \(name)")
+            return
+        }
+        XCTFail("The file panel stays open after a tap on the picture of the file \(name)\n\(app.debugDescription)")
     }
 
     /// Labels or identifiers that are one of the names.
@@ -110,14 +148,18 @@ final class FilePanelTests: XCTestCase {
         expect(element, what)
         element.tap()
     }
+    /// Whether the element is gone within 15 seconds.
+    private func gone(_ element: XCUIElement) -> Bool {
+        let end = Date().addingTimeInterval(15)
+        while element.exists && Date() < end { Thread.sleep(forTimeInterval: 0.5) }
+        return !element.exists
+    }
     /// The button in the bar of the panel that closes it. The line of a message has a button
     /// of the same name.
     private func closePanel() {
         let close = app.navigationBars.buttons["閉じる"].firstMatch
         tap(close, "the button that closes the panel")
-        let end = Date().addingTimeInterval(15)
-        while close.exists && Date() < end { Thread.sleep(forTimeInterval: 0.5) }
-        if close.exists { XCTFail("The panel stays open\n\(app.debugDescription)") }
+        if !gone(close) { XCTFail("The panel stays open\n\(app.debugDescription)") }
     }
     /// Waits for the text in the note, and for the line that says the note is saved.
     private func saved(_ text: String) {

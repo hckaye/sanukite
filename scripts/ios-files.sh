@@ -6,6 +6,10 @@
 # read there afterwards.
 set -euo pipefail
 kind="$1"
+# With SANUKITE_PANEL_EXPERIMENT=1, the tests of the experiments of the panel run as well. The
+# folder of the Vault then holds three more pictures, and the log of the processes is streamed
+# at the debug level during the tests.
+experiment="${SANUKITE_PANEL_EXPERIMENT:-}"
 device="$(xcrun simctl list devices available --json | python3 -c '
 import json, sys
 devices = json.load(sys.stdin)["devices"]
@@ -61,6 +65,14 @@ printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mPQqr/yHwA
     base64 --decode > "$storage/Sanukite Pictures/second.png"
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC' |
     base64 --decode > "$storage/Sanukite UI/third.png"
+if [[ -n "$experiment" ]]; then
+    printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4/58BAAT/Af9jgNErAAAAAElFTkSuQmCC' |
+        base64 --decode > "$storage/Sanukite UI/fourth.png"
+    printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNg+P8fAAMBAf+I73F5AAAAAElFTkSuQmCC' |
+        base64 --decode > "$storage/Sanukite UI/fifth.png"
+    printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z/AfAAQAAf8c9+lcAAAAAElFTkSuQmCC' |
+        base64 --decode > "$storage/Sanukite UI/sixth.png"
+fi
 
 # The test prints a line for each tap on a file. 20 seconds after the tap, the processes of the
 # app, of the file panel and of the files on the device are sampled.
@@ -92,6 +104,19 @@ watching() {
 }
 watching &
 watcher=$!
+# What the app, the file panel, the provider of the files on the device and the daemons of the
+# files log.
+predicate='((process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt." AND NOT subsystem == "com.apple.Accessibility" AND NOT category CONTAINS[c] "Keyboard") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd") AND NOT subsystem == "com.apple.apsd"'
+streamed="$records/stream.txt"
+: > "$streamed"
+if [[ -n "$experiment" ]]; then
+    # xcodebuild passes the variable without its prefix to the tests.
+    export TEST_RUNNER_SANUKITE_PANEL_EXPERIMENT=1
+    xcrun simctl spawn "$device" log stream --level debug --style compact \
+        --predicate "$predicate AND NOT subsystem BEGINSWITH \"com.apple.runningboard\" AND NOT subsystem BEGINSWITH \"com.apple.xpc\"" \
+        > "$streamed" 2>&1 &
+    streamer=$!
+fi
 
 # A test that fails runs again, twice at most. In one run Xcode could not launch the app for the
 # first test twice in a row, and the tests after it need the folder that it chooses.
@@ -102,6 +127,8 @@ xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-iOS-UI -confi
 kill "$watcher" 2> /dev/null || true
 # The samples of the last tap can still be taken.
 sleep 30
+if [[ -n "${streamer:-}" ]]; then kill "$streamer" 2> /dev/null || true; fi
+echo "Lines of the streamed log: $(wc -l < "$streamed" | tr -d ' ')"
 
 # Each tap, whether the panel closed after it, and the launch of the app before it.
 grep -E '^Launched the app at |^Tapped the file |^The file panel closed ' "$output" |
@@ -111,8 +138,18 @@ grep -E '^Launched the app at |^Tapped the file |^The file panel closed ' "$outp
          END { for (i = 1; i <= n; i++) print i, closed[i], start[i], tap[i] }' > "$records/taps" || true
 echo "Taps on a file: $(wc -l < "$records/taps" | tr -d ' '). The panel stayed open after the taps: $(awk '$2 == 0 { print $1 }' "$records/taps" | tr '\n' ' ')"
 later() { date -u -j -v+"$2"S -f '%Y-%m-%d %H:%M:%S' "$1" '+%Y-%m-%d %H:%M:%S' || echo "$1"; }
+earlier() { date -u -j -v-"$2"S -f '%Y-%m-%d %H:%M:%S' "$1" '+%Y-%m-%d %H:%M:%S' || echo "$1"; }
+# The lines of the streamed log from one time to another, with the lines that continue them.
+window() {
+    awk -v from="$1" -v to="$2" '
+        /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ {
+            stamp = substr($0, 1, 19); keep = (stamp >= from && stamp <= to)
+        }
+        keep' "$streamed" | cut -c1-700 | head -n "$3" || true
+}
 # For a tap that the panel did not take, the samples, and what the processes logged from the
-# launch of the app before the tap to a minute after it.
+# launch of the app before the tap to a minute after it. In the experiments, the streamed log
+# gives the reads of the app since its launch and every line from 15 seconds before the tap.
 while read -r tap closed launch_day launch_time day time; do
     (( closed )) && continue
     echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
@@ -124,12 +161,41 @@ while read -r tap closed launch_day launch_time day time; do
             sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
     done
     from="$launch_day $launch_time"
+    if (( $(wc -l < "$streamed") > 100 )); then
+        to="$(later "$day $time" 15)"
+        echo "How the app read the folder, and what the provider did, from the launch of the app at $from to $to:"
+        window "$from" "$to" 1000000 |
+            grep -E 'Read options|reads of the folder|asking provider|finished providing|Cannot get URL|bookmark|-1005' |
+            head -n 300 || true
+        echo "What the processes logged at the debug level from 15 seconds before the tap to $to:"
+        window "$(earlier "$day $time" 15)" "$to" 6000
+        continue
+    fi
     to="$(later "$day $time" 65)"
     echo "What the processes logged from the launch of the app at $from to $to:"
     xcrun simctl spawn "$device" log show --style compact --info --debug --start "$from" --end "$to" \
-        --predicate '((process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt." AND NOT subsystem == "com.apple.Accessibility" AND NOT category CONTAINS[c] "Keyboard") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd") AND NOT subsystem == "com.apple.apsd"' \
-        < /dev/null 2> /dev/null | cut -c1-400 | head -n 5000 || true
+        --predicate "$predicate" < /dev/null 2> /dev/null | cut -c1-400 | head -n 5000 || true
 done < "$records/taps"
+if [[ -n "$experiment" ]]; then
+    # For comparison, the first tap that the panel took, from 10 seconds before it to 10 after.
+    taken="$(awk '$2 == 1 { print $5 " " $6; exit }' "$records/taps")"
+    if [[ -n "$taken" ]]; then
+        echo "What the processes logged at the debug level around the tap at $taken that the panel took:"
+        window "$(earlier "$taken" 10)" "$(later "$taken" 10)" 3000
+    fi
+    if (( $(wc -l < "$streamed") <= 100 )); then
+        echo 'The streamed log:'
+        cat "$streamed"
+    fi
+    echo 'The files of the provider of the files on the device:'
+    support="$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Application Support"
+    find "$support" -maxdepth 5 -path '*LocalStorage*' -ls 2> /dev/null | cut -c1-300 | head -n 80 || true
+    find "$support" -maxdepth 5 -path '*LocalStorage*' -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) \
+        2> /dev/null | head -n 5 | while read -r database; do
+        echo "The tables of $database:"
+        sqlite3 -readonly "$database" '.schema' 2>&1 | cut -c1-300 | head -n 60 || true
+    done || true
+fi
 
 # With the extended attributes, which the system adds to a file chosen in the panel.
 ls -laR@ "${folders[@]}"
@@ -164,5 +230,19 @@ expect written '![[添付/second.png]]' "$storage/Sanukite Again"
 expect cmp "$storage/Sanukite Pictures/second.png" "$storage/Sanukite Again/添付/second.png"
 expect written '![[添付/third.png]]' "$storage/Sanukite Again"
 expect cmp "$storage/Sanukite UI/third.png" "$storage/Sanukite Again/添付/third.png"
+if [[ -n "$experiment" ]]; then
+    echo 'The experiments of the file panel:'
+    grep -E '^(The app reads the folder|Launched the app|Waiting |Tapped the file |The file panel (closed|did not))' "$output" |
+        cut -c1-200 || true
+    # A picture that the panel took must be in the note, whatever the experiment.
+    for picture in fourth fifth sixth; do
+        if grep -q "^The file panel closed .* on the file $picture" "$output"; then
+            expect written "![[添付/$picture.png]]" "$storage/Sanukite UI"
+            expect cmp "$storage/Sanukite UI/$picture.png" "$storage/Sanukite UI/添付/$picture.png"
+        else
+            echo "The file panel did not take the picture $picture"
+        fi
+    done
+fi
 if (( tested != 0 || failed != 0 )); then exit 1; fi
 echo "The $kind app opened the chosen folders, $pictures and exported to the chosen folder"

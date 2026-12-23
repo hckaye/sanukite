@@ -16,6 +16,14 @@ on:
     branches: [main, master]
     paths: *changes
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'all: every step. ipad-files: after the build, only the file panel tests on iPad, with the experiments of the panel'
+        type: choice
+        options:
+          - all
+          - ipad-files
+        default: all
 
 permissions:
   contents: read
@@ -56,11 +64,11 @@ jobs:
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
       # Every check below runs once the apps are built, also after one before it failed.
       - name: Launch the macOS app, then use its menus, its Vault panel and its sync panel with a Server on this runner
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
         timeout-minutes: 25
         run: bash scripts/mac-launch.sh
       - name: Run bridge and macOS sync tests in an installed iPhone simulator
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -70,7 +78,7 @@ jobs:
           ')"
           bash scripts/mobile-sync.sh iOS "$device"
       - name: Run the bridge tests in an installed iPad simulator
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -85,10 +93,12 @@ jobs:
             'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SANUKITE_SYNC_TEST' \
             -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test
       - name: Choose folders and a file in the file panel of the system from the app in an installed iPhone simulator
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
         timeout-minutes: 30
         run: bash scripts/ios-files.sh iPhone
       - name: Choose folders and a file in the file panel of the system from the app in an installed iPad simulator
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 30
+        env:
+          SANUKITE_PANEL_EXPERIMENT: ${{ inputs.only == 'ipad-files' && '1' || '' }}
         run: bash scripts/ios-files.sh iPad

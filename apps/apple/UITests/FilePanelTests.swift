@@ -6,7 +6,9 @@ import XCTest
 /// "Sanukite Export" and "Sanukite Again" in the place that the Files app shows as "On My
 /// iPhone" or "On My iPad". After the tests, the script reads what the app wrote there. The
 /// tests run in the order of their names. Each one launches the app again, and the app then
-/// opens the folder chosen last.
+/// opens the folder chosen last. For the experiments of the panel, the script puts three more
+/// pictures into "Sanukite UI" and sets SANUKITE_PANEL_EXPERIMENT; the tests of the experiments
+/// are skipped without it.
 final class FilePanelTests: XCTestCase {
     private let app = XCUIApplication()
     /// The place of the device in the file panel, in English and in Japanese.
@@ -42,11 +44,41 @@ final class FilePanelTests: XCTestCase {
         launch()
         expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
         openPanel(from: "Sanukite UI")
-        if pick("attached") {
+        // In the experiments, the panel gets a second tap when it did not take the first.
+        if pick("attached", within: experimenting ? 20 : 60) || (experimenting && pick("attached", within: 40)) {
             saved("![[添付/attached.png]]")
         } else {
             print("The file panel did not take the picture of the folder open as the Vault\n\(app.debugDescription)")
         }
+    }
+
+    /// An experiment: the picture is tapped 30 seconds after the panel shows the folder.
+    func test3BAttachingAPictureOfTheVaultAfterAWait() throws {
+        try experiment()
+        launch()
+        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        openPanel(from: "Sanukite UI")
+        print("Waiting 30 s in the folder before the tap on the file fourth")
+        Thread.sleep(forTimeInterval: 30)
+        attachIfTaken("fourth")
+    }
+
+    /// An experiment: the app reads the folder with coordinated reads of its metadata only.
+    func test3CAttachingAPictureOfTheVaultWithReadsOfMetadata() throws {
+        try experiment()
+        launch(reads: "metadataOnly")
+        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        openPanel(from: "Sanukite UI")
+        attachIfTaken("fifth")
+    }
+
+    /// An experiment: the app does not coordinate its access to the folder.
+    func test3DAttachingAPictureOfTheVaultWithoutCoordination() throws {
+        try experiment()
+        launch(reads: "uncoordinated")
+        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        openPanel(from: "Sanukite UI")
+        attachIfTaken("sixth")
     }
 
     func test4ExportingTheVault() {
@@ -77,7 +109,12 @@ final class FilePanelTests: XCTestCase {
         attach("third", from: "Sanukite UI")
     }
 
-    private func launch() {
+    /// Launches the app, with the way it reads the folder of the Vault for an experiment.
+    private func launch(reads: String? = nil) {
+        if let reads {
+            app.launchArguments = ["-SanukiteFolderReads", reads]
+            print("The app reads the folder of the Vault: \(reads)")
+        }
         print("Launched the app at \(utc(Date()))")
         app.launch()
         expect(app.buttons["Vault と設定"], "the button of the Vault and the settings")
@@ -97,6 +134,19 @@ final class FilePanelTests: XCTestCase {
             return
         }
         saved("![[添付/\(name).png]]")
+    }
+    private var experimenting: Bool { ProcessInfo.processInfo.environment["SANUKITE_PANEL_EXPERIMENT"] == "1" }
+    private func experiment() throws {
+        if !experimenting { throw XCTSkip("An experiment of the file panel, which scripts/ios-files.sh asks for") }
+    }
+    /// Inserts a picture of the folder that the panel shows when the panel takes it, and
+    /// otherwise prints that it did not.
+    private func attachIfTaken(_ name: String) {
+        if pick(name) {
+            saved("![[添付/\(name).png]]")
+        } else {
+            print("The file panel did not take the picture \(name) of the folder open as the Vault")
+        }
     }
     /// Opens the file panel for an attachment, in the folder.
     private func openPanel(from folder: String) {
@@ -127,16 +177,16 @@ final class FilePanelTests: XCTestCase {
         tap(element(starting([folder]), "the folder \(folder)"), "the folder \(folder)")
     }
     /// Chooses a file of the folder that the panel shows, by a tap on the file, and tells whether
-    /// the panel closed within 60 seconds. The test prints when it tapped and how long the panel
+    /// the panel closed within the time. The test prints when it tapped and how long the panel
     /// took to close. scripts/ios-files.sh looks at the processes of the simulator 20 seconds
     /// after each tap.
-    private func pick(_ name: String) -> Bool {
+    private func pick(_ name: String, within timeout: TimeInterval = 60) -> Bool {
         let file = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", argumentArray: [name + ", "]))
             .firstMatch
         tap(file, "the file \(name)")
         let tapped = Date()
         print("Tapped the file \(name) at \(utc(tapped))")
-        guard gone(file, within: 60) else { return false }
+        guard gone(file, within: timeout) else { return false }
         print(String(format: "The file panel closed %.1f s after the tap on the file %@",
                      Date().timeIntervalSince(tapped), name))
         return true

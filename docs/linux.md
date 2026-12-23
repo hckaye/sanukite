@@ -193,12 +193,11 @@ sh scripts/linux-session.sh apps/linux/target/release fcitx-wayland
 sh scripts/linux-session.sh apps/linux/target/release fcitx-wayland-start
 ```
 
-CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入る。`fcitx-wayland-start` を除く 4 つは、[コミット c869056 の実行](https://github.com/hckaye/sanukite/actions/runs/51040986038)でも通った。次の[実行](https://github.com/hckaye/sanukite/actions/runs/51044110079)で `fcitx-wayland` が失敗し、下の 5 の修正を入れた。この修正、`fcitx-wayland-start`、ゲストに合わせて直した手順は、CI では実行していない。ランナーの利用枠を節約するため、確認を手元の PC に限ったからである。代わりに、ランナーと同じ版のパッケージで作った[ゲスト](#ubuntu-2404-のパッケージでゲストを作る)で、5 つとも通ることを確かめた。確かめていない範囲は次のとおり。
+CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入る。`fcitx-wayland-start` を除く 4 つは、[コミット c869056 の実行](https://github.com/hckaye/sanukite/actions/runs/51040986038)でも通った。次の[実行](https://github.com/hckaye/sanukite/actions/runs/51044110079)で `fcitx-wayland` が失敗し、下の 5 の修正を入れた。この修正、`fcitx-wayland-start`、ゲストに合わせて直した手順は、まずランナーと同じ版のパッケージで作った[ゲスト](#ubuntu-2404-のパッケージでゲストを作る)で、5 つとも通ることを確かめた。その後、[コミット 3ecb332 の実行](https://github.com/hckaye/sanukite/actions/runs/51334890153)で、5 つともランナーで通った。`fcitx-wayland-start` は、20 回の起動のどれでも、クライアントがウィンドウの最初の大きさに応えるより前にテキスト入力を求め、そのテキスト入力に sway からフォーカスの通知（`enter`）が届いたと報告した。確かめていない範囲は次のとおり。
 
 - 入力メソッドは、Mozc が最初から有効になる設定を一時ホームに書いて起動する。キー操作で確かめたのは、入力メソッドのオンとオフだけである。複数の入力メソッドを順に切り替える操作は試していない。
 - ランナーには日本語のフォントがなく、文字と候補ウィンドウの見え方は確かめていない。
 - Wayland 上の日本語入力は、sway と Fcitx 5 の組み合わせだけを確かめた。GNOME や KDE のセッションと、Wayland 上の IBus は確かめていない。
-- 5 の修正と、ゲストに合わせて直した試験の手順は、GitHub のランナーでは実行していない。Ubuntu 24.04 のパッケージで作るゲストは、カーネルやクライアントのビルド方法が[ランナーと違う](#ubuntu-2404-のパッケージでゲストを作る)。
 
 この試験を通すまでに、クライアントを 5 か所直した。
 
@@ -228,7 +227,7 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1 -Accel whpx -Session fcitx-wayland
 
 Debian 12 のゲストでは `ibus` を実行できない。Debian 12 の IBus は 1.5.27 で、上の 2 と 3 が起きた 1.5.29 と版が違うので、Debian のパッケージの一覧には IBus を入れていない。`ibus` は [Ubuntu 24.04 のパッケージで作るゲスト](#ubuntu-2404-のパッケージでゲストを作る)で実行する。
 
-Debian 12 のゲストの版に合わせて、試験の手順を 3 か所直した。直した手順は、Debian 12 のゲストと、Ubuntu 24.04 のパッケージで作るゲストで通った。GitHub のランナーでは実行していない。
+Debian 12 のゲストの版に合わせて、試験の手順を 3 か所直した。直した手順は、Debian 12 のゲスト、Ubuntu 24.04 のパッケージで作るゲスト、CI のランナーで通った。
 
 - sway 1.7 では、wtype を呼ぶたびに、クライアントのウィンドウがキーボードのフォーカスを失ってから得直した。通信の記録では、呼び出しごとに `wl_keyboard` の `keymap`、`leave`、`enter` が届き、GTK がテキスト入力を無効にしてから有効にし直していた。変換中の文字はここで消える。ローマ字の入力から確定のキーまでを、1 回の wtype で送るようにした。CI の sway 1.9 では、キーごとに wtype を呼ぶ手順が通っていた。
 - 改名のダイアログを Enter で確定した後、sway 1.7 が wlroots の中で異常終了した。sway のログでは、最後の wtype の仮想キーボードが取り除かれた直後に、ダイアログが閉じていた。確定のキーを送る wtype が、ダイアログが閉じた後まで 3 秒残るようにした。

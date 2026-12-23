@@ -42,7 +42,11 @@ if ($Prepare) {
     & "$vm/7zr.exe" x -y "-o$vm" "$vm/7z2606.exe" 7z.exe 7z.dll | Out-Null
     & "$vm/7z.exe" x -y "-o$vm/qemu" "$vm/qemu.exe" qemu-system-x86_64.exe '*.dll' 'share\*.bin' 'share\*.rom' | Out-Null
     Get-SanukiteDebianPackages ($manifest + $sessionPackages) $packages
-    if ($Ubuntu) { Get-SanukiteDebianPackages $ubuntuPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' }
+    # The archive of Ubuntu stops serving a package once a newer version replaces it. Launchpad
+    # still serves the replaced versions by their file names.
+    if ($Ubuntu) {
+        Get-SanukiteDebianPackages $ubuntuPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
+    }
 }
 Get-SanukiteArtifact linux 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/linux' 'd8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d'
 if ($CrossSync) {
@@ -159,9 +163,11 @@ $child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirecto
 try {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $verified=$false
-    # Includes five GTK launches, two pairings, a 202-note search, a 1 MiB edit and a page with
-    # its web processes under TCG.
-    while (!$child.WaitForExit(500) -and $timer.Elapsed.TotalSeconds -lt 300) {
+    # On a Core i7-14700F, the smoke test with debug builds took 213 to 272 seconds on WHPX and
+    # 1267 to 1373 on TCG, about 880 of them in the 30 saves that are ended. A session check
+    # took at most 57 seconds on either.
+    $limit=if ($Session) {300} elseif ($Accel -eq 'whpx') {600} else {2700}
+    while (!$child.WaitForExit(500) -and $timer.Elapsed.TotalSeconds -lt $limit) {
         if ($CrossSync -and !$verified -and (Select-String -LiteralPath $log -Pattern '^SANUKITE_PAIR_READY$' -Quiet)) {
             Test-SanukiteCrossSync -Cli $cli -Log $log -Port $port
             $verified=$true
@@ -172,6 +178,7 @@ try {
     Get-Content -LiteralPath $log | Where-Object {$_ -notmatch 'sanukite://pair'}
     if (($CrossSync -and !$verified) -or (!$CrossSync -and !(Select-String -LiteralPath $log -Pattern "^SANUKITE_${marker}_OK$" -Quiet))) {
         Get-Content -LiteralPath "$vm/qemu.log"
+        if ($timer.Elapsed.TotalSeconds -ge $limit) { Write-Host "The guest gave no result within $limit seconds." }
         throw "Linux $($marker.ToLowerInvariant()) failed"
     }
 } finally {

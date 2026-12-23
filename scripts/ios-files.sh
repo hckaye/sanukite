@@ -7,8 +7,8 @@
 set -euo pipefail
 kind="$1"
 # With SANUKITE_PANEL_EXPERIMENT=1, the tests of the experiments of the panel run as well. The
-# folder of the Vault then holds three more pictures, and the log of the processes is streamed
-# at the debug level during the tests.
+# folder of the Vault then holds three more pictures, the log of the processes is streamed at the
+# debug level during the tests, and the processes of the files are followed every second.
 experiment="${SANUKITE_PANEL_EXPERIMENT:-}"
 device="$(xcrun simctl list devices available --json | python3 -c '
 import json, sys
@@ -102,8 +102,11 @@ watching() {
         done
     done
 }
-watching &
-watcher=$!
+# In the experiments the processes are followed every second instead, without samples.
+if [[ -z "$experiment" ]]; then
+    watching &
+    watcher=$!
+fi
 # What the app, the file panel, the provider of the files on the device and the daemons of the
 # files log.
 predicate='((process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt." AND NOT subsystem == "com.apple.Accessibility" AND NOT category CONTAINS[c] "Keyboard") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd") AND NOT subsystem == "com.apple.apsd"'
@@ -112,10 +115,41 @@ streamed="$records/stream.txt"
 if [[ -n "$experiment" ]]; then
     # xcodebuild passes the variable without its prefix to the tests.
     export TEST_RUNNER_SANUKITE_PANEL_EXPERIMENT=1
-    xcrun simctl spawn "$device" log stream --level debug --style compact \
-        --predicate "$predicate AND NOT subsystem BEGINSWITH \"com.apple.runningboard\" AND NOT subsystem BEGINSWITH \"com.apple.xpc\"" \
+    # Without the subsystems that wrote most of the lines in the run before, such as the ones of
+    # the bundles, of the defaults and of accessibility.
+    quiet=''
+    for noisy in runningboard xpc CFBundle defaults Accessibility UIKit launchservices ManagedConfiguration BaseBoard \
+        FrontBoard BacklightServices; do
+        quiet="$quiet AND NOT subsystem BEGINSWITH \"com.apple.$noisy\""
+    done
+    xcrun simctl spawn "$device" log stream --level debug --style compact --predicate "$predicate$quiet" \
         > "$streamed" 2>&1 &
     streamer=$!
+    # Every second: the processes of the files and of the file panel with the time each one
+    # started, the checkpoint that the provider of the files on the device writes, and the inode
+    # and the flags of each file of "Sanukite UI". Each change is written down with its time.
+    checkpoint="$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Application Support/LocalStorage/checkpoint-__default__.plist"
+    state() {
+        ps -axww -o pid=,lstart=,command= | grep -F simruntime |
+            grep -E 'LocalStorageFileProvider|/fileproviderd|/filecoordinationd|DocumentManager' | grep -v -E ' (grep|sample) ' |
+            awk '{ n = split($0, path, "/"); print $1, "started", $2, $3, $4, $5, $6, path[n] }' | sort -n || true
+        stat -f 'checkpoint written %Sm' -t '%Y-%m-%d %H:%M:%S' "$checkpoint" 2> /dev/null || echo 'no checkpoint'
+        plutil -p "$checkpoint" 2> /dev/null | cut -c1-200 | head -n 40 || true
+        (cd "$storage/Sanukite UI" && stat -f '%N inode %i flags %Xf' -- *) 2> /dev/null || true
+    }
+    following() {
+        : > "$records/state.before"
+        while sleep 1; do
+            state > "$records/state.now"
+            if ! cmp -s "$records/state.before" "$records/state.now"; then
+                { echo "At $(date -u '+%Y-%m-%d %H:%M:%S'):"
+                  diff "$records/state.before" "$records/state.now" | grep '^[<>]' || true; } >> "$records/changes.txt"
+                mv "$records/state.now" "$records/state.before"
+            fi
+        done
+    }
+    following &
+    follower=$!
 fi
 
 # A test that fails runs again, twice at most. In one run Xcode could not launch the app for the
@@ -124,10 +158,11 @@ tested=0
 xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-iOS-UI -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
     -retry-tests-on-failure -test-iterations 3 test 2>&1 | tee "$output" || tested=$?
-kill "$watcher" 2> /dev/null || true
+if [[ -n "${watcher:-}" ]]; then kill "$watcher" 2> /dev/null || true; fi
 # The samples of the last tap can still be taken.
 sleep 30
 if [[ -n "${streamer:-}" ]]; then kill "$streamer" 2> /dev/null || true; fi
+if [[ -n "${follower:-}" ]]; then kill "$follower" 2> /dev/null || true; fi
 echo "Lines of the streamed log: $(wc -l < "$streamed" | tr -d ' ')"
 
 # Each tap, whether the panel closed after it, and the launch of the app before it.
@@ -148,10 +183,25 @@ window() {
         keep' "$streamed" | cut -c1-700 | head -n "$3" || true
 }
 # For a tap that the panel did not take, the samples, and what the processes logged from the
-# launch of the app before the tap to a minute after it. In the experiments, the streamed log
-# gives the reads of the app since its launch and every line from 15 seconds before the tap.
+# launch of the app before the tap to a minute after it. In the experiments, for the first two
+# such taps, the streamed log gives the reads of the app since its launch and every line from 3
+# seconds before the tap to 6 seconds after it.
+shown=0
 while read -r tap closed launch_day launch_time day time; do
     (( closed )) && continue
+    from="$launch_day $launch_time"
+    if [[ -n "$experiment" ]]; then
+        shown=$((shown + 1))
+        (( shown <= 2 )) || continue
+        to="$(later "$day $time" 6)"
+        echo "The file panel stayed open after the tap $tap at $day $time. How the app read the folder, and what the provider did, from the launch of the app at $from to $to:"
+        window "$from" "$to" 1000000 |
+            grep -E 'Read options|reads of the folder|asking provider|finished providing|Cannot get URL|bookmark|-1005' |
+            head -n 300 || true
+        echo "What the processes logged from 3 seconds before the tap to $to:"
+        window "$(earlier "$day $time" 3)" "$to" 2500
+        continue
+    fi
     echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
     cat "$records/$tap.processes" 2> /dev/null || true
     for sampled in "$records/$tap".*.sample; do
@@ -160,29 +210,30 @@ while read -r tap closed launch_day launch_time day time; do
         sed -n '/^Call graph:/,/^Total number in stack/p' "$sampled" |
             sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
     done
-    from="$launch_day $launch_time"
-    if (( $(wc -l < "$streamed") > 100 )); then
-        to="$(later "$day $time" 15)"
-        echo "How the app read the folder, and what the provider did, from the launch of the app at $from to $to:"
-        window "$from" "$to" 1000000 |
-            grep -E 'Read options|reads of the folder|asking provider|finished providing|Cannot get URL|bookmark|-1005' |
-            head -n 300 || true
-        echo "What the processes logged at the debug level from 15 seconds before the tap to $to:"
-        window "$(earlier "$day $time" 15)" "$to" 6000
-        continue
-    fi
     to="$(later "$day $time" 65)"
     echo "What the processes logged from the launch of the app at $from to $to:"
     xcrun simctl spawn "$device" log show --style compact --info --debug --start "$from" --end "$to" \
         --predicate "$predicate" < /dev/null 2> /dev/null | cut -c1-400 | head -n 5000 || true
 done < "$records/taps"
 if [[ -n "$experiment" ]]; then
-    # For comparison, the first tap that the panel took, from 10 seconds before it to 10 after.
-    taken="$(awk '$2 == 1 { print $5 " " $6; exit }' "$records/taps")"
+    # The first tap that the panel took after one that it did not take, and what the panel logged
+    # about the files from the launch of the app before the first tap that it did not take.
+    failing="$(awk '$2 == 0 { print $3 " " $4; exit }' "$records/taps")"
+    taken="$(awk '$2 == 0 { failed = 1 } $2 == 1 && failed { print $5 " " $6; exit }' "$records/taps")"
     if [[ -n "$taken" ]]; then
-        echo "What the processes logged at the debug level around the tap at $taken that the panel took:"
-        window "$(earlier "$taken" 10)" "$(later "$taken" 10)" 3000
+        echo "What the processes logged from 3 seconds before the tap at $taken that the panel took to 8 seconds after it:"
+        window "$(earlier "$taken" 3)" "$(later "$taken" 8)" 2500
     fi
+    if [[ -n "$failing" ]]; then
+        if [[ -n "$taken" ]]; then last="$(later "$taken" 10)"; else last="$(later "$failing" 600)"; fi
+        echo "What the file panel logged about the files from $failing to $last:"
+        window "$failing" "$last" 1000000 | grep -F 'DocumentManager.Service[' |
+            grep -E '\[com\.apple\.(FileProvider|DocumentManager:(DocumentManager|Enumeration))' | cut -c1-400 | head -n 8000 || true
+    fi
+    echo 'What changed in the processes of the files, in the checkpoint of the provider and in the files of "Sanukite UI":'
+    cut -c1-300 "$records/changes.txt" 2> /dev/null | head -n 3000 || true
+    echo 'What the provider of the files on the device and the daemons of the files logged during the tests:'
+    grep -E ' (LocalStorageFileProvider|fileproviderd|filecoordinationd)\[' "$streamed" | cut -c1-500 | head -n 20000 || true
     if (( $(wc -l < "$streamed") <= 100 )); then
         echo 'The streamed log:'
         cat "$streamed"

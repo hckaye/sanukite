@@ -44,8 +44,15 @@ final class FilePanelTests: XCTestCase {
         launch()
         expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
         openPanel(from: "Sanukite UI")
-        // In the experiments, the panel gets a second tap when it did not take the first.
-        if pick("attached", within: experimenting ? 20 : 60) || (experimenting && pick("attached", within: 40)) {
+        // In the experiments, the file gets a tap every 20 seconds until the panel takes it, ten
+        // taps at most.
+        var taken = pick("attached", within: experimenting ? 20 : 60)
+        var taps = 1
+        while experimenting && !taken && taps < 10 {
+            taken = pick("attached", within: 20)
+            taps += 1
+        }
+        if taken {
             saved("![[添付/attached.png]]")
         } else {
             print("The file panel did not take the picture of the folder open as the Vault\n\(app.debugDescription)")

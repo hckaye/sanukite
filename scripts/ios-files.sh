@@ -93,6 +93,17 @@ watching() {
 watching &
 watcher=$!
 
+# An experiment: the file panel could not choose a file of the folder open as the Vault. The
+# app reads the Vault with no coordination on iPhone, and with coordinated reads that do not
+# wait for the changes of others on iPad. xcodebuild passes the variable to the tests, which
+# pass it to the app.
+case "$kind" in
+    iPhone) reads=uncoordinated ;;
+    *) reads=withoutChanges ;;
+esac
+echo "The reads of the folder of the Vault: $reads"
+export TEST_RUNNER_SANUKITE_FOLDER_READS="$reads"
+
 # A test that Xcode could not launch the app for runs once more. The tests after it need the
 # folder that it chooses.
 tested=0
@@ -103,28 +114,38 @@ kill "$watcher" 2> /dev/null || true
 # The samples of the last tap can still be taken.
 sleep 30
 
-# After a tap with no line that the panel closed, the samples and what the processes logged
-# in the minute after the tap.
-grep -E '^Tapped the file |^The file panel closed ' "$output" |
-    awk '/^Tapped/ { n++; time[n] = $(NF - 1) " " $NF; closed[n] = 0 }
+# Each tap, whether the panel closed after it, and the launch of the app before it.
+grep -E '^Launched the app at |^Tapped the file |^The file panel closed ' "$output" |
+    awk '/^Launched/ { launched = $(NF - 1) " " $NF }
+         /^Tapped/ { n++; tap[n] = $(NF - 1) " " $NF; start[n] = (launched == "") ? tap[n] : launched; closed[n] = 0 }
          /^The file panel closed/ { closed[n] = 1 }
-         END { for (i = 1; i <= n; i++) if (!closed[i]) print i, time[i] }' > "$records/open" || true
-echo "Taps on a file: $(grep -c '^Tapped the file ' "$output" || true). The panel stayed open after the taps: $(awk '{ print $1 }' "$records/open" | tr '\n' ' ')"
-while read -r tap day time; do
-    echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
-    cat "$records/$tap.processes" 2> /dev/null || true
-    for sampled in "$records/$tap".*.sample; do
-        [[ -e "$sampled" ]] || continue
-        echo "The threads of $(grep -m 1 '^Process:' "$sampled" || echo "$sampled"):"
-        sed -n '/^Call graph:/,/^Total number in stack/p' "$sampled" |
-            sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
-    done
-    end="$(date -u -j -v+65S -f '%Y-%m-%d %H:%M:%S' "$day $time" '+%Y-%m-%d %H:%M:%S' || echo "$day $time")"
-    echo "What the processes logged from $day $time to $end:"
-    xcrun simctl spawn "$device" log show --style compact --info --debug --start "$day $time" --end "$end" \
-        --predicate '(process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt.") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd"' \
-        < /dev/null 2> /dev/null | cut -c1-400 | head -n 1500 || true
-done < "$records/open"
+         END { for (i = 1; i <= n; i++) print i, closed[i], start[i], tap[i] }' > "$records/taps" || true
+echo "Taps on a file: $(wc -l < "$records/taps" | tr -d ' '). The panel stayed open after the taps: $(awk '$2 == 0 { print $1 }' "$records/taps" | tr '\n' ' ')"
+later() { date -u -j -v+"$2"S -f '%Y-%m-%d %H:%M:%S' "$1" '+%Y-%m-%d %H:%M:%S' || echo "$1"; }
+while read -r tap closed launch_day launch_time day time; do
+    if (( closed )); then
+        from="$day $time"
+        to="$(later "$from" 15)"
+        limit=300
+        echo "The file panel took the tap $tap at $from. What the processes logged in the 15 seconds after it:"
+    else
+        echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
+        cat "$records/$tap.processes" 2> /dev/null || true
+        for sampled in "$records/$tap".*.sample; do
+            [[ -e "$sampled" ]] || continue
+            echo "The threads of $(grep -m 1 '^Process:' "$sampled" || echo "$sampled"):"
+            sed -n '/^Call graph:/,/^Total number in stack/p' "$sampled" |
+                sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
+        done
+        from="$launch_day $launch_time"
+        to="$(later "$day $time" 65)"
+        limit=2500
+        echo "What the processes logged from the launch of the app at $from to $to:"
+    fi
+    xcrun simctl spawn "$device" log show --style compact --info --debug --start "$from" --end "$to" \
+        --predicate '((process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt.") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd") AND NOT subsystem == "com.apple.apsd"' \
+        < /dev/null 2> /dev/null | cut -c1-400 | head -n "$limit" || true
+done < "$records/taps"
 
 # With the extended attributes, which the system adds to a file chosen in the panel.
 ls -laR@ "${folders[@]}"

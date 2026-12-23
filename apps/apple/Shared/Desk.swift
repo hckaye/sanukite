@@ -195,6 +195,9 @@ private struct VaultSnapshot {
 
     func start() async {
         guard !ready, startup == nil else { return }
+        if let reads = UserDefaults.standard.string(forKey: "SanukiteFolderReads") {
+            NSLog("The reads of the folder of the Vault: %@", reads)
+        }
         let folder = defaults.data(forKey: "folder")
         if let folder, defaults.data(forKey: "lastFolder") == nil {
             defaults.set(folder, forKey: "lastFolder")

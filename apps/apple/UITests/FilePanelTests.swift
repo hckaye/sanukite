@@ -71,6 +71,13 @@ final class FilePanelTests: XCTestCase {
     }
 
     private func launch() {
+        // An experiment: how the app coordinates the reads of the folder of the Vault. The script
+        // chooses it for each simulator.
+        if let reads = ProcessInfo.processInfo.environment["SANUKITE_FOLDER_READS"], !reads.isEmpty {
+            app.launchArguments = ["-SanukiteFolderReads", reads]
+            print("The app reads the folder of the Vault: \(reads)")
+        }
+        print("Launched the app at \(utc(Date()))")
         app.launch()
         expect(app.buttons["Vault と設定"], "the button of the Vault and the settings")
     }

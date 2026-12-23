@@ -49,8 +49,7 @@ struct Editor: UIViewRepresentable {
             if y > 0 { editor.setContentOffset(CGPoint(x: 0, y: y), animated: false) }
             else { editor.scrollRangeToVisible(selected) }
         }
-        let editable = desk.ready && desk.mode != .read && !desk.busy
-        if editor.isEditable != editable { editor.isEditable = editable }
+        if editor.isEditable != desk.editable { editor.isEditable = desk.editable }
         if fresh || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint {
             coordinator.mode = desk.mode
             coordinator.lastPaint = desk.paint
@@ -131,7 +130,10 @@ struct Editor: UIViewRepresentable {
             buffer.capture(desk, in: view.textStorage, marked: view.markedTextRange != nil)
         }
         func insert(_ value: String, completion: Bool) {
-            guard let view, view.markedTextRange == nil, desk.mode != .read else { return }
+            guard let view, view.markedTextRange == nil, desk.editable else { return }
+            // SwiftUI brings the state of the desk to the view later. An insertion just after the
+            // desk stops being busy would find the view still read-only.
+            if !view.isEditable { view.isEditable = true }
             if completion {
                 guard let range = Markdown.completionRange(in: view.textStorage.mutableString,
                                                            caret: view.selectedRange.location) else { return }

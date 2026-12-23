@@ -57,8 +57,7 @@ struct Editor: NSViewRepresentable {
             else { view.scrollRangeToVisible(desk.selection) }
             if desk.ready { view.window?.makeFirstResponder(view) }
         }
-        let editable = desk.ready && !desk.busy && desk.mode != .read
-        if view.isEditable != editable { view.isEditable = editable }
+        if view.isEditable != desk.editable { view.isEditable = desk.editable }
         if fresh || c.lastPaint != desk.paint || desk.mode != c.mode {
             c.lastPaint = desk.paint
             c.mode = desk.mode
@@ -115,7 +114,11 @@ struct Editor: NSViewRepresentable {
             buffer.capture(desk, in: storage, marked: view.hasMarkedText())
         }
         func insert(_ value: String, completion: Bool) {
-            guard let view, !view.hasMarkedText(), desk.mode != .read else { return }
+            guard let view, !view.hasMarkedText(), desk.editable else { return }
+            // SwiftUI brings the state of the desk to the view later, and a text view that is not
+            // editable refuses every change. An insertion just after the desk stops being busy
+            // would find the view still read-only.
+            if !view.isEditable { view.isEditable = true }
             var selection = view.selectedRange()
             if completion {
                 guard let storage = view.textStorage,

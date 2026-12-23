@@ -96,6 +96,8 @@ private struct VaultSnapshot {
     var linked: Bool { syncPhase == .review || syncPhase == .active || syncPhase == .missingKey }
     var canWatch: Bool { syncPhase == .active && provider.isEmpty && !core.external }
     @Published var ready = false
+    /// Whether the text of the note takes typing and insertions.
+    var editable: Bool { ready && mode != .read && !busy }
     private(set) var panelSession = UUID()
     @Published var panel: Panel? {
         didSet {
@@ -788,6 +790,8 @@ private struct VaultSnapshot {
             }.value
             let result = try await self.core.get(Attachment.self, "attach",
                 ["path": "添付/" + file.lastPathComponent, "base64": data])
+            // The text takes no insertion while the desk is busy, and nothing is left to wait for.
+            self.busy = false
             self.editor?.insert("![[" + result.path + "]]", completion: false)
             self.panel = nil
         }

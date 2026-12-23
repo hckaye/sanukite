@@ -1,8 +1,8 @@
 import XCTest
 
 /// Chooses folders and files in the file panel of the system from the iPhone and iPad app.
-/// Before the tests, scripts/ios-files.sh puts the folder "Sanukite UI", with a note and a
-/// picture, the folder "Sanukite Pictures" with another picture, and the empty folders
+/// Before the tests, scripts/ios-files.sh puts the folder "Sanukite UI", with a note and two
+/// pictures, the folder "Sanukite Pictures" with another picture, and the empty folders
 /// "Sanukite Export" and "Sanukite Again" in the place that the Files app shows as "On My
 /// iPhone" or "On My iPad". After the tests, the script reads what the app wrote there. The
 /// tests run in the order of their names. Each one launches the app again, and the app then
@@ -62,6 +62,14 @@ final class FilePanelTests: XCTestCase {
         attach("second", from: "Sanukite Pictures")
     }
 
+    /// The picture lies in the folder that was the Vault in the launches before the last one.
+    /// The app does not open that folder in this launch, and no test tapped the picture before.
+    func test6AttachingAPictureOfAFormerVault() {
+        launch()
+        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        attach("third", from: "Sanukite UI")
+    }
+
     private func launch() {
         app.launch()
         expect(app.buttons["Vault と設定"], "the button of the Vault and the settings")
@@ -103,19 +111,30 @@ final class FilePanelTests: XCTestCase {
         found.tap()
         tap(element(starting([folder]), "the folder \(folder)"), "the folder \(folder)")
     }
-    /// Chooses a file of the folder that the panel shows, by a tap on the file, and prints how
-    /// long the panel took to close.
+    /// Chooses a file of the folder that the panel shows, by a tap on the file. The test prints
+    /// when it tapped and how long the panel took to close. scripts/ios-files.sh looks at the
+    /// processes of the simulator 20 seconds after each tap.
     private func pick(_ name: String) {
         let file = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", argumentArray: [name + ", "]))
             .firstMatch
         tap(file, "the file \(name)")
         let tapped = Date()
+        print("Tapped the file \(name) at \(utc(tapped))")
         if gone(file, within: 60) {
             print(String(format: "The file panel closed %.1f s after the tap on the file %@",
                          Date().timeIntervalSince(tapped), name))
             return
         }
         XCTFail("The file panel stays open 60 s after the tap on the file \(name)\n\(app.debugDescription)")
+    }
+
+    /// The time in UTC. The simulator has the clock of the Mac that runs it.
+    private func utc(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
     }
 
     /// Labels or identifiers that are one of the names.

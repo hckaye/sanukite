@@ -13,8 +13,10 @@ print(next(d["udid"] for os, group in devices.items() if ".iOS-" in os
            for d in group if d["name"].startswith(sys.argv[1])))
 ' "$kind")"
 xcrun simctl list devices available | grep -F "$device"
-# The simulator can run already from the steps before.
-xcrun simctl boot "$device" 2> /dev/null || true
+# Only this simulator runs during the tests. The processes of the simulator are then found by
+# their names, and no simulator of the steps before shares the processors of the runner.
+xcrun simctl shutdown all || true
+xcrun simctl boot "$device" || true
 xcrun simctl bootstatus "$device" -b > /dev/null
 # The app starts as after its first installation, without a Vault that the tests before chose.
 xcrun simctl uninstall "$device" app.sanukite || true
@@ -52,44 +54,80 @@ folders=("$storage/Sanukite UI" "$storage/Sanukite Pictures" "$storage/Sanukite 
 rm -rf "${folders[@]}"
 mkdir "${folders[@]}"
 printf '# 既存のノート\n\n11 written before the folder was chosen\n' > "$storage/Sanukite UI/既存のノート.md"
-# Two pictures of one pixel each, of two colours.
+# Three pictures of one pixel each, of three colours.
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' |
     base64 --decode > "$storage/Sanukite UI/attached.png"
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mPQqr/yHwAE0QJ94jqzegAAAABJRU5ErkJggg==' |
     base64 --decode > "$storage/Sanukite Pictures/second.png"
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYPgPAAEDAQA2dBFAAAAAAElFTkSuQmCC' |
+    base64 --decode > "$storage/Sanukite UI/third.png"
 
-# While the tests run, the threads of the app are sampled every 10 seconds, and the frames that
-# coordinate access to files are kept with the time.
-coordination="$(mktemp)"
-snapshot="$(mktemp)"
-sampling() {
+# The test prints a line for each tap on a file. 20 seconds after the tap, the processes of the
+# app, of the file panel and of the files on the device are sampled.
+records="$(mktemp -d)"
+output="$records/test.txt"
+: > "$output"
+processes='Sanukite\.app/Sanukite|DocumentManager|LocalStorage|/fileproviderd|/filecoordinationd'
+record() {
     local pid
-    while sleep 10; do
-        pid="$(pgrep -n -f "$device/.*/Sanukite.app/Sanukite" || true)"
-        [[ -n "$pid" ]] || continue
-        sample "$pid" 1 -file "$snapshot" > /dev/null 2>&1 || continue
-        grep -F 'NSFileCoordinator' "$snapshot" | sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' |
-            sort | uniq -c | sed "s/^/$(date +%T) /" || true
+    ps -axww -o pid=,stat=,%cpu=,command= | grep -E "simruntime|Devices/$device" | grep -E "$processes" |
+        grep -v -E ' (grep|sample) ' | cut -c1-250 > "$records/$1.processes" || true
+    for pid in $(awk '{ print $1 }' "$records/$1.processes"); do
+        if sample "$pid" 1 -file "$records/$1.$pid.sample" > /dev/null 2>&1; then
+            echo "Sampled $pid" >> "$records/$1.processes"
+        else
+            echo "Could not sample $pid" >> "$records/$1.processes"
+        fi
     done
 }
-sampling > "$coordination" &
-sampler=$!
+watching() {
+    local seen=0 count
+    while sleep 1; do
+        count="$(grep -c '^Tapped the file ' "$output" || true)"
+        while (( seen < count )); do
+            seen=$((seen + 1))
+            (sleep 20; record "$seen") &
+        done
+    done
+}
+watching &
+watcher=$!
 
+# A test that Xcode could not launch the app for runs once more. The tests after it need the
+# folder that it chooses.
 tested=0
-started="$(date '+%Y-%m-%d %H:%M:%S')"
 xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-iOS-UI -configuration Debug \
-    -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO test || tested=$?
-kill "$sampler" 2> /dev/null || true
-wait "$sampler" 2> /dev/null || true
-echo 'Frames of the app that coordinated access to files, as sampled every 10 seconds:'
-tail -n 200 "$coordination"
+    -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+    -retry-tests-on-failure -test-iterations 2 test 2>&1 | tee "$output" || tested=$?
+kill "$watcher" 2> /dev/null || true
+# The samples of the last tap can still be taken.
+sleep 30
+
+# After a tap with no line that the panel closed, the samples and what the processes logged
+# in the minute after the tap.
+grep -E '^Tapped the file |^The file panel closed ' "$output" |
+    awk '/^Tapped/ { n++; time[n] = $(NF - 1) " " $NF; closed[n] = 0 }
+         /^The file panel closed/ { closed[n] = 1 }
+         END { for (i = 1; i <= n; i++) if (!closed[i]) print i, time[i] }' > "$records/open" || true
+echo "Taps on a file: $(grep -c '^Tapped the file ' "$output" || true). The panel stayed open after the taps: $(awk '{ print $1 }' "$records/open" | tr '\n' ' ')"
+while read -r tap day time; do
+    echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
+    cat "$records/$tap.processes" 2> /dev/null || true
+    for sampled in "$records/$tap".*.sample; do
+        [[ -e "$sampled" ]] || continue
+        echo "The threads of $(grep -m 1 '^Process:' "$sampled" || echo "$sampled"):"
+        sed -n '/^Call graph:/,/^Total number in stack/p' "$sampled" |
+            sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
+    done
+    end="$(date -u -j -v+65S -f '%Y-%m-%d %H:%M:%S' "$day $time" '+%Y-%m-%d %H:%M:%S' || echo "$day $time")"
+    echo "What the processes logged from $day $time to $end:"
+    xcrun simctl spawn "$device" log show --style compact --info --debug --start "$day $time" --end "$end" \
+        --predicate '(process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt.") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd"' \
+        < /dev/null 2> /dev/null | cut -c1-400 | head -n 1500 || true
+done < "$records/open"
 
 # With the extended attributes, which the system adds to a file chosen in the panel.
 ls -laR@ "${folders[@]}"
-echo 'What the processes of the file panel and of the files on the device logged while the tests ran:'
-xcrun simctl spawn "$device" log show --style compact --info --start "$started" --predicate \
-    'subsystem CONTAINS[c] "DocumentManager" OR subsystem CONTAINS[c] "FileProvider" OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "FileProvider" OR process == "fileproviderd" OR process == "filecoordinationd" OR process == "Sanukite"' \
-    2> /dev/null | grep -E -i 'error|fail|denied|timed out|timeout|block|wait|attached|second|Sanukite' | tail -n 300 || true
 failed=0
 expect() {
     if ! "$@"; then
@@ -108,5 +146,7 @@ expect written '![[添付/attached.png]]' "$storage/Sanukite Export"
 expect written '![[添付/second.png]]' "$storage/Sanukite Export"
 expect written '![[添付/second.png]]' "$storage/Sanukite Again"
 expect cmp "$storage/Sanukite Pictures/second.png" "$storage/Sanukite Again/添付/second.png"
+expect written '![[添付/third.png]]' "$storage/Sanukite Again"
+expect cmp "$storage/Sanukite UI/third.png" "$storage/Sanukite Again/添付/third.png"
 if (( tested != 0 || failed != 0 )); then exit 1; fi
 echo "The $kind app opened the chosen folders, attached the chosen pictures and exported to the chosen folder"

@@ -1,11 +1,12 @@
 import XCTest
 
 /// Chooses folders and files in the file panel of the system from the iPhone and iPad app.
-/// Before the tests, scripts/ios-files.sh puts the folder "Sanukite UI", with a note and two
-/// pictures, and the empty folders "Sanukite Export" and "Sanukite Again" in the place that the
-/// Files app shows as "On My iPhone" or "On My iPad". After the tests, the script reads what the
-/// app wrote there. The tests run in the order of their names. Each one launches the app again,
-/// and the app then opens the folder chosen last.
+/// Before the tests, scripts/ios-files.sh puts the folder "Sanukite UI", with a note and a
+/// picture, the folder "Sanukite Pictures" with another picture, and the empty folders
+/// "Sanukite Export" and "Sanukite Again" in the place that the Files app shows as "On My
+/// iPhone" or "On My iPad". After the tests, the script reads what the app wrote there. The
+/// tests run in the order of their names. Each one launches the app again, and the app then
+/// opens the folder chosen last.
 final class FilePanelTests: XCTestCase {
     private let app = XCUIApplication()
     /// The place of the device in the file panel, in English and in Japanese.
@@ -27,13 +28,21 @@ final class FilePanelTests: XCTestCase {
         saved("12 typed in the chosen folder")
     }
 
-    func test2AttachingAPicture() {
+    /// The picture lies in a folder that was never a Vault.
+    func test2AttachingAPictureOfAnotherFolder() {
         launch()
         expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
-        attach("attached")
+        attach("second", from: "Sanukite Pictures")
     }
 
-    func test3ExportingTheVault() {
+    /// The picture lies in the folder that is open as the Vault.
+    func test3AttachingAPictureOfTheVault() {
+        launch()
+        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        attach("attached", from: "Sanukite UI")
+    }
+
+    func test4ExportingTheVault() {
         launch()
         expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
         tap(app.buttons["Vault と設定"], "the button of the Vault and the settings")
@@ -45,12 +54,12 @@ final class FilePanelTests: XCTestCase {
     }
 
     /// The panel opens twice in one launch of the app: for a folder, then for a picture.
-    func test4AttachingAfterChoosingAFolder() {
+    func test5AttachingAfterChoosingAFolder() {
         launch()
         choose("Sanukite Again")
         expect(app.navigationBars["ノートを開く"], "the list of the notes of the folder")
         closePanel()
-        attach("second")
+        attach("second", from: "Sanukite Pictures")
     }
 
     private func launch() {
@@ -64,11 +73,11 @@ final class FilePanelTests: XCTestCase {
         browse(to: folder)
         tap(element(exactly(["Open", "開く"]), "the button that opens the folder"), "the button Open")
     }
-    /// Inserts a picture of the folder "Sanukite UI" into the note, which is then saved.
-    private func attach(_ name: String) {
+    /// Inserts a picture of a folder into the note, which is then saved.
+    private func attach(_ name: String, from folder: String) {
         tap(app.buttons["コマンドを開く"], "the button of the commands")
         tap(app.buttons["添付を挿入"], "the button that inserts an attachment")
-        browse(to: "Sanukite UI")
+        browse(to: folder)
         pick(name)
         saved("![[添付/\(name).png]]")
     }
@@ -94,23 +103,19 @@ final class FilePanelTests: XCTestCase {
         found.tap()
         tap(element(starting([folder]), "the folder \(folder)"), "the folder \(folder)")
     }
-    /// Chooses a file of the folder that the panel shows, by a tap on the file. When the panel
-    /// stays open, what it shows is printed and the picture of the file is tapped.
+    /// Chooses a file of the folder that the panel shows, by a tap on the file, and prints how
+    /// long the panel took to close.
     private func pick(_ name: String) {
         let file = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", argumentArray: [name + ", "]))
             .firstMatch
         tap(file, "the file \(name)")
-        if gone(file) {
-            print("The file panel took a tap on the middle of the file \(name)")
+        let tapped = Date()
+        if gone(file, within: 60) {
+            print(String(format: "The file panel closed %.1f s after the tap on the file %@",
+                         Date().timeIntervalSince(tapped), name))
             return
         }
-        print("The file panel stays open after a tap on the middle of the file \(name)\n\(app.debugDescription)")
-        tap(file.images.firstMatch, "the picture of the file \(name)")
-        if gone(file) {
-            print("The file panel took a tap on the picture of the file \(name)")
-            return
-        }
-        XCTFail("The file panel stays open after a tap on the picture of the file \(name)\n\(app.debugDescription)")
+        XCTFail("The file panel stays open 60 s after the tap on the file \(name)\n\(app.debugDescription)")
     }
 
     /// Labels or identifiers that are one of the names.
@@ -148,9 +153,9 @@ final class FilePanelTests: XCTestCase {
         expect(element, what)
         element.tap()
     }
-    /// Whether the element is gone within 15 seconds.
-    private func gone(_ element: XCUIElement) -> Bool {
-        let end = Date().addingTimeInterval(15)
+    /// Whether the element is gone within the time.
+    private func gone(_ element: XCUIElement, within timeout: TimeInterval = 15) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
         while element.exists && Date() < end { Thread.sleep(forTimeInterval: 0.5) }
         return !element.exists
     }

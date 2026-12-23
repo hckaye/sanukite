@@ -48,7 +48,7 @@ storage="$container/File Provider Storage"
 echo "The files on the device: $storage"
 mkdir -p "$storage"
 ls -la "$storage"
-folders=("$storage/Sanukite UI" "$storage/Sanukite Export" "$storage/Sanukite Again")
+folders=("$storage/Sanukite UI" "$storage/Sanukite Pictures" "$storage/Sanukite Export" "$storage/Sanukite Again")
 rm -rf "${folders[@]}"
 mkdir "${folders[@]}"
 printf '# 既存のノート\n\n11 written before the folder was chosen\n' > "$storage/Sanukite UI/既存のノート.md"
@@ -56,13 +56,40 @@ printf '# 既存のノート\n\n11 written before the folder was chosen\n' > "$s
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' |
     base64 --decode > "$storage/Sanukite UI/attached.png"
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mPQqr/yHwAE0QJ94jqzegAAAABJRU5ErkJggg==' |
-    base64 --decode > "$storage/Sanukite UI/second.png"
+    base64 --decode > "$storage/Sanukite Pictures/second.png"
+
+# While the tests run, the threads of the app are sampled every 10 seconds, and the frames that
+# coordinate access to files are kept with the time.
+coordination="$(mktemp)"
+snapshot="$(mktemp)"
+sampling() {
+    local pid
+    while sleep 10; do
+        pid="$(pgrep -n -f "$device/.*/Sanukite.app/Sanukite" || true)"
+        [[ -n "$pid" ]] || continue
+        sample "$pid" 1 -file "$snapshot" > /dev/null 2>&1 || continue
+        grep -F 'NSFileCoordinator' "$snapshot" | sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' |
+            sort | uniq -c | sed "s/^/$(date +%T) /" || true
+    done
+}
+sampling > "$coordination" &
+sampler=$!
 
 tested=0
+started="$(date '+%Y-%m-%d %H:%M:%S')"
 xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-iOS-UI -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO test || tested=$?
+kill "$sampler" 2> /dev/null || true
+wait "$sampler" 2> /dev/null || true
+echo 'Frames of the app that coordinated access to files, as sampled every 10 seconds:'
+tail -n 200 "$coordination"
 
-ls -laR "${folders[@]}"
+# With the extended attributes, which the system adds to a file chosen in the panel.
+ls -laR@ "${folders[@]}"
+echo 'What the processes of the file panel and of the files on the device logged while the tests ran:'
+xcrun simctl spawn "$device" log show --style compact --info --start "$started" --predicate \
+    'subsystem CONTAINS[c] "DocumentManager" OR subsystem CONTAINS[c] "FileProvider" OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "FileProvider" OR process == "fileproviderd" OR process == "filecoordinationd" OR process == "Sanukite"' \
+    2> /dev/null | grep -E -i 'error|fail|denied|timed out|timeout|block|wait|attached|second|Sanukite' | tail -n 300 || true
 failed=0
 expect() {
     if ! "$@"; then
@@ -74,9 +101,12 @@ written() { grep -rqF -- "$1" "$2"; }
 expect written '12 typed in the chosen folder' "$storage/Sanukite UI"
 expect written '![[添付/attached.png]]' "$storage/Sanukite UI"
 expect cmp "$storage/Sanukite UI/attached.png" "$storage/Sanukite UI/添付/attached.png"
+expect written '![[添付/second.png]]' "$storage/Sanukite UI"
+expect cmp "$storage/Sanukite Pictures/second.png" "$storage/Sanukite UI/添付/second.png"
 expect written '12 typed in the chosen folder' "$storage/Sanukite Export"
 expect written '![[添付/attached.png]]' "$storage/Sanukite Export"
+expect written '![[添付/second.png]]' "$storage/Sanukite Export"
 expect written '![[添付/second.png]]' "$storage/Sanukite Again"
-expect cmp "$storage/Sanukite UI/second.png" "$storage/Sanukite Again/添付/second.png"
+expect cmp "$storage/Sanukite Pictures/second.png" "$storage/Sanukite Again/添付/second.png"
 if (( tested != 0 || failed != 0 )); then exit 1; fi
 echo "The $kind app opened the chosen folders, attached the chosen pictures and exported to the chosen folder"

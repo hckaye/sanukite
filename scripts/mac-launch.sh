@@ -725,6 +725,9 @@ mkdir "$work/folder" "$work/exported"
 ui press AXButton 'Vault と設定'
 await ui press AXButton '同期していないローカルフォルダを開く'
 choose "$work/folder"
+# A folder that no note of the app was opened in before opens on the list of its notes.
+await ui has AXTextField 'ノート・別名・本文を検索'
+await ui press AXButton '閉じる' last
 await closed
 ui focus AXTextArea 'Markdown 本文'
 keys type '13 in the chosen folder'
@@ -735,8 +738,8 @@ await ui press AXButton '別のフォルダに書き出す'
 choose "$work/exported"
 await saved '13 in the chosen folder' "$work/exported"
 await ui has AXStaticText 'フォルダを書き出しました'
-ui dump
-ui press AXButton '閉じる'
+# The line of the message and the panel each have a button that closes, so the panel is left
+# by the Vault that it opens.
 await ui press AXButton 'メモ'
 await closed
 STAGE

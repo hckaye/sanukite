@@ -76,6 +76,20 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
       - target: Sanukite-iOS
+  # Drives the app through its screen, from a process of its own.
+  SanukiteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+    settings:
+      base:
+        PRODUCT_NAME: SanukiteUITests
+        PRODUCT_BUNDLE_IDENTIFIER: app.sanukite.uitests
+        TEST_TARGET_NAME: Sanukite-iOS
+        OTHER_LDFLAGS: ""
+    dependencies:
+      - target: Sanukite-iOS
 schemes:
   Sanukite-iOS:
     build:
@@ -84,6 +98,13 @@ schemes:
     test:
       targets:
         - SanukiteTests
+  Sanukite-iOS-UI:
+    build:
+      targets:
+        Sanukite-iOS: all
+    test:
+      targets:
+        - SanukiteUITests
   Sanukite-Mac:
     build:
       targets:

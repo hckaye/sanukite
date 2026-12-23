@@ -10,6 +10,7 @@ on:
       - 'apps/apple/**'
       - 'scripts/mobile-sync.sh'
       - 'scripts/mac-launch.sh'
+      - 'scripts/ios-files.sh'
       - '.github/workflows/apple.yml'
   push:
     branches: [main, master]
@@ -48,14 +49,18 @@ jobs:
           export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
           bash apps/apple/build-native.sh
       - name: Build unsigned macOS and iPhone/iPad apps
+        id: build
         working-directory: apps/apple
         run: |
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+      # Every check below runs once the apps are built, also after one before it failed.
       - name: Launch the macOS app, then use its menus, its Vault panel and its sync panel with a Server on this runner
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
         run: bash scripts/mac-launch.sh
       - name: Run bridge and macOS sync tests in an installed iPhone simulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -65,6 +70,7 @@ jobs:
           ')"
           bash scripts/mobile-sync.sh iOS "$device"
       - name: Run the bridge tests in an installed iPad simulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -78,3 +84,11 @@ jobs:
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SANUKITE_SYNC_TEST' \
             -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test
+      - name: Choose folders and a file in the file panel of the system from the app in an installed iPhone simulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: bash scripts/ios-files.sh iPhone
+      - name: Choose folders and a file in the file panel of the system from the app in an installed iPad simulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: bash scripts/ios-files.sh iPad

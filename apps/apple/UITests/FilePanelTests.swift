@@ -35,11 +35,18 @@ final class FilePanelTests: XCTestCase {
         attach("second", from: "Sanukite Pictures")
     }
 
-    /// The picture lies in the folder that is open as the Vault.
+    /// The picture lies in the folder that is open as the Vault. When the panel does not take
+    /// the tap, the test prints so and does not fail, so that it does not run again.
+    /// scripts/ios-files.sh checks whether the app inserted the picture.
     func test3AttachingAPictureOfTheVault() {
         launch()
         expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
-        attach("attached", from: "Sanukite UI")
+        openPanel(from: "Sanukite UI")
+        if pick("attached") {
+            saved("![[添付/attached.png]]")
+        } else {
+            print("The file panel did not take the picture of the folder open as the Vault\n\(app.debugDescription)")
+        }
     }
 
     func test4ExportingTheVault() {
@@ -71,12 +78,6 @@ final class FilePanelTests: XCTestCase {
     }
 
     private func launch() {
-        // An experiment: how the app coordinates the reads of the folder of the Vault. The script
-        // chooses it for each simulator.
-        if let reads = ProcessInfo.processInfo.environment["SANUKITE_FOLDER_READS"], !reads.isEmpty {
-            app.launchArguments = ["-SanukiteFolderReads", reads]
-            print("The app reads the folder of the Vault: \(reads)")
-        }
         print("Launched the app at \(utc(Date()))")
         app.launch()
         expect(app.buttons["Vault と設定"], "the button of the Vault and the settings")
@@ -90,11 +91,18 @@ final class FilePanelTests: XCTestCase {
     }
     /// Inserts a picture of a folder into the note, which is then saved.
     private func attach(_ name: String, from folder: String) {
+        openPanel(from: folder)
+        if !pick(name) {
+            XCTFail("The file panel stays open 60 s after the tap on the file \(name)\n\(app.debugDescription)")
+            return
+        }
+        saved("![[添付/\(name).png]]")
+    }
+    /// Opens the file panel for an attachment, in the folder.
+    private func openPanel(from folder: String) {
         tap(app.buttons["コマンドを開く"], "the button of the commands")
         tap(app.buttons["添付を挿入"], "the button that inserts an attachment")
         browse(to: folder)
-        pick(name)
-        saved("![[添付/\(name).png]]")
     }
 
     /// Goes in the file panel to the place of the device, and into the folder there.
@@ -118,21 +126,20 @@ final class FilePanelTests: XCTestCase {
         found.tap()
         tap(element(starting([folder]), "the folder \(folder)"), "the folder \(folder)")
     }
-    /// Chooses a file of the folder that the panel shows, by a tap on the file. The test prints
-    /// when it tapped and how long the panel took to close. scripts/ios-files.sh looks at the
-    /// processes of the simulator 20 seconds after each tap.
-    private func pick(_ name: String) {
+    /// Chooses a file of the folder that the panel shows, by a tap on the file, and tells whether
+    /// the panel closed within 60 seconds. The test prints when it tapped and how long the panel
+    /// took to close. scripts/ios-files.sh looks at the processes of the simulator 20 seconds
+    /// after each tap.
+    private func pick(_ name: String) -> Bool {
         let file = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", argumentArray: [name + ", "]))
             .firstMatch
         tap(file, "the file \(name)")
         let tapped = Date()
         print("Tapped the file \(name) at \(utc(tapped))")
-        if gone(file, within: 60) {
-            print(String(format: "The file panel closed %.1f s after the tap on the file %@",
-                         Date().timeIntervalSince(tapped), name))
-            return
-        }
-        XCTFail("The file panel stays open 60 s after the tap on the file \(name)\n\(app.debugDescription)")
+        guard gone(file, within: 60) else { return false }
+        print(String(format: "The file panel closed %.1f s after the tap on the file %@",
+                     Date().timeIntervalSince(tapped), name))
+        return true
     }
 
     /// The time in UTC. The simulator has the clock of the Mac that runs it.

@@ -293,10 +293,6 @@ struct Core {
         guard access else { throw Failure("フォルダを選び直してください") }
         #endif
         guard external else { return try invoke(root) }
-        // An experiment of the iOS test of the file panel, which passes this argument at launch:
-        // the panel could not choose a file of the folder open as the Vault.
-        let reads = UserDefaults.standard.string(forKey: "SanukiteFolderReads")
-        if reads == "uncoordinated" { return try invoke(root) }
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
@@ -304,8 +300,14 @@ struct Core {
             "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose"]
             .contains(operation) {
-            coordinator.coordinate(readingItemAt: root, options: reads == "withoutChanges" ? .withoutChanges : [],
-                                   error: &error) { url in
+            // On iOS the reads do not first ask the presenters of the folder in other processes
+            // to save.
+            #if os(iOS)
+            let options = NSFileCoordinator.ReadingOptions.withoutChanges
+            #else
+            let options = NSFileCoordinator.ReadingOptions()
+            #endif
+            coordinator.coordinate(readingItemAt: root, options: options, error: &error) { url in
                 result = Result { try invoke(url) }
             }
         } else {

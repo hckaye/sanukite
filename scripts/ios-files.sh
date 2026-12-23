@@ -93,23 +93,12 @@ watching() {
 watching &
 watcher=$!
 
-# An experiment: the file panel could not choose a file of the folder open as the Vault. The
-# app reads the Vault with no coordination on iPhone, and with coordinated reads that do not
-# wait for the changes of others on iPad. xcodebuild passes the variable to the tests, which
-# pass it to the app.
-case "$kind" in
-    iPhone) reads=uncoordinated ;;
-    *) reads=withoutChanges ;;
-esac
-echo "The reads of the folder of the Vault: $reads"
-export TEST_RUNNER_SANUKITE_FOLDER_READS="$reads"
-
-# A test that Xcode could not launch the app for runs once more. The tests after it need the
-# folder that it chooses.
+# A test that fails runs again, twice at most. In one run Xcode could not launch the app for the
+# first test twice in a row, and the tests after it need the folder that it chooses.
 tested=0
 xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-iOS-UI -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-    -retry-tests-on-failure -test-iterations 2 test 2>&1 | tee "$output" || tested=$?
+    -retry-tests-on-failure -test-iterations 3 test 2>&1 | tee "$output" || tested=$?
 kill "$watcher" 2> /dev/null || true
 # The samples of the last tap can still be taken.
 sleep 30
@@ -122,29 +111,24 @@ grep -E '^Launched the app at |^Tapped the file |^The file panel closed ' "$outp
          END { for (i = 1; i <= n; i++) print i, closed[i], start[i], tap[i] }' > "$records/taps" || true
 echo "Taps on a file: $(wc -l < "$records/taps" | tr -d ' '). The panel stayed open after the taps: $(awk '$2 == 0 { print $1 }' "$records/taps" | tr '\n' ' ')"
 later() { date -u -j -v+"$2"S -f '%Y-%m-%d %H:%M:%S' "$1" '+%Y-%m-%d %H:%M:%S' || echo "$1"; }
+# For a tap that the panel did not take, the samples, and what the processes logged from the
+# launch of the app before the tap to a minute after it.
 while read -r tap closed launch_day launch_time day time; do
-    if (( closed )); then
-        from="$day $time"
-        to="$(later "$from" 15)"
-        limit=300
-        echo "The file panel took the tap $tap at $from. What the processes logged in the 15 seconds after it:"
-    else
-        echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
-        cat "$records/$tap.processes" 2> /dev/null || true
-        for sampled in "$records/$tap".*.sample; do
-            [[ -e "$sampled" ]] || continue
-            echo "The threads of $(grep -m 1 '^Process:' "$sampled" || echo "$sampled"):"
-            sed -n '/^Call graph:/,/^Total number in stack/p' "$sampled" |
-                sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
-        done
-        from="$launch_day $launch_time"
-        to="$(later "$day $time" 65)"
-        limit=2500
-        echo "What the processes logged from the launch of the app at $from to $to:"
-    fi
+    (( closed )) && continue
+    echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
+    cat "$records/$tap.processes" 2> /dev/null || true
+    for sampled in "$records/$tap".*.sample; do
+        [[ -e "$sampled" ]] || continue
+        echo "The threads of $(grep -m 1 '^Process:' "$sampled" || echo "$sampled"):"
+        sed -n '/^Call graph:/,/^Total number in stack/p' "$sampled" |
+            sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
+    done
+    from="$launch_day $launch_time"
+    to="$(later "$day $time" 65)"
+    echo "What the processes logged from the launch of the app at $from to $to:"
     xcrun simctl spawn "$device" log show --style compact --info --debug --start "$from" --end "$to" \
-        --predicate '((process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt.") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd") AND NOT subsystem == "com.apple.apsd"' \
-        < /dev/null 2> /dev/null | cut -c1-400 | head -n "$limit" || true
+        --predicate '((process == "Sanukite" AND NOT subsystem BEGINSWITH "com.apple.dt." AND NOT subsystem == "com.apple.Accessibility" AND NOT category CONTAINS[c] "Keyboard") OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "LocalStorage" OR process == "fileproviderd" OR process == "filecoordinationd") AND NOT subsystem == "com.apple.apsd"' \
+        < /dev/null 2> /dev/null | cut -c1-400 | head -n 5000 || true
 done < "$records/taps"
 
 # With the extended attributes, which the system adds to a file chosen in the panel.
@@ -158,13 +142,19 @@ expect() {
 }
 written() { grep -rqF -- "$1" "$2"; }
 expect written '12 typed in the chosen folder' "$storage/Sanukite UI"
-expect written '![[添付/attached.png]]' "$storage/Sanukite UI"
-expect cmp "$storage/Sanukite UI/attached.png" "$storage/Sanukite UI/添付/attached.png"
 expect written '![[添付/second.png]]' "$storage/Sanukite UI"
 expect cmp "$storage/Sanukite Pictures/second.png" "$storage/Sanukite UI/添付/second.png"
 expect written '12 typed in the chosen folder' "$storage/Sanukite Export"
-expect written '![[添付/attached.png]]' "$storage/Sanukite Export"
 expect written '![[添付/second.png]]' "$storage/Sanukite Export"
+# The picture of the folder open as the Vault.
+if grep -q '^The file panel closed .* on the file attached' "$output"; then
+    expect written '![[添付/attached.png]]' "$storage/Sanukite UI"
+    expect cmp "$storage/Sanukite UI/attached.png" "$storage/Sanukite UI/添付/attached.png"
+    expect written '![[添付/attached.png]]' "$storage/Sanukite Export"
+else
+    echo 'Not so: the file panel took the picture of the folder open as the Vault'
+    failed=1
+fi
 expect written '![[添付/second.png]]' "$storage/Sanukite Again"
 expect cmp "$storage/Sanukite Pictures/second.png" "$storage/Sanukite Again/添付/second.png"
 expect written '![[添付/third.png]]' "$storage/Sanukite Again"

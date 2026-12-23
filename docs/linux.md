@@ -164,7 +164,7 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1
 
 以降の実行はローカルだけで完結する。QEMU は TCG を使い、専用 initramfs にテスト対象と Debian の実行環境を収める。ゲストにはホストのドライブ、共有フォルダー、ネットワークアダプターを接続しない。仮想化設定の変更や管理者権限は不要。ゲストが `SANUKITE_SMOKE_OK` を返すと終了する。結果は `.tools/linux-vm/serial.log` に残る。
 
-Windows ハイパーバイザー プラットフォームが有効な PC では `-Accel whpx` を付けられる。Core i7-14700F の PC で、全体の所要時間は WHPX が 271 秒だった。TCG は、空き容量と強制終了の手順を加える前に 231 秒だった。HTML アプリの部分は、WHPX のとき GTK の既定のレンダラーで描画し、TCG のとき Cairo で描画する。TCG では GL をソフトウェアで処理するので、既定のレンダラーでは描画に数分かかる。
+Windows ハイパーバイザー プラットフォームが有効な PC では `-Accel whpx` を付けられる。Core i7-14700F の PC で、デバッグビルドを使った全体の所要時間は、WHPX が 213 秒から 272 秒、TCG が 1,373 秒だった。TCG では、保存中のプロセスを 30 回終了させる手順だけで 880 秒かかった（WHPX では 56 秒）。この手順は、16 MB のノートを保存するプロセスを途中で終了させるたびに Vault を開き直し、版を読み直す。1 回の読み直しは、WHPX で 1.2 秒、TCG で 18 秒から 21 秒だった。スクリプトは、操作試験を WHPX では 600 秒、TCG では 2,700 秒で打ち切る。以前の上限の 300 秒は、TCG の所要時間より短かった。ゲストに CPU を 4 つ割り当てても、TCG の所要時間は 1,365 秒でほぼ変わらなかったので、操作試験の CPU は 1 つのままにしている。HTML アプリの部分は、WHPX のとき GTK の既定のレンダラーで描画し、TCG のとき Cairo で描画する。TCG では GL をソフトウェアで処理するので、既定のレンダラーでは描画に数分かかる。
 
 パレットを日本語で絞り込む 3 か所では、パレットが開いてから 1 秒待って入力を始める。xdotool は、キーボード配列にない文字を、空いているキーに 1 文字ずつ割り当てて送る。WHPX のゲストでは、パレットが開いた直後に「承認」を打つと、1 文字目が絞り込み欄に入らないことがあった。12 回のうち 3 回で、「認」だけの絞り込みで先頭に来る「提案を確認」が実行された。1 秒待ってから打った 12 回は、すべて「承認の取り消し」を実行した。待ち時間を入れる前は、全体を通した 8 回の実行のうち 5 回がこの手順で止まった。Wayland のための修正（[下の 5](#日本語入力と-wayland-の試験)）を入れていないクライアントでも、4 回のうち 1 回止まった。待ち時間を入れた後の 2 回は最後まで通った。
 
@@ -224,7 +224,7 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1 -Prepare
 pwsh -NoProfile -File scripts/linux-smoke.ps1 -Accel whpx -Session fcitx-wayland
 ```
 
-`-Prepare` は、sway、Fcitx 5、Mozc とその依存の [40 個のパッケージ](../scripts/linux-session.debs)（合計 23.3 MiB）も取得する。一覧は Debian 12.15 の Packages から作った。Packages の SHA-256 が InRelease の値と一致することと、InRelease の署名を確かめてある。ゲストに入る版は sway 1.7、wlroots 0.15.1、Fcitx 5.0.21、Mozc 2.28.4715.102、GTK 4.8.3、wtype 0.4 である。sway は root での起動を断るので、ゲストは試験用のユーザーを作り、その権限で試験を実行する。合格すると `SANUKITE_SESSION_OK` を返す。この試験のゲストには CPU を 4 つ割り当てる。上の 5 の失敗が、CPU が 1 つのゲストでは起きなかったからである。Core i7-14700F の PC で WHPX を使うと、1 つの試験は 14 秒から 57 秒で終わった。
+`-Prepare` は、sway、Fcitx 5、Mozc とその依存の [40 個のパッケージ](../scripts/linux-session.debs)（合計 23.3 MiB）も取得する。一覧は Debian 12.15 の Packages から作った。Packages の SHA-256 が InRelease の値と一致することと、InRelease の署名を確かめてある。ゲストに入る版は sway 1.7、wlroots 0.15.1、Fcitx 5.0.21、Mozc 2.28.4715.102、GTK 4.8.3、wtype 0.4 である。sway は root での起動を断るので、ゲストは試験用のユーザーを作り、その権限で試験を実行する。合格すると `SANUKITE_SESSION_OK` を返す。この試験のゲストには CPU を 4 つ割り当てる。上の 5 の失敗が、CPU が 1 つのゲストでは起きなかったからである。Core i7-14700F の PC で WHPX を使うと、1 つの試験は 14 秒から 57 秒で終わった。TCG でも 19 秒から 55 秒だった。
 
 Debian 12 のゲストでは `ibus` を実行できない。Debian 12 の IBus は 1.5.27 で、上の 2 と 3 が起きた 1.5.29 と版が違うので、Debian のパッケージの一覧には IBus を入れていない。`ibus` は [Ubuntu 24.04 のパッケージで作るゲスト](#ubuntu-2404-のパッケージでゲストを作る)で実行する。
 
@@ -245,6 +245,8 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1 -Accel whpx -Ubuntu -Session ibus
 
 1 行目は、[278 個のパッケージ](../scripts/linux-ubuntu.debs)（合計 168.1 MiB）を `archive.ubuntu.com` から取得し、SHA-256 を照合して `.tools/linux-ubuntu` に展開してから、操作試験を実行する。一覧は、2026 年 12 月 22 日の noble、noble-updates、noble-security の Packages（main と universe）から、依存をたどって作った。Packages の SHA-256 が InRelease の値と一致することと、InRelease の署名を確かめてある。署名した鍵の指紋は F6ECB3762474EDA9D21B7022871920D1991BC93C で、[Ubuntu の Wiki](https://wiki.ubuntu.com/SecurityTeam/FAQ) に載っている 2018 年のアーカイブの鍵と一致した。
 
+`archive.ubuntu.com` には、新しい版に置き換わった noble-updates の版が残っていなかった。2026 年 12 月 23 日に、libc6 の 2.39-0ubuntu8.12、8.6、8.1 と libgtk-4-1 の 4.14.5+ds-0ubuntu0.9、0ubuntu0.1 を求めると、5 つとも 404 が返り、Launchpad の `https://launchpad.net/ubuntu/+archive/primary/+files/` からは 5 つとも取得できた。一覧の 278 個のうち 133 個は noble-updates の版なので、更新が出たものから同じように取得できなくなると考えられる。そこで、`archive.ubuntu.com` から取得できなかったパッケージは、Launchpad からファイル名で取得する。どちらから取得しても、一覧の SHA-256 と照合する。取得先の `archive.ubuntu.com` をわざと存在しない場所に替えて試すと、278 個がすべて Launchpad から届き、SHA-256 も一致した。
+
 ゲストに入る版は、GTK 4.14.5、GtkSourceView 5.12.0、WebKitGTK 2.52.6、sway 1.9、wlroots 0.17.1、Fcitx 5.1.7、IBus 1.5.29（`ibus version` の表示は 1.5.29-rc2）、Mozc 2.28.4715.102、wtype 0.4、glibc 2.39 である。このゲストは、次の点でランナーと違う。
 
 - カーネルは Debian 12 の 6.1.0-50 のままである。
@@ -252,7 +254,7 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1 -Accel whpx -Ubuntu -Session ibus
 - 操作試験は root で動き、資格情報は GNOME Keyring の代わりに、ファイルへ保存する代用のプログラムが受け取る。5 つの試験は専用のユーザーで動く。
 - 試験が使わないパッケージを一覧から外した。Python、Perl、systemd、アイコンテーマ、GStreamer のプラグインなどである。
 
-Core i7-14700F の PC で WHPX を使うと、デバッグビルドの操作試験は 271 秒、5 つの試験はそれぞれ 22 秒から 57 秒で通った。CI と同じリリースビルドでは、操作試験が 212 秒、5 つの試験が 21 秒から 56 秒で通った。
+Core i7-14700F の PC で WHPX を使うと、デバッグビルドの操作試験は 271 秒、5 つの試験はそれぞれ 22 秒から 57 秒で通った。CI と同じリリースビルドでは、操作試験が 212 秒、5 つの試験が 21 秒から 56 秒で通った。TCG では、デバッグビルドの操作試験が 1,267 秒、5 つの試験が 18 秒から 56 秒で通った。
 
 ### Windows と Debian の同時接続
 

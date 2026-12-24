@@ -2,7 +2,7 @@
 
 [全体計画](../PLAN.md) ｜ [同期](sync.md) ｜ [Windows と共通の AI・公式同期設定](windows.md)
 
-GTK 4 と GtkSourceView 5 を使う Rust クライアント。本文と索引、保存、同期、提案の承認は Rust コアを直接呼び出す。Windows ホストから [クロスビルド](../scripts/linux-cross.ps1) した開発版を QEMU 上の Debian 12 と Ubuntu 24.04 で起動し、[自動試験](#自動試験)の操作が通ることを確認した。IBus と Fcitx 5 での日本語入力、Wayland での入力とクリップボードは、CI の Ubuntu 24.04 で[試験している](#日本語入力と-wayland-の試験)。実機での性能と、GNOME や KDE のセッションでの確認は別途必要。
+GTK 4 と GtkSourceView 5 を使う Rust クライアント。本文と索引、保存、同期、提案の承認は Rust コアを直接呼び出す。Windows ホストから [クロスビルド](../scripts/linux-cross.ps1) した開発版を QEMU 上の Debian 12 と Ubuntu 24.04 で起動し、[自動試験](#自動試験)の操作が通ることを確認した。IBus と Fcitx 5 での日本語入力、Wayland での入力とクリップボードは、CI の Ubuntu 24.04 で[試験している](#日本語入力と-wayland-の試験)。実機での性能と、実機の GNOME や KDE のセッションでの確認は別途必要。
 
 開発版のアーカイブを使う場合は Linux 上で `tar -xzf Sanukite-Linux-x64.tar.gz` を実行し、`linux-x64` ディレクトリで `./sanukite-desktop` を起動する。Ubuntu 24.04 では `libgtk-4-1`、`libgtksourceview-5-0`、`libsecret-tools`、`bubblewrap` を利用する。HTML アプリの表示には `libwebkitgtk-6.0-4` も使う。実行権限はアーカイブ内に設定済み。初回は Vault のコピーで試す。Ubuntu 24.04 で外部拡張と HTML アプリを使うには、先に [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル)を入れる。
 
@@ -174,7 +174,7 @@ Windows ハイパーバイザー プラットフォームが有効な PC では 
 
 ### 日本語入力と Wayland の試験
 
-[もう 1 つの試験](../scripts/linux-session.sh)は、入力メソッドか Wayland のコンポジターが要る操作を扱う。第 2 引数で内容を選ぶ。どれも一時ホームと試験専用のセッションバスを使う。表の上の 5 つは CI の Ubuntu 24.04 で実行する。9 つとも [Windows の PC のゲスト](#windows-の-pc-のゲストで実行する)で実行できる。IBus を使う 3 つ（`ibus`、`ibus-wayland`、`ibus-switch`）を実行できるゲストは、[Ubuntu 24.04 のパッケージで作るもの](#ubuntu-2404-のパッケージでゲストを作る)だけである。
+[もう 1 つの試験](../scripts/linux-session.sh)は、入力メソッドか Wayland のコンポジターが要る操作を扱う。第 2 引数で内容を選ぶ。どれも一時ホームと試験専用のセッションバスを使う。表の上の 5 つは CI の Ubuntu 24.04 で実行する。10 個とも [Windows の PC のゲスト](#windows-の-pc-のゲストで実行する)で実行できる。IBus を使う 4 つ（`ibus`、`ibus-wayland`、`ibus-switch`、`ibus-gnome`）を実行できるゲストは、[Ubuntu 24.04 のパッケージで作るもの](#ubuntu-2404-のパッケージでゲストを作る)だけである。
 
 | 引数 | 環境 | 確かめる内容 |
 | --- | --- | --- |
@@ -187,6 +187,7 @@ Windows ハイパーバイザー プラットフォームが有効な PC では 
 | `fcitx-switch` | Xvfb、Fcitx 5、Mozc | Fcitx に、英語（US）のキーボード、Mozc、ドイツ語のキーボードの 3 つを登録する。Ctrl を押したまま Space を繰り返し押して順に切り替え、切り替わった先を `fcitx5-remote` で確かめる。Mozc でかなと漢字を、2 つのキーボードで同じ 2 つのキーを入力すると、ドイツ語では「zy」、英語では「yz」がノートに入る。続けて、かなを変換している途中で入力メソッドをオフにして 2 つのキーを入力し、その後に Mozc へ戻して、もう一度かなを確定する。キーがノートに入って保存でき、前に確定した文字が重ねて入らないことを確かめる |
 | `ibus-switch` | Xvfb、IBus、Mozc | Mozc と英語（US）のキーボードのエンジンを、`ibus engine` コマンドで切り替える。それぞれで 1 行を入力し、`fcitx-switch` と同じように、変換の途中での切り替えと、戻した後の入力を確かめる |
 | `fcitx-candidates` | Xvfb、Fcitx 5、Mozc | クライアントが Fcitx に知らせる入力位置と、Fcitx が変換候補を並べるウィンドウの位置。1 行目の 2 文字目の後ろにキャレットを置いて、知らされた位置を読む。キャレットを文末に移してからその位置をクリックし、入力メソッドをオフにして打った 1 文字が、2 文字目の後ろに入ることを確かめる。次に、空の行でかなを変換して候補の一覧を出す。知らされた位置が、変換を始める前のキャレットの位置と同じで、候補のウィンドウの左上が、その位置の左端で行のすぐ下にあることを確かめる。パレットの絞り込み欄でも候補を出し、知らされた位置がパレットのウィンドウの中にあり、候補のウィンドウがそのすぐ下に出ることを確かめる。Escape を 2 回押すと変換が取り消されて候補のウィンドウが消え、ノートには何も入らない |
+| `ibus-gnome` | 画面のない GNOME Shell、IBus、Mozc、GTK の Wayland バックエンド | `ibus` と同じ操作を、sway の代わりに [GNOME Shell を画面なしで起動して](#gnome-shell-の上で試す)行う。IBus は GNOME Shell が起動する。GTK には入力メソッドのモジュールを指定せず、確定した文字が Wayland のテキスト入力のプロトコルで届いたことを確かめる。入力メソッドのオンとオフには、トップバーのメニューで入力ソースを選ぶときと同じ処理を使う。続けて、GNOME Shell が描く変換候補の一覧を、ノートとパレットの絞り込み欄で出す。GNOME Shell の持つキャレットの位置が、クライアントの知らせた位置にウィンドウの位置を足したものと一致し、一覧がその行のすぐ下から始まることを確かめる。最後に Super+Space を押し、入力ソースとノートがどうなったかを出力する。この結果は合否に使わない |
 
 ```sh
 sudo apt install dbus-daemon procps xvfb xauth xdotool dwm ibus ibus-gtk4 ibus-mozc fcitx5 fcitx5-modules fcitx5-frontend-gtk4 fcitx5-mozc sway wtype wl-clipboard
@@ -199,11 +200,14 @@ sh scripts/linux-session.sh apps/linux/target/release ibus-wayland
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release fcitx-switch
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release ibus-switch
 xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-session.sh apps/linux/target/release fcitx-candidates
+sh scripts/linux-session.sh apps/linux/target/release ibus-gnome
 ```
+
+`ibus-gnome` には、上のパッケージのほかに gnome-shell が要る。
 
 CI のランナーには IBus 1.5.29、Fcitx 5.1.7、Mozc 2.28.4715.102、sway 1.9、GTK 4.14.5 が入る。`fcitx-wayland-start` を除く 4 つは、[コミット c869056 の実行](https://github.com/hckaye/sanukite/actions/runs/51040986038)でも通った。次の[実行](https://github.com/hckaye/sanukite/actions/runs/51044110079)で `fcitx-wayland` が失敗し、下の 5 の修正を入れた。この修正、`fcitx-wayland-start`、ゲストに合わせて直した手順は、まずランナーと同じ版のパッケージで作った[ゲスト](#ubuntu-2404-のパッケージでゲストを作る)で、5 つとも通ることを確かめた。その後、[コミット 3ecb332 の実行](https://github.com/hckaye/sanukite/actions/runs/51334890153)で、5 つともランナーで通った。`fcitx-wayland-start` は、20 回の起動のどれでも、クライアントがウィンドウの最初の大きさに応えるより前にテキスト入力を求め、そのテキスト入力に sway からフォーカスの通知（`enter`）が届いたと報告した。
 
-`ibus-wayland`、`fcitx-switch`、`ibus-switch`、`fcitx-candidates` の 4 つは後から加えた。CI のワークフローには入れておらず、Core i7-14700F の PC の[ゲスト](#windows-の-pc-のゲストで実行する)だけで実行した。Ubuntu 24.04 のパッケージで作るゲストでは 4 つとも、Debian 12 のゲストでは Fcitx を使う 2 つが、3 回続けて通った。この 4 つを加えるときに、スクリプトの共通の手順を関数にまとめ直した。まとめ直した後のスクリプトでは、Ubuntu のパッケージのゲストで 9 つとも、Debian 12 のゲストで IBus を使わない 6 つが通った。ランナーでは実行していない。
+`ibus-wayland`、`fcitx-switch`、`ibus-switch`、`fcitx-candidates` の 4 つは後から加えた。CI のワークフローには入れておらず、Core i7-14700F の PC の[ゲスト](#windows-の-pc-のゲストで実行する)だけで実行した。Ubuntu 24.04 のパッケージで作るゲストでは 4 つとも、Debian 12 のゲストでは Fcitx を使う 2 つが、3 回続けて通った。この 4 つを加えるときに、スクリプトの共通の手順を関数にまとめ直した。その後に `ibus-gnome` を加えた。これも CI のワークフローには入れておらず、同じ PC の Ubuntu 24.04 のパッケージで作るゲストで 3 回続けて通った。`ibus-gnome` を加えた後のスクリプトでは、Ubuntu のパッケージのゲストで 10 個とも、Debian 12 のゲストで IBus を使わない 6 つが通った。後から加えた 5 つは、ランナーでは実行していない。
 
 Fcitx 5.1.7 の既定の設定には、次の入力メソッドへ移るキーがない（`EnumerateForwardKeys` が空）。Ctrl+Space は入力メソッドのオンとオフを切り替え、Ctrl を押したまま Space を押し続けると、押すたびに次の入力メソッドへ移る。`fcitx-switch` はこの操作で 3 つを一巡する。最初に書いた手順は Ctrl と左 Shift を押していて、入力メソッドが替わらずに止まった。直したのは試験の手順で、クライアントは直していない。
 
@@ -215,8 +219,8 @@ Fcitx 5.1.7 の既定の設定には、次の入力メソッドへ移るキー�
 
 - 入力メソッドは、Mozc が最初から有効になる設定を一時ホームに書いて起動する。切り替えは、Fcitx の既定のキーと、IBus のコマンドで確かめた。IBus のキーでの切り替えは確かめていない。試験は IBus をパネルなし（`--panel=disable`）で起動する。ゲストには `setxkbmap` がなく、IBus はこのコマンドを実行できなかったと記録するので、キーボード配列の違うエンジンも試していない。
 - ランナーと、`-Pictures` を付けないゲストには、日本語のフォントがない。文字と候補のウィンドウの見え方は、フォントを足したゲストの[画面の画像](#画面の画像を保存する)を目で見て確かめただけで、試験は判定しない。
-- 候補のウィンドウの位置は、Xvfb の上の Fcitx 5 でだけ確かめた。sway の上と、IBus の候補のウィンドウは確かめていない。
-- Wayland 上の日本語入力は、sway の上で、Fcitx 5 と Wayland のテキスト入力のプロトコルの組み合わせ、IBus と GTK の IBus のモジュールの組み合わせを確かめた。GNOME や KDE のセッションは確かめていない。IBus の入力を Wayland のテキスト入力のプロトコルで受ける経路も確かめていない。
+- 候補の位置は、Xvfb の上の Fcitx 5 のウィンドウと、GNOME Shell が描く一覧で確かめた。sway の上の候補と、Xvfb の上の IBus の候補は確かめていない。
+- Wayland 上の日本語入力は、sway の上で、Fcitx 5 と Wayland のテキスト入力のプロトコルの組み合わせ、IBus と GTK の IBus のモジュールの組み合わせを確かめた。GNOME は、画面のない GNOME Shell 46 の上で、IBus と Wayland のテキスト入力のプロトコルの組み合わせを確かめた。systemd や gnome-session のある実際の GNOME のセッション、実物のキーボード、KDE のセッションは確かめていない。
 
 この試験を通すまでに、クライアントを 5 か所直した。
 
@@ -254,7 +258,7 @@ Debian 12 のゲストの版に合わせて、試験の手順を 3 か所直し�
 
 #### Ubuntu 24.04 のパッケージでゲストを作る
 
-`-Ubuntu` を付けると、ゲストに入れるプログラムとライブラリが、Debian 12 のものから Ubuntu 24.04 のものに替わる。CI のランナーと同じ版の GTK、sway、Fcitx、IBus で、[GTK の操作試験](#自動試験)と 9 つの試験を手元で実行できる。`-CrossSync` とは併用できない。
+`-Ubuntu` を付けると、ゲストに入れるプログラムとライブラリが、Debian 12 のものから Ubuntu 24.04 のものに替わる。CI のランナーと同じ版の GTK、sway、Fcitx、IBus で、[GTK の操作試験](#自動試験)と 10 個の試験を手元で実行できる。`-CrossSync` とは併用できない。
 
 ```powershell
 pwsh -NoProfile -File scripts/linux-smoke.ps1 -Prepare -Ubuntu -Accel whpx
@@ -269,10 +273,35 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1 -Accel whpx -Ubuntu -Session ibus
 
 - カーネルは Debian 12 の 6.1.0-50 のままである。
 - クライアントは、Windows の PC で Debian 12 のライブラリに対してクロスビルドしたものである。ランナーは Ubuntu 24.04 の上でビルドする。
-- 操作試験は root で動き、資格情報は GNOME Keyring の代わりに、ファイルへ保存する代用のプログラムが受け取る。9 つの試験は専用のユーザーで動く。
+- 操作試験は root で動き、資格情報は GNOME Keyring の代わりに、ファイルへ保存する代用のプログラムが受け取る。10 個の試験は専用のユーザーで動く。
 - 試験が使わないパッケージを一覧から外した。Python、Perl、systemd、アイコンテーマ、GStreamer のプラグインなどである。
 
-Core i7-14700F の PC で WHPX を使うと、デバッグビルドの操作試験は 271 秒、5 つの試験はそれぞれ 22 秒から 57 秒で通った。CI と同じリリースビルドでは、操作試験が 212 秒、5 つの試験が 21 秒から 56 秒で通った。TCG では、デバッグビルドの操作試験が 1,267 秒、5 つの試験が 18 秒から 56 秒で通った。試験を 9 つにして[表示を 2 か所直した](#画面の画像を保存する)後のデバッグビルドでは、WHPX で、操作試験が 270 秒、9 つの試験が 24 秒から 61 秒で通った。Debian 12 のゲストでは、操作試験が 267 秒、6 つの試験が 20 秒から 57 秒で通った。
+Core i7-14700F の PC で WHPX を使うと、デバッグビルドの操作試験は 271 秒、5 つの試験はそれぞれ 22 秒から 57 秒で通った。CI と同じリリースビルドでは、操作試験が 212 秒、5 つの試験が 21 秒から 56 秒で通った。TCG では、デバッグビルドの操作試験が 1,267 秒、5 つの試験が 18 秒から 56 秒で通った。試験を 9 つにして[表示を 2 か所直した](#画面の画像を保存する)後のデバッグビルドでは、WHPX で、操作試験が 270 秒、9 つの試験が 24 秒から 61 秒で通った。Debian 12 のゲストでは、操作試験が 267 秒、6 つの試験が 20 秒から 57 秒で通った。`ibus-gnome` を加えた後は、Ubuntu のパッケージのゲストで、操作試験が 270 秒、10 個の試験が 23 秒から 76 秒で通った。いちばん長い 76 秒は `ibus-gnome` である。Debian 12 のゲストでは、操作試験が 271 秒、6 つの試験が 21 秒から 57 秒で通った。
+
+#### GNOME Shell の上で試す
+
+`-Ubuntu -Session ibus-gnome` は、Ubuntu 24.04 の標準のデスクトップが使う GNOME Shell を、画面なしでゲストに起動して `ibus-gnome` を実行する。
+
+```powershell
+pwsh -NoProfile -File scripts/linux-smoke.ps1 -Prepare -Ubuntu -Accel whpx -Session ibus-gnome
+```
+
+`-Prepare` は、GNOME Shell とそれが読み込むライブラリの [119 個のパッケージ](../scripts/linux-ubuntu-gnome.debs)（合計 24.2 MiB）を追加で取得する。一覧は、2026 年 12 月 24 日の noble と noble-updates の Packages から、gnome-shell の依存をたどって作った。Packages の SHA-256 が InRelease の値と一致することと、InRelease の署名を、上と同じ鍵で確かめてある。壁紙、Python、systemd、PipeWire のデーモンなど、試験が使わないパッケージは外した。ゲストに入る版は GNOME Shell 46.0（パッケージは 46.0-0ubuntu6~24.04.18）、Mutter 46.2、GJS 1.80.2 である。この 119 個は、ほかの試験のゲストには入れない。
+
+このゲストは、次の点で実際の GNOME のセッションと違う。
+
+- systemd、logind、gnome-session、gnome-settings-daemon、NetworkManager がない。GNOME Shell は、システムバスに接続できないと起動の途中で終了した。試験は、サービスが 1 つもないシステムバスを自分で用意する。
+- モニターは 1400×900 の仮想のもの 1 つで、GPU はない。実物のキーボードもない。試験は GNOME Shell の中に仮想のキーボードを作ってキーを送る。GNOME Shell が画面に出すキーボードと同じ仕組みで、キーは GNOME Shell の入力メソッドの処理を通ってからウィンドウに届く。
+- 試験は、GNOME Shell に JavaScript を実行させる D-Bus のメソッド（`org.gnome.Shell.Eval`）で、キーを送り、ウィンドウの題名と候補の一覧の位置を読む。このメソッドは、`--unsafe-mode` で起動した GNOME Shell だけが受け付ける。
+- IBus は GNOME Shell が起動する（`ibus-daemon --panel disable`）。GNOME Shell のソースでは、systemd に IBus のユニットがないときの起動である。入力ソースは、GSettings のキーファイルに Mozc と英語（US）のキーボードを書いて与える。
+
+クライアントは、この試験のために直した箇所がない。この試験で、クライアントの外の動作が 3 つ分かった。
+
+**Super+Space で入力ソースが替わらなかった。** Mozc がかなを受け付けている状態で、ノートにフォーカスがあるときに Super+Space を押すと、入力ソースは Mozc のままで、ノートに全角の空白が入った。IBus の通信の記録では、GNOME Shell は Space のキーを Mod4（Super）の修飾つきで IBus に渡し、Mozc は処理したと答えていた。上流の Mutter 46.2 のソース（`src/core/events.c`）は、キーを自分のショートカットと照合するより前に、テキスト入力を使うウィンドウの入力メソッドへ渡す。ゲストの Mozc と同じ版（2.28.4715.102）の IBus エンジンのソース（Debian 12 のパッケージの `src/unix/ibus/key_translator.cc`）が読む修飾キーは Shift、Control、Alt、Caps Lock で、Super は読まない。Fedora の不具合報告には、Super+Space で Mozc から英語の入力に戻れないという題のもの（[2257171](https://bugzilla.redhat.com/show_bug.cgi?id=2257171)）と、Super+Space が一部の入力メソッドで働かないという題のもの（[2259218](https://bugzilla.redhat.com/show_bug.cgi?id=2259218)）がある。クライアントの側には直す箇所がないので、試験は入力ソースをメニューと同じ処理で切り替え、Super+Space の結果は出力するだけにした。実機の Ubuntu 24.04 で同じことが起こるかは確かめていない。
+
+**候補の一覧の横の位置が、変換の 1 つ前の状態の位置になることがあった。** クライアントの通信の記録では、変換中の文字列が変わるたびに、GTK がキャレットの位置を GNOME Shell に送っていた。送られた位置は、どれも、文字列が変わる前のキャレットの位置だった。かなを打ち終えたときのキャレットは文字列の右端にあり、変換を始めると左端へ移るが、GNOME Shell に届く位置は、次に文字列が変わるまで右端のままである。候補の一覧は、文字列の右端の下に出てそのまま動かなかった実行と、左端の下に出た実行があった。縦の位置は、どの実行でも行のすぐ下だった。右端の下に出た実行で、一覧にレイアウトをもう一度求めると、一覧は左端のキャレットの下へ移った。GNOME Shell 46.0 のソース（`js/ui/ibusCandidatePopup.js` と `js/ui/boxpointer.js`）では、新しい位置が届くと、位置を表す目印を動かしてから一覧のレイアウトを求め、一覧はレイアウトのときに目印の配置を読む。ゲストの GTK と同じ版（4.14.5）のソース（`gtk/gtkimcontextwayland.c`）では、キャレットの位置を受け取る関数は値を保存するだけで、コンポジターへ送る処理は、入力メソッドからの変更を反映した直後などにだけ呼ばれる。2026 年 12 月 25 日の GTK の main ブランチでは、同じ関数が次のレイアウトの処理を要求し、レイアウトのあとで、位置が変わっていればコンポジターへ送る。GtkTextView は、自分の入力コンテキストをアプリケーションに渡す関数を持たないので、クライアントでは直していない。試験は、一覧の左端が、その文字列の変換中にクライアントが知らせた位置のどれかにあることを確かめる。
+
+**起動の途中で入力デバイスが増えると、GNOME Shell が何も描かなくなった。** 試験が仮想のキーボードを作るのが、GNOME Shell が起動を終える前だった実行のうち 2 回で、GNOME Shell は 1 フレームも描かず、起動の処理が終わらなかった。この状態は、起動を終えた GNOME Shell でも作れた。ステージを非表示にしてから仮想のデバイスを 1 つ作ると、ステージを表示し直して再描画を求めても、フレームは描かれなかった。デバイスを作らずに同じことをすると描かれた。描かなくなったステージでタイムラインを 1 つ始めるとフレームが描かれ、その後は再描画の求めにも応じた。上流の Mutter 46.2 に入っている Clutter のソース（`clutter/clutter/clutter-stage.c`）では、ステージは、イベントが待ち行列にあって、更新を予約済みとする印が立っているあいだ、フレームを予約しない。この印は 1 フレームを最後まで処理したときに消え、ステージが表示されていないあいだに来たフレームでは消えない（`clutter-stage-view.c`）。試験は、GNOME Shell が起動を終えたと答えるまで、仮想のキーボードを作らない順序にした。この順序にしてから、起動までを 20 回くり返し、20 回とも GNOME Shell は起動を終えた。実物の入力デバイスがある実機で同じことが起こるかは確かめていない。
 
 #### 画面の画像を保存する
 
@@ -287,6 +316,12 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1 -Prepare -Ubuntu -Pictures -Accel 
 ![Linux 版でかなを変換している画面。変換中の行のすぐ下に候補の一覧が出ている](images/linux-candidates.png)
 
 この画像で、ウィンドウの日本語の表示、変換中の文字、行のすぐ下に出る候補の一覧を目で確かめた。`-Pictures` を付けないゲストでは、日本語の文字はどれも、文字の番号を書いた四角で表示される。
+
+`-Session ibus-gnome` に `-Pictures` を付けると、候補の一覧を出したときの GNOME Shell の画面を 2 枚、PNG で保存する。ノートで出したときと、パレットの絞り込み欄で出したときである。GNOME Shell が自分の画面を PNG にするので、xwd は使わない。
+
+![GNOME Shell の上の Linux 版でかなを変換している画面。変換中の行のすぐ下に、GNOME Shell の描く候補の一覧が出ている](images/linux-gnome-candidates.png)
+
+この画像のキャレットは変換中の文字列の左端にあり、一覧は右端の下に出ている。[上に書いた](#gnome-shell-の上で試す)、変換の 1 つ前の状態の位置である。キャレットのある左端の下に出た実行もある。
 
 画像から、表示の不具合を 2 つ見つけて直した。集中モードのボタンの記号（U+26F6）は、ゲストに入る DejaVu と Noto Sans CJK のどのフォントにもなく、フォントを足したゲストでも四角で表示されていた。DejaVu Sans にある記号（U+25A3）に替えた。コマンドパレットは、ショートカットを GTK に渡す書き方（`<Ctrl><Shift>o`）のまま表示していた。ウィンドウのほかの場所と同じ書き方（Ctrl+Shift+O）に直した。
 
@@ -316,4 +351,4 @@ Debian 12 のゲストで、閲覧と分割の切り替えと入力を 160 回�
 
 ## Linux 実機での確認事項
 
-既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、複数の入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、入力メソッドのオンとオフ、Fcitx 5 の入力メソッドの切り替えと候補ウィンドウの位置（Xvfb の上）、sway 上の Fcitx 5 と IBus での入力、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管とロックの解除、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。QR カメラ読取、署名付きパッケージは未対応。
+既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、複数の入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、入力メソッドのオンとオフ、Fcitx 5 の入力メソッドの切り替えと候補ウィンドウの位置（Xvfb の上）、sway 上の Fcitx 5 と IBus での入力、画面のない GNOME Shell の上の IBus での入力と候補の一覧の位置、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管とロックの解除、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。QR カメラ読取、署名付きパッケージは未対応。

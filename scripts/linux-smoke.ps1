@@ -6,10 +6,11 @@
 # -Ubuntu fills the guest with the programs and libraries of Ubuntu 24.04 in place of those of
 # Debian 12, on the same kernel, for the smoke test or a session check. Only that guest has
 # IBus. -Prepare fetches these packages when -Ubuntu is given too.
-# -Pictures adds a Japanese font to that guest and saves pictures of the screen that the check
-# fcitx-candidates takes, for a person to look at.
+# -Pictures adds a Japanese font to that guest and saves pictures of the screen that the
+# checks fcitx-candidates and ibus-gnome take, for a person to look at. The check ibus-gnome
+# adds GNOME Shell and what it loads to that guest.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
-    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates')][string]$Session='',
+    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-gnome')][string]$Session='',
     [switch]$Ubuntu, [switch]$Pictures)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -18,12 +19,13 @@ $vm=[IO.Directory]::CreateDirectory("$root/.tools/linux-vm").FullName
 $packages=[IO.Directory]::CreateDirectory("$root/.tools/linux-cross").FullName
 if ($Session -and $CrossSync) { throw 'A session check and the test between two systems run in guests of their own.' }
 if ($Ubuntu -and $CrossSync) { throw 'The test between two systems runs in the guest with the packages of Debian.' }
-if ($Session -in 'ibus','ibus-wayland','ibus-switch' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
-if ($Pictures -and !($Ubuntu -and $Session -eq 'fcitx-candidates')) { throw 'Pictures are taken in the check fcitx-candidates with the packages of Ubuntu. Add -Ubuntu -Session fcitx-candidates.' }
+if ($Session -in 'ibus','ibus-wayland','ibus-switch','ibus-gnome' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
+if ($Pictures -and !($Ubuntu -and $Session -in 'fcitx-candidates','ibus-gnome')) { throw 'Pictures are taken in the checks fcitx-candidates and ibus-gnome with the packages of Ubuntu. Add -Ubuntu and one of them as -Session.' }
 $manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
 $sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
 $ubuntuPackages=Get-Content "$PSScriptRoot/linux-ubuntu.debs"
 $fontPackages=Get-Content "$PSScriptRoot/linux-ubuntu-fonts.debs"
+$gnomePackages=Get-Content "$PSScriptRoot/linux-ubuntu-gnome.debs"
 $ubuntuCache=[IO.Directory]::CreateDirectory("$root/.tools/linux-ubuntu").FullName
 . "$PSScriptRoot/linux-packages.ps1"
 
@@ -53,6 +55,9 @@ if ($Prepare) {
         if ($Pictures) {
             Get-SanukiteDebianPackages $fontPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
         }
+        if ($Session -eq 'ibus-gnome') {
+            Get-SanukiteDebianPackages $gnomePackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
+        }
     }
 }
 Get-SanukiteArtifact linux 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/linux' 'd8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d'
@@ -71,18 +76,26 @@ if ($Ubuntu) {
     $packages=$ubuntuCache
     # The runner of the CI has no Japanese font, and neither has this guest without -Pictures.
     if ($Pictures) { $manifest+=$fontPackages }
+    # GNOME Shell and what it loads, for the one check that runs under it.
+    if ($Session -eq 'ibus-gnome') { $manifest+=$gnomePackages }
 }
 
-# The check prints a picture as the lines of a gzipped dump of xwd in base64, between two
-# marks. A dump of 24 or 32 bits for a pixel, with the low byte first, has its pixels as a BMP
-# file has them from the top down. Its rows can be longer than those of the file: Xvfb gave
-# 5600 bytes to a row of 1400 pixels of 24 bits.
+# The check prints a picture in base64 between two marks: a PNG file where the first mark says
+# so, and else a gzipped dump of xwd. A dump of 24 or 32 bits for a pixel, with the low byte
+# first, has its pixels as a BMP file has them from the top down. Its rows can be longer than
+# those of the file: Xvfb gave 5600 bytes to a row of 1400 pixels of 24 bits.
 function Save-SanukitePictures([string]$Log,[string]$Directory) {
     $name=$null
     $text=[Text.StringBuilder]::new()
     # QEMU still has the log open for writing, which Get-Content allows.
     foreach ($line in Get-Content -LiteralPath $Log) {
-        if ($line -match '^PICTURE_BEGIN ([a-z-]+)\s*$') { $name=$Matches[1]; [void]$text.Clear(); continue }
+        if ($line -match '^PICTURE_BEGIN ([a-z-]+)( png)?\s*$') { $name=$Matches[1]; $png=[bool]$Matches[2]; [void]$text.Clear(); continue }
+        if ($name -and $png -and $line -match '^PICTURE_END ') {
+            [IO.File]::WriteAllBytes((Join-Path $Directory "$name.png"),[Convert]::FromBase64String($text.ToString()))
+            Write-Host "Saved $(Join-Path $Directory "$name.png")"
+            $name=$null
+            continue
+        }
         if ($name -and $line -match '^PICTURE_END ') {
             $unpacked=[IO.MemoryStream]::new()
             $gzip=[IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($text.ToString())),[IO.Compression.CompressionMode]::Decompress)
@@ -151,7 +164,7 @@ try {
                 if ($Ubuntu -and $path -cmatch '^(bin|lib|lib64)(/|$)') { $path="usr/$path" }
                 # Of the Japanese font, the faces without serifs are enough for the pictures.
                 if ($path -cmatch 'NotoSerifCJK') {continue}
-                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus))') {continue}
+                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|gnome-shell|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus|gnome-shell))') {continue}
                 switch ($entry.EntryType.ToString()) {
                     'Directory' { Add-GuestEntry $path 0x41ed }
                     'RegularFile' { Add-GuestEntry $path (0x8000 -bor ([int]$entry.Mode -band 0x1ff)) $entry.DataStream $entry.Length }

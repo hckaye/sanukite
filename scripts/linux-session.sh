@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nine checks of the GTK client that need more of a desktop session than the smoke test:
+# Ten checks of the GTK client that need more of a desktop session than the smoke test:
 #   ibus           Japanese input through IBus with Mozc, inside an isolated Xvfb
 #   fcitx          the same input through Fcitx 5 with Mozc
 #   wayland        typing, saving and the clipboard on the Wayland backend, under a headless sway
@@ -9,12 +9,14 @@
 #   fcitx-switch   three input methods of Fcitx 5 in turn, and one turned off in a composition
 #   ibus-switch    two engines of IBus in turn, also in the middle of a composition
 #   fcitx-candidates  that the list of candidates of Fcitx 5 is under the line of the caret
+#   ibus-gnome     the Japanese input and the list of candidates under a GNOME Shell with no screen
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
-# Needs dbus-daemon and procps, then xdotool and dwm for the first two and the last three, with
-# ibus, ibus-gtk4 and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and fcitx5-mozc, and sway
-# and wtype for the others, with wl-clipboard for the third, fcitx5, fcitx5-modules and
-# fcitx5-mozc for the fourth and fifth, and ibus, ibus-gtk4 and ibus-mozc for the sixth. The
-# pictures of the last one need xwd.
+# Needs dbus-daemon and procps, then xdotool and dwm for the first two and for the seventh to
+# the ninth, with ibus, ibus-gtk4 and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and
+# fcitx5-mozc, and sway and wtype for the third to the sixth, with wl-clipboard for the third,
+# fcitx5, fcitx5-modules and fcitx5-mozc for the fourth and fifth, and ibus, ibus-gtk4 and
+# ibus-mozc for the sixth. The last one needs gnome-shell, ibus and ibus-mozc. The pictures of
+# the ninth need xwd.
 set -eu
 desktop=$(cd "$1" && pwd)
 mode=$2
@@ -56,6 +58,24 @@ cleanup() {
             grep -o 'member=[A-Za-z]*' trace.log | sort | uniq -c | sort -rn | head -n 30 || :
             grep -E 'member=(CreateInputContext|FocusIn|FocusOut|ProcessKeyEvent|SetGlobalEngine)|object path "/org/freedesktop/IBus/InputContext|string "(gtk|fake|ibus)' trace.log | sed 's/time=[0-9.]* //' | cut -c1-200 | head -n 60 || :
             find "$work" -maxdepth 4 \( -path '*mozc*' -o -path '*/ibus/bus/*' -o -path '*fcitx5*' \) | head -n 20 || :
+        elif [ "$mode" = ibus-gnome ]; then
+            echo "Windows, with a mark at the one that has the keyboard: $(cat titles 2>&1 | tr '\n' '|')"
+            echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
+            echo "Engine: $(ibus engine 2>&1 || :)"
+            for question in 'Main.layoutManager._startingUp' 'global.stage.get_frame_counter()' \
+                'Main.actionMode' 'Main.overview.visible' 'Main.sessionMode.currentMode' \
+                'Main.panel.statusArea.keyboard._inputSourceManager._mruSources.map(source => source.id)' \
+                'Main.panel.statusArea.keyboard._inputSourceManager.currentSource.id' \
+                "new imports.gi.Gio.Settings({schema_id: 'org.gnome.desktop.wm.keybindings'}).get_strv('switch-input-source')" \
+                'global.stage.key_focus ? global.stage.key_focus.toString() : null' \
+                'global.display.focus_window ? global.display.focus_window.get_title() : null'; do
+                echo "$question: $(gdbus call --session --timeout 20 --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval "$question" 2>&1 || :)"
+            done
+            echo 'The last keys that reached IBus, each with its symbol, its code and its modifiers, and the answers:'
+            grep -A 3 -E 'member=ProcessKeyEvent|^method return' trace.log | grep -E 'uint32|boolean' | tail -n 40 | tr '\n' ' ' | sed 's/   *uint32/ uint32/g; s/boolean/\n boolean/g' || :
+            echo
+            echo 'Text input between the client and the shell:'
+            grep 'zwp_text_input_v3' wire.log | sed 's/^\[[ 0-9.]*\] *//' | tail -n 12 || :
         elif [ -n "${SWAYSOCK:-}" ]; then
             echo 'Windows:'
             swaymsg -t get_tree 2>&1 | grep -E '"(name|focused)":' || :
@@ -79,10 +99,10 @@ cleanup() {
         for note in notes/*.md; do
             if [ -f "$note" ]; then echo "$note:"; od -c "$note" | head -n 12; fi
         done
-        for log in client.log sway.log input.log; do
+        for log in client.log sway.log shell.log input.log; do
             if [ -s "$log" ]; then echo "$log:"; grep -v '^ \|^$' "$log" | tail -n 25; fi
         done
-        ps -eo pid,ppid,args | grep -E 'ibus|fcitx|mozc|sway|sanukite|portal' | grep -v grep || :
+        ps -eo pid,ppid,args | grep -E 'ibus|fcitx|mozc|sway|gnome|sanukite|portal' | grep -v grep || :
     fi
     # The end of each helper is awaited. In a run with Fcitx, whose helpers were only told to
     # end, the folder got a new entry while it was being removed.
@@ -90,6 +110,12 @@ cleanup() {
         if [ -n "$helper" ]; then
             kill "$helper" 2>/dev/null || :
             wait "$helper" 2>/dev/null || :
+            # The IBus that GNOME Shell started is no child of this script to wait for.
+            n=0
+            while kill -0 "$helper" 2>/dev/null && [ "$n" -lt 50 ]; do
+                n=$((n+1))
+                sleep 0.1
+            done
         fi
     done
     if [ -n "${input:-}" ]; then
@@ -105,7 +131,9 @@ cleanup() {
             fi
         done
     fi
-    if [ -n "${bus:-}" ]; then kill "$bus" 2>/dev/null || :; fi
+    for daemon in "${bus:-}" "${system:-}"; do
+        if [ -n "$daemon" ]; then kill "$daemon" 2>/dev/null || :; fi
+    done
     cd /
     if ! rm -rf -- "$work"; then
         echo 'Left in the folder of the test:'
@@ -212,6 +240,213 @@ titles() { swaymsg -t get_tree | grep -o '"name": \{0,1\}"[^"]*"' | sed 's/^"nam
 # wtype brings a keyboard with a layout of its own for each call. A key sent in the same
 # moment is read with the layout before it, so every call waits first.
 keys() { wtype -s 300 "$@"; }
+# A GNOME Shell without a screen takes the place of sway. It starts IBus itself, as it does in
+# a session without the unit of systemd for IBus, and reads its input sources from a file of
+# settings: Mozc first, then the keyboard of the United States.
+start_gnome() {
+    unset DISPLAY GTK_IM_MODULE XMODIFIERS
+    mkdir -p "$XDG_CONFIG_HOME/glib-2.0/settings"
+    printf "[org/gnome/desktop/input-sources]\nsources=[('ibus', 'mozc-jp'), ('xkb', 'us')]\n" > "$XDG_CONFIG_HOME/glib-2.0/settings/keyfile"
+    # The shell ends at its start without a system bus. This one is of the test alone and has
+    # no service on it, so the shell finds no login manager, network or battery.
+    sed "s/<type>session</<type>system</; s|unix:tmpdir=[^<]*|unix:path=$XDG_RUNTIME_DIR/system|" bus.conf > system.conf
+    set -- $(dbus-daemon --config-file="$work/system.conf" --fork --print-pid=1)
+    system=$1
+    DBUS_SYSTEM_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/system" GSETTINGS_BACKEND=keyfile NO_AT_BRIDGE=1 gnome-shell --headless --no-x11 --virtual-monitor 1400x900 --unsafe-mode > shell.log 2>&1 &
+    compositor=$!
+    socket() { ls "$XDG_RUNTIME_DIR"/wayland-?; }
+    await socket
+    WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-? | head -1)")
+    export WAYLAND_DISPLAY
+}
+# The shell runs a line of JavaScript for the test, which it does in its unsafe mode only.
+shell() {
+    answer=$(gdbus call --session --timeout 60 --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval "$1" 2>&1) || :
+    case $answer in
+        '(true,'*) ;;
+        *) echo "The shell answered $answer to $1"; return 1 ;;
+    esac
+}
+# What japanese_input needs from the keyboard and the windows of a session under GNOME Shell.
+# The keys come from a keyboard that the shell makes inside itself, as its keyboard on the
+# screen does, so they pass the input method of the shell on their way to the window.
+gnome_input() {
+    cat > keys.js <<'KEYS'
+(() => {
+    const {Clutter, Gio, GLib, Shell} = imports.gi;
+    const keyboard = Clutter.get_default_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const wait = time => new Promise(done => GLib.timeout_add(GLib.PRIORITY_DEFAULT, time, () => {
+        done();
+        return GLib.SOURCE_REMOVE;
+    }));
+    const key = (value, state) => keyboard.notify_keyval(GLib.get_monotonic_time(), value, state);
+    const named = name => name.length === 1 ? Clutter.unicode_to_keysym(name.codePointAt(0)) : Clutter[`KEY_${name}`];
+    const tap = async name => {
+        key(named(name), Clutter.KeyState.PRESSED);
+        await wait(40);
+        key(named(name), Clutter.KeyState.RELEASED);
+    };
+    global.sanukite = {
+        async type(text) {
+            for (const letter of text) {
+                await tap(letter);
+                await wait(150);
+            }
+        },
+        tap,
+        async chord(modifier, name) {
+            key(named(modifier), Clutter.KeyState.PRESSED);
+            await wait(100);
+            await tap(name);
+            await wait(100);
+            key(named(modifier), Clutter.KeyState.RELEASED);
+        },
+        titles(path) {
+            const windows = global.get_window_actors().map(actor => actor.meta_window);
+            const focus = global.display.focus_window;
+            GLib.file_set_contents(path, windows.map(window => `${window === focus ? '*' : ' '}${window.get_title()}\n`).join(''));
+        },
+        // Where the shell has the caret of the client, its list of candidates and the
+        // window with the keyboard, as values for the script of the test.
+        candidates(path) {
+            const list = Main.layoutManager.uiGroup.get_children()
+                .find(actor => actor.style_class === 'candidate-popup-boxpointer');
+            const caret = list._dummyCursor;
+            const [left, top] = list.get_transformed_position();
+            const [wide, high] = list.get_transformed_size();
+            const surface = global.display.focus_window.get_buffer_rect();
+            const values = {
+                VISIBLE: list.visible ? 1 : 0, LEFT: left, TOP: top, WIDE: wide, HIGH: high,
+                CARET_X: caret.x, CARET_Y: caret.y, CARET_W: caret.width, CARET_H: caret.height,
+                SURFACE_X: surface.x, SURFACE_Y: surface.y,
+            };
+            GLib.file_set_contents(path, Object.entries(values).map(([name, value]) => `${name}=${Math.round(value)}\n`).join(''));
+        },
+        // What the shell draws, as a PNG file.
+        async picture(path) {
+            const stream = Gio.File.new_for_path(path).replace(null, false, Gio.FileCreateFlags.NONE, null);
+            await new Promise((done, failed) => new Shell.Screenshot().screenshot(false, stream, (shot, result) => {
+                try {
+                    shot.screenshot_finish(result);
+                    done();
+                } catch (error) {
+                    failed(error);
+                }
+            }));
+            stream.close(null);
+        },
+        // The next input source, chosen as its entry in the menu of the top bar chooses it.
+        next() {
+            const manager = Main.panel.statusArea.keyboard._inputSourceManager;
+            const sources = Object.values(manager.inputSources);
+            sources[(manager.currentSource.index + 1) % sources.length].activate(true);
+        },
+    };
+    return true;
+})()
+KEYS
+    shell "eval(new TextDecoder().decode(imports.gi.GLib.file_get_contents('$work/keys.js')[1]))"
+    type_text() { shell "global.sanukite.type('$1')"; }
+    press() { shell "global.sanukite.tap('$1')"; }
+    compose() {
+        type_text "$1"
+        shift
+        for key do
+            sleep 1
+            press "$key"
+        done
+    }
+    with_ctrl() { shell "global.sanukite.chord('Control_L', '$1')"; }
+    # The titles of the windows of the shell, one in a line after a mark for the one that has
+    # the keyboard.
+    titles() { shell "global.sanukite.titles('$work/titles')" && cut -c2- titles; }
+    shown() { titles | grep -Eq -- "$1"; }
+    confirm() { press Tab; sleep 0.3; press Tab; sleep 0.3; press Return; }
+}
+# The list of candidates that GNOME Shell draws itself, at the place of the caret that the
+# client told it through the text input of Wayland. A session under the shell defines the keys.
+gnome_candidates() {
+    # The places of the caret that the client told since a line of its log, counted from the
+    # corner of its window: x, y, width and height, one place in a line.
+    told() { tail -n "+$(($1 + 1))" wire.log | grep -o 'set_cursor_rectangle([-0-9, ]*)' | sed 's/.*(//; s/)//; s/,//g'; }
+    measure() { shell "global.sanukite.candidates('$work/candidates')" && . ./candidates; }
+    listed() { measure && test "$VISIBLE" = 1; }
+    gone() { measure && test "$VISIBLE" = 0; }
+    # The shell has the caret where the client told it last, and its list begins right under
+    # that line. GTK 4.14 tells a place together with each change of a composition, and it is
+    # the place that the caret had before that change. So the left end of the list is at one
+    # of the places that the client told while it composed this text: at the last one in some
+    # runs, and in others at the one before, where the list then stayed.
+    under() {
+        set -- $(told "$1" | tail -n 1)
+        echo "The client told $1,$2 with a height of $4 in its window at $SURFACE_X,$SURFACE_Y; the shell has the caret at $CARET_X,$CARET_Y and its candidates at $LEFT,$TOP"
+        test "$CARET_X" = $((SURFACE_X + $1))
+        test "$CARET_Y" = $((SURFACE_Y + $2))
+        test "$CARET_H" = "$4"
+        test "$TOP" = $((CARET_Y + CARET_H))
+    }
+    beside() { told "$1" | cut -d' ' -f1 | grep -Fxq "$((LEFT - SURFACE_X))"; }
+    # With SANUKITE_PICTURES set, the screen of the shell goes into the output as a PNG file.
+    shot() {
+        if [ -n "${SANUKITE_PICTURES:-}" ]; then
+            shell "global.sanukite.picture('$work/$1.png')"
+            echo "PICTURE_BEGIN $1 png"
+            base64 "$1.png"
+            echo "PICTURE_END $1"
+        fi
+    }
+    echo 'Listing the candidates of a conversion under the line of the caret'
+    with_ctrl End
+    press Return
+    sleep 1
+    from=$(wc -l < wire.log)
+    type_text nihongo
+    sleep 1
+    press space
+    sleep 1
+    # The second Space opens the list.
+    press space
+    await listed
+    sleep 1
+    measure
+    shot gnome-candidates
+    under "$from"
+    beside "$from"
+    press Escape
+    sleep 1
+    press Escape
+    await gone
+    echo 'Listing the candidates under the filter of the palette'
+    with_ctrl p
+    await shown '^コマンド$'
+    sleep 1
+    from=$(wc -l < wire.log)
+    type_text ya
+    sleep 1
+    press space
+    sleep 1
+    press space
+    await listed
+    sleep 1
+    measure
+    shot gnome-palette-candidates
+    under "$from"
+    beside "$from"
+    press Escape
+    sleep 1
+    press Escape
+    await gone
+    shown '^コマンド$' > /dev/null
+    press Escape
+    closed() { ! shown '^コマンド$'; }
+    await closed
+    sleep 1
+    with_ctrl s
+    sleep 2
+    # Nothing of the two conversions that were given up is in the note.
+    test "$(grep -c . notes/*.md)" = 4
+}
 # What japanese_input needs from the keyboard and the windows of a session under sway.
 sway_input() {
     type_text() { keys -d 150 "$1"; }
@@ -774,6 +1009,66 @@ elif [ "$mode" = ibus-wayland ]; then
         echo 'The text did not come from IBus on its bus'
         exit 1
     fi
+elif [ "$mode" = ibus-gnome ]; then
+    echo "Starting $(gnome-shell --version) without a screen, with $(ibus version) and Mozc, beside GTK on Wayland"
+    unset IBUS_ENABLE_SYNC_MODE FCITX_ENABLE_SYNC_MODE
+    export XDG_SESSION_TYPE=wayland
+    ibus_settings
+    start_gnome
+    # The shell answers before it has ended its start. Until then the test only asks it whether
+    # it has, and makes its keyboard afterwards. In two starts, the keyboard was made while the
+    # shell did not show its stage yet, and the shell then drew no frame and never ended its
+    # start. In Clutter 46.2 the stage schedules no frame while an event waits in its queue and
+    # an update is marked as scheduled, and a frame that comes while the stage is hidden leaves
+    # that mark set.
+    started() { shell "Main.layoutManager._startingUp ? (() => { throw new Error('The shell is starting'); })() : true"; }
+    await started
+    gnome_input
+    # The shell starts with its overview open, where keys go to its search.
+    shell 'Main.overview.hide()'
+    # The IBus that the shell started for this home.
+    spawned() {
+        for pid in $(pgrep -x ibus-daemon); do
+            if tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" | grep -Fxq "HOME=$work"; then
+                input=$pid
+                return 0
+            fi
+        done
+        return 1
+    }
+    await spawned
+    await ibus address
+    dbus-monitor --address "$(ibus address)" > trace.log 2>&1 &
+    trace=$!
+    # GTK is left to choose how it reaches the input method, and what it says to the shell
+    # goes to a log.
+    WAYLAND_DEBUG=1 GDK_BACKEND=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2> wire.log &
+    client=$!
+    engine() { test "$(ibus engine)" = mozc-jp; }
+    # The other input source is chosen as in the menu of the top bar. The keys of GNOME for
+    # it are Super with Space, which the shell hands to the input method first, and Mozc
+    # takes them as a space while it composes kana: the last step reports that.
+    toggle() { shell 'global.sanukite.next()'; }
+    state() {
+        case $1 in
+            1) test "$(ibus engine)" = xkb:us::eng ;;
+            *) test "$(ibus engine)" = mozc-jp ;;
+        esac
+    }
+    await shown 'Sanukite'
+    sleep 2
+    japanese_input
+    if ! grep -q 'zwp_text_input_v3[@#][0-9]*\.commit_string' wire.log; then
+        echo 'The text did not come through the text input of Wayland'
+        exit 1
+    fi
+    gnome_candidates
+    # Reported and not judged. It leaves the note with whatever the keys put into it.
+    shell "global.sanukite.chord('Super_L', 'space')"
+    sleep 2
+    with_ctrl s
+    sleep 2
+    echo "After Super with Space the input source is $(ibus engine 2>/dev/null), and the last line of the note has $(tail -n 1 notes/*.md | od -An -c | tr -s ' \n' ' ')"
 else
     echo "Unknown check: $mode"
     exit 2

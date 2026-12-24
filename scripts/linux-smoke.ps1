@@ -7,10 +7,10 @@
 # Debian 12, on the same kernel, for the smoke test or a session check. Only that guest has
 # IBus. -Prepare fetches these packages when -Ubuntu is given too.
 # -Pictures adds a Japanese font to that guest and saves pictures of the screen that the
-# checks fcitx-candidates and ibus-gnome take, for a person to look at. The check ibus-gnome
-# adds GNOME Shell and what it loads to that guest.
+# checks fcitx-candidates, ibus-candidates and ibus-gnome take, for a person to look at. The
+# check ibus-gnome adds GNOME Shell and what it loads to that guest.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
-    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-gnome')][string]$Session='',
+    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-candidates','ibus-gnome')][string]$Session='',
     [switch]$Ubuntu, [switch]$Pictures)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -19,8 +19,8 @@ $vm=[IO.Directory]::CreateDirectory("$root/.tools/linux-vm").FullName
 $packages=[IO.Directory]::CreateDirectory("$root/.tools/linux-cross").FullName
 if ($Session -and $CrossSync) { throw 'A session check and the test between two systems run in guests of their own.' }
 if ($Ubuntu -and $CrossSync) { throw 'The test between two systems runs in the guest with the packages of Debian.' }
-if ($Session -in 'ibus','ibus-wayland','ibus-switch','ibus-gnome' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
-if ($Pictures -and !($Ubuntu -and $Session -in 'fcitx-candidates','ibus-gnome')) { throw 'Pictures are taken in the checks fcitx-candidates and ibus-gnome with the packages of Ubuntu. Add -Ubuntu and one of them as -Session.' }
+if ($Session -in 'ibus','ibus-wayland','ibus-switch','ibus-candidates','ibus-gnome' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
+if ($Pictures -and !($Ubuntu -and $Session -in 'fcitx-candidates','ibus-candidates','ibus-gnome')) { throw 'Pictures are taken in the checks fcitx-candidates, ibus-candidates and ibus-gnome with the packages of Ubuntu. Add -Ubuntu and one of them as -Session.' }
 $manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
 $sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
 $ubuntuPackages=Get-Content "$PSScriptRoot/linux-ubuntu.debs"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ten checks of the GTK client that need more of a desktop session than the smoke test:
+# Eleven checks of the GTK client that need more of a desktop session than the smoke test:
 #   ibus           Japanese input through IBus with Mozc, inside an isolated Xvfb
 #   fcitx          the same input through Fcitx 5 with Mozc
 #   wayland        typing, saving and the clipboard on the Wayland backend, under a headless sway
@@ -9,14 +9,15 @@
 #   fcitx-switch   three input methods of Fcitx 5 in turn, and one turned off in a composition
 #   ibus-switch    two engines of IBus in turn, also in the middle of a composition
 #   fcitx-candidates  that the list of candidates of Fcitx 5 is under the line of the caret
+#   ibus-candidates   the same for the list that Mozc draws itself under IBus
 #   ibus-gnome     the Japanese input and the list of candidates under a GNOME Shell with no screen
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
 # Needs dbus-daemon and procps, then xdotool and dwm for the first two and for the seventh to
-# the ninth, with ibus, ibus-gtk4 and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and
+# the tenth, with ibus, ibus-gtk4 and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and
 # fcitx5-mozc, and sway and wtype for the third to the sixth, with wl-clipboard for the third,
 # fcitx5, fcitx5-modules and fcitx5-mozc for the fourth and fifth, and ibus, ibus-gtk4 and
 # ibus-mozc for the sixth. The last one needs gnome-shell, ibus and ibus-mozc. The pictures of
-# the ninth need xwd.
+# the ninth and the tenth need xwd.
 set -eu
 desktop=$(cd "$1" && pwd)
 mode=$2
@@ -40,6 +41,10 @@ cleanup() {
             echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
             if [ "$method" = ibus ]; then
                 echo "Engine: $(ibus engine 2>&1 || :)"
+                if [ "$mode" = ibus-candidates ]; then
+                    echo "The last place of the caret that the client told IBus: $(grep -A 4 'member=SetCursorLocation' trace.log | grep int32 | tail -n 4 | sed 's/.*int32 //' | tr '\n' ' ')"
+                    echo "The window of Mozc: $(xdotool search --onlyvisible --name '^mozc_renderer$' 2>/dev/null | head -n 1 | xargs -r xdotool getwindowgeometry 2>&1 | tr '\n' ' ')"
+                fi
                 echo "Name of IBus on the session bus: $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus 2>&1 || :)"
             else
                 echo "Input method: $(fcitx5-remote -n 2>&1 || :), state $(fcitx5-remote 2>&1 || :)"
@@ -630,15 +635,21 @@ fcitx_switching() {
     test "$(grep -c '[a-z]' notes/*.md)" = 3
     test "$(cat notes/*.md | wc -l)" -le 6
 }
-# The place of the caret that the client tells Fcitx, and the window in which Fcitx lists the
-# candidates of a conversion, which Fcitx puts at that place. A session on Xvfb defines the
-# keys as for japanese_input.
-fcitx_candidates() {
-    # The last place of the caret that the client told Fcitx on the bus: x, y, width and
-    # height, counted from the corner of the screen.
-    place() { grep -A 4 'member=SetCursorRect' trace.log | grep int32 | tail -n 4 | sed 's/.*int32 //' | tr '\n' ' '; }
-    # The window of Fcitx, which is on the screen only while it has something to show.
-    listed() { xdotool search --onlyvisible --class fcitx; }
+# The place of the caret that the client tells the input method, and the window with the
+# candidates of a conversion, which is put at that place. Fcitx draws that window itself. Under
+# IBus without its panel it is a window of Mozc. A session on Xvfb defines the keys as for
+# japanese_input.
+candidates() {
+    # The last place of the caret that the client told the input method on the bus: x, y,
+    # width and height, counted from the corner of the screen. The window with the candidates
+    # is on the screen only while it has something to show.
+    if [ "$method" = ibus ]; then
+        place() { grep -A 4 'member=SetCursorLocation' trace.log | grep int32 | tail -n 4 | sed 's/.*int32 //' | tr '\n' ' '; }
+        listed() { xdotool search --onlyvisible --name '^mozc_renderer$'; }
+    else
+        place() { grep -A 4 'member=SetCursorRect' trace.log | grep int32 | tail -n 4 | sed 's/.*int32 //' | tr '\n' ' '; }
+        listed() { xdotool search --onlyvisible --class fcitx; }
+    fi
     gone() { ! listed; }
     corner() { xdotool getwindowgeometry --shell "$(listed | head -n 1)"; }
     # A point lies in the window that getwindowgeometry described last.
@@ -649,9 +660,16 @@ fcitx_candidates() {
         test "$2" -lt $((Y + HEIGHT))
     }
     # The list of Fcitx begins at the left end of a place of the caret, right under its line.
+    # The window of Mozc begins right under that line too, and a little to the left of the
+    # place, with the numbers of its candidates in front of them.
     under() {
-        test "$X" = "$1"
         test "$Y" = $(($2 + $4))
+        if [ "$method" = ibus ]; then
+            test "$X" -le "$1"
+            test $((X + WIDTH)) -gt "$1"
+        else
+            test "$X" = "$1"
+        fi
     }
     await engine
     sleep 3
@@ -713,7 +731,7 @@ fcitx_candidates() {
     test "$2" = "$y"
     under "$@"
     # The first Escape goes back from the candidates to the kana, and the second gives the
-    # kana up. Fcitx then has nothing to show.
+    # kana up. Nothing is left to show then.
     press Escape
     sleep 1
     press Escape
@@ -892,7 +910,7 @@ if [ "$method" = ibus ] || [ "$method" = fcitx ]; then
     fi
     case $mode in
         fcitx-switch) fcitx_switching ;;
-        fcitx-candidates) fcitx_candidates ;;
+        fcitx-candidates|ibus-candidates) candidates ;;
         ibus-switch) ibus_switching ;;
         *) japanese_input ;;
     esac

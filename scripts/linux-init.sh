@@ -33,7 +33,7 @@ export DISPLAY=:77
 sleep 1
 case "${SANUKITE_SESSION:-}" in
     '') if /bin/sh /smoke /app; then echo SANUKITE_SMOKE_OK; else echo SANUKITE_SMOKE_FAILED; fi ;;
-    ibus|fcitx|wayland|fcitx-wayland|fcitx-wayland-start|ibus-wayland|fcitx-switch|ibus-switch|fcitx-candidates|ibus-gnome)
+    ibus|fcitx|wayland|fcitx-wayland|fcitx-wayland-start|ibus-wayland|fcitx-switch|ibus-switch|fcitx-candidates|ibus-candidates|ibus-gnome)
         # sway does not start for root, so a check of a session runs as a user of its own.
         printf 'session:x:1000:1000:session:/tmp:/bin/sh\n' >> /etc/passwd
         printf 'session:x:1000:\n' >> /etc/group

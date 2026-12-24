@@ -6,9 +6,11 @@
 # -Ubuntu fills the guest with the programs and libraries of Ubuntu 24.04 in place of those of
 # Debian 12, on the same kernel, for the smoke test or a session check. Only that guest has
 # IBus. -Prepare fetches these packages when -Ubuntu is given too.
+# -Pictures adds a Japanese font to that guest and saves pictures of the screen that the check
+# fcitx-candidates takes, for a person to look at.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
-    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start')][string]$Session='',
-    [switch]$Ubuntu)
+    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates')][string]$Session='',
+    [switch]$Ubuntu, [switch]$Pictures)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -16,10 +18,12 @@ $vm=[IO.Directory]::CreateDirectory("$root/.tools/linux-vm").FullName
 $packages=[IO.Directory]::CreateDirectory("$root/.tools/linux-cross").FullName
 if ($Session -and $CrossSync) { throw 'A session check and the test between two systems run in guests of their own.' }
 if ($Ubuntu -and $CrossSync) { throw 'The test between two systems runs in the guest with the packages of Debian.' }
-if ($Session -eq 'ibus' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
+if ($Session -in 'ibus','ibus-wayland','ibus-switch' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
+if ($Pictures -and !($Ubuntu -and $Session -eq 'fcitx-candidates')) { throw 'Pictures are taken in the check fcitx-candidates with the packages of Ubuntu. Add -Ubuntu -Session fcitx-candidates.' }
 $manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
 $sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
 $ubuntuPackages=Get-Content "$PSScriptRoot/linux-ubuntu.debs"
+$fontPackages=Get-Content "$PSScriptRoot/linux-ubuntu-fonts.debs"
 $ubuntuCache=[IO.Directory]::CreateDirectory("$root/.tools/linux-ubuntu").FullName
 . "$PSScriptRoot/linux-packages.ps1"
 
@@ -46,6 +50,9 @@ if ($Prepare) {
     # still serves the replaced versions by their file names.
     if ($Ubuntu) {
         Get-SanukiteDebianPackages $ubuntuPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
+        if ($Pictures) {
+            Get-SanukiteDebianPackages $fontPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
+        }
     }
 }
 Get-SanukiteArtifact linux 'https://deb.debian.org/debian/dists/bookworm/main/installer-amd64/20230607+deb12u15/images/netboot/debian-installer/amd64/linux' 'd8808aa4ca188560da1e6d749dcb930c87a5fd8b11ebff1f3fa6d728af35203d'
@@ -62,6 +69,47 @@ if ($Session) { $manifest+=$sessionPackages }
 if ($Ubuntu) {
     $manifest=$ubuntuPackages
     $packages=$ubuntuCache
+    # The runner of the CI has no Japanese font, and neither has this guest without -Pictures.
+    if ($Pictures) { $manifest+=$fontPackages }
+}
+
+# The check prints a picture as the lines of a gzipped dump of xwd in base64, between two
+# marks. A dump of 24 or 32 bits for a pixel, with the low byte first, has its pixels as a BMP
+# file has them from the top down. Its rows can be longer than those of the file: Xvfb gave
+# 5600 bytes to a row of 1400 pixels of 24 bits.
+function Save-SanukitePictures([string]$Log,[string]$Directory) {
+    $name=$null
+    $text=[Text.StringBuilder]::new()
+    # QEMU still has the log open for writing, which Get-Content allows.
+    foreach ($line in Get-Content -LiteralPath $Log) {
+        if ($line -match '^PICTURE_BEGIN ([a-z-]+)\s*$') { $name=$Matches[1]; [void]$text.Clear(); continue }
+        if ($name -and $line -match '^PICTURE_END ') {
+            $unpacked=[IO.MemoryStream]::new()
+            $gzip=[IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String($text.ToString())),[IO.Compression.CompressionMode]::Decompress)
+            try { $gzip.CopyTo($unpacked) } finally { $gzip.Dispose() }
+            $dump=$unpacked.ToArray()
+            # The numbers of the header have their high byte first.
+            $field={ param([int]$index) $at=$index*4; ([int]$dump[$at] -shl 24) -bor ([int]$dump[$at+1] -shl 16) -bor ([int]$dump[$at+2] -shl 8) -bor [int]$dump[$at+3] }
+            $width=& $field 4; $height=& $field 5; $bits=& $field 11; $stride=& $field 12
+            $row=($width*$bits/8+3) -band -4
+            if ((& $field 1) -ne 7 -or (& $field 7) -ne 0 -or $bits -notin 24,32 -or $stride -lt $row) { throw "Unexpected form of the picture $name" }
+            $start=(& $field 0) + 12*(& $field 19)
+            $size=$row*$height
+            $file=[IO.File]::Create((Join-Path $Directory "$name.bmp"))
+            try {
+                $writer=[IO.BinaryWriter]::new($file)
+                $writer.Write([byte[]](0x42,0x4d)); $writer.Write([int](54+$size)); $writer.Write([int]0); $writer.Write([int]54)
+                $writer.Write([int]40); $writer.Write([int]$width); $writer.Write([int](-$height)); $writer.Write([int16]1); $writer.Write([int16]$bits)
+                $writer.Write([int]0); $writer.Write([int]$size); $writer.Write([int]2835); $writer.Write([int]2835); $writer.Write([int]0); $writer.Write([int]0)
+                for ($y=0; $y -lt $height; $y++) { $writer.Write($dump,$start+$y*$stride,$row) }
+                $writer.Flush()
+            } finally { $file.Dispose() }
+            Write-Host "Saved $(Join-Path $Directory "$name.bmp")"
+            $name=$null
+            continue
+        }
+        if ($name) { [void]$text.Append($line.Trim()) }
+    }
 }
 
 # Write newc directly. No guest symlink is ever followed or created on Windows.
@@ -101,6 +149,8 @@ try {
                 $path=$entry.Name.TrimStart('.','/').TrimEnd('/')
                 # A few packages of Ubuntu still name a folder that is a link there.
                 if ($Ubuntu -and $path -cmatch '^(bin|lib|lib64)(/|$)') { $path="usr/$path" }
+                # Of the Japanese font, the faces without serifs are enough for the pictures.
+                if ($path -cmatch 'NotoSerifCJK') {continue}
                 if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus))') {continue}
                 switch ($entry.EntryType.ToString()) {
                     'Directory' { Add-GuestEntry $path 0x41ed }
@@ -154,6 +204,7 @@ if ($Session) {
     $boot+=" SANUKITE_SESSION=$Session"
     $marker='SESSION'
 }
+if ($Pictures) { $boot+=' SANUKITE_PICTURES=1' }
 # A session check gets four processors. A client that asked sway for its text input after its
 # window had a size was offered the keyboard in each of 40 starts with one processor, and in
 # 30 of 40 with four, on the packages of Ubuntu.
@@ -175,7 +226,14 @@ try {
         }
         if (Select-String -LiteralPath $log -Pattern "^SANUKITE_${marker}_(OK|FAILED)$" -Quiet) {break}
     }
-    Get-Content -LiteralPath $log | Where-Object {$_ -notmatch 'sanukite://pair'}
+    # The lines of a picture are left out of what is shown.
+    $picture=$false
+    Get-Content -LiteralPath $log | Where-Object {
+        if ($_ -match '^PICTURE_BEGIN ') { $picture=$true; return $false }
+        if ($_ -match '^PICTURE_END ') { $picture=$false; return $false }
+        !$picture -and $_ -notmatch 'sanukite://pair'
+    }
+    if ($Pictures) { Save-SanukitePictures $log ([IO.Directory]::CreateDirectory("$vm/pictures").FullName) }
     if (($CrossSync -and !$verified) -or (!$CrossSync -and !(Select-String -LiteralPath $log -Pattern "^SANUKITE_${marker}_OK$" -Quiet))) {
         Get-Content -LiteralPath "$vm/qemu.log"
         if ($timer.Elapsed.TotalSeconds -ge $limit) { Write-Host "The guest gave no result within $limit seconds." }

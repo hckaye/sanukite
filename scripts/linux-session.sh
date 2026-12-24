@@ -1,18 +1,26 @@
 #!/bin/sh
-# Five checks of the GTK client that need more of a desktop session than the smoke test:
+# Nine checks of the GTK client that need more of a desktop session than the smoke test:
 #   ibus           Japanese input through IBus with Mozc, inside an isolated Xvfb
 #   fcitx          the same input through Fcitx 5 with Mozc
 #   wayland        typing, saving and the clipboard on the Wayland backend, under a headless sway
 #   fcitx-wayland  the Japanese input on that backend, where GTK and Fcitx 5 meet through sway
 #   fcitx-wayland-start  that sway offers the note to the input method in each of 20 starts
+#   ibus-wayland   the Japanese input on that backend through the module of IBus for GTK
+#   fcitx-switch   three input methods of Fcitx 5 in turn, and one turned off in a composition
+#   ibus-switch    two engines of IBus in turn, also in the middle of a composition
+#   fcitx-candidates  that the list of candidates of Fcitx 5 is under the line of the caret
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
-# Needs dbus-daemon and procps, then xdotool and dwm for the first two, with ibus, ibus-gtk4
-# and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and fcitx5-mozc, and sway and wtype for
-# the last two, with wl-clipboard for the third and fcitx5, fcitx5-modules and fcitx5-mozc
-# for the fourth.
+# Needs dbus-daemon and procps, then xdotool and dwm for the first two and the last three, with
+# ibus, ibus-gtk4 and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and fcitx5-mozc, and sway
+# and wtype for the others, with wl-clipboard for the third, fcitx5, fcitx5-modules and
+# fcitx5-mozc for the fourth and fifth, and ibus, ibus-gtk4 and ibus-mozc for the sixth. The
+# pictures of the last one need xwd.
 set -eu
 desktop=$(cd "$1" && pwd)
 mode=$2
+# The input method of a check on Xvfb.
+method=${mode%-switch}
+method=${method%-candidates}
 work=$(mktemp -d /tmp/sanukite-session.XXXXXXXX)
 export HOME="$work" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
 export XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run"
@@ -25,16 +33,25 @@ passed=
 cleanup() {
     if [ -z "$passed" ]; then
         # What the reader of a failed run needs: where the keyboard was and what was saved.
-        if [ "$mode" = ibus ] || [ "$mode" = fcitx ]; then
+        if [ "$method" = ibus ] || [ "$method" = fcitx ]; then
             echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
             echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
-            if [ "$mode" = ibus ]; then
+            if [ "$method" = ibus ]; then
                 echo "Engine: $(ibus engine 2>&1 || :)"
                 echo "Name of IBus on the session bus: $(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.IBus 2>&1 || :)"
             else
                 echo "Input method: $(fcitx5-remote -n 2>&1 || :), state $(fcitx5-remote 2>&1 || :)"
+                if [ "$mode" = fcitx-candidates ]; then
+                    echo "The last place of the caret that the client told Fcitx: $(grep -A 4 'member=SetCursorRect' trace.log | grep int32 | tail -n 4 | sed 's/.*int32 //' | tr '\n' ' ')"
+                    echo "The window of Fcitx: $(xdotool search --onlyvisible --class fcitx 2>/dev/null | head -n 1 | xargs -r xdotool getwindowgeometry 2>&1 | tr '\n' ' ')"
+                fi
+                if [ "$mode" = fcitx-switch ]; then
+                    echo "Input methods of the group: $(gdbus call --session --dest org.fcitx.Fcitx5 --object-path /controller --method org.fcitx.Fcitx.Controller1.InputMethodGroupInfo Default 2>&1 || :)"
+                    echo 'The last keys that reached Fcitx, each with its code, its modifiers and whether it was released:'
+                    grep -A 4 'member=ProcessKeyEvent' trace.log | grep -E 'uint32|boolean' | paste - - - - | tail -n 12 || :
+                fi
             fi
-            echo "Input module in the client: $(grep -c "im-$mode" "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
+            echo "Input module in the client: $(grep -c "im-$method" "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
             echo 'Calls to the input method on its bus:'
             grep -o 'member=[A-Za-z]*' trace.log | sort | uniq -c | sort -rn | head -n 30 || :
             grep -E 'member=(CreateInputContext|FocusIn|FocusOut|ProcessKeyEvent|SetGlobalEngine)|object path "/org/freedesktop/IBus/InputContext|string "(gtk|fake|ibus)' trace.log | sed 's/time=[0-9.]* //' | cut -c1-200 | head -n 60 || :
@@ -44,6 +61,12 @@ cleanup() {
             swaymsg -t get_tree 2>&1 | grep -E '"(name|focused)":' || :
             if [ "$mode" = wayland ]; then
                 echo "Clipboard: $(wl-paste --no-newline 2>&1 | head -n 5 || :)"
+            elif [ "$mode" = ibus-wayland ]; then
+                echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
+                echo "Engine: $(ibus engine 2>&1 || :)"
+                echo "Input module in the client: $(grep -c 'im-ibus' "/proc/${client:-0}/maps" 2>/dev/null || :) mappings"
+                echo 'Calls to the input method on its bus:'
+                grep -o 'member=[A-Za-z]*' trace.log | sort | uniq -c | sort -rn | head -n 30 || :
             else
                 echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
                 echo "Input method: $(fcitx5-remote -n 2>&1 || :), state $(fcitx5-remote 2>&1 || :)"
@@ -103,6 +126,15 @@ await() {
         sleep 0.3
     done
 }
+# With SANUKITE_PICTURES set, a check on Xvfb puts the screen into its output at a few
+# moments, for a person to look at: scripts/linux-smoke.ps1 -Pictures saves each as a file.
+picture() {
+    if [ -n "${SANUKITE_PICTURES:-}" ]; then
+        echo "PICTURE_BEGIN $1"
+        if [ -n "${2:-}" ]; then xwd -id "$2" -silent; else xwd -root -silent; fi | gzip -9 | base64
+        echo "PICTURE_END $1"
+    fi
+}
 # The stock session bus starts any service a program asks for, such as the portals of the
 # desktop, which then mount a folder under the runtime directory. This one starts none.
 cat > bus.conf <<BUS
@@ -149,6 +181,21 @@ PROFILE
 # Fcitx answers on the bus. Its tool has a check of that from 5.1 on, and 5.0 only tells
 # the state of the input method, which fails as long as nothing answers.
 fcitx_running() { fcitx5-remote --check || fcitx5-remote; }
+ibus_settings() {
+    # Mozc starts in direct input unless its settings for IBus ask for kana.
+    mkdir -p "$XDG_CONFIG_HOME/mozc"
+    cat > "$XDG_CONFIG_HOME/mozc/ibus_config.textproto" <<'MOZC'
+engines {
+  name : "mozc-jp"
+  longname : "Mozc"
+  layout : "default"
+  layout_variant : ""
+  layout_option : ""
+  rank : 80
+}
+active_on_launch: True
+MOZC
+}
 start_sway() {
     unset DISPLAY GTK_IM_MODULE XMODIFIERS
     printf 'xwayland disable\n' > sway.conf
@@ -165,6 +212,35 @@ titles() { swaymsg -t get_tree | grep -o '"name": \{0,1\}"[^"]*"' | sed 's/^"nam
 # wtype brings a keyboard with a layout of its own for each call. A key sent in the same
 # moment is read with the layout before it, so every call waits first.
 keys() { wtype -s 300 "$@"; }
+# What japanese_input needs from the keyboard and the windows of a session under sway.
+sway_input() {
+    type_text() { keys -d 150 "$1"; }
+    press() { keys -k "$1"; }
+    # Under sway 1.7 the window loses the keyboard and gets it back at each call of wtype,
+    # and GTK drops a composition in progress at that moment. So one call types a
+    # composition and ends it.
+    compose() {
+        text=$1
+        shift
+        for key do
+            set -- "$@" -s 1000 -k "$key"
+            shift
+        done
+        keys -d 150 "$text" "$@"
+    }
+    with_ctrl() {
+        case $1 in
+            ?) keys -M ctrl "$1" -m ctrl ;;
+            *) keys -M ctrl -k "$1" -m ctrl ;;
+        esac
+    }
+    shown() { titles | grep -Eq -- "$1"; }
+    # No tool of this session moves a pointer. From the field, the keyboard reaches the
+    # button that cancels and then the one that accepts. sway 1.7 ended with a fault in
+    # wlroots when the dialog closed after the keyboard of the last call was gone, so
+    # this call stays until the dialog has closed.
+    confirm() { keys -k Tab -s 300 -k Tab -s 300 -k Return -s 3000; }
+}
 # The steps of Japanese input, the same for every input method and display. A session
 # defines engine, type_text, press, compose, with_ctrl, shown, confirm, toggle and state with
 # its tools. compose types a text and then presses keys, a second apart, as one composition.
@@ -233,27 +309,287 @@ japanese_input() {
     # The line typed with the input method off is the only one with letters.
     test "$(grep -c '[a-z]' notes/日本語.md)" = 1
 }
+# The count of the lines of the note that are exactly a text, or that match a pattern.
+lines() { grep -Fxc -- "$1" notes/*.md || :; }
+matching() { grep -Exc -- "$1" notes/*.md || :; }
+# Three input methods of Fcitx in turn, with a line typed in each, and then a change in the
+# middle of a composition. Fcitx 5.1.7 comes with no key set for the next input method
+# (EnumerateForwardKeys). Control with Space turns the input method off and on, and each
+# further Space goes to the next one as long as Control stays down. A session on Xvfb defines
+# the keys as for japanese_input.
+fcitx_switching() {
+    current() { test "$(fcitx5-remote -n)" = "$1"; }
+    # Space so many times while Control stays down, and the input methods that Fcitx names
+    # after each.
+    spaces() {
+        visited=
+        xdotool keydown Control_L
+        sleep 0.3
+        n=0
+        while [ "$n" -lt "$1" ]; do
+            n=$((n+1))
+            xdotool key space
+            sleep 1
+            visited="$visited $(fcitx5-remote -n)"
+        done
+        xdotool keyup Control_L
+        sleep 1
+        echo "Fcitx went through:$visited"
+    }
+    # The keys that a US keyboard labels y and z, by their codes. The German layout swaps
+    # the two letters.
+    y_and_z() { xdotool key --delay 150 29 52; }
+    await current mozc
+    sleep 3
+    press Hiragana
+    sleep 2
+    echo 'Typing a line in each of three input methods'
+    compose nihongo Return
+    sleep 1
+    press Return
+    spaces 3
+    test "$visited" = ' keyboard-us mozc keyboard-de'
+    y_and_z
+    sleep 1
+    press Return
+    toggle
+    await current keyboard-us
+    y_and_z
+    sleep 1
+    press Return
+    spaces 3
+    test "$visited" = ' keyboard-de keyboard-us mozc'
+    compose nihongo space Return
+    sleep 1
+    with_ctrl s
+    await shown '\.md .*Sanukite'
+    four() { test "$(lines 'にほんご')$(lines zy)$(lines yz)$(lines '日本語')" = 1111; }
+    await four
+    test "$(cat notes/*.md | wc -l)" -le 4
+    echo 'Turning the input method off in the middle of a composition'
+    press Return
+    type_text kana
+    sleep 1
+    toggle
+    await current keyboard-us
+    y_and_z
+    sleep 1
+    with_ctrl s
+    # With Fcitx 5.0.21 and 5.1.7 the kana were gone. 5.1.7 answered the key with an empty
+    # composition and no text to commit. The check takes a line with or without the kana.
+    # The keys after the change reach the note, and the note is saved.
+    kept() { test "$(matching '(かな)?yz')" = 2; }
+    await kept
+    echo "The line typed across the change: $(grep -Ex '(かな)?yz' notes/*.md | tail -n 1)"
+    echo 'Composing again after the change'
+    press Return
+    toggle
+    await current mozc
+    compose nihongo Return
+    sleep 1
+    with_ctrl s
+    again() { test "$(lines 'にほんご')" = 2; }
+    await again
+    # Nothing was committed a second time, and no key passed the input method by.
+    test "$(lines '日本語')" = 1
+    test "$(grep -c '[a-z]' notes/*.md)" = 3
+    test "$(cat notes/*.md | wc -l)" -le 6
+}
+# The place of the caret that the client tells Fcitx, and the window in which Fcitx lists the
+# candidates of a conversion, which Fcitx puts at that place. A session on Xvfb defines the
+# keys as for japanese_input.
+fcitx_candidates() {
+    # The last place of the caret that the client told Fcitx on the bus: x, y, width and
+    # height, counted from the corner of the screen.
+    place() { grep -A 4 'member=SetCursorRect' trace.log | grep int32 | tail -n 4 | sed 's/.*int32 //' | tr '\n' ' '; }
+    # The window of Fcitx, which is on the screen only while it has something to show.
+    listed() { xdotool search --onlyvisible --class fcitx; }
+    gone() { ! listed; }
+    corner() { xdotool getwindowgeometry --shell "$(listed | head -n 1)"; }
+    # A point lies in the window that getwindowgeometry described last.
+    inside() {
+        test "$1" -ge "$X"
+        test "$1" -lt $((X + WIDTH))
+        test "$2" -ge "$Y"
+        test "$2" -lt $((Y + HEIGHT))
+    }
+    # The list of Fcitx begins at the left end of a place of the caret, right under its line.
+    under() {
+        test "$X" = "$1"
+        test "$Y" = $(($2 + $4))
+    }
+    await engine
+    sleep 3
+    press Hiragana
+    sleep 2
+    echo 'Clicking at a place of the caret that the client told the input method'
+    compose aiueo Return
+    sleep 1
+    press Return
+    compose kakikukeko Return
+    sleep 1
+    # The caret goes behind the second letter of the first line.
+    xdotool key --delay 200 Up Home Right Right
+    sleep 1
+    set -- $(place)
+    x=$1 y=$2 height=$4
+    eval "$(xdotool getwindowgeometry --shell "$window")"
+    echo "The caret at $x,$y with a height of $height, in the window at $X,$Y of $WIDTH by $HEIGHT"
+    inside "$x" "$y"
+    # The pointer goes there first, and the click comes in a call of its own. In the one run
+    # where a single call moved the pointer and clicked, the caret stayed where it was.
+    xdotool mousemove $((x + 1)) $((y + height / 2))
+    sleep 1
+    with_ctrl End
+    sleep 1
+    xdotool click 1
+    sleep 1
+    # A letter typed with the input method off shows where the click put the caret.
+    toggle
+    await state 1
+    type_text x
+    sleep 1
+    toggle
+    await state 2
+    with_ctrl s
+    await shown '\.md .*Sanukite'
+    marked() { test "$(lines 'あいxうえお')$(lines 'かきくけこ')" = 11; }
+    await marked
+    echo 'Listing the candidates of a conversion under the line of the caret'
+    with_ctrl End
+    press Return
+    sleep 1
+    set -- $(place)
+    x=$1 y=$2
+    type_text nihongo
+    sleep 1
+    press space
+    sleep 1
+    # The second Space opens the list.
+    press space
+    await listed
+    sleep 1
+    set -- $(place)
+    eval "$(corner)"
+    echo "The conversion at $1,$2 with a height of $4, the candidates at $X,$Y"
+    picture candidates
+    # The conversion starts where the caret was in the empty line.
+    test "$1" = "$x"
+    test "$2" = "$y"
+    under "$@"
+    # The first Escape goes back from the candidates to the kana, and the second gives the
+    # kana up. Fcitx then has nothing to show.
+    press Escape
+    sleep 1
+    press Escape
+    await gone
+    echo 'Listing the candidates under the filter of the palette'
+    with_ctrl p
+    await shown '^コマンド$'
+    sleep 1
+    palette=$(xdotool search --onlyvisible --name '^コマンド$' | head -n 1)
+    picture palette "$palette"
+    type_text ya
+    sleep 1
+    press space
+    sleep 1
+    press space
+    await listed
+    sleep 1
+    set -- $(place)
+    eval "$(xdotool getwindowgeometry --shell "$palette")"
+    echo "The filter at $1,$2 with a height of $4, in the palette at $X,$Y of $WIDTH by $HEIGHT"
+    inside "$1" "$2"
+    eval "$(corner)"
+    echo "The candidates at $X,$Y"
+    picture palette-candidates
+    under "$@"
+    press Escape
+    sleep 1
+    press Escape
+    await gone
+    # The palette is still open, and the third Escape closes it.
+    shown '^コマンド$' > /dev/null
+    press Escape
+    closed() { ! shown '^コマンド$'; }
+    await closed
+    sleep 1
+    with_ctrl s
+    sleep 2
+    # Nothing of the two conversions that were given up is in the note.
+    test "$(grep -c . notes/*.md)" = 2
+    marked
+}
+# Two engines of IBus in turn, changed with its command, with a line typed in each, and then a
+# change in the middle of a composition.
+ibus_switching() {
+    # IBus 1.5.29 reports a failure after it has set an engine that keeps the keyboard
+    # layout, so the engine is read back.
+    chosen() { test "$(ibus engine)" = "$1"; }
+    choose() { ibus engine "$1" || :; await chosen "$1"; }
+    await engine
+    sleep 3
+    press Hiragana
+    sleep 2
+    echo 'Typing a line in each of two engines, changed with the command of IBus'
+    compose nihongo Return
+    sleep 1
+    press Return
+    choose xkb:us::eng
+    sleep 1
+    type_text direct
+    sleep 1
+    press Return
+    choose mozc-jp
+    sleep 2
+    press Hiragana
+    sleep 2
+    compose nihongo space Return
+    sleep 1
+    with_ctrl s
+    await shown '\.md .*Sanukite'
+    three() { test "$(lines 'にほんご')$(lines direct)$(lines '日本語')" = 111; }
+    await three
+    test "$(cat notes/*.md | wc -l)" -le 3
+    echo 'Changing the engine in the middle of a composition'
+    press Return
+    type_text kana
+    sleep 1
+    choose xkb:us::eng
+    sleep 1
+    type_text abc
+    sleep 1
+    with_ctrl s
+    # IBus 1.5.29 committed the kana of the composition. The check takes a line with or
+    # without them. The keys after the change reach the note, and the note is saved.
+    kept() { test "$(matching '(かな)?abc')" = 1; }
+    await kept
+    echo "The line typed across the change: $(grep -Ex '(かな)?abc' notes/*.md | tail -n 1)"
+    echo 'Composing again after the change'
+    press Return
+    choose mozc-jp
+    sleep 2
+    press Hiragana
+    sleep 2
+    compose nihongo Return
+    sleep 1
+    with_ctrl s
+    again() { test "$(lines 'にほんご')" = 2; }
+    await again
+    # Nothing was committed a second time, and no key passed the engine by.
+    test "$(lines '日本語')" = 1
+    test "$(grep -c '[a-z]' notes/*.md)" = 2
+    test "$(cat notes/*.md | wc -l)" -le 5
+}
 
-if [ "$mode" = ibus ] || [ "$mode" = fcitx ]; then
+if [ "$method" = ibus ] || [ "$method" = fcitx ]; then
     # The mode in which the input method handles keys is left to the client, as in a session
     # of a person.
     unset IBUS_ENABLE_SYNC_MODE FCITX_ENABLE_SYNC_MODE
-    export GDK_BACKEND=x11 GTK_IM_MODULE=$mode XMODIFIERS=@im=$mode
-    if [ "$mode" = ibus ]; then
+    export GDK_BACKEND=x11 GTK_IM_MODULE=$method XMODIFIERS=@im=$method
+    if [ "$method" = ibus ]; then
         echo "Starting $(ibus version) with Mozc beside GTK on Xvfb"
-        # Mozc starts in direct input unless its settings for IBus ask for kana.
-        mkdir -p "$XDG_CONFIG_HOME/mozc"
-        cat > "$XDG_CONFIG_HOME/mozc/ibus_config.textproto" <<'MOZC'
-engines {
-  name : "mozc-jp"
-  longname : "Mozc"
-  layout : "default"
-  layout_variant : ""
-  layout_option : ""
-  rank : 80
-}
-active_on_launch: True
-MOZC
+        ibus_settings
         ibus-daemon --replace --panel=disable > input.log 2>&1 &
         input=$!
         await ibus list-engine
@@ -263,6 +599,10 @@ MOZC
     else
         echo "Starting Fcitx $(fcitx5 --version) with Mozc beside GTK on Xvfb"
         fcitx_settings
+        if [ "$mode" = fcitx-switch ]; then
+            # A third input method, after Mozc in the order of the group.
+            sed -i 's/^\[GroupOrder\]$/[Groups\/0\/Items\/2]\nName=keyboard-de\nLayout=\n\n[GroupOrder]/' "$XDG_CONFIG_HOME/fcitx5/profile"
+        fi
         fcitx5 -D > input.log 2>&1 &
         input=$!
         await fcitx_running
@@ -297,7 +637,7 @@ MOZC
         eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
         xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
     }
-    if [ "$mode" = ibus ]; then
+    if [ "$method" = ibus ]; then
         # The engine is chosen with the keyboard in the note, as a person switches it. IBus
         # 1.5.29 reports a failure after it has set an engine that keeps the keyboard layout,
         # as Mozc does, so the engine is read back and the status is left unused.
@@ -315,7 +655,12 @@ MOZC
         # 1 with the input method off in the field that has the keyboard, 2 with it on.
         state() { test "$(fcitx5-remote)" = "$1"; }
     fi
-    japanese_input
+    case $mode in
+        fcitx-switch) fcitx_switching ;;
+        fcitx-candidates) fcitx_candidates ;;
+        ibus-switch) ibus_switching ;;
+        *) japanese_input ;;
+    esac
     if grep -q 'is not supported' client.log; then echo 'The library of IBus dropped a notice of the engine'; exit 1; fi
 elif [ "$mode" = wayland ]; then
     echo 'Starting GTK on Wayland under a headless sway'
@@ -355,32 +700,7 @@ elif [ "$mode" = fcitx-wayland ]; then
     # input, and not through the module of Fcitx. What the two say goes to a log.
     WAYLAND_DEBUG=1 GDK_BACKEND=wayland GTK_IM_MODULE=wayland "$desktop/sanukite-desktop" "$work/notes" > client.log 2> wire.log &
     client=$!
-    type_text() { keys -d 150 "$1"; }
-    press() { keys -k "$1"; }
-    # Under sway 1.7 the window loses the keyboard and gets it back at each call of wtype,
-    # and GTK drops a composition in progress at that moment. So one call types a
-    # composition and ends it.
-    compose() {
-        text=$1
-        shift
-        for key do
-            set -- "$@" -s 1000 -k "$key"
-            shift
-        done
-        keys -d 150 "$text" "$@"
-    }
-    with_ctrl() {
-        case $1 in
-            ?) keys -M ctrl "$1" -m ctrl ;;
-            *) keys -M ctrl -k "$1" -m ctrl ;;
-        esac
-    }
-    shown() { titles | grep -Eq -- "$1"; }
-    # No tool of this session moves a pointer. From the field, the keyboard reaches the
-    # button that cancels and then the one that accepts. sway 1.7 ended with a fault in
-    # wlroots when the dialog closed after the keyboard of the last call was gone, so
-    # this call stays until the dialog has closed.
-    confirm() { keys -k Tab -s 300 -k Tab -s 300 -k Return -s 3000; }
+    sway_input
     engine() { test "$(fcitx5-remote -n)" = mozc; }
     toggle() { with_ctrl space; }
     state() { test "$(fcitx5-remote)" = "$1"; }
@@ -428,6 +748,32 @@ elif [ "$mode" = fcitx-wayland-start ]; then
         await hidden
     done
     echo 'The client asked for its text input before its window had a size, and sway offered it the keyboard, in 20 of 20 starts'
+elif [ "$mode" = ibus-wayland ]; then
+    echo "Starting $(ibus version) with Mozc beside GTK on Wayland under a headless sway"
+    unset IBUS_ENABLE_SYNC_MODE FCITX_ENABLE_SYNC_MODE
+    start_sway
+    export XDG_SESSION_TYPE=wayland
+    ibus_settings
+    ibus-daemon --replace --panel=disable > input.log 2>&1 &
+    input=$!
+    await ibus list-engine
+    dbus-monitor --address "$(ibus address)" > trace.log 2>&1 &
+    trace=$!
+    # GTK speaks to IBus with the module of IBus, on the bus of IBus, and not through sway.
+    GDK_BACKEND=wayland GTK_IM_MODULE=ibus "$desktop/sanukite-desktop" "$work/notes" > client.log 2>&1 &
+    client=$!
+    sway_input
+    engine() { ibus engine mozc-jp; test "$(ibus engine)" = mozc-jp; }
+    toggle() { keys -k Zenkaku_Hankaku; }
+    state() { sleep 1; }
+    await shown 'Sanukite'
+    sleep 2
+    japanese_input
+    if grep -q 'is not supported' client.log; then echo 'The library of IBus dropped a notice of the engine'; exit 1; fi
+    if ! grep -q 'member=CommitText' trace.log; then
+        echo 'The text did not come from IBus on its bus'
+        exit 1
+    fi
 else
     echo "Unknown check: $mode"
     exit 2

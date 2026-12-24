@@ -35,6 +35,22 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("commands", "コマンド", "<Ctrl>p"),
 ];
 
+/// The keys of a command as the rest of the window writes them: Ctrl+Shift+O for
+/// `<Ctrl><Shift>o` and Alt+← for `<Alt>Left`, which are the forms GTK takes them in.
+fn key_label(keys: &str) -> String {
+    let Some(end) = keys.rfind('>') else {
+        return keys.to_owned();
+    };
+    let (modifiers, key) = keys.split_at(end + 1);
+    let key = match key {
+        "grave" => "`".to_owned(),
+        "Left" => "←".to_owned(),
+        key if key.chars().count() == 1 => key.to_uppercase(),
+        key => key.to_owned(),
+    };
+    format!("{}{key}", modifiers.replace('<', "").replace('>', "+"))
+}
+
 impl Ui {
     pub fn install_commands(&self, app: &gtk::Application) {
         for &(name, _, keys) in COMMANDS {
@@ -144,7 +160,7 @@ impl Ui {
                         "コマンド",
                         COMMANDS
                             .iter()
-                            .map(|(_, name, key)| format!("{name}    {key}"))
+                            .map(|(_, name, key)| format!("{name}    {}", key_label(key)))
                             .collect(),
                     )
                     .await

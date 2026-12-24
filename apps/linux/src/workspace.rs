@@ -204,7 +204,9 @@ pub(crate) fn start(app: &gtk::Application) {
     let left = button("☰", "サイドバー");
     let back = button("←", "戻る   Alt+←");
     let right = button("☷", "アウトラインとリンク");
-    let focus = button("⛶", "集中モード   F11");
+    // DejaVu Sans has this square. It has no U+26F6, the square with four corners that stood
+    // here, and a system with no other font for that character drew a box with its number.
+    let focus = button("▣", "集中モード   F11");
     let modes = gio::Menu::new();
     for variant in [Mode::Source, Mode::Live, Mode::Split, Mode::Read] {
         modes.append(

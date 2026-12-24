@@ -124,16 +124,19 @@ while read -r tap closed launch_day launch_time day time; do
     from="$launch_day $launch_time"
     echo "The file panel stayed open after the tap $tap at $day $time. The processes 20 seconds later:"
     cat "$records/$tap.processes" 2> /dev/null || true
+    # awk reads to the end of what it is given. head leaves after the lines it prints, and the
+    # commands before it then fail to write, which ends this script: it did so in a run where
+    # the threads of the app took more than 1200 lines.
     for sampled in "$records/$tap".*.sample; do
         [[ -e "$sampled" ]] || continue
         echo "The threads of $(grep -m 1 '^Process:' "$sampled" || echo "$sampled"):"
         sed -n '/^Call graph:/,/^Total number in stack/p' "$sampled" |
-            sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | head -n 1200
+            sed -E 's/ +\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]//' | cut -c1-250 | awk 'NR <= 1200'
     done
     to="$(later "$day $time" 65)"
     echo "What the processes logged from the launch of the app at $from to $to:"
     xcrun simctl spawn "$device" log show --style compact --info --debug --start "$from" --end "$to" \
-        --predicate "$predicate" < /dev/null 2> /dev/null | cut -c1-400 | head -n 5000 || true
+        --predicate "$predicate" < /dev/null 2> /dev/null | cut -c1-400 | awk 'NR <= 5000' || true
 done < "$records/taps"
 
 # With the extended attributes, which the system adds to a file chosen in the panel.

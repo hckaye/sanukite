@@ -18,11 +18,12 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 'all: every step. ipad-files: after the build, only the file panel tests on iPad'
+        description: 'all: every step. ipad-files or iphone-files: after the build, only the file panel tests on that device'
         type: choice
         options:
           - all
           - ipad-files
+          - iphone-files
         default: all
 
 permissions:
@@ -64,11 +65,11 @@ jobs:
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
       # Every check below runs once the apps are built, also after one before it failed.
       - name: Launch the macOS app, then use its menus, its Vault panel and its sync panel with a Server on this runner
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' && inputs.only != 'iphone-files' }}
         timeout-minutes: 25
         run: bash scripts/mac-launch.sh
       - name: Run bridge and macOS sync tests in an installed iPhone simulator
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' && inputs.only != 'iphone-files' }}
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -78,7 +79,7 @@ jobs:
           ')"
           bash scripts/mobile-sync.sh iOS "$device"
       - name: Run the bridge tests in an installed iPad simulator
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' && inputs.only != 'iphone-files' }}
         run: |
           device="$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -99,6 +100,6 @@ jobs:
       # On iPad the test taps the picture of the folder open as the Vault for up to ten minutes
       # (docs/verification.md).
       - name: Choose folders and a file in the file panel of the system from the app in an installed iPad simulator
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'iphone-files' }}
         timeout-minutes: 40
         run: bash scripts/ios-files.sh iPad

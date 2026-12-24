@@ -293,10 +293,6 @@ struct Core {
         guard access else { throw Failure("フォルダを選び直してください") }
         #endif
         guard external else { return try invoke(root) }
-        // An experiment of the iOS test of the file panel, which passes this argument at launch
-        // (scripts/ios-files.sh).
-        let reads = UserDefaults.standard.string(forKey: "SanukiteFolderReads")
-        if reads == "uncoordinated" { return try invoke(root) }
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
@@ -305,12 +301,9 @@ struct Core {
             "appClose"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
-            // to save. With reads that did, the file panel of the iPhone simulator could not
-            // choose a file of the folder. The panel of the iPad simulator cannot in either case
-            // (docs/verification.md).
+            // to save.
             #if os(iOS)
-            let options: NSFileCoordinator.ReadingOptions = reads == "metadataOnly"
-                ? .immediatelyAvailableMetadataOnly : .withoutChanges
+            let options = NSFileCoordinator.ReadingOptions.withoutChanges
             #else
             let options = NSFileCoordinator.ReadingOptions()
             #endif

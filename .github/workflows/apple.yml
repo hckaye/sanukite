@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 'all: every step. ipad-files: after the build, only the file panel tests on iPad, with the experiments of the panel'
+        description: 'all: every step. ipad-files: after the build, only the file panel tests on iPad'
         type: choice
         options:
           - all
@@ -96,9 +96,9 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' }}
         timeout-minutes: 30
         run: bash scripts/ios-files.sh iPhone
+      # On iPad the test taps the picture of the folder open as the Vault for up to ten minutes
+      # (docs/verification.md).
       - name: Choose folders and a file in the file panel of the system from the app in an installed iPad simulator
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 30
-        env:
-          SANUKITE_PANEL_EXPERIMENT: ${{ inputs.only == 'ipad-files' && '1' || '' }}
+        timeout-minutes: 40
         run: bash scripts/ios-files.sh iPad

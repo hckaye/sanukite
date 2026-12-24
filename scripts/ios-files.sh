@@ -182,17 +182,17 @@ window() {
         }
         keep' "$streamed" | cut -c1-700 | head -n "$3" || true
 }
-# For a tap that the panel did not take, the samples, and what the processes logged from the
-# launch of the app before the tap to a minute after it. In the experiments, for the first two
-# such taps, the streamed log gives the reads of the app since its launch and every line from 3
-# seconds before the tap to 6 seconds after it.
+# For the first two taps that the panel did not take, the samples, and what the processes logged
+# from the launch of the app before the tap to a minute after it. In the experiments, the
+# streamed log gives the reads of the app since its launch and every line from 3 seconds before
+# the tap to 6 seconds after it.
 shown=0
 while read -r tap closed launch_day launch_time day time; do
     (( closed )) && continue
+    shown=$((shown + 1))
+    (( shown <= 2 )) || continue
     from="$launch_day $launch_time"
     if [[ -n "$experiment" ]]; then
-        shown=$((shown + 1))
-        (( shown <= 2 )) || continue
         to="$(later "$day $time" 6)"
         echo "The file panel stayed open after the tap $tap at $day $time. How the app read the folder, and what the provider did, from the launch of the app at $from to $to:"
         window "$from" "$to" 1000000 |
@@ -263,16 +263,11 @@ expect written '![[添付/second.png]]' "$storage/Sanukite UI"
 expect cmp "$storage/Sanukite Pictures/second.png" "$storage/Sanukite UI/添付/second.png"
 expect written '12 typed in the chosen folder' "$storage/Sanukite Export"
 expect written '![[添付/second.png]]' "$storage/Sanukite Export"
-# The picture of the folder open as the Vault. The file panel of the iPad simulator did not take
-# it in any run that came to the tap (docs/verification.md), so on iPad the script only says so.
-pictures='attached the chosen pictures'
+# The picture of the folder open as the Vault.
 if grep -q '^The file panel closed .* on the file attached' "$output"; then
     expect written '![[添付/attached.png]]' "$storage/Sanukite UI"
     expect cmp "$storage/Sanukite UI/attached.png" "$storage/Sanukite UI/添付/attached.png"
     expect written '![[添付/attached.png]]' "$storage/Sanukite Export"
-elif [[ "$kind" == iPad ]]; then
-    echo 'The file panel did not take the picture of the folder open as the Vault. On iPad it did not in the runs before either (docs/verification.md)'
-    pictures='attached the chosen pictures of the folders other than the one open as the Vault'
 else
     echo 'Not so: the file panel took the picture of the folder open as the Vault'
     failed=1
@@ -296,4 +291,4 @@ if [[ -n "$experiment" ]]; then
     done
 fi
 if (( tested != 0 || failed != 0 )); then exit 1; fi
-echo "The $kind app opened the chosen folders, $pictures and exported to the chosen folder"
+echo "The $kind app opened the chosen folders, attached the chosen pictures and exported to the chosen folder"

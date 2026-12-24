@@ -37,19 +37,20 @@ final class FilePanelTests: XCTestCase {
         attach("second", from: "Sanukite Pictures")
     }
 
-    /// The picture lies in the folder that is open as the Vault. When the panel does not take
-    /// the tap, the test prints so and does not fail, so that it does not run again.
-    /// scripts/ios-files.sh checks whether the app inserted the picture.
+    /// The picture lies in the folder that is open as the Vault. In the runs before, the file
+    /// panel of the iPad simulator did not take the pictures of that folder in the first minutes
+    /// of the tests and took them later (docs/verification.md), so the file gets a tap every 30
+    /// seconds until the panel takes it, ten taps at most. When the panel takes none, the test
+    /// prints so and does not fail, so that it does not run again. scripts/ios-files.sh checks
+    /// whether the app inserted the picture.
     func test3AttachingAPictureOfTheVault() {
         launch()
         expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
         openPanel(from: "Sanukite UI")
-        // In the experiments, the file gets a tap every 20 seconds until the panel takes it, ten
-        // taps at most.
-        var taken = pick("attached", within: experimenting ? 20 : 60)
+        var taken = pick("attached", within: 30)
         var taps = 1
-        while experimenting && !taken && taps < 10 {
-            taken = pick("attached", within: 20)
+        while !taken && taps < 10 {
+            taken = pick("attached", within: 30)
             taps += 1
         }
         if taken {

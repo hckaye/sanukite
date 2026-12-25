@@ -6,7 +6,7 @@
 
 1. 単体版の ZIP または tar.gz を展開し、実行ファイルがあるフォルダーをターミナルで開く。Windows は `.\sanukite-server.exe`、Linux・macOS は `./sanukite-server` を実行する。Windows アプリの `windows-x64` と Linux アプリの `linux-x64` にも同じコマンドがある。実行に必要な SQLite、HTTPS と QR 表示は組み込み済み。
 2. プライベート IPv4 が複数あれば接続する LAN を選ぶ。既定ポートは TCP 47173。同一サブネットからの接続だけを受け付ける。LAN がない場合はその PC 内の接続に限定する。
-3. 既定の設定では初回に表示された招待文字列をクライアントに貼る。スマホと、[カメラのある Linux の PC](linux.md#sanukite-server-の招待をカメラで読み取る) では招待 QR も使える。PIN を入力したり「接続」を押したりする前に、表示された HTTPS の接続先が Server の画面と一致することを確認する。QR が折り返される場合は端末の幅を広げる。招待は 10 分間、1 回だけ有効。招待を見た人は対象 Vault に接続できるため、画面共有やログ収集を止めてから表示する。
+3. 既定の設定では初回に表示された招待文字列をクライアントに貼る。スマホと、カメラのある [Linux](linux.md#sanukite-server-の招待をカメラで読み取る) と [Windows](windows.md#sanukite-server-の招待をカメラで読み取る) の PC では招待 QR も使える（Windows 版は、カメラのある PC でまだ試していない）。PIN を入力したり「接続」を押したりする前に、表示された HTTPS の接続先が Server の画面と一致することを確認する。QR が折り返される場合は端末の幅を広げる。招待は 10 分間、1 回だけ有効。招待を見た人は対象 Vault に接続できるため、画面共有やログ収集を止めてから表示する。
 4. 2 台目や期限切れの再発行は、同じ OS ユーザーが別の端末で `.\sanukite-server.exe pair` を実行する。既定の Vault は `main`。別の Vault 用には `.\sanukite-server.exe pair --vault 研究` を使う。未登録名なら新規作成になる。
 5. 終了は Ctrl+C。同じコマンドで再起動すると前の LAN アドレス・ポート、Vault、接続端末を再利用する。保存先は起動時に表示される。アドレスを変える場合は `--bind 192.168.1.8 --port 47173` のように明示し、端末で再登録する。最初に指定した `--data` は全コマンドで共通にする。
 
@@ -36,7 +36,7 @@ sanukite-server --auth closed
 
 | コマンド | アプリでの操作 |
 | --- | --- |
-| `sanukite-server pair --method qr` | iOS・Android と、カメラのある Linux で招待 QR を読み取るか、招待文字列を貼る。PIN 欄は空欄。 |
+| `sanukite-server pair --method qr` | iOS・Android と、カメラのある Linux・Windows で招待 QR を読み取るか、招待文字列を貼る。PIN 欄は空欄。 |
 | `sanukite-server pair --method pin` | 発行者が非表示の入力欄で半角数字 6〜12 桁を 2 回入力する。QR も許可した Server では、文字列の代わりに招待 QR を読み取れる。PIN は別途入力する。 |
 | `sanukite-server pair --method oidc --vault main` | 発行端末で指定された URL を開き、表示されたコードを照合してログインする。承認後に表示された使い切りの招待文字列を登録先に貼る。 |
 

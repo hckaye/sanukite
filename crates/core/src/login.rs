@@ -5,7 +5,16 @@ use qrcode::{Color, QrCode};
 pub(super) fn begin(settings: &Value) -> Result<Value> {
     let mut login = sanukite_providers::device_begin(settings)?;
     let value = login["qr_url"].take();
-    let code = QrCode::new(value.as_str().context("ログイン先を確認してください")?)?;
+    login["qr"] = json!(picture(
+        value.as_str().context("ログイン先を確認してください")?
+    )?);
+    Ok(login)
+}
+
+/// The QR code of a text as a PNG in base64: four points a module, with four modules of white
+/// around it.
+pub(super) fn picture(text: &str) -> Result<String> {
+    let code = QrCode::new(text)?;
     let width = code.width();
     let edge = (width + 8) * 4;
     let mut pixels = vec![255u8; edge * edge];
@@ -24,6 +33,5 @@ pub(super) fn begin(settings: &Value) -> Result<Value> {
     encoder.set_color(png::ColorType::Grayscale);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(&pixels)?;
-    login["qr"] = json!(STANDARD.encode(png));
-    Ok(login)
+    Ok(STANDARD.encode(png))
 }

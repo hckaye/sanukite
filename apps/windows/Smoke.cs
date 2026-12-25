@@ -310,8 +310,43 @@ public sealed partial class Workspace
             long hostBytes = host.WorkingSet64;
             var tree = BenchMemory.Tree(host);
             check(tree.Count >= 2 && tree.WorkingSet > hostBytes, "Memory sample includes local Server");
-            var origin = await vault.InviteOrigin(invite);
-            var pair = await vault.Call<Pairing>("pair", new() { ["invite"] = invite, ["device"] = "WinUI test", ["review"] = true });
+            // The part of the form for a camera, given pictures of codes in place of a camera.
+            // A picture of the QR code of a text. With `cut`, that many points of its white edge are
+            // left out, so that the width is no multiple of four points.
+            async Task<SoftwareBitmap> Code(string text, uint cut = 0)
+            {
+                var drawn = await vault.Call<System.Text.Json.JsonElement>("qr", new() { ["text"] = text });
+                using var stream = new MemoryStream(drawn.GetProperty("png").GetBytesFromBase64(), writable: false);
+                using var random = stream.AsRandomAccessStream();
+                var decoder = await BitmapDecoder.CreateAsync(random);
+                var part = new BitmapTransform
+                {
+                    Bounds = new BitmapBounds { Width = decoder.PixelWidth - cut, Height = decoder.PixelHeight - cut }
+                };
+                return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, part,
+                    ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            }
+            string? scanned = null;
+            var scanner = new InviteScanner(DispatcherQueue, code => scanned = code);
+            await scanner.Prepare();
+            check(scanner.Offered == (scanner.Cameras > 0), "Scan button is offered only with a camera ("
+                + (scanner.Unlisted == null ? $"{scanner.Cameras} listed" : $"none listed: {scanner.Unlisted}") + ")");
+            using (var blank = new SoftwareBitmap(BitmapPixelFormat.Bgra8, 640, 480, BitmapAlphaMode.Premultiplied))
+                await scanner.Feed(blank);
+            check(scanned == null && scanner.Status == "", "A picture without a QR code changes nothing");
+            using (var other = await Code("https://example.com/"))
+                await scanner.Feed(other);
+            check(scanned == null && scanner.Status == "Sanukite Server の招待ではない QR です。",
+                "A QR code that is no invitation is refused");
+            using (var code = await Code(invite, 3))
+            using (var opaque = SoftwareBitmap.Convert(code, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore))
+            {
+                check(opaque.PixelWidth % 4 == 1, "Picture of an invitation with a width that is no multiple of four");
+                await scanner.Feed(opaque);
+            }
+            check(scanned == invite, "Invitation read from a picture of its QR code");
+            var origin = await vault.InviteOrigin(scanned!);
+            var pair = await vault.Call<Pairing>("pair", new() { ["invite"] = scanned, ["device"] = "WinUI test", ["review"] = true });
             check(origin == pair.Origin && origin.StartsWith("https://127.0.0.1:"), "Local invitation preview matches TLS destination");
             var queued = await vault.Call<SyncDetails>("syncDetails");
             var held = await vault.Call<SyncResult>("sync", new() { ["credentials"] = pair.Credentials });

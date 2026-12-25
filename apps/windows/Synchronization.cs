@@ -89,11 +89,14 @@ public sealed partial class Workspace
                 var pin = new PasswordBox { Header = "PIN（設定された招待のみ）", MaxLength = 12, IsEnabled = false };
                 var warning = Label(vault.Root + "\n\nこの Vault の Markdown と添付を送受信します。サーバー管理者は内容を読めます。誤削除も他端末へ伝わります。");
                 var owner = vault;
-                var choice = await Ask("Sanukite Server", Column(warning, invite, destination, pin), "接続", init: dialog =>
+                // A code that the camera reads goes into the field like a pasted invitation.
+                var scanner = new InviteScanner(DispatcherQueue, code => invite.Password = code);
+                var choice = await Ask("Sanukite Server", Column(warning, invite, scanner.Area, destination, pin), "接続", init: dialog =>
                 {
                     int revision = 0;
                     dialog.IsPrimaryButtonEnabled = false;
-                    dialog.Closing += (_, _) => ++revision;
+                    dialog.Closing += (_, _) => { ++revision; _ = scanner.Stop(); };
+                    _ = scanner.Prepare();
                     invite.PasswordChanged += async (_, _) =>
                     {
                         int check = ++revision;

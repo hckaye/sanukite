@@ -2071,6 +2071,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rmp-serde",
+ "rqrr",
  "rquickjs",
  "rusqlite",
  "sandboxrs-windows",

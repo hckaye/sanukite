@@ -62,6 +62,7 @@ pub fn execute(r: &Value) -> Result<Value> {
         | "officialDelete" => return cloud::Official::account(op, r),
         "oidcBegin" => return Ok(sanukite_providers::oidc_begin(&r["settings"])?),
         "oidcDeviceBegin" => return login::begin(&r["settings"]),
+        "qr" => return Ok(json!({"png": login::picture(field(r, "text")?)?})),
         "oidcDevicePoll" => return Ok(sanukite_providers::device_poll(field(r, "pending")?)?),
         "oidcComplete" => {
             return Ok(sanukite_providers::oidc_complete(
@@ -139,5 +140,50 @@ pub unsafe extern "C" fn sanukite_call(request: *const c_char) -> *mut c_char {
 pub unsafe extern "C" fn sanukite_free(response: *mut c_char) {
     if !response.is_null() {
         drop(unsafe { CString::from_raw(response) });
+    }
+}
+
+/// The text of the first QR code in a picture, or null when it shows none. A point of the
+/// picture is four bytes: blue, green, red and one more. The first row begins start bytes into
+/// the pixels, and each further row begins stride bytes after the row before it.
+///
+/// # Safety
+/// pixels must point to length readable bytes that stay valid during this call. Free the
+/// result with sanukite_free exactly once.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sanukite_read_code(
+    pixels: *const u8,
+    length: usize,
+    start: usize,
+    stride: usize,
+    width: usize,
+    height: usize,
+) -> *mut c_char {
+    // One past the last byte that the search reads.
+    let end = width
+        .checked_mul(4)
+        .filter(|&row| row > 0 && height > 0 && stride >= row)
+        .and_then(|row| stride.checked_mul(height - 1)?.checked_add(row))
+        .and_then(|rows| rows.checked_add(start));
+    if pixels.is_null() || end.is_none_or(|end| end > length) {
+        return std::ptr::null_mut();
+    }
+    let pixels = unsafe { std::slice::from_raw_parts(pixels, length) };
+    let text = catch_unwind(|| {
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| {
+            let at = start + y * stride + x * 4;
+            let (blue, green, red) = (pixels[at], pixels[at + 1], pixels[at + 2]);
+            ((blue as u16 + 2 * green as u16 + red as u16) / 4) as u8
+        });
+        image
+            .detect_grids()
+            .into_iter()
+            .find_map(|grid| grid.decode().ok())
+            .map(|(_, text)| text)
+    });
+    match text.ok().flatten().and_then(|text| CString::new(text).ok()) {
+        Some(text) => text.into_raw(),
+        None => std::ptr::null_mut(),
     }
 }

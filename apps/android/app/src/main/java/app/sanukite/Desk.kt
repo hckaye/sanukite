@@ -366,6 +366,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun back() {
         if (panel != Panel.CLOSED) closePanel()
         else if (canGoBack) transition {
+            // Another device may have deleted a note since.
+            while (canGoBack) {
+                val last = stack.last()
+                if (last.blank || io { it.vault.resolve(last.path).exists() }) break
+                stack.removeAt(stack.lastIndex)
+            }
+            check(canGoBack) { "前に開いていたノートは削除されています。" }
             val position = stack.last()
             val previous = if (position.blank) Note(position.path, "", "") else read(position.path)
             stack.removeAt(stack.lastIndex)
@@ -702,6 +709,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val base = note
         val to = if (path.endsWith(".md", true)) path else "$path.md"
         val renamed = io { it.obj("rename", "path" to base.path, "version" to base.version, "to" to to, "suggestLinks" to true) }
+        stack.replaceAll {
+            val search = it.search?.run { if (anchor == base.path) copy(anchor = to) else this }
+            it.copy(path = if (it.path == base.path) to else it.path, search = search)
+        }
         show(renamed.note(), current)
         refreshLibrary(index = false)
         // Links in other notes change only after each proposal is approved.

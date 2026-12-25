@@ -26,6 +26,12 @@ struct Proposal: Decodable, Identifiable {
     let id: String
     let before, after, path, source, version: String
 }
+/// A note under its new name, with the changes to links in other notes that wait for approval.
+struct Renamed: Decodable {
+    let path, text, version: String
+    let proposals: [Proposal]
+    let skipped: [String]
+}
 struct CommandList: Decodable {
     struct Item: Decodable {
         let title: String

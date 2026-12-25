@@ -27,6 +27,26 @@ pub(crate) struct Page {
     pub version: String,
 }
 
+/// The number of folders that are watched. The kernel limits how many a user can watch.
+const FOLDERS: usize = 1024;
+/// The folders whose files are listed, the Vault itself first.
+fn folders(root: &Path) -> Vec<PathBuf> {
+    let mut found = vec![root.to_owned()];
+    let mut next = 0;
+    while next < found.len() && found.len() < FOLDERS {
+        for entry in fs::read_dir(&found[next]).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !entry.file_name().to_string_lossy().starts_with('.')
+            {
+                found.push(entry.path());
+            }
+        }
+        next += 1;
+    }
+    found.truncate(FOLDERS);
+    found
+}
+
 #[derive(Clone)]
 pub(crate) struct ReturnPoint {
     pub path: String,
@@ -272,9 +292,33 @@ impl Ui {
             }
         });
     }
+    /// Whether the folder shows its files and this one is not among them.
+    pub async fn lacks(&self, path: &str) -> bool {
+        let root = self.root();
+        let file = root.join(path);
+        gio::spawn_blocking(move || {
+            fs::read_dir(root).is_ok_and(|mut names| names.next().is_some())
+                && matches!(file.try_exists(), Ok(false))
+        })
+        .await
+        .unwrap_or(false)
+    }
     pub async fn go_back(&self) -> Result<()> {
-        let previous = self.previous.borrow().last().cloned();
-        let Some(point) = previous else { return Ok(()) };
+        if self.previous.borrow().is_empty() {
+            return Ok(());
+        }
+        let point = loop {
+            let last = self.previous.borrow().last().cloned();
+            let Some(point) = last else {
+                self.report("前に開いていたノートは削除されています。");
+                return Ok(());
+            };
+            // Another program or device may have deleted a note since.
+            if point.blank || !self.lacks(&point.path).await {
+                break point;
+            }
+            self.previous.borrow_mut().pop();
+        };
         let page = if point.blank {
             Page {
                 path: point.path.clone(),
@@ -381,6 +425,90 @@ impl Ui {
             self.tabs.append(&caption("無題のメモ"))
         }
         self.select_path(self.return_result.borrow().as_deref().unwrap_or(&page.path));
+    }
+    /// Notices what other programs add to the folders of the Vault and take out of them.
+    async fn watch_folders(&self) {
+        let root = self.root();
+        let home = root.clone();
+        let found = gio::spawn_blocking(move || folders(&home))
+            .await
+            .unwrap_or_default();
+        if root != self.root() {
+            return;
+        }
+        let mut watched = self.folders.borrow_mut();
+        watched.retain(|path, monitor| {
+            let kept = found.contains(path);
+            if !kept {
+                monitor.cancel();
+            }
+            kept
+        });
+        for path in found {
+            if watched.contains_key(&path) {
+                continue;
+            }
+            let Ok(monitor) = gio::File::for_path(&path)
+                .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+            else {
+                continue;
+            };
+            let ui = self.clone();
+            monitor.connect_changed(move |_, file, other, event| {
+                use gio::FileMonitorEvent::{Created, Deleted, MovedIn, MovedOut, Renamed};
+                if matches!(event, Created | Deleted | MovedIn | MovedOut | Renamed) {
+                    let names = [Some(file), other];
+                    ui.arrivals
+                        .borrow_mut()
+                        .extend(names.into_iter().flatten().filter_map(|file| file.path()));
+                    ui.defer_listing();
+                }
+            });
+            watched.insert(path, monitor);
+        }
+    }
+    fn defer_listing(&self) {
+        if let Some(old) = self.listing.take() {
+            old.remove();
+        }
+        let ui = self.clone();
+        self.listing.replace(Some(glib::timeout_add_local_once(
+            Duration::from_millis(600),
+            move || {
+                ui.listing.take();
+                // The client's own saves and renames are in the list by now.
+                if ui.list_is_old(&ui.arrivals.take()) {
+                    ui.spawn(|ui| async move { ui.refresh().await });
+                }
+            },
+        )));
+    }
+    fn list_is_old(&self, changed: &[PathBuf]) -> bool {
+        let root = self.root();
+        let page = self.page.borrow();
+        let notes = self.filenames.borrow();
+        let sources = self.sources.borrow();
+        let mut listed: std::collections::HashSet<&str> = notes
+            .iter()
+            .chain(sources.iter())
+            .map(String::as_str)
+            .collect();
+        listed.insert(&page.path);
+        let folders = self.folders.borrow();
+        changed.iter().any(|path| {
+            let Some(name) = path.strip_prefix(&root).ok().and_then(Path::to_str) else {
+                return false;
+            };
+            if name.split('/').any(|part| part.starts_with('.')) {
+                return false;
+            }
+            let kind = fs::symlink_metadata(path).map(|data| data.file_type());
+            if name.to_lowercase().ends_with(".md") || apps::is_source(name) {
+                listed.contains(name) != kind.is_ok_and(|kind| kind.is_file())
+            } else {
+                folders.contains_key(path) != kind.is_ok_and(|kind| kind.is_dir())
+            }
+        })
     }
     fn defer_check(&self) {
         if let Some(old) = self.external_check.take() {
@@ -499,6 +627,11 @@ impl Ui {
     }
     pub async fn refresh(&self) -> Result<()> {
         let root = self.root();
+        // Before the list is read, so that a file that arrives in between is not missed.
+        self.watch_folders().await;
+        if root != self.root() {
+            return Ok(());
+        }
         let files = self.call("list", json!({})).await?;
         if root != self.root() {
             return Ok(());

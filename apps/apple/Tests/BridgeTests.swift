@@ -132,6 +132,44 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testARenamedNoteOffersTheLinksToItAndIsFoundOnTheWayBack() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        for (name, text) in [("朝.md", "本文"), ("昼.md", "本文"), ("夜.md", "[[朝]]\n")] {
+            try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("index")
+        desk.ready = true
+        for name in ["朝.md", "昼.md", "夜.md", "朝.md"] {
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        desk.rename("夜明け")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "夜明け.md")
+        XCTAssertEqual(desk.panel, .changes)
+        let proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(proposals.map(\.path), ["夜.md"])
+        XCTAssertEqual(proposals.map(\.after), ["[[夜明け]]\n"])
+        desk.panel = nil
+        try FileManager.default.removeItem(at: root.appendingPathComponent("昼.md"))
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "夜.md")
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "夜明け.md")
+    }
+
+    @MainActor
     func testADeletedNoteIsNotLookedForAtTheNextStart() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

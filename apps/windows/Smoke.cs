@@ -143,6 +143,30 @@ public sealed partial class Workspace
             Check(FileList.Items.Count == PageSize && !PreviousPage.IsEnabled, "Previous result page");
             Query.Text = "";
             await Search();
+            foreach (string name in new[] { "朝.md", "昼.md", "夜.md" })
+            {
+                await File.WriteAllTextAsync(Path.Combine(folder, name), "# 記録");
+                await Open(name);
+            }
+            await Open("朝.md");
+            await Navigate(() => RenameTo("夜明け.md"));
+            File.Delete(Path.Combine(folder, "昼.md"));
+            await ReturnToPrevious();
+            Check(current?.Path == "夜.md", "Back after a rename");
+            await ReturnToPrevious();
+            Check(current?.Path == "夜明け.md", "Back passes over a deleted note and finds a renamed one");
+            await Open("夜.md");
+            back.Clear();
+            RememberBack();
+            LoadNote(await vault.Read("夜明け.md"));
+            File.Delete(Path.Combine(folder, "夜.md"));
+            await ReturnToPrevious();
+            Check(current?.Path == "夜明け.md" && back.Count == 0 && !BackButton.IsEnabled,
+                "Back stays at the open note when the ones before are deleted");
+            await CloseTab("夜明け.md");
+            Check(current is { Version.Length: > 0 } && File.Exists(Path.Combine(folder, current.Path)),
+                "Closing a tab opens one whose note is still there");
+            await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
             SelectMode("live");
             await Render();

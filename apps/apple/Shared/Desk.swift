@@ -47,6 +47,13 @@ struct BackEntry {
     let search: SearchPosition?
     let anchor: String?
     let reopen: Bool
+
+    func renamed(_ before: String, to after: String) -> BackEntry {
+        var place = position
+        if place.path == before { place.path = after }
+        return BackEntry(position: place, blank: blank, search: search,
+                         anchor: anchor == before ? after : anchor, reopen: reopen)
+    }
 }
 
 private struct VaultSnapshot {
@@ -454,8 +461,16 @@ private struct VaultSnapshot {
         }
     }
     func back() {
-        guard let last = stack.last else { present(.library); return }
+        guard !stack.isEmpty else { present(.library); return }
         transition {
+            // Another app or device may have deleted a note since.
+            while let entry = self.stack.last, !entry.blank {
+                let core = self.core, path = entry.position.path
+                let gone = await Task.detached { core.lacks(path) }.value
+                if !gone { break }
+                self.stack.removeLast()
+            }
+            guard let last = self.stack.last else { throw Failure("前に開いていたノートは削除されています。") }
             let destination: Note
             if last.blank { destination = Note(path: last.position.path, text: "", version: "") }
             else { destination = try await self.core.get(Note.self, "read", ["path": last.position.path]) }
@@ -765,10 +780,17 @@ private struct VaultSnapshot {
     func rename(_ path: String) {
         transition {
             let name = path.lowercased().hasSuffix(".md") ? path : path + ".md"
-            let changed = try await self.core.get(Note.self, "rename",
-                ["path": self.note.path, "version": self.note.version, "to": name])
-            self.show(changed, at: self.position)
+            let before = self.note.path
+            let changed = try await self.core.get(Renamed.self, "rename",
+                ["path": before, "version": self.note.version, "to": name, "suggestLinks": true])
+            self.stack = self.stack.map { $0.renamed(before, to: changed.path) }
+            self.show(Note(path: changed.path, text: changed.text, version: changed.version), at: self.position)
             self.refreshLibrary(index: false)
+            // Links in other notes change only after each proposal is approved.
+            if !changed.proposals.isEmpty { self.panel = .changes }
+            if !changed.skipped.isEmpty {
+                self.problem = "更新できない参照元が \(changed.skipped.count) 件あります。リンクを確認してください。"
+            }
         }
     }
     func remove() {

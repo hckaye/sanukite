@@ -78,4 +78,35 @@ class DeskTest {
             assertEquals("", onMain { desk.note.version })
         }
     }
+
+    @Test fun goingBackPassesOverADeletedNoteAndFindsARenamedOne() {
+        val folder = "履歴-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun open(name: String) {
+                onMain { desk.go("$folder/$name.md") }
+                until(name) { onMain { !desk.busy && desk.note.path == "$folder/$name.md" } }
+            }
+            fun back() {
+                onMain { desk.back() }
+                until("the way back") { onMain { !desk.busy } }
+            }
+            File(files, folder).mkdirs()
+            for (name in listOf("朝", "昼", "夜")) {
+                File(files, "$folder/$name.md").writeText("# 記録\n")
+                open(name)
+            }
+            open("朝")
+            onMain { desk.rename("$folder/夜明け") }
+            until("the new name") { onMain { !desk.busy && desk.note.path == "$folder/夜明け.md" } }
+            File(files, "$folder/昼.md").delete()
+            back()
+            assertEquals("$folder/夜.md", onMain { desk.note.path })
+            back()
+            assertEquals(onMain { desk.problem }, "$folder/夜明け.md", onMain { desk.note.path })
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            File(files, folder).deleteRecursively()
+        }
+    }
 }

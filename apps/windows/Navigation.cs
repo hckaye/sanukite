@@ -285,7 +285,15 @@ public sealed partial class Workspace
         bool restore = false;
         await Navigate(async () =>
         {
-            if (!back.TryPeek(out var previous)) return;
+            if (back.Count == 0) return;
+            // Another app or device may have deleted a note since.
+            while (back.TryPeek(out var gone) && await vault.Lacks(gone.Path)) back.Pop();
+            if (!back.TryPeek(out var previous))
+            {
+                UpdateTitle();
+                Message("前に開いていたノートは削除されています。");
+                return;
+            }
             var note = await vault.Read(previous.Path);
             back.Pop();
             returningTo = previous;
@@ -345,7 +353,9 @@ public sealed partial class Workspace
         }
         else if (current?.Path == path)
         {
-            var next = session.Tabs.LastOrDefault(p => p != path && !IsSource(p));
+            string? next = null;
+            foreach (string tab in session.Tabs.Where(p => p != path && !IsSource(p)).Reverse())
+                if (!await vault.Lacks(tab)) { next = tab; break; }
             var note = next is null ? Blank() : await vault.Read(next);
             session.Tabs.Remove(path);
             LoadNote(note);
@@ -416,19 +426,30 @@ public sealed partial class Workspace
         var to = input.Text.Trim();
         if (to.Length == 0) return;
         if (!to.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) to += ".md";
-        if (to == current.Path) return;
+        if (to != current.Path) await RenameTo(to);
+    }));
+    private async Task RenameTo(string to)
+    {
+        if (current == null) return;
         RenameResult? outcome = null;
         if (current.Version != "")
             outcome = await vault.Call<RenameResult>("rename", new() { ["path"] = current.Path, ["version"] = current.Version, ["to"] = to, ["suggestLinks"] = true });
         var note = outcome == null ? await vault.Save(new Note(to, current.Text, ""))
             : new Note(outcome.Path, outcome.Text, outcome.Version);
         session.Tabs.Remove(current.Path);
+        var visits = back.Reverse().Select(visit => visit with
+        {
+            Path = visit.Path == current.Path ? to : visit.Path,
+            Result = visit.Result == current.Path ? to : visit.Result,
+        }).ToArray();
+        back.Clear();
+        foreach (var visit in visits) back.Push(visit);
         LoadNote(note, Here);
         if (outcome?.Proposals is { Length: >0 } proposals) await Review(proposals);
         if (outcome?.Skipped is { Length: >0 } skipped) Message("リンクの再確認が必要です。 " + string.Join("、", skipped));
         Guard(Refresh);
         ScheduleSync();
-    }));
+    }
 
     internal sealed record RenameResult(string Path, string Text, string Version, Proposal[] Proposals, string[] Skipped);
 

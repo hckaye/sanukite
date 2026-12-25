@@ -663,6 +663,36 @@ kept() {
 await kept
 outside
 
+echo 'Listing notes that another program adds, one of them in a new folder'
+for name in early middle; do printf '# Record\n' > "links/$name.md"; done
+mkdir links/later
+sleep 3
+printf '# Record\n' > links/later/late.md
+sleep 3
+for name in early middle late; do
+    xdotool key ctrl+o
+    xdotool type --delay 50 "$name"
+    sleep 2
+    xdotool key Return
+    await focused "$name.md"
+    sleep 1
+done
+echo 'Passing over a note that another program deleted, on the way back and when a tab closes'
+rm links/middle.md
+sleep 2
+xdotool key alt+Left
+await focused 'early.md'
+sleep 1
+xdotool key ctrl+o ctrl+a
+xdotool type --delay 50 late
+sleep 2
+xdotool key Return
+await focused 'late.md'
+sleep 1
+xdotool key ctrl+w
+await focused 'early.md'
+rm -r links/early.md links/later
+
 echo 'Refusing to list a Vault with two names that differ only in case, and leaving its files alone'
 kill "$client"
 wait "$client" 2>/dev/null || :

@@ -141,6 +141,9 @@ internal sealed class Vault(string root)
 
     public Task Run(string op, JsonObject? fields = null) => Call<JsonElement>(op, fields);
     public Task<Note> Read(string path) => Call<Note>("read", new() { ["path"] = path });
+    /// <summary>Whether the folder shows its files and this one is not among them.</summary>
+    public Task<bool> Lacks(string path) => Task.Run(() => Directory.Exists(Root) &&
+        Directory.EnumerateFileSystemEntries(Root).Any() && !File.Exists(Path.Combine(Root, path)));
     // The file a proposal changes: a note, or a source file that may not exist yet.
     public Task<Note> Target(string path) => Call<Note>("proposalTarget", new() { ["path"] = path });
     public async Task<string> InviteOrigin(string invite) =>

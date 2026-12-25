@@ -509,7 +509,14 @@ impl Ui {
                     self.spawn(|ui| async move { ui.refresh().await });
                 }
                 self.config.borrow_mut().tabs.retain(|p| p != &page.path);
-                let next = self.config.borrow().tabs.last().cloned();
+                let tabs = self.config.borrow().tabs.clone();
+                let mut next = None;
+                for path in tabs.into_iter().rev() {
+                    if !self.lacks(&path).await {
+                        next = Some(path);
+                        break;
+                    }
+                }
                 match next {
                     Some(path) => self.load(self.read(&path).await?, 0),
                     None => self.load(Page::blank(), 0),

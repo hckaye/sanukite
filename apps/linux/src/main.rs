@@ -16,6 +16,7 @@ use std::{
 
 mod agents;
 mod apps;
+mod camera;
 mod commands;
 mod connections;
 mod editor;

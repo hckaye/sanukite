@@ -241,7 +241,7 @@ impl Ui {
     pub(crate) fn dialog(&self, title: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Dialog {
         self.dialog_in(&self.win, title, widget)
     }
-    fn dialog_in(
+    pub(crate) fn dialog_in(
         &self,
         parent: &impl IsA<gtk::Window>,
         title: &str,

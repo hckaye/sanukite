@@ -277,9 +277,30 @@ impl Ui {
             let form = gtk::Box::new(Vertical, 8);
             let destination = message("招待を貼り付けると接続先を表示します。");
             form.append(&invite);
+            // A computer without a camera shows no button, and the invitation is pasted.
+            let cameras = camera::devices();
+            let scan = gtk::Button::builder()
+                .label("招待 QR を読み取る")
+                .halign(gtk::Align::Start)
+                .visible(!cameras.is_empty())
+                .build();
+            form.append(&scan);
             form.append(&destination);
             form.append(&pin);
             let dialog = self.dialog("Sanukite Server", &form);
+            scan.connect_clicked({
+                let (ui, dialog, invite) = (self.clone(), dialog.clone(), invite.clone());
+                move |_| {
+                    let (dialog, invite, cameras) =
+                        (dialog.clone(), invite.clone(), cameras.clone());
+                    ui.spawn(move |ui| async move {
+                        if let Some(text) = ui.scan_invite(&dialog, cameras).await {
+                            invite.set_text(&text);
+                        }
+                        Ok(())
+                    });
+                }
+            });
             dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
             let connect = dialog.add_button("接続", gtk::ResponseType::Accept);
             connect.set_sensitive(false);

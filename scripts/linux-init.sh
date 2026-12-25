@@ -25,6 +25,17 @@ ip link set lo up
 export LANG=C.UTF-8
 exec >/dev/ttyS0 2>&1
 echo "Guest $(uname -srmo)"
+if [ -n "${SANUKITE_CAMERA:-}" ]; then
+    # vivid, the test driver of the kernel for video, after the modules that it needs. The
+    # launcher numbers the files in the order in which they load. The driver makes two
+    # cameras.
+    for module in /camera/*.ko; do
+        case "$module" in
+            *-vivid.ko) insmod "$module" n_devs=2 ;;
+            *) insmod "$module" ;;
+        esac
+    done
+fi
 /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas /usr/share/glib-2.0/schemas
 # Without -noreset the server starts over whenever its last client leaves, and a client that
 # connects meanwhile is turned away.

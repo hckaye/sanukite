@@ -14,7 +14,7 @@ cd "$work"
 cleanup() {
     if [ -n "${client:-}" ]; then kill "$client" 2>/dev/null || :; wait "$client" 2>/dev/null || :; fi
     if [ -n "${server:-}" ]; then kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; fi
-    for helper in "${manager:-}" "${listener:-}" "${bus:-}"; do
+    for helper in "${manager:-}" "${listener:-}" "${bus:-}" ${cameras:-}; do
         if [ -n "$helper" ]; then kill "$helper" 2>/dev/null || :; fi
     done
     if [ -n "${second:-}" ]; then kill "$second" 2>/dev/null || :; wait "$second" 2>/dev/null || :; fi
@@ -1021,4 +1021,147 @@ if [ -n "${keyring:-}" ] && [ -f "$work/services/${prompter##*/}" ]; then
     xdotool key Return
     await locked false
     await cmp -s replica/locked.md paired/locked.md
+fi
+if [ -n "${SANUKITE_CAMERA:-}" ]; then
+    echo 'Reading the QR code of an invitation with a camera, and pairing with what it says'
+    kill "$client"
+    wait "$client" 2>/dev/null || :
+    client=
+    mkdir scanned
+    paired=$("$bin/sanukite-server" --data "$work/server" devices | grep -c 'Sanukite Linux' || :)
+    "$bin/sanukite-server" --data "$work/server" --show-invite pair > server.log
+    invite=$(grep '^sanukite://pair' server.log)
+    # The cameras are two of the test driver of the kernel for video. What is written to the
+    # HDMI output of one comes back from its HDMI input. Both have 1280 by 720 points in the
+    # same layout. The driver writes no text over the picture. A device is found by the name
+    # that the driver gives it: the number of the camera, and vid-cap for its input or vid-out
+    # for its output.
+    node() {
+        set -- "$(grep -l "^vivid-$1\$" /sys/class/video4linux/video*/name)"
+        test -n "$1"
+        set -- "${1%/name}"
+        echo "/dev/${1##*/}"
+    }
+    for number in 000 001; do
+        v4l2-ctl -d "$(node "$number-vid-cap")" -i 3 > /dev/null
+        v4l2-ctl -d "$(node "$number-vid-cap")" -c loop_video=1 -c osd_text_mode=2
+        v4l2-ctl -d "$(node "$number-vid-out")" -o 1 > /dev/null
+    done
+    # A picture for a camera in the file $2: the QR code of the text $1 in black on white, in
+    # the layout $3. qrencode draws a module as two characters. awk writes a letter for each
+    # byte, W and B for the brightness of a white and a black point and U for no colour, and
+    # tr turns the letters into the bytes. A layout with the colour apart has it after the
+    # brightness, half as many bytes.
+    code() {
+        case "$3" in
+            YUYV) set -- "$1" "$2" WUWU BUBU 0 ;;
+            UYVY) set -- "$1" "$2" UWUW UBUB 0 ;;
+            GREY) set -- "$1" "$2" WW BB 0 ;;
+            NV12|YU12) set -- "$1" "$2" WW BB 360 ;;
+        esac
+        qrencode -t ASCII -m 4 -o - "$1" | awk -v white="$3" -v black="$4" -v colour="$5" '
+            { n = length($0) / 2; rows[NR] = $0 }
+            END {
+                pairs = int(720 / NR / 2); if (pairs < 1) exit 1
+                for (i = 0; i < 640; i++) { blank = blank white; grey = grey "UU" }
+                for (i = 0; i < pairs; i++) { dark = dark black; light = light white }
+                two = length(white)
+                side = int((640 - n * pairs) / 2); top = int((720 - NR * pairs * 2) / 2)
+                for (i = 0; i < top; i++) printf "%s", blank
+                for (r = 1; r <= NR; r++) {
+                    row = substr(blank, 1, side * two)
+                    for (i = 0; i < n; i++) row = row (substr(rows[r], i * 2 + 1, 1) == "#" ? dark : light)
+                    row = row substr(blank, 1, (640 - side - n * pairs) * two)
+                    for (i = 0; i < pairs * 2; i++) printf "%s", row
+                }
+                for (i = top + NR * pairs * 2; i < 720; i++) printf "%s", blank
+                for (i = 0; i < colour; i++) printf "%s", grey
+            }' | tr WBU '\353\020\200' > "$2"
+        test "$(wc -c < "$2")" = $((640 * 720 * ${#3} + $5 * 1280))
+    }
+    # Shows the picture in the file $2, of the layout $3, to the camera $1 until it is ended.
+    show() {
+        v4l2-ctl -d "$(node "$1-vid-out")" --set-fmt-video-out=width=1280,height=720,pixelformat="$3" \
+            --stream-out-mmap --stream-from="$2" --stream-loop > /dev/null 2>&1 &
+        shown=$!
+        cameras="${cameras:-} $shown"
+    }
+    # The driver takes a format for a camera only while no program has pictures from it. The
+    # layout stays as it is.
+    free() { v4l2-ctl -d "$(node "$1-vid-cap")" --set-fmt-video=width=1280,height=720 > /dev/null 2>&1; }
+    layout() { v4l2-ctl -d "$(node "$1-vid-cap")" --get-fmt-video | grep -q "'$2'"; }
+    code 'https://example.com/another-code' other.yuv YUYV
+    code "$invite" invite.yuv YUYV
+    show 000 other.yuv YUYV
+    show 001 invite.yuv YUYV
+    free 000
+    free 001
+    "$desktop/sanukite-desktop" "$work/scanned" &
+    client=$!
+    await focused 'Sanukite'
+    sleep 2
+    palette 同期先
+    await focused '^同期先$'
+    xdotool type --delay 50 Server
+    sleep 1
+    xdotool key Return
+    await focused '^同期先への接続$'
+    sleep 1
+    last_button
+    await focused '^Sanukite Server$'
+    sleep 1
+    # The keyboard starts in the field for the invitation, and the button is the next stop.
+    xdotool key Tab
+    sleep 1
+    xdotool key space
+    await focused '^招待 QR を読み取る$'
+    # The first camera shows a code that is no invitation. The window stays open, and the
+    # client goes on taking pictures from that camera alone.
+    sleep 5
+    focused '^招待 QR を読み取る$'
+    if free 000; then echo 'The client takes no pictures from the first camera'; exit 1; fi
+    free 001
+    # The keyboard is on the button that changes the camera. With the second camera, the
+    # client lets go of the first, reads the invitation, closes the window by itself and lets
+    # go of the second.
+    xdotool key space
+    await focused '^Sanukite Server$'
+    await free 000
+    await free 001
+    layout 001 YUYV
+    # The other layouts of a picture that the client reads. The client asks a camera for the
+    # layout that it has, so the second camera is given each of them in turn.
+    for kind in UYVY NV12 YU12 GREY; do
+        kill "$shown"
+        wait "$shown" 2>/dev/null || :
+        v4l2-ctl -d "$(node 001-vid-cap)" --set-fmt-video=width=1280,height=720,pixelformat="$kind"
+        code "$invite" invite.yuv "$kind"
+        show 001 invite.yuv "$kind"
+        sleep 1
+        xdotool key space
+        await focused '^招待 QR を読み取る$'
+        sleep 1
+        xdotool key space
+        await focused '^Sanukite Server$'
+        await free 001
+        layout 001 "$kind"
+    done
+    # The keyboard is still on the button that opened the window. Opened again, the window
+    # shows the first camera. Its last button closes it, and the field keeps the invitation
+    # that was read.
+    sleep 1
+    xdotool key space
+    await focused '^招待 QR を読み取る$'
+    sleep 3
+    focused '^招待 QR を読み取る$'
+    last_button
+    await focused '^Sanukite Server$'
+    await free 000
+    sleep 1
+    last_button
+    await focused '^同期する内容を確認$'
+    sleep 1
+    last_button
+    await cmp -s notes/target.md scanned/target.md
+    test "$("$bin/sanukite-server" --data "$work/server" devices | grep -c 'Sanukite Linux')" = $((paired + 1))
 fi

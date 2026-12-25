@@ -9,9 +9,12 @@
 # -Pictures adds a Japanese font to that guest and saves pictures of the screen that the
 # checks fcitx-candidates, ibus-candidates and ibus-gnome take, for a person to look at. The
 # check ibus-gnome adds GNOME Shell and what it loads to that guest.
+# -Camera gives the guest with the packages of Debian two cameras that show what the smoke test
+# writes to them, so that the test reads the QR code of an invitation with the client. -Prepare
+# fetches the driver and the tools for them when -Camera is given too.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
     [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-candidates','ibus-gnome')][string]$Session='',
-    [switch]$Ubuntu, [switch]$Pictures)
+    [switch]$Ubuntu, [switch]$Pictures, [switch]$Camera)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -21,7 +24,9 @@ if ($Session -and $CrossSync) { throw 'A session check and the test between two 
 if ($Ubuntu -and $CrossSync) { throw 'The test between two systems runs in the guest with the packages of Debian.' }
 if ($Session -in 'ibus','ibus-wayland','ibus-switch','ibus-candidates','ibus-gnome' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
 if ($Pictures -and !($Ubuntu -and $Session -in 'fcitx-candidates','ibus-candidates','ibus-gnome')) { throw 'Pictures are taken in the checks fcitx-candidates, ibus-candidates and ibus-gnome with the packages of Ubuntu. Add -Ubuntu and one of them as -Session.' }
+if ($Camera -and ($Session -or $Ubuntu -or $CrossSync)) { throw 'The cameras are for the smoke test with the packages of Debian.' }
 $manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
+$cameraPackages=Get-Content "$PSScriptRoot/linux-camera.debs"
 $sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
 $ubuntuPackages=Get-Content "$PSScriptRoot/linux-ubuntu.debs"
 $fontPackages=Get-Content "$PSScriptRoot/linux-ubuntu-fonts.debs"
@@ -48,6 +53,7 @@ if ($Prepare) {
     & "$vm/7zr.exe" x -y "-o$vm" "$vm/7z2606.exe" 7z.exe 7z.dll | Out-Null
     & "$vm/7z.exe" x -y "-o$vm/qemu" "$vm/qemu.exe" qemu-system-x86_64.exe '*.dll' 'share\*.bin' 'share\*.rom' | Out-Null
     Get-SanukiteDebianPackages ($manifest + $sessionPackages) $packages
+    if ($Camera) { Get-SanukiteDebianPackages $cameraPackages $packages }
     # The archive of Ubuntu stops serving a package once a newer version replaces it. Launchpad
     # still serves the replaced versions by their file names.
     if ($Ubuntu) {
@@ -71,6 +77,9 @@ if ($CrossSync) {
 }
 
 if ($Session) { $manifest+=$sessionPackages }
+# The tools that set the cameras up and draw a QR code. The package of the kernel is read for
+# its modules alone, further down.
+if ($Camera) { $manifest+=$cameraPackages | Where-Object { $_ -notmatch '^linux-image-' } }
 if ($Ubuntu) {
     $manifest=$ubuntuPackages
     $packages=$ubuntuCache
@@ -164,7 +173,7 @@ try {
                 if ($Ubuntu -and $path -cmatch '^(bin|lib|lib64)(/|$)') { $path="usr/$path" }
                 # Of the Japanese font, the faces without serifs are enough for the pictures.
                 if ($path -cmatch 'NotoSerifCJK') {continue}
-                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|gnome-shell|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus|gnome-shell))') {continue}
+                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|gnome-shell|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep|v4l2-ctl|qrencode)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus|gnome-shell))') {continue}
                 switch ($entry.EntryType.ToString()) {
                     'Directory' { Add-GuestEntry $path 0x41ed }
                     'RegularFile' { Add-GuestEntry $path (0x8000 -bor ([int]$entry.Mode -band 0x1ff)) $entry.DataStream $entry.Length }
@@ -194,6 +203,28 @@ try {
         $file=[IO.File]::OpenRead("$vm/e1000.ko")
         try {Add-GuestEntry 'e1000.ko' 0x81a4 $file $file.Length} finally {$file.Dispose()}
     }
+    if ($Camera) {
+        # vivid, the test driver of the kernel for video, and the modules that it needs, each
+        # after those that it needs itself. They come from the package of the kernel that the
+        # guest boots, Debian 6.1.176-1. The guest loads them in the order of their numbers.
+        $modules='media/mc/mc','media/v4l2-core/videodev','media/common/videobuf2/videobuf2-common','media/common/videobuf2/videobuf2-v4l2',
+            'media/rc/rc-core','media/cec/core/cec','media/v4l2-core/v4l2-dv-timings','media/common/v4l2-tpg/v4l2-tpg',
+            'media/common/videobuf2/videobuf2-memops','media/common/videobuf2/videobuf2-dma-contig','media/common/videobuf2/videobuf2-vmalloc',
+            'media/test-drivers/vivid/vivid'
+        $kernel=($cameraPackages | Where-Object { $_ -match '^linux-image-' }).Split(' ')[0]
+        $found=0
+        Add-GuestEntry 'camera' 0x41ed
+        $reader=[System.Formats.Tar.TarReader]::new([IO.File]::OpenRead("$packages/$kernel.tar"))
+        try {
+            while($entry=$reader.GetNextEntry()) {
+                $at=[Array]::IndexOf($modules,($entry.Name -replace '^\./lib/modules/[^/]+/kernel/drivers/','' -replace '\.ko$',''))
+                if ($at -lt 0 -or $entry.EntryType.ToString() -ne 'RegularFile') {continue}
+                Add-GuestEntry ('camera/{0:d2}-{1}.ko' -f ($at+1),(Split-Path -Leaf $modules[$at])) 0x81a4 $entry.DataStream $entry.Length
+                $found++
+            }
+        } finally { $reader.Dispose() }
+        if ($found -ne $modules.Count) { throw "The package of the kernel has $found of the $($modules.Count) modules of the cameras." }
+    }
     Add-GuestEntry 'TRAILER!!!' 0
 } finally { $image.Dispose() }
 
@@ -218,6 +249,7 @@ if ($Session) {
     $marker='SESSION'
 }
 if ($Pictures) { $boot+=' SANUKITE_PICTURES=1' }
+if ($Camera) { $boot+=' SANUKITE_CAMERA=1' }
 # A session check gets four processors. A client that asked sway for its text input after its
 # window had a size was offered the keyboard in each of 40 starts with one processor, and in
 # 30 of 40 with four, on the packages of Ubuntu.

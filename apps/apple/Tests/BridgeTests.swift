@@ -132,6 +132,34 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testADeletedNoteIsNotLookedForAtTheNextStart() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        XCTAssertFalse(Core(root: root, external: false).lacks("旅.md"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        for name in ["旅.md", "香川.md"] {
+            try "本文".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        XCTAssertNotNil(defaults.data(forKey: "position." + root.path))
+        XCTAssertFalse(desk.core.lacks("旅.md"))
+        desk.remove()
+        try await waitForDesk(desk)
+        XCTAssertNil(defaults.data(forKey: "position." + root.path))
+        XCTAssertTrue(desk.core.lacks("旅.md"))
+        XCTAssertFalse(desk.core.lacks("香川.md"))
+    }
+
+    @MainActor
     func testShortSearchPagesReturnToSelectedCandidate() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

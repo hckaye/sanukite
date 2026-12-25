@@ -240,7 +240,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
                 else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
                 else if (d.panel == Panel.REVIEW) ProposalReview(d)
-                else Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 40.dp),
+                // Each panel has a position of its own and starts at its top.
+                else Column(Modifier.verticalScroll(key(d.panel) { rememberScrollState() }).padding(bottom = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (d.panel) {
                         Panel.OUTLINE -> {

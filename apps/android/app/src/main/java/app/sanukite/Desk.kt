@@ -721,6 +721,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(!external) { "外部フォルダの削除は保存元で行ってください。" }
         val base = note
         if (base.version.isNotEmpty()) io { it.run("delete", "path" to base.path, "version" to base.version) }
+        // The next start would look for this note.
+        prefs.edit().remove("$vaultName.path").apply()
         stack.clear()
         show(untitled())
         refreshLibrary(index = false)

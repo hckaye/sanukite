@@ -67,6 +67,14 @@ Android の本文は EditText が保持する。入力通知では変更範囲�
 - 外部の改名・削除は自動反映しない。読み込み中の提供元や不完全な一覧から削除を推測せず、見つからない原本は端末の版を保持する。新しい名前の Markdown や添付は別のファイルとして扱う。端末のみに切り替えるには「同期先 → 端末のコピーを残して接続解除」を使う。
 - 「フォルダを取り込む」は元のフォルダを書き換えない。「Vault を書き出す」は選択先に新しいフォルダを作る。ドットで始まる項目は対象外。QR は Google のスキャナーを利用できる場合に使える。招待文字列でも接続可能。
 
+### Android の部品が読み上げソフトに渡す名前
+
+[端末上の試験](../apps/android/app/src/androidTest/java/app/sanukite/NamesTest.kt)は、TalkBack などの読み上げソフトが受け取る情報（`AccessibilityNodeInfo`）を読み、操作できる部品のすべてに文字を含む名前があることを確かめる。開くのは、編集画面、検索、見出しとリンク、コマンド、Vault 管理、同期先、変更の確認、提案、版の履歴、HTML アプリの一覧、ページの表示とソースである。Compose は画面の外にはみ出した部品の文字を渡さないので、試験は、読み上げソフトと同じく部品を画面内に移してから読む。
+
+本文とソースの編集欄には、`contentDescription` で名前を付けていた。Google の[検査規則](https://github.com/google/Accessibility-Test-Framework-for-Android/blob/master/src/main/java/com/google/android/apps/common/testing/accessibility/framework/checks/EditableContentDescCheck.java)は、編集できる欄にこれが付いていると誤りとして扱う。[Google の説明](https://support.google.com/accessibility/android/answer/6378120)によると、入力した内容の読み上げや移動の妨げになることがある。今は名前をヒントとして渡し、内容はそのまま読める。試験は、編集欄に `contentDescription` が付いていれば失敗する。
+
+確かめたのは API 36 のエミュレータで部品が渡す情報だけで、TalkBack での実際の読み上げ、読む順序、実機での動作は確かめていない。公式同期の契約後の画面は、契約のあるアカウントが要るので調べていない。
+
 ## iPhone ・ iPad ・ macOS
 
 [Apple プロジェクト](../apps/apple/) は iOS／iPadOS 17 以降と macOS 14 以降を対象とする。Xcode、XcodeGen、Rust、libclang のある Mac で、リポジトリのルートから実行する。iPhone・iPad の実機では Xcode で自分の開発チームを選択する。
@@ -151,4 +159,4 @@ GitHub はデバイスコードと非公開リポジトリを使用。ほかの�
 
 Windows 上でホスト用 Rust ライブラリから両言語の UniFFI コードを生成し、Android 本体の Kotlin を JDK 21、Kotlin／Compose コンパイラ 2.2.21、Android 15 の Robolectric API クラス、実際の依存ライブラリと生成済み UniFFI コードでコンパイルした。単独コンパイルでは Gradle 生成の BuildConfig と同じフィールドを空値で与えた。UTF-8 と UTF-16 変換 3 件、絵文字の後にあるタスクと変更済みのチェック欄の判定 1 件、外部フォルダでの両側の変更・原本欠落・改行差の扱い 2 件、添付の形式・バイナリ往復・読み取り異常時の保持 3 件、検索のページ移動と位置復元 2 件、初回同期と待機中の表示 3 件、長文の部分取得・版の競合・取り消し相当の変更・表示範囲の抽出 4 件の計 18 件の JUnit が成功。さらに、実機試験コード 4 件のテストランナーと保存先の Context をホスト用に差し替え、Kotlin → JNA → Windows 用 Rust DLL 経由で、日本語と絵文字の保存・読込、解析、同梱 JS 提案・承認・取り消し、添付の作成・上書き・古い版の拒否、短い検索語でのページ移動、選択範囲のタスク表示と本文・提案の不変を確認した。実機の SAF プロバイダーは使用していない。
 
-[認証機能追加時の CI](https://github.com/hckaye/sanukite/actions/runs/50649783435) では Android SDK 36・NDK 28.2 で arm64 と x86_64 のライブラリを生成し、単体試験とデバッグ APK 2 種の作成に成功した。[Android 35 x86_64 エミュレータで Linux との往復同期を含む 8 件](https://github.com/hckaye/sanukite/actions/runs/50699572458) に合格した。Xcode で iOS と macOS をビルドし、iPhone シミュレータの XCTest 9 件に合格した。その後、[macOS との双方向同期を含む 10 件](https://github.com/hckaye/sanukite/actions/runs/50695973707/job/156433827871) に合格した。HTML アプリ、リンクの候補、添付の表示を加えた後は、[Apple の CI](https://github.com/hckaye/sanukite/actions/runs/50931605515) が両方のアプリをビルドして iPhone 17 Pro のシミュレータで 17 件に合格し、[Android の CI](https://github.com/hckaye/sanukite/actions/runs/50931605395) が Android 35 のエミュレータで 12 件に合格した。その後の [Apple の CI](https://github.com/hckaye/sanukite/actions/runs/50962790411) は、iPhone 17 Pro で 18 件、iPad Pro 13 インチ (M5) で 17 件に合格し、ビルドした macOS 版の起動、ノートへのキー入力、保存を確かめた。実機、配布署名、外部認可、課金復元、広告表示、公式同期の実サービス接続は未確認。[公開条件](clients.md) の性能測定、IME・外部競合の試験、利用者比較、アクセシビリティ、審査と採算判定は未達成。
+[認証機能追加時の CI](https://github.com/hckaye/sanukite/actions/runs/50649783435) では Android SDK 36・NDK 28.2 で arm64 と x86_64 のライブラリを生成し、単体試験とデバッグ APK 2 種の作成に成功した。[Android 35 x86_64 エミュレータで Linux との往復同期を含む 8 件](https://github.com/hckaye/sanukite/actions/runs/50699572458) に合格した。Xcode で iOS と macOS をビルドし、iPhone シミュレータの XCTest 9 件に合格した。その後、[macOS との双方向同期を含む 10 件](https://github.com/hckaye/sanukite/actions/runs/50695973707/job/156433827871) に合格した。HTML アプリ、リンクの候補、添付の表示を加えた後は、[Apple の CI](https://github.com/hckaye/sanukite/actions/runs/50931605515) が両方のアプリをビルドして iPhone 17 Pro のシミュレータで 17 件に合格し、[Android の CI](https://github.com/hckaye/sanukite/actions/runs/50931605395) が Android 35 のエミュレータで 12 件に合格した。端末上の試験はその後 15 件に増やし、手元の API 36 のエミュレータで通った。その後の [Apple の CI](https://github.com/hckaye/sanukite/actions/runs/50962790411) は、iPhone 17 Pro で 18 件、iPad Pro 13 インチ (M5) で 17 件に合格し、ビルドした macOS 版の起動、ノートへのキー入力、保存を確かめた。実機、配布署名、外部認可、課金復元、広告表示、公式同期の実サービス接続は未確認。[公開条件](clients.md) の性能測定、IME・外部競合の試験、利用者比較、アクセシビリティ、審査と採算判定は未達成。

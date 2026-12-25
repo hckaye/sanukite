@@ -64,7 +64,9 @@ private struct VaultSnapshot {
         position = saved
         if let position = saved {
             let read = { try core.decoded(Note.self, "read", ["path": position.path]) }
-            if automatic && core.selectedFolder { note = try read() }
+            // The folder opens without a note that another app or device has deleted.
+            if core.lacks(position.path) { note = nil }
+            else if automatic && core.selectedFolder { note = try read() }
             else { note = try? read() }
         } else {
             note = nil
@@ -772,6 +774,8 @@ private struct VaultSnapshot {
     func remove() {
         transition {
             try await self.core.run("delete", ["path": self.note.path, "version": self.note.version])
+            // The next start would look for this note, and not open a folder without it.
+            self.defaults.removeObject(forKey: "position." + self.core.root.path)
             self.stack = []
             self.show(self.untitled())
             self.refreshLibrary(index: false)

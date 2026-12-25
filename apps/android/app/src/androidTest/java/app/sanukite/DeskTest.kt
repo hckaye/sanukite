@@ -1,0 +1,81 @@
+package app.sanukite
+
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class DeskTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private fun <T> onMain(work: () -> T): T {
+        var result: Result<T>? = null
+        instrumentation.runOnMainSync { result = runCatching(work) }
+        return result!!.getOrThrow()
+    }
+    private fun until(what: String, seconds: Int = 40, test: () -> Boolean) {
+        val end = System.nanoTime() + seconds * 1_000_000_000L
+        while (!test()) {
+            assertTrue("Timed out waiting for $what", System.nanoTime() < end)
+            Thread.sleep(100)
+        }
+    }
+    /** Starts the app as after a restart: nothing of the closed one stays but its files and settings. */
+    private fun started(work: (Desk) -> Unit) = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        lateinit var desk: Desk
+        scenario.onActivity { desk = ViewModelProvider(it)[Desk::class.java] }
+        until("the first note") { onMain { desk.ready && !desk.busy } }
+        work(desk)
+    }
+
+    @Test fun aPanelOpensAtItsTopAfterAScrolledOne() {
+        fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
+            listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::nodes)
+        fun window() = instrumentation.uiAutomation.rootInActiveWindow?.let(::nodes).orEmpty()
+        /** Only what is in view of a panel is told to a screen reader, and so to this test. */
+        fun shown(text: String) = window().any { it.text?.toString() == text }
+        val down = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+        started { desk ->
+            val name = "一覧-" + UUID.randomUUID()
+            val pages = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + name)
+            pages.mkdirs()
+            for (i in 10 until 50) File(pages, "page-$i.html").writeText("<p>$i</p>\n")
+            onMain { desk.vaults = List(40) { "Vault $it" }; desk.panel = Panel.VAULT }
+            until("the top of the first panel") { shown("Vault 管理") }
+            until("its end") {
+                window().firstOrNull { down in it.actionList }?.performAction(down.id)
+                Thread.sleep(400)
+                shown("設定　広告")
+            }
+            onMain { desk.listSources() }
+            try { until("the top of the next panel", 10) { shown("HTML アプリとソース") && shown("$name/page-10.html") } }
+            finally { pages.deleteRecursively() }
+            onMain { desk.closePanel() }
+        }
+    }
+
+    @Test fun theNextStartDoesNotLookForADeletedNote() {
+        val path = "削除-" + UUID.randomUUID() + ".md"
+        started { desk ->
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path).writeText("# 本文\n")
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && desk.note.path == path } }
+        }
+        started { desk ->
+            assertEquals("The last note opens again", path, onMain { desk.note.path })
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+        }
+        started { desk ->
+            assertEquals("", onMain { desk.problem })
+            assertEquals("", onMain { desk.note.version })
+        }
+    }
+}

@@ -233,7 +233,7 @@ private fun sourceEditor(context: Context, d: Desk, text: String) = EditText(con
     isVerticalScrollBarEnabled = true
     val pad = (16 * resources.displayMetrics.density).toInt()
     setPadding(pad, pad, pad, pad * 4)
-    contentDescription = "ソース"
+    speakAs("ソース")
     setText(text)
     // Unsaved text, selection and undo history of the view this one replaces.
     d.sourceState?.let { runCatching { onRestoreInstanceState(it) } }

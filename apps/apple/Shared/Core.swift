@@ -331,6 +331,14 @@ struct Core {
     func run(_ op: String, _ fields: [String: Any] = [:]) async throws {
         try await Task.detached(priority: .utility) { _ = try process(op, fields) }.value
     }
+    /// Whether the folder shows its files and this one is not among them.
+    func lacks(_ path: String) -> Bool {
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        let files = FileManager.default
+        guard let names = try? files.contentsOfDirectory(atPath: root.path), !names.isEmpty else { return false }
+        return !files.fileExists(atPath: root.appendingPathComponent(path).path)
+    }
     func bookmark() throws -> Data {
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }

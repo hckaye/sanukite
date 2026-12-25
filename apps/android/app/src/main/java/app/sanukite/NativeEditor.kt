@@ -8,6 +8,8 @@ import android.view.Gravity
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -89,7 +91,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         val pad = (20 * resources.displayMetrics.density).toInt()
         setPadding(pad, pad, pad, pad * 4)
         textSize = 17f
-        contentDescription = "Markdown 本文"
+        speakAs("Markdown 本文")
         doOnTextChanged { value, start, before, count ->
             if (!loading && value != null) {
                 desk.changed(start, before, count, value.length)
@@ -254,5 +256,19 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         text.replace(start, end, value)
         setSelection((start + value.length + delta).coerceIn(0, length()))
         snapshot(immediate = false)
+    }
+}
+
+/** Names a field for a screen reader. A content description can get in the way of the text in it, a hint does not. */
+internal fun EditText.speakAs(name: String) {
+    accessibilityDelegate = object : View.AccessibilityDelegate() {
+        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(host, info)
+            info.hintText = name
+            if (text.isNullOrEmpty()) {
+                info.text = name
+                info.isShowingHintText = true
+            }
+        }
     }
 }

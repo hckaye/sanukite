@@ -75,7 +75,12 @@ internal sealed class InviteScanner
         start.Click += async (_, _) => { if (reader == null && capture == null) await Start(); else await Stop(); };
         next.Click += async (_, _) =>
         {
-            await Stop();
+            var stopped = Stop();
+            int mine = turn;
+            await stopped;
+            // The form was closed or the button pressed again while the camera was let go. Opening
+            // the next camera now would leave it on with nobody to stop it.
+            if (mine != turn) return;
             chosen = (chosen + 1) % cameras.Count;
             await Start();
         };
@@ -127,7 +132,13 @@ internal sealed class InviteScanner
             var format = formats.FirstOrDefault(x => x.VideoFormat.Width >= 1280) ?? formats.LastOrDefault();
             if (format != null) await source.SetFormatAsync(format);
             if (mine != turn) return;
-            var frames = await media.CreateFrameReaderAsync(source, MediaEncodingSubtypes.Bgra8);
+            MediaFrameReader frames;
+            try { frames = await media.CreateFrameReaderAsync(source, MediaEncodingSubtypes.Bgra8); }
+            catch (Exception e) when (e is not OutOfMemoryException && mine == turn)
+            {
+                // A source may refuse a layout that is not its own. Its pictures are converted in Feed.
+                frames = await media.CreateFrameReaderAsync(source);
+            }
             if (mine != turn) { frames.Dispose(); return; }
             reader = frames;
             frames.FrameArrived += Arrived;

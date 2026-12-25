@@ -3,7 +3,10 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $dist = Join-Path $root 'dist/linux-x64'
-$archive = Join-Path $root 'dist/Sanukite-Linux-x64.tar.gz'
+$profile = (Get-Content -LiteralPath "$dist/.cargo-profile" -Raw).Trim()
+if ($profile -notin 'debug','release') { throw 'Run linux-cross.ps1 first.' }
+$suffix = if ($profile -eq 'debug') { '-debug' } else { '' }
+$archive = Join-Path $root "dist/Sanukite-Linux-x64$suffix.tar.gz"
 $programs = @('sanukite-desktop','sanukite','sanukite-plugin','sanukite-server')
 $documents = @('README.txt','linux.md','server-run.md','sanukite.apparmor','LICENSE','LICENSE-APACHE','THIRD-PARTY-NOTICES.txt')
 & "$PSScriptRoot/notices.ps1" -Linux -Destination $dist

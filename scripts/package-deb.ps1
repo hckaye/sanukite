@@ -6,6 +6,9 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $dist = Join-Path $root 'dist/linux-x64'
+if ((Get-Content -LiteralPath "$dist/.cargo-profile" -Raw).Trim() -ne 'release') {
+    throw 'Build with linux-cross.ps1 -Release before packaging a deb.'
+}
 $place = 'usr/lib/sanukite'
 $programs = 'sanukite','sanukite-desktop','sanukite-plugin','sanukite-server'
 # The packages of the libraries that the programs are linked to, in the versions of Debian 12.

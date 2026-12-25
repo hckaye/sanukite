@@ -85,13 +85,13 @@ $env:AR_x86_64_unknown_linux_gnu="llvm-ar"
 $env:CFLAGS_x86_64_unknown_linux_gnu="--target=x86_64-unknown-linux-gnu --sysroot=$root"
 $env:BINDGEN_EXTRA_CLANG_ARGS_x86_64_unknown_linux_gnu=$env:CFLAGS_x86_64_unknown_linux_gnu
 $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="clang-23"
-$env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=--target=x86_64-unknown-linux-gnu -Clink-arg=-fuse-ld=lld -Clink-arg=--sysroot=$root -Clink-arg=--rtlib=libgcc"
+$env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=--target=x86_64-unknown-linux-gnu -Clink-arg=-fuse-ld=lld -Clink-arg=--sysroot=$root -Clink-arg=--rtlib=libgcc --remap-path-prefix=$PWD=."
 # The GTK project has its own lockfile. Since the Rust bridge also builds
 # a cdylib, its Cargo artifact has no disambiguating filename hash. Sharing
 # a target directory can make either project link the other one's rlib.
 $workspaceTarget="$PWD/.tools/linux-cross/workspace"
 $gtkTarget="$PWD/.tools/linux-cross/target"
-$env:CARGO_PROFILE_DEV_DEBUG='0'
+$env:CARGO_PROFILE_DEV_DEBUG ??= '1'
 $env:CARGO_INCREMENTAL='0'
 
 # Map system-deps lookups directly to the SONAMEs in our pinned Linux sysroot.
@@ -113,7 +113,7 @@ foreach ($item in $names.GetEnumerator()) {
 }
 
 $target = 'x86_64-unknown-linux-gnu'
-rustup target add $target
+if ((rustup target list --installed) -notcontains $target) { rustup target add $target }
 $flags = @('--locked','--target',$target)
 $profile = 'debug'
 if ($Release) { $flags += '--release'; $profile = 'release' }
@@ -121,6 +121,7 @@ cargo build @flags --target-dir $workspaceTarget -p sanukite-server --bin sanuki
 cargo build @flags --target-dir $workspaceTarget -p sanukite --bin sanukite --bin sanukite-plugin
 cargo build @flags --target-dir $gtkTarget --manifest-path apps/linux/Cargo.toml
 $dest = New-Item -ItemType Directory -Force -Path dist/linux-x64
+Set-Content -LiteralPath "$($dest.FullName)/.cargo-profile" -Value 'incomplete'
 foreach ($program in 'sanukite-server','sanukite','sanukite-plugin','sanukite-desktop') {
     $base = if ($program -eq 'sanukite-desktop') { $gtkTarget } else { $workspaceTarget }
     $file = "$base/$target/$profile/$program"
@@ -130,3 +131,4 @@ foreach ($program in 'sanukite-server','sanukite','sanukite-plugin','sanukite-de
     Copy-Item -LiteralPath $file -Destination $dest.FullName -Force
 }
 Write-Host "Copied $profile builds to dist/linux-x64. Run chmod +x sanukite* on Linux before use."
+Set-Content -LiteralPath "$($dest.FullName)/.cargo-profile" -Value $profile

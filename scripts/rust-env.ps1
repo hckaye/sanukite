@@ -5,5 +5,6 @@ $env:PATH = "$($bin.FullName);$env:PATH"
 $env:RUSTUP_TOOLCHAIN = "1.99.0-x86_64-pc-windows-gnullvm"
 $env:CC = 'clang'
 $env:AR = 'llvm-ar'
-$env:LIBCLANG_PATH = "$PSScriptRoot/../.tools/libclang/libclang-18.1.1.data/platlib/clang/native"
+$clang = "$PSScriptRoot/../.tools/libclang/libclang-18.1.1.data/platlib/clang/native"
+if (Test-Path -LiteralPath $clang) { $env:LIBCLANG_PATH = $clang }
 $env:BINDGEN_EXTRA_CLANG_ARGS = "--target=x86_64-w64-windows-gnu -isystem $($bin.Parent.FullName)/x86_64-w64-mingw32/include -isystem $($bin.Parent.FullName)/lib/clang/23/include"

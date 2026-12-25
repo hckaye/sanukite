@@ -15,6 +15,7 @@
 **/node_modules/
 **/.wrangler/
 *.pfx
+*.p12
 *.keystore
 *.user
 *.env

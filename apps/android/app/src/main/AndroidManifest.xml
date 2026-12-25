@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="Sanukite" android:icon="@drawable/mark"
+    <application android:label="${appLabel}" android:icon="@drawable/mark"
         android:theme="@style/AppTheme" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
         <!-- The web view that draws HTML files of a Vault sends no usage statistics or crash reports. -->
@@ -15,7 +15,7 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="app.sanukite.oauth" android:host="callback"/>
+                <data android:scheme="${applicationId}.oauth" android:host="callback"/>
             </intent-filter>
         </activity>
         <provider android:name="androidx.core.content.FileProvider"

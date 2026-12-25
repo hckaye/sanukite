@@ -15,6 +15,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
+internal const val OAuthScheme = BuildConfig.APPLICATION_ID + ".oauth"
+internal const val OAuthRedirect = "$OAuthScheme://callback"
+
 val providerLabels = mapOf("dropbox" to "Dropbox", "github" to "GitHub", "onedrive" to "OneDrive",
     "google" to "Google Drive", "box" to "Box")
 
@@ -28,7 +31,7 @@ class Authorization private constructor(val pending: String, val provider: Strin
         fun begin(context: Context, db: Bridge, source: String, folder: String): Authorization {
             val config = settings(context).getJSONObject(source)
                 .put("provider", source).put("root", folder.trim())
-                .put("redirect_uri", "app.sanukite.oauth://callback")
+                .put("redirect_uri", OAuthRedirect)
             val result = db.obj("oauthBegin", "settings" to config)
             val url = result.getString("url")
             check(Uri.parse(url).scheme == "https")

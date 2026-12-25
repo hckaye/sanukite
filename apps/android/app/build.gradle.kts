@@ -4,17 +4,22 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
 }
 
+val preview = providers.gradleProperty("sanukitePreview").orNull == "true"
+val nativeDirs = mapOf("release" to "jniLibs", "debug" to if (preview) "debugJniLibs" else "jniLibs")
+val supportedAbis = listOf("arm64-v8a", "x86_64")
+
 android {
     namespace = "app.sanukite"
     compileSdk = 36
     defaultConfig {
-        applicationId = "app.sanukite"
+        applicationId = if (preview) "app.sanukite.preview" else "app.sanukite"
+        manifestPlaceholders["appLabel"] = if (preview) "Sanukite Preview" else "Sanukite"
         minSdk = 28
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        ndk { abiFilters += supportedAbis }
         val verifyUrl = providers.gradleProperty("sanukiteBillingVerifier").orNull.orEmpty()
         require(verifyUrl.isEmpty() || verifyUrl.matches(Regex("https://[a-zA-Z0-9./_-]+")))
         buildConfigField("String", "VERIFY_URL", "\"" + verifyUrl + "\"")
@@ -25,9 +30,16 @@ android {
         buildConfigField("String", "SPONSOR", "\"" + sponsor + "\"")
         buildConfigField("String", "SPONSOR_REPORT", "\"" + report + "\"")
     }
-    sourceSets["main"].apply {
-        java.srcDir("../generated/kotlin")
-        jniLibs.srcDir("../generated/jniLibs")
+    sourceSets["main"].java.srcDir("../generated/kotlin")
+    nativeDirs.forEach { (variant, dir) -> sourceSets[variant].jniLibs.srcDir("../generated/$dir") }
+    if (preview) {
+        sourceSets["main"].assets.srcDir("../generated/notices")
+        buildTypes["debug"].apply {
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "Sanukite Debug"
+            isJniDebuggable = true
+        }
+        packaging.jniLibs.keepDebugSymbols += "**/libsanukite.so"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -57,10 +69,13 @@ dependencies {
 
 tasks.named("preBuild").configure {
     doFirst {
-        for (abi in listOf("arm64-v8a", "x86_64")) {
-            check(rootProject.file("generated/jniLibs/$abi/libsanukite.so").isFile) {
-                "Missing Rust library for $abi. Run build-native.ps1 or build-native.sh."
+        for (dir in nativeDirs.values.distinct()) for (abi in supportedAbis) {
+            check(rootProject.file("generated/$dir/$abi/libsanukite.so").isFile) {
+                "Missing $dir for $abi. Run build-native.ps1 or build-native.sh with the requested profiles."
             }
+        }
+        if (preview) check(rootProject.file("generated/notices/THIRD-PARTY-NOTICES.txt").isFile) {
+            "Generate the client notices with scripts/notices.ps1 before assembling the preview."
         }
     }
 }

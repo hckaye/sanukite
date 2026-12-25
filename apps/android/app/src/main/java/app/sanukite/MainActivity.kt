@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val uri = intent.data ?: return
-        if (intent.action == Intent.ACTION_VIEW && uri.scheme == "app.sanukite.oauth" && uri.host == "callback") {
+        if (intent.action == Intent.ACTION_VIEW && uri.scheme == OAuthScheme && uri.host == "callback") {
             desk.completeOAuth(uri.toString())
         }
     }

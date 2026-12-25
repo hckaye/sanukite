@@ -47,7 +47,7 @@ class Official(private val context: Context) {
     fun hasSession() = enabled && accountKey.has()
 
     private fun settings() = JSONObject(checkNotNull(config).getJSONObject("oidc").toString())
-        .put("redirect_uri", "app.sanukite.oauth://callback")
+        .put("redirect_uri", OAuthRedirect)
     suspend fun begin(core: Bridge): Uri {
         val settings = settings()
         val data = withContext(Dispatchers.IO) { core.obj("oidcBegin", "settings" to settings) }

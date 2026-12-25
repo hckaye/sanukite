@@ -19,7 +19,7 @@ struct SearchPage: Decodable {
 struct LinkCandidate: Decodable, Hashable { let insert, label, detail, kind: String }
 struct Version: Decodable, Identifiable {
     let id: String
-    let path: String?
+    let path, version: String?
     let text, local, remote: String?
 }
 struct Proposal: Decodable, Identifiable {

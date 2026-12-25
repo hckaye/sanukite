@@ -133,6 +133,7 @@ impl Ui {
             }),
             "recovery" if self.dirty.get() && !self.busy.get() => self.spawn(|ui| async move {
                 let copy = ui.contents();
+                let page = ui.page.borrow().clone();
                 if !ui
                     .confirm(
                         "手元の原稿を保護",
@@ -149,6 +150,16 @@ impl Ui {
                         json!({"path":Page::blank().path,"version":"","text":copy}),
                     )
                     .await?;
+                // The text is a note now. A draft of it would hold back the sync of the old note.
+                let drafts = ui.call("drafts", json!({})).await?;
+                for draft in drafts.as_array().into_iter().flatten() {
+                    if draft["path"] == page.path
+                        && draft["version"] == page.version
+                        && draft["text"] == copy
+                    {
+                        ui.call("discard", json!({"id":draft["id"]})).await?;
+                    }
+                }
                 if ui.contents() == copy && !ui.composing.get() {
                     ui.load(serde_json::from_value(saved)?, 0);
                 }

@@ -662,6 +662,9 @@ kept() {
 }
 await kept
 outside
+# The text is a note now. A draft of it would hold back the sync of the note it was typed in.
+without_drafts() { printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fxq '{"data":[],"ok":true}'; }
+await without_drafts
 
 echo 'Listing notes that another program adds, one of them in a new folder'
 for name in early middle; do printf '# Record\n' > "links/$name.md"; done

@@ -890,15 +890,19 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val generation = revision
         serial.withLock {
             if (selected !== vault || !edit.captured(generation) || busy) return@withLock
-            if (dirty) {
-                val current = note
-                val body = source
-                io { it.run("draft", "path" to current.path, "text" to body, "version" to current.version) }
-            }
+            val current = note
+            val unsaved = dirty
+            val body = source
+            if (unsaved) io { it.run("draft", "path" to current.path, "text" to body, "version" to current.version) }
             val copy = untitled()
             val saved = io { it.obj("save", "path" to copy.path, "text" to text, "version" to "").note() }
-            // The restored draft now exists as a note. Its recovery copy is no longer needed.
+            // The text is a note now. A draft of it would hold back the sync of the note it was made for.
             if (draft != null) io { it.run("discard", "id" to draft) }
+            if (unsaved && body == text) io { db ->
+                db.list("drafts").objects().filter { it.getString("path") == current.path &&
+                    it.getString("version") == current.version && it.getString("text") == text }
+                    .forEach { db.run("discard", "id" to it.getString("id")) }
+            }
             if (edit.captured(generation)) show(saved) else problem = "別名で保存しました　" + saved.path
             refreshLibrary(index = false)
         }

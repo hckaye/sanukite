@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -107,6 +108,37 @@ class DeskTest {
             onMain { desk.trash() }
             until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
             File(files, folder).deleteRecursively()
+        }
+    }
+
+    @Test fun unsavedTextThatBecomesANoteLeavesNoDraft() {
+        val path = "競合-" + UUID.randomUUID() + ".md"
+        fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
+            listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::nodes)
+        started { desk ->
+            val name = onMain { desk.vaultName }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/$name/$path")
+            fun drafts() = Bridge(instrumentation.targetContext, name).list("drafts").objects()
+                .filter { it.getString("path") == path }.map { it.getString("text") }
+            file.writeText("# 原本\n")
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && desk.note.path == path } }
+            file.writeText("# ほかのアプリの内容\n")
+            until("typing") {
+                instrumentation.uiAutomation.rootInActiveWindow?.let(::nodes).orEmpty().firstOrNull { it.isEditable }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "# 手元の内容\n")
+                    }) == true
+            }
+            until("the draft") { onMain { desk.problem.isNotEmpty() } && drafts() == listOf("# 手元の内容\n") }
+            onMain { desk.copyRecovery(desk.source) }
+            until("the copy") { onMain { !desk.busy && desk.note.path != path && desk.note.version.isNotEmpty() } }
+            assertEquals("# 手元の内容\n", onMain { desk.note.text })
+            assertEquals("# ほかのアプリの内容\n", file.readText())
+            assertEquals(emptyList<String>(), drafts())
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            file.delete()
         }
     }
 }

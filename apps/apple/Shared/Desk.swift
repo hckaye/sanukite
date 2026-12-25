@@ -961,18 +961,27 @@ private struct VaultSnapshot {
         let value = try await historyRead(Revision.self, "officialRevision", ["seq": seq])
         return value.text
     }
-    func recover(_ text: String) {
+    func recover(_ text: String, draft: String? = nil) {
         guard !busy else { return }
         busy = true
         idle?.cancel()
         perform {
             defer { self.busy = false }
             if let saving = self.saving { try? await saving.value }
-            if self.dirty {
-                try await self.core.run("draft", ["path": self.note.path, "text": self.source, "version": self.note.version])
+            let old = self.note, unsaved = self.dirty, body = self.source
+            if unsaved {
+                try await self.core.run("draft", ["path": old.path, "text": body, "version": old.version])
             }
             let copy = try await self.core.get(Note.self, "save",
                 ["path": self.untitled().path, "version": "", "text": text])
+            // The text is a note now. A draft of it would hold back the sync of the note it was made for.
+            if let draft { try await self.core.run("discard", ["id": draft]) }
+            if unsaved && body == text {
+                let drafts = try await self.core.get([Version].self, "drafts")
+                for same in drafts where same.path == old.path && same.version == old.version && same.text == text {
+                    try await self.core.run("discard", ["id": same.id])
+                }
+            }
             self.show(copy)
             self.refreshLibrary(index: false)
         }

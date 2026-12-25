@@ -571,7 +571,10 @@ struct Panels: View {
                         if panel == .conflicts { Conflict(desk: desk, record: record) }
                         else if let text = record.text {
                             Text(text).textSelection(.enabled)
-                            Button("新規メモとして復元") { desk.recover(text) }
+                            // Only a draft carries its path. The history of a note is kept.
+                            Button("新規メモとして復元") {
+                                desk.recover(text, draft: record.path == nil ? nil : record.id)
+                            }
                         }
                     }
                 }

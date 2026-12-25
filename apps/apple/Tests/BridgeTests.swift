@@ -132,6 +132,40 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testARestoredDraftBecomesANoteAndLeavesTheDrafts() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        for text in ["古い原稿", "新しい原稿"] {
+            try await desk.core.run("draft", ["path": "旅.md", "version": text, "text": text])
+        }
+        desk.ready = true
+        let drafts = try await desk.core.get([Version].self, "drafts")
+        let chosen = try XCTUnwrap(drafts.first { $0.text == "古い原稿" })
+        desk.recover("古い原稿", draft: chosen.id)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, "古い原稿")
+        XCTAssertFalse(desk.note.version.isEmpty)
+        let left = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(left.map(\.text), ["新しい原稿"])
+
+        // Unsaved text that becomes a note of its own leaves no draft either.
+        desk.source = "手元の原稿"
+        desk.dirty = true
+        desk.recover(desk.source)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, "手元の原稿")
+        let last = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(last.map(\.text), ["新しい原稿"])
+    }
+
+    @MainActor
     func testARenamedNoteOffersTheLinksToItAndIsFoundOnTheWayBack() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

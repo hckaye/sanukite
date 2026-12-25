@@ -21,7 +21,23 @@
     <TrimMode Condition="'$(PublishAot)' != 'true'">partial</TrimMode>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <NativeDir Condition="'$(NativeDir)' == ''">$(MSBuildProjectDirectory)\..\..\target\$(Configuration)</NativeDir>
+    <!-- .NET before 10.0.14 has the flaw of GHSA-p3jp-9v83-76w9. -->
+    <PatchedRuntime>10.0.16</PatchedRuntime>
   </PropertyGroup>
+  <!-- The application carries the .NET runtime in itself. An SDK with an older one than PatchedRuntime
+       takes the runtime and the compilers of that version. RuntimeFrameworkVersion would also ask for
+       this version of the Windows SDK projection, which has versions of its own. -->
+  <ItemGroup Condition="$([MSBuild]::VersionLessThan('$(BundledNETCoreAppPackageVersion)', '$(PatchedRuntime)'))">
+    <KnownFrameworkReference Update="Microsoft.NETCore.App">
+      <LatestRuntimeFrameworkVersion Condition="'%(TargetFramework)' == 'net10.0'">$(PatchedRuntime)</LatestRuntimeFrameworkVersion>
+    </KnownFrameworkReference>
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler">
+      <ILCompilerPackVersion Condition="'%(TargetFramework)' == 'net10.0'">$(PatchedRuntime)</ILCompilerPackVersion>
+    </KnownILCompilerPack>
+    <KnownCrossgen2Pack Update="Microsoft.NETCore.App.Crossgen2">
+      <Crossgen2PackVersion Condition="'%(TargetFramework)' == 'net10.0'">$(PatchedRuntime)</Crossgen2PackVersion>
+    </KnownCrossgen2Pack>
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
     <!-- Only an HTML tab creates a WebView2. Its WinRT component ships next to the executable

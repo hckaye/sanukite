@@ -1,4 +1,5 @@
-param([string]$Destination="$PSScriptRoot/../dist/windows-x64",[switch]$Linux,[switch]$Server)
+param([string]$Destination="$PSScriptRoot/../dist/windows-x64",[switch]$Linux,[switch]$Server,
+    [string[]]$ClientTargets)
 $ErrorActionPreference='Stop'
 if ($Linux -and !$PSBoundParameters.ContainsKey('Destination')) { $Destination="$PSScriptRoot/../dist/linux-x64" }
 $target = [IO.Directory]::CreateDirectory($Destination).FullName
@@ -30,6 +31,16 @@ function Add-SanukiteRustNotices([string]$Manifest, [string[]]$Packages) {
 }
 try {
     Push-Location $root
+    if ($ClientTargets) {
+        foreach ($hostTriple in $ClientTargets) {
+            Add-SanukiteRustNotices 'Cargo.toml' @('-p','sanukite')
+        }
+        Copy-Item -LiteralPath LICENSE,LICENSE-APACHE -Destination $target -Force
+        if ($ClientTargets -match 'android|apple-ios') {
+            Copy-Item -LiteralPath LICENSE-MOBILE -Destination $target -Force
+        }
+        return
+    }
     $hostTriple = if ($Linux) { 'x86_64-unknown-linux-gnu' } else { ((rustc -vV | Select-String '^host: ').Line -replace '^host: ','') }
     $packages = @('-p','sanukite-server')
     if (!$Server) { $packages += @('-p','sanukite') }

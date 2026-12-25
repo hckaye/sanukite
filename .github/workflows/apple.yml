@@ -11,6 +11,7 @@ on:
       - 'scripts/mobile-sync.sh'
       - 'scripts/mac-launch.sh'
       - 'scripts/ios-files.sh'
+      - 'scripts/package-apple.sh'
       - '.github/workflows/apple.yml'
   push:
     branches: [main, master]
@@ -25,6 +26,10 @@ on:
           - ipad-files
           - iphone-files
         default: all
+      packages:
+        description: 'Prepare Release and Debug archives for GitHub Releases before the tests'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,7 +46,7 @@ env:
 jobs:
   apple:
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -54,11 +59,31 @@ jobs:
           rustup default stable
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
       - name: Generate Swift bindings, libraries and Xcode project
+        id: native
         run: |
           export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
           bash apps/apple/build-native.sh
+      - name: Package macOS, iOS and iOS Simulator with the matching Rust profile
+        if: inputs.packages
+        run: |
+          bash scripts/package-apple.sh Release
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          CARGO_PROFILE_DEV_DEBUG=1 bash apps/apple/build-native.sh Debug
+          bash scripts/package-apple.sh Debug
+      - name: Save the Apple packages
+        if: ${{ !cancelled() && inputs.packages }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sanukite-Apple
+          path: |
+            dist/apple/*.zip
+            dist/apple/*.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
       - name: Build unsigned macOS and iPhone/iPad apps
         id: build
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         working-directory: apps/apple
         run: |
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build

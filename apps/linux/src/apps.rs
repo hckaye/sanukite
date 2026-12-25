@@ -331,7 +331,7 @@ impl Sheet {
         let layout = gtk::Box::new(Vertical, 0);
         let bar = gtk::Box::new(Horizontal, 4);
         bar.add_css_class("toolbar");
-        let files = gtk::ComboBoxText::new();
+        let files = choice("編集するファイル");
         let hint = caption("");
         hint.set_hexpand(true);
         let run = button("この版を実行…", "このアプリの JavaScript を実行   Ctrl+R");
@@ -358,7 +358,7 @@ impl Sheet {
         let surface = gtk::Box::new(Vertical, 0);
         let buffer = sourceview5::Buffer::new(None);
         buffer.set_implicit_trailing_newline(false);
-        let editor = sourceview5::View::with_buffer(&buffer);
+        let editor = named(sourceview5::View::with_buffer(&buffer), "ソース");
         editor.set_monospace(true);
         editor.set_show_line_numbers(true);
         editor.set_auto_indent(true);
@@ -1050,6 +1050,12 @@ impl Sheet {
         view.set_vexpand(true);
         VIEWS.with_borrow_mut(|views| views.push((address, Rc::downgrade(self))));
         self.surface.append(&view);
+        // The process of the page offers its text to a screen reader, and GTK 4.14 joins that to
+        // the window only if it has prepared the page view for a screen reader by then. It does
+        // so when this property changes.
+        let focusable = view.is_focusable();
+        view.set_focusable(!focusable);
+        view.set_focusable(focusable);
         Ok(view)
     }
 
@@ -1401,7 +1407,7 @@ impl Sheet {
         let Some(index) = self.ui.pick_in(&self.win, "保存前の内容", titles).await else {
             return Ok(());
         };
-        let body = commands::viewer(&texts[index], false);
+        let body = commands::viewer("保存前の内容", &texts[index], false);
         if self
             .ui
             .ask_in(&self.win, &path, &body, "エディタに戻す", "")

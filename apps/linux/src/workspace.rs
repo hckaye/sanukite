@@ -78,9 +78,88 @@ pub(crate) struct Desktop {
     pub status: RefCell<String>,
 }
 
+unsafe extern "C" {
+    // In GTK since 4.0. The bindings have them from 4.10 on, where other libraries may implement
+    // the interface behind them. Every widget has that interface.
+    fn gtk_accessible_update_property_value(
+        widget: *mut gtk::ffi::GtkWidget,
+        count: std::ffi::c_int,
+        properties: *const gtk::ffi::GtkAccessibleProperty,
+        values: *const glib::gobject_ffi::GValue,
+    );
+    fn gtk_accessible_reset_relation(
+        widget: *mut gtk::ffi::GtkWidget,
+        relation: gtk::ffi::GtkAccessibleRelation,
+    );
+}
+/// # Safety
+/// `widget` must be a widget that lives until this returns.
+unsafe fn speak_raw(widget: *mut gtk::ffi::GtkWidget, name: &str) {
+    use glib::translate::ToGlibPtr;
+    let value = name.to_value();
+    unsafe {
+        // The text that a button shows would go before the name.
+        gtk_accessible_reset_relation(widget, gtk::ffi::GTK_ACCESSIBLE_RELATION_LABELLED_BY);
+        gtk_accessible_update_property_value(
+            widget,
+            1,
+            &gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+            value.to_glib_none().0,
+        )
+    }
+}
+// What a screen reader calls a control that shows no text of its own, or only a symbol.
+pub(crate) fn speak_as(widget: &impl IsA<gtk::Widget>, name: &str) {
+    use glib::translate::ToGlibPtr;
+    unsafe { speak_raw(widget.as_ref().to_glib_none().0, name) }
+}
+// speak_as for the row around a label. GTK binds the first item of a row before anything owns
+// the row. A reference to it from the bindings would become the only one, and end it.
+fn speak_row(label: &gtk::Label, name: &str) {
+    use glib::translate::ToGlibPtr;
+    unsafe {
+        let row =
+            gtk::ffi::gtk_widget_get_parent(label.upcast_ref::<gtk::Widget>().to_glib_none().0);
+        if !row.is_null() {
+            speak_raw(row, name)
+        }
+    }
+}
+pub(crate) fn named<W: IsA<gtk::Widget>>(widget: W, name: &str) -> W {
+    speak_as(&widget, name);
+    widget
+}
+// The button shows the mode alone, and its name says what it changes. The keyboard is on the
+// toggle button inside a menu button, so that one is named.
+pub(crate) fn name_mode(button: &gtk::MenuButton, mode: Mode) {
+    if let Some(toggle) = button.first_child() {
+        speak_as(&toggle, &format!("表示モード: {}", mode.label()));
+    }
+}
+// A choice among texts. The keyboard is on a button inside it, which draws the chosen text as a
+// picture, so its name says that text too.
+pub(crate) fn choice(name: &'static str) -> gtk::ComboBoxText {
+    let choice = named(gtk::ComboBoxText::new(), name);
+    choice.connect_changed(move |choice| {
+        let text = choice.active_text().unwrap_or_default();
+        let mut inner = choice.first_child();
+        while let Some(widget) = inner {
+            if widget.is::<gtk::ToggleButton>() {
+                speak_as(&widget, &format!("{name}: {text}"));
+                break;
+            }
+            inner = widget.first_child();
+        }
+    });
+    choice
+}
 pub(crate) fn button(label: &str, tip: &str) -> gtk::Button {
     let b = gtk::Button::with_label(label);
     b.set_tooltip_text(Some(tip));
+    if !label.contains(char::is_alphanumeric) {
+        // The tip is the name of the command, then its key after a gap.
+        speak_as(&b, tip.split("   ").next().unwrap_or(tip));
+    }
     b.add_css_class("flat");
     b
 }
@@ -158,6 +237,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .placeholder_text("ノートを検索    Ctrl+O")
         .search_delay(70)
         .build();
+    speak_as(&query, "ノートを検索");
     rail.append(&query);
     let label = caption("ノート");
     label.add_css_class("section");
@@ -186,9 +266,12 @@ pub(crate) fn start(app: &gtk::Application) {
             .string();
         label.set_text(&value);
         label.set_tooltip_text(Some(&value));
+        // The keyboard is on the row around the label.
+        speak_row(&label, &value);
     });
     let list = gtk::ListView::new(Some(selection), Some(factory));
     list.set_single_click_activate(true);
+    speak_as(&list, "Vault のノート");
     let pager = search::Pager::new(&rail, &list);
     let palette = button("コマンド    Ctrl+P", "コマンド検索");
     let changes = button("提案と変更", "AI とプラグインの差分を確認");
@@ -220,6 +303,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .tooltip_text("編集・ライブ・分割・閲覧   Ctrl+E")
         .build();
     mode.add_css_class("flat");
+    name_mode(&mode, Mode::Live);
     let tabs = gtk::Box::new(Horizontal, 4);
     let strip = gtk::ScrolledWindow::builder()
         .child(&tabs)
@@ -266,6 +350,7 @@ pub(crate) fn start(app: &gtk::Application) {
     edit.set_pixels_below_lines(5);
     edit.set_highlight_current_line(true);
     edit.add_css_class("manuscript");
+    speak_as(&edit, "Markdown 本文");
     let reader = gtk::TextView::builder()
         .editable(false)
         .cursor_visible(false)
@@ -277,6 +362,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .pixels_below_lines(6)
         .build();
     reader.add_css_class("manuscript");
+    speak_as(&reader, "閲覧");
     reader.buffer().set_enable_undo(false);
     let source_pane = scroll(&edit);
     let read_pane = scroll(&reader);
@@ -317,7 +403,7 @@ pub(crate) fn start(app: &gtk::Application) {
     chat.add_css_class("chat");
     chat.set_visible(false);
     let header = gtk::Box::new(Horizontal, 6);
-    let agent = gtk::ComboBoxText::new();
+    let agent = choice("AI エージェント");
     for item in ["Codex", "Claude Code", "Gemini CLI"] {
         agent.append_text(item);
     }
@@ -341,6 +427,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .left_margin(10)
         .top_margin(8)
         .build();
+    speak_as(&prompt, "依頼内容");
     composer.append(
         &gtk::ScrolledWindow::builder()
             .child(&prompt)
@@ -364,6 +451,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let status_bar = gtk::Box::new(Horizontal, 8);
     status_bar.add_css_class("status");
     let ai = button("✧  AI", "AI エージェント");
+    speak_as(&ai, "AI エージェント");
     let stats = caption("");
     stats.set_hexpand(true);
     let state = button("起動中", "保存と同期");

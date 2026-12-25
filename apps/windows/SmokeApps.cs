@@ -174,6 +174,7 @@ public sealed partial class Workspace
         check(page.ShowSource && SourceText() == expected && !page.Dirty && page.View != null &&
             SourceEditor.Visibility == Visibility.Visible && ModeLabel.Text == "ソース",
             "Source view shows the original text in a native editor");
+        CheckNames("The source of an HTML app", this, check, "ソース", "表示モード: ソース");
         int caret = expected.IndexOf("未読の本", StringComparison.Ordinal);
         SourceEditor.Select(caret, 4);
         await ToggleSheet();

@@ -599,6 +599,7 @@ struct Conflict: View {
         Button("端末の版を使用") { choose("local") }
         Button("同期先の版を使用") { choose("remote") }
         TextEditor(text: $merged).frame(minHeight: 120).onAppear { merged = record.local ?? "" }
+            .accessibilityLabel("統合した内容")
         Button("手動統合して保存") { choose("manual") }
     }
     private func choose(_ choice: String) { desk.settle(record.id, choice: choice, merged: merged) }

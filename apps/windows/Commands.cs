@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
@@ -85,6 +86,7 @@ public sealed partial class Workspace
         if (options.Length == 0) { Message("該当する項目はありません。"); return null; }
         var field = new TextBox { PlaceholderText = "絞り込み" };
         var choices = new ListView { ItemsSource = options, SelectedIndex = 0, MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true };
+        AutomationProperties.SetName(choices, title);
         field.TextChanged += (_, _) =>
         {
             choices.ItemsSource = options.Where(s => s.Contains(field.Text, StringComparison.CurrentCultureIgnoreCase)).ToArray();

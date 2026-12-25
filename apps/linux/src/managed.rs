@@ -98,7 +98,7 @@ impl Ui {
             "{}\nVault 番号と復旧キーを指定してください。初回のみキーを空欄にします。",
             endpoint
         )));
-        let slot = gtk::ComboBoxText::new();
+        let slot = choice("Vault 番号");
         for id in ["1", "2", "3"] {
             slot.append_text(id)
         }
@@ -107,6 +107,7 @@ impl Ui {
         let key = gtk::PasswordEntry::builder()
             .placeholder_text("既存の復旧キー")
             .build();
+        speak_as(&key, "既存の復旧キー");
         form.append(&key);
         let qr = gtk::CheckButton::with_label("別の端末で QR ログイン");
         if file["oidc"]["device_url"].is_string() {
@@ -177,7 +178,10 @@ impl Ui {
                 .await?;
             let texture = crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320)
                 .context("QR を表示できません")?;
-            form.prepend(&gtk::Picture::for_paintable(&texture));
+            form.prepend(&named(
+                gtk::Picture::for_paintable(&texture),
+                "ログイン用の QR コード",
+            ));
             let expires = glib::DateTime::from_unix_local(
                 step["expires"].as_i64().context("有効期限がありません")?,
             )?
@@ -265,7 +269,7 @@ impl Ui {
             p["capacity"],
             p["account"]
         )));
-        let menu = gtk::ComboBoxText::new();
+        let menu = choice("操作");
         for name in &choices {
             menu.append_text(name)
         }
@@ -294,6 +298,7 @@ impl Ui {
                 let reference = gtk::PasswordEntry::builder()
                     .placeholder_text("Stripe 購入参照番号")
                     .build();
+                speak_as(&reference, "Stripe 購入参照番号");
                 if choice != "購入を復元" {
                     if !sales || !self.confirm(choice,"ブラウザーで金額、更新周期、解約条件を確認し、決済後にこの画面に戻ってください。","決済画面へ").await{return Ok(false)}
                     args["period"] = json!(if choice == "月払い" {

@@ -58,7 +58,11 @@ impl Ui {
         summary.add_css_class("heading");
         form.append(&summary);
         if let Some(items) = state["items"].as_array().filter(|v| !v.is_empty()) {
-            form.append(&text_list(items.iter().take(50).map(item_row), 224));
+            form.append(&text_list(
+                "同期する項目",
+                items.iter().take(50).map(item_row),
+                224,
+            ));
             if total > items.len() as u64 {
                 form.append(&caption(&format!(
                     "先頭の {} 件を表示しています。",
@@ -140,7 +144,7 @@ impl Ui {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join("\n");
-            let list = viewer(&samples, false);
+            let list = viewer("ファイルの例", &samples, false);
             list.set_height_request(100);
             form.append(&list);
         }

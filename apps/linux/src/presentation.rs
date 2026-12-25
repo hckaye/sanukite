@@ -513,6 +513,7 @@ impl Ui {
             self.edit_mode.set(mode);
         }
         self.mode_button.set_label(mode.label());
+        name_mode(&self.mode_button, mode);
         self.set_editable(!self.busy.get() && mode != Mode::Read);
         self.source_pane.set_visible(mode != Mode::Read);
         self.read_pane.set_visible(mode.shows_reader());

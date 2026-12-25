@@ -529,7 +529,7 @@ public sealed partial class Workspace
         var item = entries.First(c => c.Path == path);
         var left = Body("この端末", item.Local ?? "（削除）");
         var right = Body("同期先", item.Remote ?? "（削除）");
-        var choices = new ComboBox { ItemsSource = new[]{"両方を保持", "この端末の版", "同期先の版", "手動で統合"}, SelectedIndex = 0 };
+        var choices = new ComboBox { ItemsSource = new[]{"両方を保持", "この端末の版", "同期先の版", "手動で統合"}, SelectedIndex = 0, Header = "残す版" };
         if (!await Confirm(path, Column(left, right, choices), "次へ")) return;
         string choice = new[]{"both","local","remote","manual"}[choices.SelectedIndex];
         var manual = Body("統合した内容", item.Local ?? item.Remote ?? "", true);

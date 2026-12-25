@@ -333,9 +333,9 @@ impl Ui {
             .build();
         dialog.add_button("閉じる", gtk::ResponseType::Cancel);
         let body = dialog.content_area();
-        let query = gtk::SearchEntry::new();
+        let query = named(gtk::SearchEntry::new(), &format!("{title}を検索"));
         body.append(&query);
-        let menu = gtk::ListBox::new();
+        let menu = named(gtk::ListBox::new(), title);
         for entry in &options {
             let label = caption(entry);
             label.set_margin_start(18);
@@ -343,6 +343,10 @@ impl Ui {
             label.set_margin_bottom(7);
             label.set_tooltip_text(Some(entry));
             menu.append(&label);
+            // The keyboard is on the row around the label.
+            if let Some(row) = label.parent() {
+                speak_as(&row, entry);
+            }
         }
         let filter = query.clone();
         menu.set_filter_func(move |row| {
@@ -434,6 +438,7 @@ impl Ui {
             "refresh" => self.refresh().await?,
             "rename" => {
                 let input = gtk::Entry::builder().text(&page.path).build();
+                speak_as(&input, "名前と場所");
                 let layout = gtk::Box::new(Vertical, 8);
                 layout.append(&input);
                 let refs: Vec<String> = serde_json::from_value(
@@ -584,7 +589,7 @@ impl Ui {
             } else {
                 options.swap_remove(i)
             };
-            let body = viewer(value["text"].as_str().unwrap(), false);
+            let body = viewer("内容", value["text"].as_str().unwrap(), false);
             if self.ask("別のノートを作成", &body, "復元", "").await == gtk::ResponseType::Accept
             {
                 let saved = self
@@ -700,7 +705,7 @@ impl Ui {
                         row["description"].as_str().unwrap_or_default().to_owned(),
                     )
                 });
-                panel.append(&text_list(rows, 320));
+                panel.append(&text_list("結果", rows, 320));
             }
             let title = if plugin.is_none() && command == "taskList" {
                 "未完了タスクの一覧"
@@ -720,10 +725,11 @@ impl Ui {
 // Render external titles and descriptions as selectable plain text. No markup,
 // links or executable actions are interpreted by a read-only result list.
 pub(crate) fn text_list<'a>(
+    name: &str,
     items: impl Iterator<Item = (&'a str, String)>,
     height: i32,
 ) -> gtk::ScrolledWindow {
-    let list = gtk::ListBox::new();
+    let list = named(gtk::ListBox::new(), name);
     list.set_selection_mode(gtk::SelectionMode::None);
     list.set_show_separators(true);
     for (title, description) in items {
@@ -735,12 +741,12 @@ pub(crate) fn text_list<'a>(
             detail.add_css_class("dim-label");
             row.append(&detail);
         }
-        list.append(
-            &gtk::ListBoxRow::builder()
-                .activatable(false)
-                .child(&row)
-                .build(),
-        );
+        let row = gtk::ListBoxRow::builder()
+            .activatable(false)
+            .child(&row)
+            .build();
+        speak_as(&row, format!("{title} {description}").trim_end());
+        list.append(&row);
     }
     let view = scroll(&list);
     view.set_height_request(height);
@@ -756,12 +762,13 @@ pub(crate) fn message(text: &str) -> gtk::Label {
         .max_width_chars(62)
         .build()
 }
-pub(crate) fn viewer(text: &str, edit: bool) -> gtk::ScrolledWindow {
+pub(crate) fn viewer(name: &str, text: &str, edit: bool) -> gtk::ScrolledWindow {
     let v = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .editable(edit)
         .build();
     v.buffer().set_text(text);
+    speak_as(&v, name);
     let out = scroll(&v);
     out.set_height_request(164);
     out

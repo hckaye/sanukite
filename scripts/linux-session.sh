@@ -1,5 +1,5 @@
 #!/bin/sh
-# Eleven checks of the GTK client that need more of a desktop session than the smoke test:
+# Twelve checks of the GTK client that need more of a desktop session than the smoke test:
 #   ibus           Japanese input through IBus with Mozc, inside an isolated Xvfb
 #   fcitx          the same input through Fcitx 5 with Mozc
 #   wayland        typing, saving and the clipboard on the Wayland backend, under a headless sway
@@ -11,13 +11,15 @@
 #   fcitx-candidates  that the list of candidates of Fcitx 5 is under the line of the caret
 #   ibus-candidates   the same for the list that Mozc draws itself under IBus
 #   ibus-gnome     the Japanese input and the list of candidates under a GNOME Shell with no screen
+#   names          that each control has a name for a screen reader, asked over AT-SPI
 # Only ephemeral fixtures are used, on a bus of the test alone that starts no other service.
 # Needs dbus-daemon and procps, then xdotool and dwm for the first two and for the seventh to
 # the tenth, with ibus, ibus-gtk4 and ibus-mozc or with fcitx5, fcitx5-frontend-gtk4 and
 # fcitx5-mozc, and sway and wtype for the third to the sixth, with wl-clipboard for the third,
 # fcitx5, fcitx5-modules and fcitx5-mozc for the fourth and fifth, and ibus, ibus-gtk4 and
-# ibus-mozc for the sixth. The last one needs gnome-shell, ibus and ibus-mozc. The pictures of
-# the ninth and the tenth need xwd.
+# ibus-mozc for the sixth. The eleventh needs gnome-shell, ibus and ibus-mozc,
+# and the last one at-spi2-core, xdotool, dwm and what the client needs for an HTML app. The
+# pictures of the ninth and the tenth need xwd.
 set -eu
 desktop=$(cd "$1" && pwd)
 mode=$2
@@ -63,6 +65,11 @@ cleanup() {
             grep -o 'member=[A-Za-z]*' trace.log | sort | uniq -c | sort -rn | head -n 30 || :
             grep -E 'member=(CreateInputContext|FocusIn|FocusOut|ProcessKeyEvent|SetGlobalEngine)|object path "/org/freedesktop/IBus/InputContext|string "(gtk|fake|ibus)' trace.log | sed 's/time=[0-9.]* //' | cut -c1-200 | head -n 60 || :
             find "$work" -maxdepth 4 \( -path '*mozc*' -o -path '*/ibus/bus/*' -o -path '*fcitx5*' \) | head -n 20 || :
+        elif [ "$mode" = names ]; then
+            echo "Focused window: $(xdotool getwindowfocus getwindowname 2>&1 | head -n 1 || :)"
+            echo "Windows: $(xdotool search --onlyvisible --name '' 2>/dev/null | while read -r id; do xdotool getwindowname "$id"; done | tr '\n' '|')"
+            echo 'The last controls:'
+            cat controls 2>/dev/null || :
         elif [ "$mode" = ibus-gnome ]; then
             echo "Windows, with a mark at the one that has the keyboard: $(cat titles 2>&1 | tr '\n' '|')"
             echo "Notes: $(ls notes 2>&1 | tr '\n' ' ')"
@@ -915,6 +922,177 @@ if [ "$method" = ibus ] || [ "$method" = fcitx ]; then
         *) japanese_input ;;
     esac
     if grep -q 'is not supported' client.log; then echo 'The library of IBus dropped a notice of the engine'; exit 1; fi
+elif [ "$mode" = names ]; then
+    echo 'Reading the names that the client gives to a screen reader, on Xvfb'
+    export GDK_BACKEND=x11 GTK_A11Y=atspi
+    /usr/libexec/at-spi-bus-launcher --launch-immediately --a11y=1 > input.log 2>&1 &
+    trace=$!
+    address() { gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress; }
+    await address
+    readers=$(address | sed "s/^('//; s/',)$//")
+    "$(command -v dwm || command -v dwm.default)" &
+    manager=$!
+    sleep 1
+    mkdir notes/apps
+    printf '# First\n\n[Second](second.md)\n\n- [ ] A task\n' > notes/first.md
+    printf '# Second\n' > notes/second.md
+    printf '<!doctype html><title>Page title</title><script src="page.js"></script><p>Words of the page</p><button>Press</button><input>\n' > notes/apps/page.html
+    printf '// Nothing\n' > notes/apps/page.js
+    "$desktop/sanukite-desktop" "$work/notes" > client.log 2>&1 &
+    client=$!
+    await xdotool search --onlyvisible --name 'Sanukite'
+    focused() { xdotool getwindowfocus getwindowname 2>/dev/null | grep -q -- "$1"; }
+    root=/org/a11y/atspi/accessible/root
+    ask() {
+        DBUS_SESSION_BUS_ADDRESS="$readers" gdbus call --session --timeout 10 --dest "$1" --object-path "$2" --method "$3" ${4+"$4" "$5"} 2>&1
+    }
+    app=
+    registered() {
+        app=$(ask org.a11y.atspi.Registry "$root" org.a11y.atspi.Accessible.GetChildren | grep -o "':1\.[0-9]*'" | tail -n 1 | tr -d "'")
+        test -n "$app"
+    }
+    await registered
+    await focused 'Sanukite'
+    plain() { sed "s/^(<\{0,1\}['\"]//; s/['\"]>\{0,1\},)\$//"; }
+    # One line for each control that shows: its role, 1 if the keyboard can be on it, its name.
+    walk() {
+        # Each child is a name on the bus and a path. A page answers from a process of its own.
+        for child in $(ask "$1" "$2" org.a11y.atspi.Accessible.GetChildren | grep -o "'[^']*', objectpath '/[^']*'\|'[^']*', '/[^']*'" | sed "s/', objectpath '/=/; s/', '/=/; s/'//g"); do
+            path=${child#*=}
+            child=${child%%=*}
+            state=$(ask "$child" "$path" org.a11y.atspi.Accessible.GetState | sed 's/^(\[uint32 \([0-9]*\),.*/\1/')
+            case $state in ''|*[!0-9]*) continue ;; esac
+            # AT-SPI counts "showing" as state 25 and "focusable" as state 11. The first object of
+            # a page does not say that it shows. The ones below it do.
+            [ $((state >> 25 & 1)) = 1 ] || [ "$child" != "$app" ] || continue
+            echo "$(ask "$child" "$path" org.a11y.atspi.Accessible.GetRoleName | plain)|$((state >> 11 & 1))|$(ask "$child" "$path" org.freedesktop.DBus.Properties.Get org.a11y.atspi.Accessible Name | plain)"
+            walk "$child" "$path"
+        done
+    }
+    # A name needs a letter, a digit, a kana or a kanji. The last two begin with the bytes E3 to
+    # E9 in UTF-8, and the arrows and pictures on the buttons with E2 or EF.
+    letters="[A-Za-z0-9$(printf '\343')-$(printf '\351')]"
+    nameless=0
+    page=
+    seen() {
+        sleep 1
+        walk "$app" "$root" > controls
+        echo "$1: $(wc -l < controls) controls, $(grep -c '^[^|]*|1|' controls) of them for the keyboard"
+        shift
+        while IFS='|' read -r role keyboard name; do
+            case $role in
+                # WebKit leaves the role of its objects empty here. Their names are up to the page.
+                '') continue ;;
+                # GTK can put the keyboard on the frame that scrolls. The control is inside it.
+                generic|panel|filler|'scroll pane') continue ;;
+                application|dialog|label) [ "$keyboard" = 1 ] || continue ;;
+                button|'toggle button'|'check box'|'text box'|'search box'|'combo box'|list|'list item') ;;
+                *) [ "$keyboard" = 1 ] || continue ;;
+            esac
+            # WebKit has a text view of GTK in the page view, to look up the keys of an edit. It
+            # marks that view as hidden, and GTK 4.14 takes the mark away when the view shows.
+            if [ -n "$page" ] && [ "$role|$name" = 'text box|' ]; then page=; continue; fi
+            if ! printf '%s\n' "$name" | LC_ALL=C grep -q "$letters"; then
+                echo "  No name to speak: $role \"$name\""
+                nameless=$((nameless+1))
+            fi
+        done < controls
+        for name in "$@"; do
+            grep -Fq "|1|$name" controls || { echo "  Missing for the keyboard: $name"; nameless=$((nameless+1)); }
+        done
+    }
+    pick() {
+        xdotool key "$1"
+        await focused "$2"
+        sleep 1
+        if [ -n "${3-}" ]; then
+            xdotool type --delay 200 "$3"
+            sleep 1
+            xdotool key Return
+        fi
+    }
+    last_button() {
+        eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+        xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+    }
+    sleep 2
+    seen 'The window' ノートを検索 'Vault のノート' 'Markdown 本文' '表示モード: ライブ' 新規ノート サイドバー 戻る 集中モード 'アウトラインとリンク' タスクを挿入 first second
+    xdotool key ctrl+e
+    seen 'The window that shows the note for reading' '表示モード: 閲覧' 閲覧
+    xdotool key ctrl+e
+    xdotool key ctrl+grave
+    seen 'The window with the agent' 'AI エージェント: Codex' 依頼内容 停止 送信
+    xdotool key ctrl+grave
+    pick ctrl+p '^コマンド$'
+    seen 'The commands' コマンドを検索 コマンド
+    xdotool key Escape
+    await focused 'Sanukite'
+    # Opens the form of a place to synchronize with, up to the point where it asks for an account.
+    place() {
+        pick ctrl+p '^コマンド$' 同期先
+        await focused '^同期先$'
+        sleep 1
+        [ -z "${2-}" ] || seen 'The places to synchronize with' 同期先を検索 同期先 'Sanukite Server'
+        xdotool type --delay 100 "$1"
+        sleep 1
+        xdotool key Return
+        await focused '^同期先への接続$'
+        sleep 1
+        last_button
+        sleep 2
+    }
+    place Server list
+    await focused '^Sanukite Server$'
+    seen 'The form of a Server' 招待文字列 PIN
+    xdotool key Escape
+    await focused '·  Sanukite'
+    for name in Dropbox GitHub Google; do
+        place "$name"
+        seen "The form of $name" 'アプリのクライアント ID'
+        xdotool key Escape
+        await focused '·  Sanukite'
+    done
+    xdotool key ctrl+o
+    xdotool type --delay 50 second
+    sleep 2
+    xdotool key Return
+    await focused 'second.md'
+    # The version before this change is the one that the history offers.
+    xdotool key ctrl+End
+    xdotool type --delay 50 later
+    xdotool key ctrl+s
+    await grep -Fq later notes/second.md
+    sleep 1
+    pick ctrl+p '^コマンド$' 下書き
+    await focused '^下書き・履歴$'
+    seen 'The earlier versions' '下書き・履歴を検索' '下書き・履歴'
+    xdotool key Return
+    await focused '^別のノートを作成$'
+    seen 'An earlier version' 内容
+    xdotool key Escape
+    await focused '·  Sanukite'
+    pick F2 '^名前・場所を変更$'
+    seen 'The form for a new name' 名前と場所
+    xdotool type --delay 50 moved
+    sleep 1
+    last_button
+    await focused '^提案と変更$'
+    seen 'The proposals' 'first.md を選択' 変更の内容 差分
+    xdotool key Escape
+    await focused '·  Sanukite'
+    pick ctrl+p '^コマンド$' HTML
+    await focused '^HTML アプリとソース$'
+    seen 'The HTML apps' 'HTML アプリとソースを検索' 'HTML アプリとソース'
+    xdotool key Return
+    await focused '^page.html'
+    sleep 5
+    page=1
+    # The last two come from the process of the page, through its sandbox.
+    seen 'An HTML app' ソース 'この版を実行…' 'Page title' Press
+    xdotool key ctrl+e
+    seen 'The source of an HTML app' ソース '編集するファイル: page.html'
+    [ "$nameless" = 0 ] || { echo "$nameless controls have no name to speak"; exit 1; }
+    if grep -q 'Gtk-CRITICAL' client.log; then echo 'GTK reports a mistake of the client'; exit 1; fi
 elif [ "$mode" = wayland ]; then
     echo 'Starting GTK on Wayland under a headless sway'
     start_sway

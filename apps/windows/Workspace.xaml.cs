@@ -199,6 +199,7 @@ public sealed partial class Workspace : UserControl
         }
         ModeLabel.Text = sheetVisible ? (sheet is { Html: true, ShowSource: false } ? "表示" : "ソース")
             : prefs.Mode switch { "read" => "閲覧", "live" => "ライブ", "split" when preview => "分割", _ => "編集" };
+        AutomationProperties.SetName(ModeButton, "表示モード: " + ModeLabel.Text);
         LayoutAgent();
     }
 

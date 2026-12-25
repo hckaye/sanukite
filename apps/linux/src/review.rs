@@ -80,11 +80,14 @@ impl Preview {
                 _ => "提案時と同じ版です。",
             };
             pane.body.append(&message(status));
-            let tabs = gtk::Notebook::new();
+            let tabs = named(gtk::Notebook::new(), "変更の内容");
             tabs.set_scrollable(true);
             tabs.set_vexpand(true);
             let add = |title: &str, text: &str| {
-                tabs.append_page(&viewer(text, false), Some(&gtk::Label::new(Some(title))));
+                tabs.append_page(
+                    &viewer(title, text, false),
+                    Some(&gtk::Label::new(Some(title))),
+                );
             };
             add("差分", &replacement(&item.before, &item.after));
             add("変更前", &item.before);
@@ -268,7 +271,9 @@ impl Ui {
                 .push(rows.len());
             let item = Rc::new(item);
             let check = gtk::CheckButton::new();
-            check.set_tooltip_text(Some(&format!("{} を選択", item.path)));
+            let choice = format!("{} を選択", item.path);
+            check.set_tooltip_text(Some(&choice));
+            speak_as(&check, &choice);
             let inspect = button(&format!("{:.32}", item.path), &item.path);
             inspect.set_halign(gtk::Align::Start);
             let pane = preview.clone();

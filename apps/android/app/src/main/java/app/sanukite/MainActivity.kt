@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -540,7 +542,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             val done = item.id in d.reviewDone
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = item.id in d.reviewSelected, enabled = !done && !d.busy,
-                    onCheckedChange = { d.selectProposal(item.id, it) })
+                    onCheckedChange = { d.selectProposal(item.id, it) },
+                    modifier = Modifier.semantics { contentDescription = "${item.path} を選択" })
                 Column(Modifier.weight(1f).clickable { open = if (open == item.id) null else item.id }
                     .padding(vertical = 10.dp)) {
                     Text(item.path.removeSuffix(".md"), fontWeight = FontWeight.Medium, maxLines = 2,

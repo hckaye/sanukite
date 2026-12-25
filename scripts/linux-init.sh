@@ -68,10 +68,16 @@ RUN
 fi
 case "${SANUKITE_SESSION:-}" in
     '') if /bin/sh /smoke /app; then echo SANUKITE_SMOKE_OK; else echo SANUKITE_SMOKE_FAILED; fi ;;
-    ibus|fcitx|wayland|fcitx-wayland|fcitx-wayland-start|ibus-wayland|fcitx-switch|ibus-switch|fcitx-candidates|ibus-candidates|ibus-gnome)
+    ibus|fcitx|wayland|fcitx-wayland|fcitx-wayland-start|ibus-wayland|fcitx-switch|ibus-switch|fcitx-candidates|ibus-candidates|ibus-gnome|names)
         # sway does not start for root, so a check of a session runs as a user of its own.
         printf 'session:x:1000:1000:session:/tmp:/bin/sh\n' >> /etc/passwd
         printf 'session:x:1000:\n' >> /etc/group
+        # The client offers its forms for a synchronization only where this program is. The check
+        # of the names opens the forms and keeps nothing.
+        if [ "$SANUKITE_SESSION" = names ]; then
+            printf '#!/bin/sh\nexit 1\n' > /usr/bin/secret-tool
+            chmod 755 /usr/bin/secret-tool
+        fi
         su session -c "exec /bin/sh /session /app $SANUKITE_SESSION" || echo SANUKITE_SESSION_FAILED ;;
     *) echo SANUKITE_SESSION_FAILED ;;
 esac

@@ -5,14 +5,18 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.util.UUID
@@ -250,8 +254,9 @@ class Official(private val context: Context) {
                     .onFailure { d.problem = "キーを作成できません" }
             } }) { Text("新しい Vault 用に生成") }
             if (reveal) SelectionContainer { Text(key) }
-            Row {
-                Checkbox(confirmed, { confirmed = it })
+            Row(Modifier.heightIn(min = 48.dp).toggleable(confirmed, role = Role.Checkbox) { confirmed = it },
+                verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(confirmed, null, Modifier.padding(end = 12.dp))
                 Text("復旧キーを別の安全な場所に控えました")
             }
             Button({ d.linkOfficial(slot, key); key = ""; reveal = false }, enabled = key.isNotEmpty() && confirmed && !d.busy) {

@@ -270,6 +270,7 @@ public sealed partial class Workspace
             Check(request.IsCancellationRequested && login == null && !dialogOpen, "Cancelled QR login discards a late approval");
             var accepted = await WaitForLogin("QR ログイン", Label("確認中"), (_, _) => Task.FromResult(new Token("new", "")));
             Check(accepted?.Access == "new" && !dialogOpen, "New login can finish after cancellation");
+            await CheckSpoken(Check);
             await CheckApps(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_SERVER") == "1")
                 await CheckFirstSync(folder, Check);

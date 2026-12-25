@@ -419,6 +419,7 @@ impl Ui {
             .width_request(480)
             .height_request(270)
             .build();
+        speak_as(&view, "カメラの映像");
         let status = crate::commands::message("カメラに招待の QR を写してください。");
         let body = gtk::Box::new(Vertical, 8);
         // Two cameras of one name are told apart by their devices.

@@ -79,6 +79,9 @@ public sealed record Row(string Path, string Title, string Detail = "", int Dept
     public string Glyph => IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
     public Thickness Indent => new(Math.Min(80, Depth * 14), 0, 0, 0);
     public Visibility Details => Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    // The name of the row for a screen reader.
+    public override string ToString() => IsFolder ? $"{Title}、{(Closed ? "閉じたフォルダー" : "開いたフォルダー")}"
+        : Detail.Length == 0 ? Title : $"{Title}、{Detail}";
 }
 
 internal sealed class Vault(string root)

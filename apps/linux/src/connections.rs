@@ -271,9 +271,11 @@ impl Ui {
             let invite = gtk::PasswordEntry::builder()
                 .placeholder_text("招待文字列")
                 .build();
+            speak_as(&invite, "招待文字列");
             let pin = gtk::PasswordEntry::builder()
                 .placeholder_text("PIN（設定された招待のみ）")
                 .build();
+            speak_as(&pin, "PIN（設定された招待のみ）");
             let form = gtk::Box::new(Vertical, 8);
             let destination = message("招待を貼り付けると接続先を表示します。");
             form.append(&invite);
@@ -381,12 +383,13 @@ impl Ui {
         let can_create = matches!(provider, "dropbox" | "onedrive");
         let github = provider == "github";
         let form = gtk::Box::new(Vertical, 10);
-        form.append(&message(match provider {
+        let place = match provider {
             "github" => "非公開リポジトリ（所有者/名前）\n変更や削除の履歴は Git に残ります。",
             "box" | "google" => "同期先のフォルダー ID",
             _ => "アプリ内の同期フォルダー名",
-        }));
-        let root = gtk::Entry::new();
+        };
+        form.append(&message(place));
+        let root = named(gtk::Entry::new(), place.lines().next().unwrap_or(place));
         form.append(&root);
         let create = gtk::CheckButton::with_label("同期フォルダーを新規作成する");
         if can_create {
@@ -402,6 +405,7 @@ impl Ui {
             .text(preset["broker"].as_str().unwrap_or_default())
             .placeholder_text("https://…")
             .build();
+        speak_as(&broker, "トークン交換先の HTTPS オリジン");
         if matches!(provider, "box" | "google") {
             form.append(&message(if provider == "box" {
                 "トークン交換先の HTTPS オリジン（必須）"
@@ -420,6 +424,7 @@ impl Ui {
         let client = gtk::Entry::builder()
             .text(preset["client_id"].as_str().unwrap_or_default())
             .build();
+        speak_as(&client, "アプリのクライアント ID");
         details.append(&client);
         let redirect = gtk::Entry::builder()
             .text(
@@ -428,17 +433,20 @@ impl Ui {
                     .unwrap_or("http://127.0.0.1:47838/callback"),
             )
             .build();
+        speak_as(&redirect, "登録済みのリダイレクト URI");
         if !github {
             details.append(&message("登録済みのリダイレクト URI"));
             details.append(&redirect);
         }
-        form.append(
-            &gtk::Expander::builder()
-                .label("詳細設定 · アプリの登録情報")
+        let title_of_details = "詳細設定 · アプリの登録情報";
+        form.append(&named(
+            gtk::Expander::builder()
+                .label(title_of_details)
                 .expanded(!preset.is_object())
                 .child(&details)
                 .build(),
-        );
+            title_of_details,
+        ));
         if self.ask(title, &form, "ブラウザーで認証", "").await != gtk::ResponseType::Accept
         {
             return Ok(None);
@@ -497,10 +505,18 @@ impl Ui {
         let c = &records[i];
         let layout = gtk::Box::new(Vertical, 6);
         layout.append(&caption("この端末"));
-        layout.append(&viewer(c["local"].as_str().unwrap_or("（削除）"), false));
+        layout.append(&viewer(
+            "この端末",
+            c["local"].as_str().unwrap_or("（削除）"),
+            false,
+        ));
         layout.append(&caption("同期先"));
-        layout.append(&viewer(c["remote"].as_str().unwrap_or("（削除）"), false));
-        let choices = gtk::ComboBoxText::new();
+        layout.append(&viewer(
+            "同期先",
+            c["remote"].as_str().unwrap_or("（削除）"),
+            false,
+        ));
+        let choices = choice("残す版");
         for choice in ["両方を保持", "この端末", "同期先", "手動統合"] {
             choices.append_text(choice);
         }
@@ -517,6 +533,7 @@ impl Ui {
                 .wrap_mode(gtk::WrapMode::WordChar)
                 .height_request(210)
                 .build();
+            speak_as(&v, "統合した内容");
             v.buffer().set_text(c["local"].as_str().unwrap_or(""));
             if self.ask("統合した内容", &scroll(&v), "保存", "").await != gtk::ResponseType::Accept
             {

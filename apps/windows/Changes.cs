@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
@@ -159,6 +160,7 @@ public sealed partial class Workspace
             ItemsSource = groups.Select(g => $"{SourceLabel(g.Key)}   ·   {g.Count()} 件").ToArray(), SelectedIndex = initial,
             HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 340
         };
+        AutomationProperties.SetName(sources, "提案元");
         var other = new Button { Content = OtherList(undo), Visibility = Visible(canSwitch) };
         var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new ColumnDefinition());
@@ -167,8 +169,10 @@ public sealed partial class Workspace
         Grid.SetColumn(other, 1);
         header.Children.Add(other);
         var rows = new ListView { MaxHeight = 126, SelectionMode = ListViewSelectionMode.Single };
+        AutomationProperties.SetName(rows, "変更するノート");
         var all = new CheckBox { Content = "この提案元をすべて選択" };
         var page = new ComboBox { ItemsSource = new[]{ "差分", "変更前", "現在のノート", "変更後" }, SelectedIndex = 0 };
+        AutomationProperties.SetName(page, "表示する内容");
         var restore = new Button { Content = "変更前の内容を別のノートに復元", Visibility = Visible(undo) };
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         tools.Children.Add(page);
@@ -178,6 +182,7 @@ public sealed partial class Workspace
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Yu Gothic UI"),
             IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap
         };
+        AutomationProperties.SetName(text, "変更の内容");
         var detail = new ScrollViewer
         {
             Content = text, Height = Math.Clamp((Shell.ActualHeight - 460) * .64, 88, 175),

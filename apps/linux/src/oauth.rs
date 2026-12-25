@@ -49,6 +49,7 @@ impl Ui {
             let input = gtk::PasswordEntry::builder()
                 .placeholder_text("転送先 URL")
                 .build();
+            speak_as(&input, "転送先 URL");
             form.append(&input);
             if self.ask("認証を完了", &form, "接続", "").await != gtk::ResponseType::Accept {
                 return Ok(None);

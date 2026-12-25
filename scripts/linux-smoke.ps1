@@ -20,7 +20,7 @@
 # and once with the one GTK chooses, and saves its two results in .tools/linux-vm. The guest has
 # no GPU, no disk and no other program, so its times are not those of a computer with Linux.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
-    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-candidates','ibus-gnome')][string]$Session='',
+    [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-candidates','ibus-gnome','names')][string]$Session='',
     [switch]$Ubuntu, [switch]$Pictures, [switch]$Camera, [switch]$Package, [switch]$Measure)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -29,6 +29,7 @@ $vm=[IO.Directory]::CreateDirectory("$root/.tools/linux-vm").FullName
 $packages=[IO.Directory]::CreateDirectory("$root/.tools/linux-cross").FullName
 if ($Session -and $CrossSync) { throw 'A session check and the test between two systems run in guests of their own.' }
 if ($Ubuntu -and $CrossSync) { throw 'The test between two systems runs in the guest with the packages of Debian.' }
+if ($Session -eq 'names' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has the bus for screen readers. Add -Ubuntu.' }
 if ($Session -in 'ibus','ibus-wayland','ibus-switch','ibus-candidates','ibus-gnome' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
 if ($Pictures -and !($Ubuntu -and $Session -in 'fcitx-candidates','ibus-candidates','ibus-gnome')) { throw 'Pictures are taken in the checks fcitx-candidates, ibus-candidates and ibus-gnome with the packages of Ubuntu. Add -Ubuntu and one of them as -Session.' }
 if ($Camera -and ($Session -or $Ubuntu -or $CrossSync)) { throw 'The cameras are for the smoke test with the packages of Debian.' }
@@ -44,6 +45,7 @@ $sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
 $ubuntuPackages=Get-Content "$PSScriptRoot/linux-ubuntu.debs"
 $fontPackages=Get-Content "$PSScriptRoot/linux-ubuntu-fonts.debs"
 $gnomePackages=Get-Content "$PSScriptRoot/linux-ubuntu-gnome.debs"
+$namesPackages=Get-Content "$PSScriptRoot/linux-ubuntu-names.debs"
 $packageTools=Get-Content "$PSScriptRoot/$(if ($Ubuntu) { 'linux-ubuntu-package.debs' } else { 'linux-package.debs' })"
 $ubuntuCache=[IO.Directory]::CreateDirectory("$root/.tools/linux-ubuntu").FullName
 . "$PSScriptRoot/linux-packages.ps1"
@@ -79,6 +81,9 @@ if ($Prepare) {
         if ($Pictures) {
             Get-SanukiteDebianPackages $fontPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
         }
+        if ($Session -eq 'names') {
+            Get-SanukiteDebianPackages $namesPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
+        }
         if ($Session -eq 'ibus-gnome') {
             Get-SanukiteDebianPackages $gnomePackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
         }
@@ -105,9 +110,11 @@ if ($Ubuntu) {
     if ($Pictures) { $manifest+=$fontPackages }
     # GNOME Shell and what it loads, for the one check that runs under it.
     if ($Session -eq 'ibus-gnome') { $manifest+=$gnomePackages }
+    # The bus on which GTK answers a screen reader.
+    if ($Session -eq 'names') { $manifest+=$namesPackages }
 }
 $kernel='linux'
-$paths='bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|gnome-shell|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep|v4l2-ctl|qrencode)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus|gnome-shell)'
+$paths='bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|gnome-shell|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep|v4l2-ctl|qrencode)$|usr/libexec(/(ibus-|at-spi|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus|gnome-shell|dbus-1(/accessibility-services|$)|defaults)'
 if ($Package) {
     # What dpkg knows as installed is what the guest has, in the same versions, so that it checks
     # the dependencies of the package as it does on a computer.

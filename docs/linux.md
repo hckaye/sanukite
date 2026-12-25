@@ -400,6 +400,22 @@ pwsh -NoProfile -File scripts/linux-smoke.ps1 -Prepare -Ubuntu -Pictures -Accel 
 
 初回確認、本文と添付の転送、同じ行の編集と「両方を保持」、端末の失効を使い捨てのデータで確認する。実行中のシリアル出力には一時招待を含むので共有しない。終了時に招待行を除去する。
 
+### 起動時間とメモリーを測る
+
+Linux の実機では、リリースビルドのあるフォルダーを渡して、画面のあるセッションで実行する。[パッケージ](#debian-と-ubuntu-のパッケージ)で入れた場合は次のとおり。
+
+```sh
+scripts/measure-linux.sh /usr/lib/sanukite > linux-local.json
+```
+
+一時フォルダーに約 100 MiB のノートを作り、ウィンドウを 22 回開いて閉じる。終わるまで操作は要らない。利用者のノートと Sanukite の設定は読まず、最後に一時フォルダーを消す。結果には、OS とカーネルの版、CPU の名前、描画方式、[起動、メモリー、検索の値](verification.md#linux-のゲストでの起動とメモリ)が入る。1 万件での無名ページが[基準](clients.md#性能の合格基準)の 100 MB を超えると失敗する。GL を CPU で描く環境では、基準を適用しない。
+
+QEMU のゲストでは次のように測る。Cairo と GTK が選ぶ描画方式で 1 回ずつ測り、`.tools/linux-vm/measure-cairo.json` と `measure-chosen.json` に保存する。
+
+```powershell
+pwsh -NoProfile -File scripts/linux-smoke.ps1 -Accel whpx -Ubuntu -Measure
+```
+
 ### 仮想カメラで招待 QR を読み取る
 
 `-Camera` を付けると、Debian 12 のゲストにカメラが 2 台加わり、操作試験の最後に[招待 QR の読み取り](#sanukite-server-の招待をカメラで読み取る)の手順が加わる。`-Session`、`-Ubuntu`、`-CrossSync` とは併用できない。

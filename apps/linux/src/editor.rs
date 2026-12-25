@@ -157,6 +157,10 @@ impl Ui {
         self.set_editable(self.mode.get() != Mode::Read);
         self.focus_document();
         self.restore_scroll(offset);
+        if let Some(measurement) = measure::Measurement::begin(self) {
+            self.spawn(|ui| measurement.finish(ui));
+            return Ok(());
+        }
         self.spawn(|ui| async move {
             let home = ui.root();
             ui.refresh().await?;

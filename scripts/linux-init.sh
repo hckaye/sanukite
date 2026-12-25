@@ -48,6 +48,24 @@ if [ -n "${SANUKITE_PACKAGE:-}" ]; then
     if /bin/sh /package; then echo SANUKITE_PACKAGE_OK; else echo SANUKITE_PACKAGE_FAILED; fi
     while :; do sleep 60; done
 fi
+if [ -n "${SANUKITE_PERFORMANCE:-}" ]; then
+    printf 'session:x:1000:1000:session:/tmp/home:/bin/sh\n' >> /etc/passwd
+    printf 'session:x:1000:\n' >> /etc/group
+    cat > /tmp/measure <<'RUN'
+export HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/home/run GDK_BACKEND=x11 GTK_A11Y=none GSETTINGS_BACKEND=memory
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+failed=0
+for renderer in cairo chosen; do
+    if [ "$renderer" = cairo ]; then export GSK_RENDERER=cairo; else unset GSK_RENDERER; fi
+    /bin/sh /measure /app > "$HOME/result.json" || failed=1
+    echo "MEASURED $renderer"
+    cat "$HOME/result.json"
+done
+exit "$failed"
+RUN
+    if su session -c 'exec /bin/sh /tmp/measure'; then echo SANUKITE_MEASURE_OK; else echo SANUKITE_MEASURE_FAILED; fi
+    while :; do sleep 60; done
+fi
 case "${SANUKITE_SESSION:-}" in
     '') if /bin/sh /smoke /app; then echo SANUKITE_SMOKE_OK; else echo SANUKITE_SMOKE_FAILED; fi ;;
     ibus|fcitx|wayland|fcitx-wayland|fcitx-wayland-start|ibus-wayland|fcitx-switch|ibus-switch|fcitx-candidates|ibus-candidates|ibus-gnome)

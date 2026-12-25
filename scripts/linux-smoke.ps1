@@ -16,9 +16,12 @@
 # guest, runs the smoke test with the installed programs as an ordinary user, and removes the
 # package. With -Ubuntu the guest also boots the kernel of Ubuntu 24.04. -Prepare fetches dpkg,
 # AppArmor and that kernel when -Package is given too.
+# -Measure runs measure-linux.sh in place of the smoke test, once with the Cairo renderer of GTK
+# and once with the one GTK chooses, and saves its two results in .tools/linux-vm. The guest has
+# no GPU, no disk and no other program, so its times are not those of a computer with Linux.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
     [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-candidates','ibus-gnome')][string]$Session='',
-    [switch]$Ubuntu, [switch]$Pictures, [switch]$Camera, [switch]$Package)
+    [switch]$Ubuntu, [switch]$Pictures, [switch]$Camera, [switch]$Package, [switch]$Measure)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -30,6 +33,7 @@ if ($Session -in 'ibus','ibus-wayland','ibus-switch','ibus-candidates','ibus-gno
 if ($Pictures -and !($Ubuntu -and $Session -in 'fcitx-candidates','ibus-candidates','ibus-gnome')) { throw 'Pictures are taken in the checks fcitx-candidates, ibus-candidates and ibus-gnome with the packages of Ubuntu. Add -Ubuntu and one of them as -Session.' }
 if ($Camera -and ($Session -or $Ubuntu -or $CrossSync)) { throw 'The cameras are for the smoke test with the packages of Debian.' }
 if ($Package -and ($Session -or $CrossSync -or $Camera)) { throw 'The package is tried in a guest of its own.' }
+if ($Measure -and ($Session -or $CrossSync -or $Camera -or $Package)) { throw 'The measurement has a guest of its own.' }
 if ($Package) {
     $built=Get-ChildItem -Path "$root/dist/sanukite_*_amd64.deb" | Sort-Object LastWriteTime | Select-Object -Last 1
     if (!$built) { throw 'Build the package with package-deb.ps1 first.' }
@@ -241,7 +245,7 @@ try {
         $file=[IO.File]::OpenRead("$root/dist/linux-x64/$name")
         try {Add-GuestEntry "app/$name" 0x81ed $file $file.Length} finally {$file.Dispose()}
     } }
-    foreach ($pair in @(@('init','linux-init.sh'),@('smoke','linux-smoke.sh'),@('session','linux-session.sh'),@('package','linux-package.sh'))) {
+    foreach ($pair in @(@('init','linux-init.sh'),@('smoke','linux-smoke.sh'),@('session','linux-session.sh'),@('package','linux-package.sh'),@('measure','measure-linux.sh'))) {
         $text=[IO.File]::ReadAllText("$PSScriptRoot/$($pair[1])").Replace("`r`n","`n")
         $bytes=[Text.Encoding]::UTF8.GetBytes($text)
         Add-GuestEntry $pair[0] 0x81ed ([IO.MemoryStream]::new($bytes)) $bytes.Length
@@ -302,10 +306,14 @@ if ($Package) {
     $marker='PACKAGE'
     Write-Host "Trying $($built.Name)"
 }
+if ($Measure) {
+    $boot+=' SANUKITE_PERFORMANCE=1'
+    $marker='MEASURE'
+}
 # A session check gets four processors. A client that asked sway for its text input after its
 # window had a size was offered the keyboard in each of 40 starts with one processor, and in
-# 30 of 40 with four, on the packages of Ubuntu.
-$processors=if ($Session) {'4'} else {'1'}
+# 30 of 40 with four, on the packages of Ubuntu. The measurement gets as many.
+$processors=if ($Session -or $Measure) {'4'} else {'1'}
 $arguments=@('-nodefaults','-accel',$Accel,'-cpu',$cpu,'-smp',$processors,'-m','4096','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel',$kernel,'-initrd','guest.cpio','-append',('"' + $boot + '"'))
 $child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirectory $vm -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$vm/qemu.log"
 try {
@@ -329,6 +337,14 @@ try {
         if ($_ -match '^PICTURE_BEGIN ') { $picture=$true; return $false }
         if ($_ -match '^PICTURE_END ') { $picture=$false; return $false }
         !$picture -and $_ -notmatch 'sanukite://pair'
+    }
+    if ($Measure) {
+        $name=$null
+        foreach ($line in Get-Content -LiteralPath $log) {
+            if ($line -match '^MEASURED ([a-z]+)$') { $name="$vm/measure-$($Matches[1]).json"; [IO.File]::WriteAllText($name,'') }
+            elseif ($name -and $line -match '^[{"]') { [IO.File]::AppendAllText($name,"$line`n") }
+            else { $name=$null }
+        }
     }
     if ($Pictures) { Save-SanukitePictures $log ([IO.Directory]::CreateDirectory("$vm/pictures").FullName) }
     if (($CrossSync -and !$verified) -or (!$CrossSync -and !(Select-String -LiteralPath $log -Pattern "^SANUKITE_${marker}_OK$" -Quiet))) {

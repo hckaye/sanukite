@@ -21,6 +21,7 @@ mod commands;
 mod connections;
 mod editor;
 mod managed;
+mod measure;
 mod oauth;
 mod presentation;
 mod review;

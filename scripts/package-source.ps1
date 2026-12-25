@@ -11,23 +11,17 @@ try {
         'apps/android/.gitignore','apps/android/app','apps/android/build-native.ps1','apps/android/build-native.sh',
         'apps/android/gradle','apps/android/gradlew','apps/android/gradlew.bat','apps/android/gradle.properties',
         'apps/android/settings.gradle.kts','apps/apple/.gitignore','apps/apple/iOS','apps/apple/macOS',
-        'apps/apple/Shared','apps/apple/Tests','apps/apple/build-native.sh','apps/apple/project.yml',
-        'apps/linux/src','apps/linux/Cargo.lock','apps/linux/Cargo.toml','apps/windows',
+        'apps/apple/Shared','apps/apple/Tests','apps/apple/UITests','apps/apple/build-native.sh','apps/apple/project.yml',
+        'apps/linux/src','apps/linux/Cargo.lock','apps/linux/Cargo.toml','apps/linux/sanukite.apparmor',
+        'apps/linux/org.sanukite.Desktop.desktop','apps/linux/org.sanukite.Desktop.svg','apps/windows',
         'services/sync/package.json','services/sync/pnpm-lock.yaml','services/sync/pnpm-workspace.yaml','services/sync/wrangler.toml',
         'services/sync/src','services/sync/test','services/sync/tools'
     )
     $zip = 'dist/Sanukite-Source.zip'
-    tar.exe -a -c -f $zip --exclude apps/windows/obj --exclude apps/windows/bin --exclude apps/android/app/build --exclude '*.keystore' --exclude '*.user' --exclude '*.pfx' --exclude '*.env' --exclude '*.local.json' @inputs
+    tar.exe -a -c -f $zip --exclude apps/windows/obj --exclude apps/windows/bin --exclude apps/android/app/build --exclude '*.keystore' --exclude '*.jks' --exclude '*.p12' --exclude '*.user' --exclude '*.pfx' --exclude '*.env' --exclude '*.local.json' @inputs
     $entries = tar.exe -tf $zip
     if ($entries -match '(\.build-tools|node_modules|\.tools/|/target/|/bin/Release|\.env$|/obj/|secrets|\.pfx|\.keystore|\.dev\.vars|\.exe$|\.dll$)') { throw 'Unexpected files in archive' }
-    Get-ChildItem -Path dist -File -Filter 'Sanukite-*' |
-        Where-Object { $_.Name -match '\.(zip|tar\.gz)$' } |
-        Sort-Object Name |
-        ForEach-Object {
-            $sha = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$sha  $($_.Name)"
-        } | Set-Content -Path dist/SHA256SUMS -Encoding ascii
-    Get-Content dist/SHA256SUMS
+    & "$PSScriptRoot/write-checksums.ps1" -Directory dist
 }
 finally {
     Pop-Location

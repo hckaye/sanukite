@@ -2,7 +2,7 @@
 
 普通の Markdown フォルダーをそのまま Vault として開くネイティブのノートアプリです。アカウントなしで読み書きでき、同期先は Vault ごとに選べます。編集画面と Markdown プレビューに Electron や WebView を使いません。
 
-**2026-12-21 開発版**　Windows x64 の配布用ビルドと、Debian 12 と Ubuntu 24.04 の仮想環境での Linux x86_64 版で起動・編集・保存を確認しました。Windows 11 の ReadyToRun 版は非表示での起動中央値が 497 ms、索引後のメモリは 160.4 MB で目標を超えています。標準の Native AOT 版は CI で測定済みです。実機での画面表示・入力の計測、利用者比較、ストア審査は残っています。最初は実験用の Vault か既存フォルダーのコピーをお使いください。
+**[検証版をダウンロード](https://github.com/hckaye/sanukite/releases)**　Windows、macOS、Linux、iOS／iPadOS、Android 向けに Release と Debug を用意しています。動作を試すには Release を選び、最初は実験用の Vault か既存フォルダーのコピーをお使いください。iPhone と iPad の実機用 IPA には署名が必要です。Mac で試す場合はシミュレータ用 ZIP を選べます。[各 OS での起動方法と署名の状態](docs/releases.md)
 
 [開発の引き継ぎ](HANDOFF.md) ｜ [検証結果と未達項目](docs/verification.md) ｜ [操作比較の手順](docs/ux-study.md) ｜ [開発計画](PLAN.md) ｜ [ビルドと CI](docs/ci.md) ｜ [ライセンス](LICENSE)
 

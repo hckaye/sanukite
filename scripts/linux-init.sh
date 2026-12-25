@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # PID 1 inside the throwaway QEMU guest only.
-[ "$$" -eq 1 ] && [ -x /app/sanukite-desktop ] && [ -f /smoke ] || exit 1
+[ "$$" -eq 1 ] && { [ -x /app/sanukite-desktop ] || [ -f /package.deb ]; } && [ -f /smoke ] || exit 1
 export PATH=/bin:/usr/bin
 if [ -z "${SANUKITE_GUEST_ROOT:-}" ]; then
     /bin/busybox --install -s /bin
@@ -42,6 +42,12 @@ fi
 Xvfb :77 -screen 0 1400x900x24 -nolisten tcp -extension GLX -noreset &
 export DISPLAY=:77
 sleep 1
+if [ -n "${SANUKITE_PACKAGE:-}" ]; then
+    printf 'session:x:1000:1000:session:/tmp:/bin/sh\n' >> /etc/passwd
+    printf 'session:x:1000:\n' >> /etc/group
+    if /bin/sh /package; then echo SANUKITE_PACKAGE_OK; else echo SANUKITE_PACKAGE_FAILED; fi
+    while :; do sleep 60; done
+fi
 case "${SANUKITE_SESSION:-}" in
     '') if /bin/sh /smoke /app; then echo SANUKITE_SMOKE_OK; else echo SANUKITE_SMOKE_FAILED; fi ;;
     ibus|fcitx|wayland|fcitx-wayland|fcitx-wayland-start|ibus-wayland|fcitx-switch|ibus-switch|fcitx-candidates|ibus-candidates|ibus-gnome)

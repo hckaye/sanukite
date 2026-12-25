@@ -12,9 +12,13 @@
 # -Camera gives the guest with the packages of Debian two cameras that show what the smoke test
 # writes to them, so that the test reads the QR code of an invitation with the client. -Prepare
 # fetches the driver and the tools for them when -Camera is given too.
+# -Package installs the newest package that package-deb.ps1 has left in dist with the dpkg of the
+# guest, runs the smoke test with the installed programs as an ordinary user, and removes the
+# package. With -Ubuntu the guest also boots the kernel of Ubuntu 24.04. -Prepare fetches dpkg,
+# AppArmor and that kernel when -Package is given too.
 param([switch]$Prepare, [switch]$CrossSync, [ValidateSet('tcg','whpx')][string]$Accel='tcg',
     [ValidateSet('','ibus','fcitx','wayland','fcitx-wayland','fcitx-wayland-start','ibus-wayland','fcitx-switch','ibus-switch','fcitx-candidates','ibus-candidates','ibus-gnome')][string]$Session='',
-    [switch]$Ubuntu, [switch]$Pictures, [switch]$Camera)
+    [switch]$Ubuntu, [switch]$Pictures, [switch]$Camera, [switch]$Package)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -25,12 +29,18 @@ if ($Ubuntu -and $CrossSync) { throw 'The test between two systems runs in the g
 if ($Session -in 'ibus','ibus-wayland','ibus-switch','ibus-candidates','ibus-gnome' -and !$Ubuntu) { throw 'Only the guest with the packages of Ubuntu has IBus. Add -Ubuntu.' }
 if ($Pictures -and !($Ubuntu -and $Session -in 'fcitx-candidates','ibus-candidates','ibus-gnome')) { throw 'Pictures are taken in the checks fcitx-candidates, ibus-candidates and ibus-gnome with the packages of Ubuntu. Add -Ubuntu and one of them as -Session.' }
 if ($Camera -and ($Session -or $Ubuntu -or $CrossSync)) { throw 'The cameras are for the smoke test with the packages of Debian.' }
+if ($Package -and ($Session -or $CrossSync -or $Camera)) { throw 'The package is tried in a guest of its own.' }
+if ($Package) {
+    $built=Get-ChildItem -Path "$root/dist/sanukite_*_amd64.deb" | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (!$built) { throw 'Build the package with package-deb.ps1 first.' }
+}
 $manifest=Get-Content "$PSScriptRoot/linux-smoke.debs"
 $cameraPackages=Get-Content "$PSScriptRoot/linux-camera.debs"
 $sessionPackages=Get-Content "$PSScriptRoot/linux-session.debs"
 $ubuntuPackages=Get-Content "$PSScriptRoot/linux-ubuntu.debs"
 $fontPackages=Get-Content "$PSScriptRoot/linux-ubuntu-fonts.debs"
 $gnomePackages=Get-Content "$PSScriptRoot/linux-ubuntu-gnome.debs"
+$packageTools=Get-Content "$PSScriptRoot/$(if ($Ubuntu) { 'linux-ubuntu-package.debs' } else { 'linux-package.debs' })"
 $ubuntuCache=[IO.Directory]::CreateDirectory("$root/.tools/linux-ubuntu").FullName
 . "$PSScriptRoot/linux-packages.ps1"
 
@@ -54,10 +64,14 @@ if ($Prepare) {
     & "$vm/7z.exe" x -y "-o$vm/qemu" "$vm/qemu.exe" qemu-system-x86_64.exe '*.dll' 'share\*.bin' 'share\*.rom' | Out-Null
     Get-SanukiteDebianPackages ($manifest + $sessionPackages) $packages
     if ($Camera) { Get-SanukiteDebianPackages $cameraPackages $packages }
+    if ($Package -and !$Ubuntu) { Get-SanukiteDebianPackages $packageTools $packages }
     # The archive of Ubuntu stops serving a package once a newer version replaces it. Launchpad
     # still serves the replaced versions by their file names.
     if ($Ubuntu) {
         Get-SanukiteDebianPackages $ubuntuPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
+        if ($Package) {
+            Get-SanukiteDebianPackages $packageTools $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
+        }
         if ($Pictures) {
             Get-SanukiteDebianPackages $fontPackages $ubuntuCache 'https://archive.ubuntu.com/ubuntu' 'https://launchpad.net/ubuntu/+archive/primary/+files'
         }
@@ -87,6 +101,31 @@ if ($Ubuntu) {
     if ($Pictures) { $manifest+=$fontPackages }
     # GNOME Shell and what it loads, for the one check that runs under it.
     if ($Session -eq 'ibus-gnome') { $manifest+=$gnomePackages }
+}
+$kernel='linux'
+$paths='bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|gnome-shell|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep|v4l2-ctl|qrencode)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus|gnome-shell)'
+if ($Package) {
+    # What dpkg knows as installed is what the guest has, in the same versions, so that it checks
+    # the dependencies of the package as it does on a computer.
+    $known=($manifest + $packageTools) | ForEach-Object { $_.Split(' ')[0] } | Where-Object { $_ -notmatch '^linux-image-' } | ForEach-Object -ThrottleLimit 8 -Parallel {
+        $ErrorActionPreference='Stop'
+        $PSNativeCommandUseErrorActionPreference=$true
+        $deb="$using:packages/$_.deb"
+        $member=tar.exe -tf $deb | Where-Object { $_ -match '^control\.tar' }
+        $fields=(tar.exe -xOf $deb $member | tar.exe -xOf - ./control) -match '^(Package|Version|Architecture|Multi-Arch|Provides): '
+        (@($fields) + 'Status: install ok installed','Maintainer: none','Description: none','') -join "`n"
+    }
+    $manifest+=$packageTools | Where-Object { $_ -notmatch '^linux-image-' }
+    $paths+='|(usr/)?bin/tar$|usr/bin/(dpkg|dpkg-deb|dpkg-query|dpkg-split|dpkg-trigger|desktop-file-validate|aa-enabled)$|(usr/)?sbin(/(ldconfig|ldconfig\.real|apparmor_parser)$|$)|etc/apparmor(\.d)?(/|$)|usr/share/apparmor-features(/|$)'
+    if ($Ubuntu) {
+        $kernel='linux-ubuntu'
+        $image=($packageTools | Where-Object { $_ -match '^linux-image-' }).Split(' ')[0]
+        $reader=[System.Formats.Tar.TarReader]::new([IO.File]::OpenRead("$packages/$image.tar"))
+        try {
+            while (($entry=$reader.GetNextEntry()) -and $entry.Name -notmatch '^\./boot/vmlinuz-') {}
+            $entry.ExtractToFile("$vm/$kernel",$true)
+        } finally { $reader.Dispose() }
+    }
 }
 
 # The check prints a picture in base64 between two marks: a PNG file where the first mark says
@@ -154,7 +193,7 @@ try {
         Add-GuestEntry $directory 0x41ed
     }
     # Ubuntu keeps these folders under /usr and reaches them through links.
-    foreach($directory in 'bin','lib','lib64') {
+    foreach($directory in @('bin','lib','lib64') + @(if ($Package) { 'sbin' })) {
         if ($Ubuntu) {
             Add-GuestEntry "usr/$directory" 0x41ed
             $link=[Text.Encoding]::UTF8.GetBytes("usr/$directory")
@@ -170,10 +209,10 @@ try {
             while($entry=$reader.GetNextEntry()) {
                 $path=$entry.Name.TrimStart('.','/').TrimEnd('/')
                 # A few packages of Ubuntu still name a folder that is a link there.
-                if ($Ubuntu -and $path -cmatch '^(bin|lib|lib64)(/|$)') { $path="usr/$path" }
+                if ($Ubuntu -and $path -cmatch '^(bin|lib|lib64|sbin)(/|$)') { $path="usr/$path" }
                 # Of the Japanese font, the faces without serifs are enough for the pictures.
                 if ($path -cmatch 'NotoSerifCJK') {continue}
-                if ($path -cnotmatch '^(bin/(busybox|ps)$|lib(64)?/|usr/lib(64)?(/|$)|usr/bin/(busybox|ps|Xvfb|xdotool|xkbcomp|bwrap|xdg-dbus-proxy|xwd|dwm\.default|sway|swaymsg|gnome-shell|wtype|wl-copy|wl-paste|fcitx5|fcitx5-remote|ibus|ibus-daemon|dbus-daemon|dbus-monitor|gdbus|pgrep|v4l2-ctl|qrencode)$|usr/libexec(/(ibus-|dconf-service$)|$)|etc/(fonts|dconf)|usr/share/(X11|fonts|fontconfig|glib-2.0|gtksourceview-5|glvnd|drirc\.d|fcitx5|ibus|gnome-shell))') {continue}
+                if ($path -cnotmatch "^($paths)") {continue}
                 switch ($entry.EntryType.ToString()) {
                     'Directory' { Add-GuestEntry $path 0x41ed }
                     'RegularFile' { Add-GuestEntry $path (0x8000 -bor ([int]$entry.Mode -band 0x1ff)) $entry.DataStream $entry.Length }
@@ -190,11 +229,19 @@ try {
             }
         } finally { $reader.Dispose() }
     }
-    foreach ($name in 'sanukite','sanukite-server','sanukite-plugin','sanukite-desktop') {
+    # The guest that tries the package has the programs from there alone.
+    if ($Package) {
+        $file=[IO.File]::OpenRead($built.FullName)
+        try {Add-GuestEntry 'package.deb' 0x81a4 $file $file.Length} finally {$file.Dispose()}
+        foreach ($directory in 'var/lib','var/lib/dpkg','var/lib/dpkg/info','var/lib/dpkg/updates','var/lib/dpkg/triggers','var/log') { Add-GuestEntry $directory 0x41ed }
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($known -join "`n"))
+        Add-GuestEntry 'var/lib/dpkg/status' 0x81a4 ([IO.MemoryStream]::new($bytes)) $bytes.Length
+    }
+    else { foreach ($name in 'sanukite','sanukite-server','sanukite-plugin','sanukite-desktop') {
         $file=[IO.File]::OpenRead("$root/dist/linux-x64/$name")
         try {Add-GuestEntry "app/$name" 0x81ed $file $file.Length} finally {$file.Dispose()}
-    }
-    foreach ($pair in @(@('init','linux-init.sh'),@('smoke','linux-smoke.sh'),@('session','linux-session.sh'))) {
+    } }
+    foreach ($pair in @(@('init','linux-init.sh'),@('smoke','linux-smoke.sh'),@('session','linux-session.sh'),@('package','linux-package.sh'))) {
         $text=[IO.File]::ReadAllText("$PSScriptRoot/$($pair[1])").Replace("`r`n","`n")
         $bytes=[Text.Encoding]::UTF8.GetBytes($text)
         Add-GuestEntry $pair[0] 0x81ed ([IO.MemoryStream]::new($bytes)) $bytes.Length
@@ -250,11 +297,16 @@ if ($Session) {
 }
 if ($Pictures) { $boot+=' SANUKITE_PICTURES=1' }
 if ($Camera) { $boot+=' SANUKITE_CAMERA=1' }
+if ($Package) {
+    $boot+=' SANUKITE_PACKAGE=1'
+    $marker='PACKAGE'
+    Write-Host "Trying $($built.Name)"
+}
 # A session check gets four processors. A client that asked sway for its text input after its
 # window had a size was offered the keyboard in each of 40 starts with one processor, and in
 # 30 of 40 with four, on the packages of Ubuntu.
 $processors=if ($Session) {'4'} else {'1'}
-$arguments=@('-nodefaults','-accel',$Accel,'-cpu',$cpu,'-smp',$processors,'-m','4096','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel','linux','-initrd','guest.cpio','-append',('"' + $boot + '"'))
+$arguments=@('-nodefaults','-accel',$Accel,'-cpu',$cpu,'-smp',$processors,'-m','4096','-nic',$nic,'-display','none','-monitor','none','-serial','file:serial.log','-no-reboot','-kernel',$kernel,'-initrd','guest.cpio','-append',('"' + $boot + '"'))
 $child=Start-Process -FilePath "$vm/qemu/qemu-system-x86_64.exe" -WorkingDirectory $vm -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardError "$vm/qemu.log"
 try {
     $timer=[Diagnostics.Stopwatch]::StartNew()

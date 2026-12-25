@@ -1,0 +1,5 @@
+apparmor 8185d7f9c14618bca0e0230f71b33f87a316182e35f569b4f25e1159904778b2 pool/main/a/apparmor/apparmor_3.0.8-3_amd64.deb
+desktop-file-utils 84f9417de2e1e4a4eeefa3cd819320a7aacc926445e9b731f4a6262ab4d69745 pool/main/d/desktop-file-utils/desktop-file-utils_0.26-1_amd64.deb
+dpkg f89e9f8d1a4a50ade44be3ed59a6ec55460fce205d2f8520c5c492137c5b609b pool/main/d/dpkg/dpkg_1.21.23_amd64.deb
+libacl1 8be9df5795114bfe90e2be3d208ef47a5edd3fc7b3e20d387a597486d444e5e2 pool/main/a/acl/libacl1_2.3.1-3_amd64.deb
+tar 24fb92e98c2969171f81a8b589263d705f6b1670f95d121cd74c810d4605acc3 pool/main/t/tar/tar_1.34+dfsg-1.2+deb12u1_amd64.deb

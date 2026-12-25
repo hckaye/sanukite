@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Sanukite
+GenericName=Markdown Notes
+GenericName[ja]=Markdown ノート
+Comment=Write and link Markdown notes in a folder of your own
+Comment[ja]=自分のフォルダーで Markdown のノートを書いてつなぐ
+Exec=sanukite-desktop
+Icon=org.sanukite.Desktop
+Terminal=false
+Categories=Utility;TextEditor;
+Keywords=markdown;notes;vault;
+Keywords[ja]=ノート;メモ;markdown;
+StartupWMClass=sanukite-desktop

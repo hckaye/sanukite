@@ -923,6 +923,8 @@ elif [ "$mode" = wayland ]; then
     titled() { titles | grep -Eq -- "$1"; }
     await titled 'Sanukite'
     sleep 2
+    # A desktop finds the entry of its menu, and with it the icon, by this name.
+    swaymsg -t get_tree | grep -Eq '"app_id": ?"org\.sanukite\.Desktop"' || { echo 'The window does not name org.sanukite.Desktop'; exit 1; }
     echo 'Typing, saving and using the clipboard in both directions'
     keys -d 60 waylandtest
     keys -M ctrl s -m ctrl

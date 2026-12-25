@@ -421,12 +421,9 @@ shows() { test "$(colour)" = "$1"; }
 client=$!
 await focused 'Sanukite'
 sleep 1
-xdotool key ctrl+p
-await focused '^コマンド$'
-xdotool type --delay 50 HTML
-sleep 1
-xdotool key Return
+palette HTML
 await focused '^HTML アプリとソース$'
+sleep 1
 xdotool type --delay 50 index
 sleep 1
 xdotool key Return

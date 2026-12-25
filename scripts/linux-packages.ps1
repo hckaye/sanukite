@@ -31,7 +31,8 @@ function Get-SanukiteDebianPackages([string[]]$Packages,[string]$Directory,[stri
             Remove-Item -LiteralPath "$path.deb"
             throw "SHA256 mismatch $name"
         }
-        $archive = tar -tf "$path.deb" | Where-Object { $_ -match '^data\.tar\.' }
+        # The package of a kernel of Ubuntu holds its files uncompressed.
+        $archive = tar -tf "$path.deb" | Where-Object { $_ -match '^data\.tar(\.|$)' }
         tar -xOf "$path.deb" $archive > "$path.tar.xz"
         tar -cf "$path.tar" "@$path.tar.xz"
     } -ThrottleLimit 6

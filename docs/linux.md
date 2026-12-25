@@ -6,6 +6,8 @@ GTK 4 と GtkSourceView 5 を使う Rust クライアント。本文と索引、
 
 開発版のアーカイブを使う場合は Linux 上で `tar -xzf Sanukite-Linux-x64.tar.gz` を実行し、`linux-x64` ディレクトリで `./sanukite-desktop` を起動する。Ubuntu 24.04 では `libgtk-4-1`、`libgtksourceview-5-0`、`libsecret-tools`、`bubblewrap` を利用する。HTML アプリの表示には `libwebkitgtk-6.0-4` も使う。実行権限はアーカイブ内に設定済み。初回は Vault のコピーで試す。Ubuntu 24.04 で外部拡張と HTML アプリを使うには、先に [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル)を入れる。
 
+Debian 12 と Ubuntu 24.04 では、[`.deb` パッケージ](#debian-と-ubuntu-のパッケージ)を作って入れることもできる。アプリの一覧への登録と AppArmor のプロファイルの設定は、パッケージが行う。
+
 ## ビルドと起動
 
 Ubuntu 24.04 相当、GTK 4.8 以上と GtkSourceView 5 の開発ヘッダー、Rust stable、C ビルド環境、pkg-config を用意する。外部拡張の隔離に bubblewrap、同期の認証情報の保管に libsecret-tools およびロック解除済みの Secret Service が必要。
@@ -20,11 +22,55 @@ apps/linux/target/release/sanukite-desktop
 
 初回はホームディレクトリの Sanukite を開く。引数に任意の Vault を指定できる。上部の Vault 名を押してフォルダーを選ぶ。最近の Vault、タブ、カーソル、スクロール、接続先の表示名と許可済みの拡張一覧はアプリのデータ領域に保持する。接続用の秘密情報は `secret-tool` を使い Secret Service に保管する。
 
+## Debian と Ubuntu のパッケージ
+
+`dist/linux-x64` にあるリリースビルドから、署名のない `.deb` を作る。[スクリプト](../scripts/package-deb.ps1)は PowerShell 7.4 以上だけで動き、Debian のツールは使わない。
+
+```powershell
+pwsh -NoProfile -File scripts/linux-cross.ps1 -Release
+pwsh -NoProfile -File scripts/package-deb.ps1
+```
+
+出力は `dist/sanukite_<版>_amd64.deb`。版は `-Version` で指定できる。指定しないと、`apps/linux/Cargo.toml` の版に `~dev.` と最新コミットの日時（UTC）を付ける。`dpkg` は、この版を同じ番号の正式な版より古いものとして扱う。
+
+できたファイルを Linux に移して入れる。`apt` は足りない依存も一緒に入れる。
+
+```sh
+sudo apt install ./sanukite_*_amd64.deb
+sanukite isolation
+```
+
+| 入るもの | 場所 |
+| --- | --- |
+| 4 つのプログラム | `/usr/lib/sanukite`。拡張を動かす `sanukite-plugin` を隣のプログラムが探すので、1 か所にまとめる |
+| `sanukite`、`sanukite-desktop`、`sanukite-server` のコマンド | `/usr/bin` からのリンク |
+| アプリの一覧の項目とアイコン | `/usr/share/applications` と `/usr/share/icons/hicolor`。図柄は Android 版と同じ |
+| 手順書、ライセンス、依存物の表示 | `/usr/share/doc/sanukite` |
+| [AppArmor のプロファイル](#ubuntu-2404-の-apparmor-プロファイル) | `/etc/apparmor.d/usr.lib.sanukite`。AppArmor 4.0 の書式がある環境だけに入れ、AppArmor が動いていれば読み込む |
+
+GTK 4 と GtkSourceView 5 は必須の依存とし、最低の版は Debian 12 に合わせた。`bubblewrap`、`libsecret-tools`、`libwebkitgtk-6.0-4` は推奨の依存である。無くてもノートの編集はできるが、順に、外部拡張、同期、HTML アプリが使えない。Debian 12 の AppArmor 3.0 は、このプロファイルが指定する `abi/4.0` を持たず、読み込みがエラーになる。プロファイルがなくても拡張を隔離できるので、Debian 12 には入れない。
+
+プロファイルはパッケージを更新するたびに置き換わる。自分の設定は `/etc/apparmor.d/local/usr.lib.sanukite` に書く。アーカイブ用の手順で入れた `/etc/apparmor.d/sanukite` とは名前が違うので、両方あっても互いに書き換えない。`sudo apt remove sanukite` は、プログラムとプロファイルを取り除く。ノートとアプリのデータ領域は消さない。
+
+[導入の試験](../scripts/linux-package.sh)は、[QEMU のゲスト](#自動試験)で各ディストリビューションの `dpkg` を使う。Ubuntu 24.04 のゲストは、カーネルも Ubuntu の 6.8.0-155 にする。
+
+```powershell
+pwsh -NoProfile -File scripts/linux-smoke.ps1 -Prepare -Package -Accel whpx
+pwsh -NoProfile -File scripts/linux-smoke.ps1 -Prepare -Package -Ubuntu -Accel whpx
+```
+
+1. ゲストにあるパッケージの名前と版を `dpkg` の一覧に載せ、GTK だけを除いた一覧では導入を断ることを見る。
+2. 導入し、ファイルのハッシュ、所有者、リンク、`.desktop` の書式を確かめる。Ubuntu では、プロファイルが読み込まれ、別の場所に写した同じプログラムは拡張を隔離できないことも見る。
+3. 一般ユーザーで `sanukite isolation` を実行し、`/usr/bin` から起動したウィンドウのクラスが `.desktop` の記述と一致することを見る。続けて、入れたプログラムで[操作試験](#自動試験)を実行する。
+4. 同じパッケージを入れ直し、削除する。導入前になかったファイルが残っていれば失敗にする。
+
+`apt` での導入、GNOME や KDE のアプリの一覧での表示、Debian 12 と Ubuntu 24.04 以外の版では試していない。
+
 ## Ubuntu 24.04 の AppArmor プロファイル
 
 Ubuntu 24.04 では、AppArmor のプロファイルで許可されていないプログラムが一般ユーザーの権限でユーザー名前空間を作っても、その中で特権の要る操作ができない。Sanukite は外部拡張を bubblewrap で隔離し、WebKitGTK も HTML を描画するプロセスを bubblewrap で隔離する。bubblewrap は作った名前空間の中でネットワークを設定するので、プロファイルがないとここで失敗し、外部拡張の実行と HTML アプリの表示ができない。ノートの編集、検索、同期、同梱コマンドはプロファイルがなくても使える。
 
-[同梱のプロファイル](../apps/linux/sanukite.apparmor)は、`sanukite` と `sanukite-desktop` にユーザー名前空間の利用を許可し、ほかの動作は制限しない。Ubuntu がほかのアプリケーション向けに入れているプロファイルと同じ書き方にした。アーカイブを展開した `linux-x64` ディレクトリで次を実行する。
+[同梱のプロファイル](../apps/linux/sanukite.apparmor)は、`sanukite` と `sanukite-desktop` にユーザー名前空間の利用を許可し、ほかの動作は制限しない。Ubuntu がほかのアプリケーション向けに入れているプロファイルと同じ書き方にした。[パッケージ](#debian-と-ubuntu-のパッケージ)で入れた場合、次の手順は要らない。アーカイブを使う場合は、展開した `linux-x64` ディレクトリで実行する。
 
 ```sh
 sed "s#@DIR@#$PWD#" sanukite.apparmor | sudo tee /etc/apparmor.d/sanukite > /dev/null
@@ -399,4 +445,4 @@ Debian 12 のゲストで、閲覧と分割の切り替えと入力を 160 回�
 
 ## Linux 実機での確認事項
 
-既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、複数の入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、入力メソッドのオンとオフ、Fcitx 5 の入力メソッドの切り替え、Fcitx 5 と IBus の候補ウィンドウの位置（Xvfb の上）、sway 上の Fcitx 5 と IBus での入力、画面のない GNOME Shell の上の IBus での入力と候補の一覧の位置、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管とロックの解除、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。カメラでの招待 QR の読み取りは、仮想カメラを使う自動試験で確かめたが、実際のカメラでは試していない。署名付きパッケージは未対応。
+既存 Vault の複製を使い、GNOME や KDE のセッションでの IBus と Fcitx（Wayland 上の入力、複数の入力メソッドの切り替え、候補ウィンドウの位置を含む）、絵文字、複合文字、マウスでの選択と貼り付け、実際のエディタでの置換、起動と入力性能、読み上げを確認する。変換の確定、入力メソッドのオンとオフ、Fcitx 5 の入力メソッドの切り替え、Fcitx 5 と IBus の候補ウィンドウの位置（Xvfb の上）、sway 上の Fcitx 5 と IBus での入力、画面のない GNOME Shell の上の IBus での入力と候補の一覧の位置、Wayland でのキーボードによるコピーと貼り付け、キーリングへの保管とロックの解除、ほかのプログラムによるファイルの置き換えと下書き、改名時のリンク更新案、検索と復帰は自動試験で確かめたが、実機では試していない。外部拡張を隔離できない場合の停止、CLI への実送信、同期先ごとの認証と復旧、課金の照合には対象環境が必要。カメラでの招待 QR の読み取りは、仮想カメラを使う自動試験で確かめたが、実際のカメラでは試していない。`.deb` パッケージの署名は未対応で、rpm などの形式のパッケージは作っていない。

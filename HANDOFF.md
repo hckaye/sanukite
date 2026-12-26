@@ -4,11 +4,13 @@
 
 ## 2026-12-26　5 OS の検証版
 
-[GitHub Releases の v0.1.0-preview.1](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.1)（`e452faa`）に Windows、macOS、Linux、iOS／iPadOS、Android の Release と Debug を掲載した。シミュレータ用アプリ、Debug 用シンボルを含む 14 ファイルと `SHA256SUMS` は、GitHub 上のサイズと SHA-256 を手元のものと照合した。[起動と再ビルド](docs/releases.md) ｜ [今回の試験](docs/verification.md#検証版のビルドと起動)
+[v0.1.0-preview.2](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.2)（`c0719d6`）で、Windows、macOS、Linux、iOS／iPadOS、Android の Release と Debug を公開した。シミュレーター用アプリとシンボルを含む配布物 14 点と `SHA256SUMS` のサイズ・SHA-256 を GitHub の記録と照合した。[起動と再ビルド](docs/releases.md) ｜ [今回の試験](docs/verification.md#検証版のビルドと起動) ｜ [前の検証版](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.1)
+
+ツリーの右クリック・長押し、日英表示とフォントの設定、本文の検索と置換、今日のノート、テンプレート、ブックマークを追加した。変更した画面と[参考にした操作](docs/clients.md#他のエディターを参考にした操作)を確認できる。外部で削除されたファイルのパスを再利用しても、未送信の本文は履歴に残る。下書きや競合が未解決のノートは削除を中止する。
+
+[Apple 版の初回試験](https://github.com/hckaye/sanukite/actions/runs/51914602160)の後に、原稿を保護する修正を含めて[再ビルドと試験](https://github.com/hckaye/sanukite/actions/runs/51922871584)を実行した。今回許可された 2 回を使い切った。
 
 iPhone・iPad 実機用の IPA は未署名。macOS 版はアドホック署名のみ。Android の検証版を更新するときは初回と同じ検証用の鍵を使う。**正式版の配布と公式同期の販売は保留**。[残っている確認](#残っている確認)は実機での操作と接続、利用者による比較、実アカウントや配布条件の確認。
-
-[Apple のワークフロー全体](https://github.com/hckaye/sanukite/actions/runs/51865182397)を 1 回実行し、全手順が通った。前回追加した改名後の履歴とリンク更新、下書きの保存後の削除も iPhone と iPad のシミュレータで確かめた。この 1 回で今回の実行枠は使い切った。
 
 ## 2026-12-25 までの記録
 

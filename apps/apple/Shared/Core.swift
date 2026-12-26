@@ -304,7 +304,7 @@ struct Core {
         let coordinator = NSFileCoordinator()
         if ["read", "list", "search", "searchPage", "index", "history", "backlinks", "resolve", "linkCandidates",
             "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
-            "appClose"]
+            "appClose", "missingNotes", "missingNote"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
             // to save.

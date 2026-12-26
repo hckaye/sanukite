@@ -36,6 +36,53 @@ impl Device {
 }
 
 #[test]
+fn restore_missing_notes_preserves_bytes_and_requires_the_previewed_version() {
+    let d = Device::new();
+    let path = "記録.md";
+    let file = d.root.join(path);
+    let original = "\u{feff}会議\r\n🌸\n";
+    fs::write(&file, original).unwrap();
+    let item = d.read();
+    let delete = |version: &Value| d.call(json!({"op":"delete","path":path,"version":version}));
+    let preview = || d.call(json!({"op":"missingNote","path":path}));
+    let list = || d.call(json!({"op":"missingNotes"}));
+    let restore = |version: &Value| {
+        execute(&d.req(json!({"op":"restoreMissing","path":path,"version":version})))
+    };
+    delete(&item["version"]);
+    assert_eq!(list(), json!([path]));
+    assert_eq!(preview(), item);
+    assert!(!file.exists());
+    fs::write(&file, "新しい内容").unwrap();
+    assert!(restore(&item["version"]).is_err());
+    assert_eq!(d.read()["text"], "新しい内容");
+    delete(&d.read()["version"]);
+    assert!(restore(&item["version"]).is_err());
+    let latest = preview();
+    assert_eq!(restore(&latest["version"]).unwrap(), latest);
+    let copy = d.save(original.trim_start_matches('\u{feff}'), &latest["version"]);
+    // A removal outside the app has no tombstone. Prefer the pending save to older history.
+    fs::remove_file(&file).unwrap();
+    d.call(json!({"op":"index"}));
+    assert_eq!(preview(), copy);
+    d.call(json!({"op":"draft","path":path,"version":"","text":"書きかけ"}));
+    assert!(restore(&copy["version"]).is_err());
+    assert_eq!(d.call(json!({"op":"drafts"}))[0]["text"], "書きかけ");
+    let other = "記録/元.md";
+    fs::create_dir(d.root.join("記録")).unwrap();
+    let other_file = d.root.join(other);
+    fs::write(&other_file, original).unwrap();
+    d.call(json!({"op":"delete","path":other,"version":item["version"]}));
+    d.call(json!({"op":"restoreMissing","path":other,"version":item["version"]}));
+    assert_eq!(fs::read_to_string(other_file).unwrap(), original);
+    assert_eq!(list(), json!([path]));
+    assert_eq!(
+        d.call(json!({"op":"search","query":"会議"}))[0]["path"],
+        other
+    );
+}
+
+#[test]
 fn import_attachment_preserves_binary_and_rejects_races() {
     use sha2::{Digest, Sha256};
     let d = Device::new();

@@ -337,6 +337,65 @@ impl Vault {
         let data = self.bytes(path)?.context("ノートが見つかりません")?;
         Ok(json!({"path":path,"text":text_of(&data)?,"version":hash(&data)}))
     }
+    pub(crate) fn has_unresolved_changes(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare(
+                "SELECT 1 FROM drafts WHERE path=?1 UNION SELECT 1 FROM conflicts WHERE path=?1",
+            )?
+            .exists([path])?)
+    }
+    // The location may be empty because of a rename or an external removal. Never
+    // infer a deletion to send to peers, or write a file just by listing it.
+    fn missing_notes(&self) -> Result<Value> {
+        let mut paths = self.db.prepare(
+            "SELECT path FROM history
+             UNION SELECT path FROM outbox WHERE body IS NOT NULL
+             UNION SELECT path FROM shadow WHERE body IS NOT NULL
+             ORDER BY path",
+        )?;
+        let mut missing = vec![];
+        for row in paths.query_map([], |row| row.get::<_, String>(0))? {
+            let path = row?;
+            if note_path(&path)
+                && let Ok(file) = self.locate(&path, false)
+                && matches!(file.try_exists(), Ok(false))
+            {
+                missing.push(path);
+            }
+        }
+        Ok(json!(missing))
+    }
+    fn missing_note(&self, path: &str, restore: Option<&str>) -> Result<Value> {
+        ensure!(note_path(path), "Markdown を選んでください");
+        let _lock = self.lock()?;
+        ensure!(
+            !self.locate(path, false)?.try_exists()?,
+            "元の場所にはすでにノートがあります"
+        );
+        // A locally queued deletion has already put the last bytes in history.
+        // Otherwise an external removal can leave a newer copy in the sync log.
+        let bytes: Option<Vec<u8>> = self.db.query_row(
+            "SELECT coalesce(
+                (SELECT body FROM outbox WHERE path=?1),
+                (SELECT body FROM shadow WHERE path=?1 AND NOT EXISTS (SELECT 1 FROM outbox WHERE path=?1)),
+                (SELECT body FROM history WHERE path=?1 ORDER BY rowid DESC LIMIT 1))",
+            [path],
+            |row| row.get(0),
+        )?;
+        let bytes = bytes.context("この端末に復元できる版がありません")?;
+        let version = hash(&bytes);
+        let text = text_of(&bytes)?;
+        if let Some(expected) = restore {
+            ensure!(version == expected, "復元する版をもう一度確認してください");
+            ensure!(
+                !self.has_unresolved_changes(path)?,
+                "下書きまたは同期の競合を先に確認してください"
+            );
+            self.commit(path, "", Some(&bytes), true)?;
+        }
+        Ok(json!({"path":path,"version":version,"text":text}))
+    }
     pub fn draft(&self, path: &str, version: &str, text: &str) -> Result<()> {
         ensure!(
             note_path(path) && text.len() <= MAX_FILE,
@@ -471,8 +530,12 @@ impl Vault {
         match op {
             "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
             "read" => self.note(p()?),
+            "missingNotes" => self.missing_notes(),
+            "missingNote" => self.missing_note(p()?, None),
+            "restoreMissing" => self.missing_note(p()?, Some(version()?)),
             "save" => self.save(p()?, version()?, field(r, "text")?),
             "draft" => {
+                let _lock = self.lock()?;
                 self.draft(p()?, version()?, field(r, "text")?)?;
                 Ok(Value::Null)
             }

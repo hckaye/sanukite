@@ -402,6 +402,7 @@ public sealed partial class Workspace
         Item(menu, "保存                Ctrl+S", () => Guard(Save));
         Item(menu, "名前・場所を変更      F2", () => Rename());
         Item(menu, "過去の版", () => Guard(History));
+        Item(menu, MissingTitle, () => Guard(MissingNotes));
         Item(menu, "下書きの復旧", () => Guard(Drafts));
         Item(menu, "削除…", () => Guard(Delete));
         menu.Items.Add(new MenuFlyoutSeparator());

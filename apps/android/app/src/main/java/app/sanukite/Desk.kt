@@ -16,7 +16,7 @@ import java.util.UUID
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-enum class Panel { CLOSED, NOTES, OUTLINE, COMMANDS, COMMAND_LIST, VAULT, SYNC, SYNC_REVIEW, RECOVERY, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP }
+enum class Panel { CLOSED, NOTES, OUTLINE, COMMANDS, COMMAND_LIST, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP }
 enum class Mode(val title: String) { LIVE("ライブ"), RAW("原文"), READ("閲覧") }
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
                     val search: SearchPosition? = null, val blank: Boolean = false)
@@ -847,6 +847,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             drafts + history
         }
         panel = Panel.RECOVERY
+    }
+    suspend fun missingNotes() = io { it.list("missingNotes").strings() }
+    suspend fun missingNote(path: String) = io { it.obj("missingNote", "path" to path).note() }
+    fun restoreMissing(preview: Note) = transition {
+        check(!external) { "外部フォルダでは新規メモとして復元してください。" }
+        val saved = io { it.obj("restoreMissing", "path" to preview.path, "version" to preview.version).note() }
+        show(saved)
+        refreshLibrary(index = false)
+        if (linked) sync()
     }
     val hasSyncHistory get() = canTransfer && provider == "official" && note.path.endsWith(".md", true)
 

@@ -1,5 +1,58 @@
 import SwiftUI
 
+struct MissingNotes: View {
+    @ObservedObject var desk: Desk
+    @State private var names: [String] = []
+    @State private var path: String?
+    @State private var preview: Note?
+    @State private var loading = true
+    var body: some View {
+        List {
+            Text("この端末に残る版から復元できます。移動先のファイルは残ります。")
+            if loading {
+                ProgressView("読み込み中")
+            } else if let path {
+                Section(path) {
+                    if let preview, preview.path == path {
+                        Button("元の場所に復元") { desk.restoreMissing(preview) }
+                        Button("新規メモとして復元") { desk.recover(preview.text) }
+                    }
+                    Button("一覧に戻る") { self.path = nil }
+                }
+                if let preview, preview.path == path {
+                    let excerpt = preview.text.prefix(4096)
+                    Text(verbatim: excerpt.isEmpty ? "（空のノート）" : String(excerpt)).textSelection(.enabled)
+                    if excerpt.endIndex != preview.text.endIndex { Text("プレビューは冒頭のみです。").font(.footnote) }
+                }
+            } else {
+                if names.isEmpty && desk.problem.isEmpty { Text("復元できるノートはありません。") }
+                ForEach(names, id: \.self) { name in Button(name) { path = name } }
+            }
+        }
+        .disabled(desk.busy)
+        .task(id: path) {
+            let session = desk.panelSession
+            preview = nil
+            loading = true
+            do {
+                if let path {
+                    let note = try await desk.core.get(Note.self, "missingNote", ["path": path])
+                    guard !Task.isCancelled, session == desk.panelSession else { return }
+                    preview = note
+                } else {
+                    let paths = try await desk.core.get([String].self, "missingNotes")
+                    guard !Task.isCancelled, session == desk.panelSession else { return }
+                    names = paths
+                }
+            } catch {
+                guard !Task.isCancelled, session == desk.panelSession else { return }
+                desk.problem = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
 struct SyncVersion: Decodable, Equatable {
     let seq, created, size: Int64
     var date: String {

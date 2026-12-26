@@ -293,12 +293,7 @@ impl Vault {
             return Ok(saved);
         }
         ensure!(
-            !self
-                .db
-                .prepare(
-                    "SELECT 1 FROM drafts WHERE path=?1 UNION SELECT 1 FROM conflicts WHERE path=?1"
-                )?
-                .exists([&path])?,
+            !self.has_unresolved_changes(&path)?,
             "未保存の内容か競合を先に確認してください"
         );
         let base = applied.as_deref().unwrap_or(&version);

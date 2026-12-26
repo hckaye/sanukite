@@ -165,12 +165,7 @@ impl Vault {
             return Ok(());
         }
         let local = self.bytes(&path)?;
-        let blocked = self
-            .db
-            .prepare(
-                "SELECT 1 FROM drafts WHERE path=?1 UNION SELECT 1 FROM conflicts WHERE path=?1",
-            )?
-            .exists([&path])?;
+        let blocked = self.has_unresolved_changes(&path)?;
         let merged = if blocked && remote != local {
             None
         } else {

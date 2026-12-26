@@ -25,6 +25,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("details", "アウトライン", ""),
     ("refresh", "索引を更新", "F5"),
     ("recovery", "下書き・履歴", ""),
+    ("missing", "削除・移動前のノートを復元", ""),
     ("sync", "同期先と競合", ""),
     ("agent", "AI エージェント", "<Ctrl>grave"),
     ("changes", "提案を確認", ""),
@@ -559,6 +560,26 @@ impl Ui {
                 }
             }
             "recovery" => self.recovery().await?,
+            "missing" => {
+                let paths: Vec<String> =
+                    serde_json::from_value(self.call("missingNotes", json!({})).await?)?;
+                if let Some(i) = self.pick("削除・移動前のノートを復元", paths.clone()).await
+                {
+                    let path = &paths[i];
+                    let preview = self.call("missingNote", json!({"path":path})).await?;
+                    let body = viewer("この端末に残る版", preview["text"].as_str().unwrap(), false);
+                    let saved = match self.ask(path, &body, "元の場所に復元", "新規メモに保存").await {
+                        gtk::ResponseType::Accept => self.call("restoreMissing",
+                            json!({"path":path,"version":preview["version"]})).await?,
+                        gtk::ResponseType::No => self.call("save",
+                            json!({"path":Page::blank().path,"version":"","text":preview["text"]})).await?,
+                        _ => return Ok(()),
+                    };
+                    self.load(serde_json::from_value(saved)?, 0);
+                    self.spawn(|ui| async move { ui.refresh().await });
+                    self.spawn(|ui| async move { ui.synchronize().await });
+                }
+            }
             "list" => self.selection_command("markdownList", None, None).await?,
             "task-list" => self.selection_command("taskList", None, None).await?,
             "extensions" => self.extensions().await?,

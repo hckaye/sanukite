@@ -229,6 +229,14 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: "position." + root.path))
         XCTAssertTrue(desk.core.lacks("旅.md"))
         XCTAssertFalse(desk.core.lacks("香川.md"))
+        let paths = try await desk.core.get([String].self, "missingNotes")
+        XCTAssertEqual(paths, ["旅.md"])
+        let archived = try await desk.core.get(Note.self, "missingNote", ["path": "旅.md"])
+        desk.restoreMissing(archived)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "旅.md")
+        XCTAssertEqual(desk.note.text, "本文")
+        XCTAssertFalse(desk.core.lacks("旅.md"))
     }
 
     @MainActor

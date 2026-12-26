@@ -35,6 +35,7 @@ public sealed partial class Workspace
         new("フォルダーを開く", () => Guard(OpenVault)),
         new("同期先と競合", () => Guard(SyncPanel)),
         new("過去の版", () => Guard(sheetVisible ? SourceHistory : History)),
+        new(MissingTitle, () => Guard(MissingNotes)),
         new("下書きの復旧", () => Guard(Drafts)),
         new("提案を確認", () => Guard(Changes)),
         new("承認履歴を確認・取り消す", () => Guard(UndoApproval)),
@@ -188,6 +189,23 @@ public sealed partial class Workspace
         if (await Confirm("別のノートに復元", Body("履歴", text), "復元") && owner == vault && current?.Path == path)
             await Navigate(() => CopyRevision(text));
     }
+    private const string MissingTitle = "削除・移動前のノートを復元";
+    private Task MissingNotes() => Navigate(async () =>
+    {
+        var path = await Pick(MissingTitle, await vault.Call<string[]>("missingNotes"));
+        if (path == null) return;
+        var preview = await vault.Call<Note>("missingNote", new() { ["path"] = path });
+        var choice = await Ask(MissingTitle, Column(Label(path), Body("この端末に残る版", preview.Text),
+            Label("移動先のファイルは残ります。復元したノートも同期の対象になります。")), "元の場所に復元", "新規メモに保存");
+        if (choice == ContentDialogResult.Primary)
+        {
+            LoadNote(await vault.Call<Note>("restoreMissing", new() { ["path"] = path, ["version"] = preview.Version }));
+            ScheduleSync();
+            Guard(Refresh);
+        }
+        else if (choice == ContentDialogResult.Secondary) await CopyRevision(preview.Text);
+    });
+
     private async Task<Revision?> RevisionChoice(string title, Revision[] revisions)
     {
         var options = revisions.Select((r, i) => $"{i + 1}  {r.Path}    {r.Text.ReplaceLineEndings(" ").Trim()[..Math.Min(r.Text.ReplaceLineEndings(" ").Trim().Length, 52)]}").ToArray();

@@ -3,7 +3,7 @@ import SwiftUI
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app
+    case sources, app, missing
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -17,6 +17,7 @@ enum Panel: String, Identifiable {
         case .preview: return "提案を確認"
         case .changes: return "提案と承認履歴"
         case .history: return "下書きと履歴"
+        case .missing: return "削除・移動前のノート"
         case .syncHistory: return "Sanukite Sync の履歴"
         case .ads: return "広告"
         case .sources: return "HTML アプリとソース"
@@ -933,6 +934,15 @@ private struct VaultSnapshot {
             let history = try await self.core.get([Version].self, "history", ["path": self.note.path])
             self.records = drafts + history
             self.panel = .history
+        }
+    }
+    func restoreMissing(_ preview: Note) {
+        transition {
+            let saved = try await self.core.get(Note.self, "restoreMissing",
+                ["path": preview.path, "version": preview.version])
+            self.show(saved)
+            self.refreshLibrary(index: false)
+            if self.linked { self.sync() }
         }
     }
     var hasSyncHistory: Bool {

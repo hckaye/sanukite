@@ -166,6 +166,13 @@ public sealed partial class Workspace
             await CloseTab("夜明け.md");
             Check(current is { Version.Length: > 0 } && File.Exists(Path.Combine(folder, current.Path)),
                 "Closing a tab opens one whose note is still there");
+            var absent = await vault.Call<string[]>("missingNotes");
+            var previousMorning = await vault.Call<Note>("missingNote", new() { ["path"] = "朝.md" });
+            var restoredMorning = await vault.Call<Note>("restoreMissing",
+                new() { ["path"] = previousMorning.Path, ["version"] = previousMorning.Version });
+            Check(absent.Contains("朝.md") && restoredMorning.Text == "# 記録" &&
+                (await vault.Read("夜明け.md")).Text == restoredMorning.Text,
+                "Restore the previous path without replacing the renamed note");
             await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
             SelectMode("live");

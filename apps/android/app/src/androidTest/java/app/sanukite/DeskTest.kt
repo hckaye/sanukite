@@ -12,6 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.runBlocking
 
 @RunWith(AndroidJUnit4::class)
 class DeskTest {
@@ -77,6 +78,15 @@ class DeskTest {
         started { desk ->
             assertEquals("", onMain { desk.problem })
             assertEquals("", onMain { desk.note.version })
+            val preview = runBlocking {
+                assertTrue(path in desk.missingNotes())
+                desk.missingNote(path)
+            }
+            assertEquals("# 本文\n", preview.text)
+            onMain { desk.restoreMissing(preview) }
+            until("restoration") { onMain { !desk.busy && desk.note.path == path } }
+            assertEquals(preview, onMain { desk.note })
+            assertTrue(path !in runBlocking { desk.missingNotes() })
         }
     }
 

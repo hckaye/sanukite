@@ -483,6 +483,7 @@ struct Panels: View {
                     Button("名前を変更") { desk.rename(rename) }.disabled(rename.isEmpty)
                     Button("添付を挿入") { choose(.attachment) }.disabled(desk.mode == .read)
                     Button("下書きと版の履歴") { desk.history() }
+                    Button("削除・移動前のノートを復元") { desk.panel = .missing }
                     if desk.hasSyncHistory { Button(Panel.syncHistory.title) { desk.panel = .syncHistory } }
                     if desk.dirty { Button("編集内容を別名で保存") { desk.recover(desk.source) } }
                     if desk.dirty && desk.core.selectedFolder {
@@ -558,6 +559,8 @@ struct Panels: View {
                 }
             }
         #endif
+        case .missing:
+            MissingNotes(desk: desk).id(desk.panelSession)
         case .syncHistory:
             SyncHistory(desk: desk, root: desk.core.root, path: desk.note.path, generation: desk.document)
                 .id(desk.document)

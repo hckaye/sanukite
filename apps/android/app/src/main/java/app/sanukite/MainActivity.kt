@@ -237,6 +237,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp)) {
                 if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
                 else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
+                else if (d.panel == Panel.MISSING) MissingNotes(d)
                 else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
                 else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
                 else if (d.panel == Panel.REVIEW) ProposalReview(d)
@@ -381,6 +382,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     Item("提案と変更を確認", "確認待ちの提案をまとめて承認・却下します。") { d.openReview(false) }
     Item("承認の取り消し", "承認済みの提案を新しい順に表示します。") { d.openReview(true) }
     Item("下書きと版の履歴") { d.recoveries() }
+    Item("削除・移動前のノートを復元") { d.panel = Panel.MISSING }
     if (d.hasSyncHistory) Item("Sanukite Sync の履歴") { d.panel = Panel.SYNC_HISTORY }
     if (d.dirty) Item("編集内容を別名で保存") { d.copyRecovery(d.source) }
     TextButton({ if (confirm) d.trash() else confirm = true }) {

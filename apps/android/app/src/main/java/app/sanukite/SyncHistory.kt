@@ -17,6 +17,51 @@ data class SyncVersion(val seq: Long, val created: Long, val size: Long)
 private data class Request(val before: Long = 0, val version: SyncVersion? = null)
 
 @Composable
+fun ColumnScope.MissingNotes(d: Desk) {
+    val vault = remember { d.vaultName }
+    if (vault != d.vaultName) return
+    var names by remember { mutableStateOf(emptyList<String>()) }
+    var path by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<Note?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(path) {
+        loading = true
+        preview = null
+        d.problem = ""
+        try {
+            val target = path
+            if (target == null) names = d.missingNotes() else preview = d.missingNote(target)
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (e: Exception) { d.problem = e.message ?: "読み込めませんでした。" }
+        finally { loading = false }
+    }
+    Text("削除・移動前のノート", style = MaterialTheme.typography.titleLarge)
+    Text("この端末に残る版から復元できます。移動先のファイルは残ります。")
+    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+    val note = preview
+    if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else if (path == null) {
+        if (names.isEmpty() && d.problem.isEmpty()) Text("復元できるノートはありません。")
+        LazyColumn(Modifier.weight(1f)) {
+            items(names, key = { it }) { name ->
+                TextButton({ path = name }, Modifier.fillMaxWidth()) { Text(name) }
+            }
+        }
+    } else {
+        if (note != null) {
+            Text(note.path, style = MaterialTheme.typography.titleMedium)
+            if (!d.external) Button({ d.restoreMissing(note) }) { Text("元の場所に復元") }
+            TextButton({ d.copyRecovery(note.text) }) { Text("新規メモとして復元") }
+        }
+        TextButton({ path = null }) { Text("一覧に戻る") }
+        if (note != null) LazyColumn(Modifier.weight(1f)) {
+            item { SelectionContainer { Text(note.text.take(4096).ifEmpty { "（空のノート）" }) } }
+            if (note.text.length > 4096) item { Text("プレビューは冒頭のみです。") }
+        }
+    }
+}
+
+@Composable
 fun SyncHistory(d: Desk) {
     val vault = remember { d.vaultName }
     val path = remember { d.note.path }

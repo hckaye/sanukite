@@ -97,7 +97,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         "sync" | "watch" | "pair" | "status" | "syncDetails" | "syncPreview" | "approveSync"
         | "disconnect" | "conflicts" | "resolveConflict" | "providerPreset" | "oauthBegin"
         | "oauthComplete" | "refresh" | "officialConnect" => v.sync_ops(op, r),
-        "index" | "backlinks" | "resolve" | "search" | "searchPage" | "aliases"
+        "index" | "backlinks" | "resolve" | "newLinkPath" | "search" | "searchPage" | "aliases"
         | "renamePreview" | "linkCandidates" => v.index_ops(op, r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),

@@ -169,6 +169,38 @@ impl Vault {
         }
         Ok(json!({"count":files.len()-skipped.len(),"updated":count,"skipped":skipped}))
     }
+    fn new_link_path(&self, db: &Connection, target: &str) -> Result<Option<String>> {
+        let name = target.split(['#', '|']).next().unwrap_or_default().trim();
+        let name = name.strip_prefix("./").unwrap_or(name);
+        if name.len() > 1024 || name.is_empty() || name.ends_with('/') || name.contains(['[', ']'])
+        {
+            return Ok(None);
+        }
+        let path = if note_path(name) {
+            name.to_string()
+        } else {
+            let file = name.rsplit('/').next().unwrap_or(name);
+            if file.rsplit_once('.').is_some_and(|(_, ext)| {
+                ext.bytes().all(|c| c.is_ascii_alphanumeric())
+                    && ext.bytes().any(|c| c.is_ascii_alphabetic())
+            }) {
+                return Ok(None);
+            }
+            format!("{name}.md")
+        };
+        // Preview only. The caller must still use an empty version when creating the note.
+        let Ok(dest) = self.walk(&path, true) else {
+            return Ok(None);
+        };
+        if dest.try_exists()?
+            || !self.resolve(db, target)?.is_empty()
+            || self.has_unresolved_changes(&path)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(path))
+    }
+
     fn resolve(&self, db: &Connection, target: &str) -> Result<Vec<String>> {
         let k = target_key(target);
         if k.is_empty() {
@@ -408,7 +440,7 @@ impl Vault {
             let needle = key(heading.trim());
             if note.trim().is_empty() {
                 if let Some(text) = own() {
-                    headings_of(&text, "", "このノート", &needle, limit, &mut out);
+                    headings_of(&text, "", t("This note"), &needle, limit, &mut out);
                 }
                 return Ok(Value::Array(out));
             }
@@ -464,7 +496,7 @@ impl Vault {
         if out.len() < limit
             && let Some(text) = own()
         {
-            headings_of(&text, "", "このノート", &needle, limit, &mut out);
+            headings_of(&text, "", t("This note"), &needle, limit, &mut out);
         }
         Ok(Value::Array(out))
     }
@@ -488,6 +520,9 @@ impl Vault {
         }
         if op == "resolve" {
             return Ok(json!(self.resolve(&db, field(r, "target")?)?));
+        }
+        if op == "newLinkPath" {
+            return Ok(json!({"path":self.new_link_path(&db, field(r, "target")?)?}));
         }
         if op == "backlinks" {
             return Ok(json!(self.inbound(&db, field(r, "path")?)?));

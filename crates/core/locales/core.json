@@ -201,6 +201,7 @@
   "This file is not part of the app.": "アプリの一覧にないファイルです",
   "This name is already in use.": "同じ名前の項目があります",
   "This plugin cannot suggest edits.": "このプラグインには変更を提案する権限がありません",
+  "This note": "このノート",
   "This request belongs to another vault.": "別の保管庫の依頼です",
   "This request has ended.": "依頼は終了しています",
   "This search is already in progress.": "同じ検索が進行中です",

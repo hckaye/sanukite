@@ -19,6 +19,26 @@ fn resolve_aliases_and_rewrite_only_known_links() {
         execute(&value).unwrap()
     };
     request(json!({"op":"index"}));
+    for target in [
+        "会議",
+        "folder/Old Name.md",
+        "ファイル.pdf",
+        "../x",
+        "https://example.org",
+        "a//b",
+        "#題",
+        "view.html",
+    ] {
+        assert_eq!(
+            request(json!({"op":"newLinkPath","target":target})),
+            json!({"path":null})
+        );
+    }
+    assert_eq!(
+        request(json!({"op":"newLinkPath","target":"./予定/v1.2 リリース#概要|公開"})),
+        json!({"path":"予定/v1.2 リリース.md"})
+    );
+    assert!(!root.join("予定").exists());
     assert_eq!(
         request(json!({"op":"resolve","target":"議事, 録#題"})),
         json!(["folder/Old Name.md"])

@@ -132,6 +132,7 @@ struct Library: View {
             Button(tr("Open")) { desk.openEntry(entry, fromSearch: fromSearch) }
             if entry.kind == .note {
                 Button(tr("Open in New Tab")) { desk.openEntry(entry, inNewTab: true, fromSearch: fromSearch) }
+                BookmarkButton(desk: desk, path: entry.path)
             }
         }
         if entry.kind == .note || entry.kind == .folder {
@@ -216,6 +217,71 @@ struct Library: View {
         .disabled(desk.searching || desk.busy)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+}
+
+struct BookmarkButton: View {
+    @ObservedObject var desk: Desk
+    let path: String
+    var body: some View {
+        let saved = desk.bookmarks.contains(path)
+        Button(saved ? tr("Remove Bookmark") : tr("Add Bookmark")) {
+            desk.setBookmark(path, enabled: !saved)
+        }.disabled(desk.busy)
+    }
+}
+
+struct NotePicker: View {
+    @ObservedObject var desk: Desk
+    let panel: Panel
+    @State private var templates: [String] = []
+    @State private var loading = true
+    @State private var query = ""
+    private var matches: [String] {
+        let paths = panel == .templates ? templates : desk.bookmarks
+        return query.isEmpty ? paths : paths.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+    var body: some View {
+        let files = matches
+        List(loading ? [] : files, id: \.self) { path in
+            Button {
+                if panel == .templates { desk.insertTemplate(path) }
+                else { desk.go(path) }
+            } label: {
+                Text(verbatim: path).lineLimit(2).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(desk.busy || (panel == .templates && !desk.editable))
+            .contextMenu {
+                if panel == .bookmarks { BookmarkButton(desk: desk, path: path) }
+            }
+        }
+        .overlay {
+            if loading { ProgressView() }
+            else if files.isEmpty {
+                Text(query.isEmpty ? (panel == .templates ? tr("No templates") : tr("No bookmarks")) : tr("No results"))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .searchable(text: $query, prompt: Text(tr("Search Notes")))
+        .task(id: desk.panelSession) {
+            guard desk.panel == panel else { return }
+            loading = true
+            query = ""
+            do {
+                if panel == .templates {
+                    let paths = try await desk.core.get([String].self, "templateList")
+                    try Task.checkCancellation()
+                    templates = paths
+                } else {
+                    try await desk.refreshBookmarks()
+                }
+            } catch {
+                if !Task.isCancelled { desk.problem = error.localizedDescription }
+            }
+            if !Task.isCancelled { loading = false }
+        }
     }
 }
 

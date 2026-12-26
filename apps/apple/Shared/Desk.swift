@@ -3,7 +3,7 @@ import SwiftUI
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app, missing, settings
+    case sources, app, missing, settings, bookmarks, templates
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -23,6 +23,8 @@ enum Panel: String, Identifiable {
         case .sources: return tr("HTML Apps and Sources")
         case .app: return tr("HTML App")
         case .settings: return tr("Settings")
+        case .bookmarks: return tr("Bookmarks")
+        case .templates: return tr("Insert Template")
         }
     }
 }
@@ -210,6 +212,8 @@ private struct VaultSnapshot {
     private var listing: Task<Void, Never>?
     private(set) var tree = VaultTree()
     @Published private(set) var treeRows: [VaultEntry] = []
+    @Published private(set) var bookmarks: [String] = []
+    private var bookmarkRead = UUID()
     @Published private(set) var collapsed: Set<String> = []
     private var inventoryRevision = 0
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
@@ -276,6 +280,7 @@ private struct VaultSnapshot {
     func present(_ item: Panel) {
         editor?.capture()
         guard !composing else { problem = tr("Finish text input first."); return }
+        guard item != .templates || editable else { return }
         // A menu command can arrive over the source of an HTML app: unsaved text is settled first.
         leaveSource { self.panel = item }
     }
@@ -379,6 +384,8 @@ private struct VaultSnapshot {
         tree = VaultTree()
         treeRows = []
         collapsed = []
+        bookmarks = []
+        bookmarkRead = UUID()
         resultAnchor = nil
         closeQuickLook()
         core = next
@@ -459,6 +466,52 @@ private struct VaultSnapshot {
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd HHmmss-SSS"
         return Note(path: date.string(from: Date()) + ".md", text: "", version: "")
+    }
+    private static func localTime(_ now: Date) -> (date: String, time: String) {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = Calendar(identifier: .gregorian)
+        format.timeZone = .current
+        format.dateFormat = "yyyy-MM-dd"
+        let date = format.string(from: now)
+        format.dateFormat = "HH:mm"
+        return (date, format.string(from: now))
+    }
+    func openDailyNote(now: Date = Date()) {
+        guard ready else { return }
+        transition {
+            let date = Self.localTime(now).date
+            let daily = try await self.core.get(Note.self, "dailyNote", ["date": date])
+            self.openInTab(daily)
+            self.refreshLibrary(index: false)
+            if self.linked { self.sync() }
+        }
+    }
+    private func openInTab(_ next: Note) {
+        if note.path == next.path && note.version == next.version {
+            panel = nil
+            return
+        }
+        if !note.version.isEmpty && note.path != next.path {
+            stack.append(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
+        }
+        show(next, at: tabPositions[next.path])
+    }
+    func insertTemplate(_ path: String, now: Date = Date()) {
+        guard panel == .templates, editable else { return }
+        let session = panelSession, generation = document
+        transition {
+            guard self.panelSession == session, self.document == generation else { return }
+            let title = VaultEntry(path: self.note.path, kind: .note).title
+            let clock = Self.localTime(now)
+            let result = try await self.core.get(TemplateText.self, "templateText",
+                ["path": path, "title": title, "date": clock.date, "time": clock.time])
+            guard self.panelSession == session, self.document == generation, let editor = self.editor,
+                  !self.composing, self.mode != .read else { return }
+            self.busy = false
+            if !result.text.isEmpty { editor.insert(result.text, completion: false) }
+            self.panel = nil
+        }
     }
     private func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil) {
         revision += 1
@@ -720,6 +773,20 @@ private struct VaultSnapshot {
         collapsed = value ? Set(tree.folders) : []
         treeRows = tree.rows(collapsed: collapsed)
     }
+    func refreshBookmarks() async throws {
+        let id = UUID()
+        bookmarkRead = id
+        let paths = try await core.get([String].self, "bookmarks")
+        if !Task.isCancelled && bookmarkRead == id { bookmarks = paths }
+    }
+    func setBookmark(_ path: String, enabled: Bool) {
+        guard ready else { return }
+        transition {
+            let paths = try await self.core.get([String].self, "setBookmark", ["path": path, "enabled": enabled])
+            self.bookmarkRead = UUID()
+            self.bookmarks = paths
+        }
+    }
     private func reveal(_ path: String) {
         guard !collapsed.isEmpty else { return }
         let before = collapsed.count
@@ -756,6 +823,7 @@ private struct VaultSnapshot {
                         search()
                     }
                     if build { try await current.run("index") }
+                    if generation == inventoryRevision { try await refreshBookmarks() }
                     try Task.checkCancellation()
                     build = false
                     if generation == inventoryRevision { break }
@@ -937,11 +1005,7 @@ private struct VaultSnapshot {
                 } else {
                     next = try await self.core.get(Note.self, "save", ["path": name, "version": "", "text": ""])
                 }
-                if !self.note.version.isEmpty {
-                    self.stack.append(BackEntry(position: self.position, blank: false,
-                                                search: nil, anchor: nil, reopen: false))
-                }
-                self.show(next)
+                self.openInTab(next)
             case .move(let entry), .rename(let entry):
                 if entry.kind == .folder {
                     let moved = try await self.core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])

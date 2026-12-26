@@ -120,6 +120,12 @@ struct WorkspaceCommands: Commands {
                 Divider()
             }.disabled(desk == nil)
             Group {
+                Button(tr("Open Today’s Note")) { desk?.openDailyNote() }
+                Button(Panel.bookmarks.title) { show(.bookmarks) }
+                Button(Panel.templates.title) { show(.templates) }.disabled(desk?.mode == .read)
+                Divider()
+            }.disabled(desk == nil)
+            Group {
                 Button(tr("Back")) { desk?.back() }.keyboardShortcut("[")
                 Button(tr("Insert Link")) { desk?.insertSnippet("[[") }.keyboardShortcut("k")
                 Button(tr("Insert Task")) { desk?.insertSnippet("- [ ] ") }
@@ -508,6 +514,7 @@ struct Panels: View {
         switch panel {
         case .settings: EditorSettings(desk: desk)
         case .library: Library(desk: desk)
+        case .bookmarks, .templates: NotePicker(desk: desk, panel: panel)
         case .outline: Outline(desk: desk)
         case .sync: Connection(desk: desk).id(desk.syncID)
         case .vault:
@@ -549,6 +556,12 @@ struct Panels: View {
                 Picker(tr("View"), selection: $desk.mode) {
                     ForEach(Editing.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented)
+                Section {
+                    Button(tr("Open Today’s Note")) { desk.openDailyNote() }
+                    Button(Panel.bookmarks.title) { desk.present(.bookmarks) }
+                    if !desk.note.version.isEmpty { BookmarkButton(desk: desk, path: desk.note.path) }
+                    Button(Panel.templates.title) { desk.present(.templates) }.disabled(!desk.editable)
+                }.disabled(!desk.ready || desk.busy)
                 Section(tr("Note")) {
                     TextField(tr("File Name"), text: $rename)
                     Button(tr("Rename")) { desk.rename(rename) }.disabled(rename.isEmpty)

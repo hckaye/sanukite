@@ -192,6 +192,9 @@ final class BridgeTests: XCTestCase {
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(desk.note.path, "旅/朝.md")
         XCTAssertEqual(desk.note.text, "")
+        desk.setBookmark(path, enabled: true)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.bookmarks, [path])
         desk.changed()
         desk.snapshot("朝🌅の記録", marked: false)
         desk.selection = NSRange(location: 1, length: 2)
@@ -206,6 +209,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "")
         XCTAssertEqual(desk.note.path, "日記/夕.md")
         XCTAssertEqual(desk.tabs, ["日記/朝.md", "日記/夕.md"])
+        XCTAssertEqual(desk.bookmarks, ["日記/朝.md"])
         XCTAssertEqual(desk.stack.last?.position.path, "日記/朝.md")
         XCTAssertEqual(desk.treeRows.count, 3)
         desk.cycleTab(-1)
@@ -218,6 +222,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.note.path, "日記/夕.md")
         desk.remove(VaultEntry(path: "日記/朝.md", kind: .note))
         try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(desk.bookmarks.isEmpty)
         XCTAssertEqual(desk.note.path, "日記/夕.md")
         desk.remove()
         try await waitForDesk(desk, inventory: true)
@@ -226,6 +231,52 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "")
         XCTAssertTrue(desk.treeRows.isEmpty)
         XCTAssertTrue(desk.tabs.isEmpty)
+    }
+
+    @MainActor
+    func testDailyNoteAndTemplateUseTheLocalCalendar() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let local = DateComponents(year: 2024, month: 2, day: 29, hour: 7, minute: 8)
+        let now = try XCTUnwrap(calendar.date(from: local))
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.openDailyNote(now: now)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.path, "2024-02-29.md")
+        XCTAssertEqual(desk.note.text, "")
+        desk.changed()
+        desk.snapshot("記録", marked: false)
+        desk.openDailyNote(now: now)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.text, "記録")
+        XCTAssertEqual(desk.tabs, ["2024-02-29.md"])
+
+        let name = "Templates/ログ.md"
+        try await desk.core.run("save", ["path": name, "version": "", "text": "{{title}} {{date}} {{time}}"])
+        let paths = try await desk.core.get([String].self, "templateList")
+        XCTAssertEqual(paths, [name])
+        let editor = InsertRecorder()
+        desk.editor = editor
+        desk.panel = .templates
+        desk.composing = true
+        desk.insertTemplate(name, now: now)
+        XCTAssertTrue(editor.snippets.isEmpty)
+        XCTAssertEqual(desk.panel, .templates)
+        desk.composing = false
+        desk.problem = ""
+        desk.insertTemplate(name, now: now)
+        try await waitForDesk(desk)
+        XCTAssertEqual(editor.snippets, ["2024-02-29 2024-02-29 07:08"])
+        XCTAssertNil(desk.panel)
     }
 
     @MainActor
@@ -889,8 +940,11 @@ private final class Mark {
 @MainActor
 private final class InsertRecorder: EditorLink {
     var inserted: [String] = []
+    var snippets: [String] = []
     func capture() {}
-    func insert(_ value: String, completion: Bool) { if completion { inserted.append(value) } }
+    func insert(_ value: String, completion: Bool) {
+        if completion { inserted.append(value) } else { snippets.append(value) }
+    }
     func undo() {}
     func focus() {}
     func find(replace: Bool) {}

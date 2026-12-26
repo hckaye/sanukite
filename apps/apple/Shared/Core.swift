@@ -110,6 +110,9 @@ struct NoteLink: Decodable {
 struct NewLinkPath: Decodable {
     let path: String?
 }
+struct TemplateText: Decodable {
+    let text: String
+}
 struct Markdown: Decodable {
     var spans: [Span] = []
     var headings: [Heading] = []
@@ -308,7 +311,7 @@ struct Core {
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
         if ["read", "readCurrent", "list", "folders", "search", "searchPage", "index", "history", "backlinks",
-            "resolve", "newLinkPath", "linkCandidates",
+            "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
             "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote"]
             .contains(operation) {

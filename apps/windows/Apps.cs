@@ -174,6 +174,7 @@ public sealed partial class Workspace
     {
         if (sheet is not { } s) return;
         var pane = AppPane ?? (Grid)FindName(nameof(AppPane));
+        SourceEditor.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily(prefs.CodeFont);
         ConfigureSource();
         sheetVisible = true;
         CloseCompletions();
@@ -202,7 +203,7 @@ public sealed partial class Workspace
     private async Task<bool> SettleSource(Sheet s)
     {
         if (!s.Dirty) return true;
-        var answer = await Ask("未保存のソース", Label($"「{s.File.Path}」の変更を保存しますか。"), "保存", "破棄");
+        var answer = await Ask(Tr("Unsaved changes"), Label(Tr("Save changes to “{0}”?", s.File.Path)), Tr("Save"), Tr("Discard"));
         if (answer == ContentDialogResult.Primary)
         {
             await SaveSource();
@@ -349,7 +350,7 @@ public sealed partial class Workspace
             {
                 if (s != sheet || s.View != view) return;
                 StopView(s);
-                s.Failure = "ページの表示が止まりました。「再読み込み」で開き直せます。";
+                s.Failure = Tr("The page stopped responding.");
                 UpdateSheet();
             });
             if (run)
@@ -367,7 +368,7 @@ public sealed partial class Workspace
             if (s != sheet || ticket != s.Ticket) return;
             // Without the isolated web view nothing is displayed and nothing runs.
             StopView(s);
-            s.Failure = "HTML を表示できません。Microsoft Edge WebView2 ランタイムを確認してください。ソースは開けます。";
+            s.Failure = Tr("Cannot display HTML. Check the WebView2 runtime.");
             Message($"{s.Failure}（{e.Message}）", InfoBarSeverity.Error);
         }
         finally
@@ -437,7 +438,7 @@ public sealed partial class Workspace
             JsonNode? data;
             if (call == "pickNote")
             {
-                var note = await ChooseNote(s) ?? throw new IOException("ノートは選択されませんでした。");
+                var note = await ChooseNote(s) ?? throw new IOException(Tr("No note selected."));
                 data = new JsonObject { ["id"] = note.Id, ["name"] = note.Name };
             }
             else
@@ -470,7 +471,7 @@ public sealed partial class Workspace
     private async Task<AppNote?> ChooseNote(Sheet s)
     {
         if (!sheetVisible || !s.Running || s.App is not { } app) return null;
-        string? path = await Pick($"「{app.Entry}」に渡すノート", files);
+        string? path = await Pick(Tr("Share a note with “{0}”", app.Entry), files);
         if (path == null || s != sheet || s.App != app || !s.Running) return null;
         return await s.Owner.Call<AppNote>("appPick", new() { ["session"] = app.Session, ["path"] = path });
     }
@@ -487,7 +488,7 @@ public sealed partial class Workspace
         if (IsSmoke) return;
         if (s.Quiet || dialogOpen || navigating || composing || closing || !sheetVisible)
         {
-            Message("アプリから変更の提案があります。「変更」で差分を確認できます。");
+            Message(Tr("New changes to review"));
             return;
         }
         Guard(async () =>
@@ -523,7 +524,7 @@ public sealed partial class Workspace
     {
         if (!source.StartsWith("app/", StringComparison.Ordinal)) return source;
         int end = source.LastIndexOf('/');
-        return "アプリ   " + (end > 4 ? source[4..end] : source[4..]);
+        return Tr("App   ") + (end > 4 ? source[4..end] : source[4..]);
     }
 
     private void AppRunClick(object sender, RoutedEventArgs e) => Guard(RunApp);
@@ -531,7 +532,7 @@ public sealed partial class Workspace
     {
         if (sheet is not { App: { Scripts: true, CanGrant: true } app } s || s.Running || s.Starting) return;
         if (app.Granted) { await ShowApp(s, true); return; }
-        if (!await Confirm($"「{app.Entry}」を実行", GrantSummary(app), "この版を実行") || s != sheet || s.App != app) return;
+        if (!await Confirm(Tr("Run “{0}”", app.Entry), GrantSummary(app), Tr("Run")) || s != sheet || s.App != app) return;
         await Grant(s);
     }
     // Only this native path records a grant. A page, an AI answer or a synced file cannot.
@@ -546,18 +547,18 @@ public sealed partial class Workspace
     private static ScrollViewer GrantSummary(AppInfo app)
     {
         var body = Column(
-            Label("このアプリの JavaScript を、この端末のこの Vault で実行します。"),
-            Label("・ 読めるのは「ノートを選ぶ」で渡したノートだけです。\n・ ノートの変更は、差分を確認して承認するまで保存しません。\n・ ネットワーク、ほかのファイル、端末の機能は使えません。\n・ ファイルが 1 つでも変わると、もう一度確認するまで止まります。"),
-            Subheading($"実行するファイル   {app.Files.Length} 件"),
+            Label(Tr("Run JavaScript in this vault?")),
+            Label(Tr("The app can read selected notes and suggest edits. Saving requires your approval. Network and other files are blocked. Changes to the app require new permission.")),
+            Subheading(Tr("Files ({0})", app.Files.Length)),
             Label(string.Join("\n", app.Files.Select(f => $"{f.Path}    {f.Size:N0} B"))));
         if (app.Missing.Length > 0)
         {
-            body.Children.Add(Subheading("見つからない参照"));
+            body.Children.Add(Subheading(Tr("Missing files")));
             body.Children.Add(Label(string.Join("\n", app.Missing.Take(20))));
         }
         if (app.Blocked.Length > 0)
         {
-            body.Children.Add(Subheading("読み込まない参照（アプリのフォルダーの外、または別のサイト）"));
+            body.Children.Add(Subheading(Tr("Blocked external files")));
             body.Children.Add(Label(string.Join("\n", app.Blocked.Take(20))));
         }
         return new ScrollViewer { Content = body, MaxHeight = 420 };
@@ -572,21 +573,20 @@ public sealed partial class Workspace
         s.App = app with { Granted = false };
         s.Waiting.Clear();
         await ShowApp(s, false);
-        Message("実行の許可を取り消しました。確認待ちだったこのアプリの提案も破棄しました。");
+        Message(Tr("Permission revoked. Pending suggestions from this app were discarded."));
     }
 
     private static string Hint(Sheet s, bool display)
     {
-        if (!display) return s.Dirty ? $"{s.File.Path}　　未保存　Ctrl+S で保存" : s.File.Path;
+        if (!display) return s.Dirty ? Tr("{0}  ·  Unsaved", s.File.Path) : s.File.Path;
         if (s.Failure != null) return s.Failure;
-        if (s.Starting || s.App is not { } app) return "読み込み中…";
+        if (s.Starting || s.App is not { } app) return Tr("Loading…");
         int skipped = app.Missing.Length + app.Blocked.Length;
-        string extra = skipped > 0 ? $"　読み込まない参照 {skipped} 件" : "";
-        if (s.Running) return "実行中　　選んだノートだけを読み、変更は確認後に保存します。ネットワークには接続しません。" + extra;
-        if (s.Leaky) return "この端末の WebView2 では通信を止められることを確認できないため、スクリプトを実行しません。" + extra;
-        if (!app.Scripts) return "静的なページ" + extra;
-        if (!app.CanGrant) return "この環境ではスクリプトを実行しません。" + extra;
-        return (app.Granted ? "スクリプトを停止しています。" : "スクリプトを止めて表示しています。動かすには「この版を実行…」、内容は表示モードの「ソース」で確認できます。") + extra;
+        string extra = skipped > 0 ? Tr("  ·  Skipped: {0}", skipped) : "";
+        if (s.Running) return Tr("Running") + extra;
+        if (s.Leaky) return Tr("Scripts disabled. WebView2 could not block network access.") + extra;
+        if (!app.Scripts) return extra.TrimStart();
+        return (app.CanGrant ? Tr("Scripts paused") : Tr("Scripts disabled")) + extra;
     }
 
     private void UpdateSheet()
@@ -598,7 +598,7 @@ public sealed partial class Workspace
         SourceEditor.Visibility = Visible(!display);
         AppFiles.Visibility = Visible(!display && s.Files.Length > 1);
         AppRun.Visibility = Visible(display && !s.Starting && !s.Running && s.View != null && app is { Scripts: true, CanGrant: true });
-        AppRun.Content = app?.Granted == true ? "再開" : "この版を実行…";
+        AppRun.Content = app?.Granted == true ? Tr("Resume") : Tr("Run…");
         AppStop.Visibility = AppNote.Visibility = Visible(display && s.Running);
         AppHint.Text = Hint(s, display);
         if (s.View is { } view)
@@ -751,7 +751,7 @@ public sealed partial class Workspace
             {
                 bool ran = s.Running;
                 if (s.ShowSource) { ++s.Ticket; StopView(s); s.Stale = true; }
-                else await StartApp(s, ran ? "アプリのファイルが変更されたため停止しました。内容を確認してから実行し直せます。" : null);
+                else await StartApp(s, ran ? Tr("Scripts stopped because the app changed.") : null);
                 if (s != sheet) return;
             }
         }
@@ -763,7 +763,7 @@ public sealed partial class Workspace
         if (s != sheet || s.File != shown || latest.Version == shown.Version) return;
         if (s.Dirty || sourceComposing)
         {
-            Message("このファイルは外部で変更されました。保存するときに両方の内容を確認できます。", InfoBarSeverity.Warning);
+            Message(Tr("The file changed on disk."), InfoBarSeverity.Warning);
             return;
         }
         int caret = SourceEditor.SelectionStart;
@@ -776,29 +776,29 @@ public sealed partial class Workspace
     {
         if (sheet is not { } s) return;
         var menu = new MenuFlyout();
-        if (s.ShowSource || !s.Html) Item(menu, "ソースを保存      Ctrl+S", () => Guard(SaveSource));
+        if (s.ShowSource || !s.Html) Item(menu, Tr("Save source      Ctrl+S"), () => Guard(SaveSource));
         if (s.Html)
         {
-            Item(menu, s.ShowSource ? "表示に切り替え      Ctrl+E" : "ソースに切り替え      Ctrl+E", () => Guard(ToggleSheet));
-            Item(menu, "再読み込み", () => Guard(async () =>
+            Item(menu, s.ShowSource ? Tr("Show preview      Ctrl+E") : Tr("Show source      Ctrl+E"), () => Guard(ToggleSheet));
+            Item(menu, Tr("Reload"), () => Guard(async () =>
             {
                 if (sheet == s && await SettleSource(s) && sheet == s) { s.ShowSource = false; await StartApp(s); }
             }));
-            if (s.App is { Granted: true }) Item(menu, "実行の許可を取り消す", () => Guard(RevokeApp));
+            if (s.App is { Granted: true }) Item(menu, Tr("Revoke permission"), () => Guard(RevokeApp));
         }
-        Item(menu, "以前の保存内容", () => Guard(SourceHistory));
+        Item(menu, Tr("Version history"), () => Guard(SourceHistory));
         menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, "タブを閉じる      Ctrl+W", () => Guard(() => CloseTab(s.Path)));
-        Item(menu, "コマンド      Ctrl+P", () => Guard(Palette));
+        Item(menu, Tr("Close tab      Ctrl+W"), () => Guard(() => CloseTab(s.Path)));
+        Item(menu, Tr("Commands      Ctrl+P"), () => Guard(Palette));
         menu.ShowAt(anchor);
     }
     private async Task SourceHistory()
     {
-        if (sheet is not { Loaded: true } s) { Message("ソースを表示してから選んでください。"); return; }
+        if (sheet is not { Loaded: true } s) { Message(Tr("Open the source to select text.")); return; }
         var revisions = await s.Owner.Call<Revision[]>("history", new() { ["path"] = s.File.Path });
         if (s != sheet) return;
-        if (await RevisionChoice("以前の保存内容", revisions) is not { } chosen || s != sheet) return;
-        if (!await Confirm(s.File.Path, Body("以前の保存内容", chosen.Text), "エディタに戻す") || s != sheet) return;
+        if (await RevisionChoice(Tr("Version history"), revisions) is not { } chosen || s != sheet) return;
+        if (!await Confirm(s.File.Path, Body(Tr("Version history"), chosen.Text), Tr("Restore to editor")) || s != sheet) return;
         // Back in the editor as an unsaved change: saving it is a separate, visible step.
         SourceEditor.Text = chosen.Text.Replace('\n', '\r');
         if (s.Html && !s.ShowSource) { s.ShowSource = true; UpdateSheet(); }
@@ -819,7 +819,7 @@ public sealed partial class Workspace
         string[] found = all.Contains(name) ? [name] : exact ? [] : all.Contains(folder + name) ? [folder + name]
             : all.Where(path => path.EndsWith("/" + name, StringComparison.Ordinal)).ToArray();
         if (found.Length == 0) return false;
-        string? path = found.Length == 1 ? found[0] : await Pick("リンク先を選ぶ", found);
+        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Select a link target"), found);
         if (path != null) await OpenSheet(path);
         return true;
     }
@@ -828,7 +828,7 @@ public sealed partial class Workspace
         var owner = vault;
         var all = await owner.Call<string[]>("sourceList");
         if (owner != vault) return;
-        if (all.Length == 0) { Message("この Vault に HTML、CSS、JavaScript、JSON のファイルはありません。"); return; }
-        if (await Pick("HTML アプリとソース", all) is { } path) await OpenSheet(path);
+        if (all.Length == 0) { Message(Tr("No HTML, CSS, JavaScript or JSON files.")); return; }
+        if (await Pick(Tr("HTML apps and source"), all) is { } path) await OpenSheet(path);
     }
 }

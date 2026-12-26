@@ -41,15 +41,15 @@ public sealed partial class Workspace
         if (sheetVisible)
         {
             if (sheet is not { Html: true } page) return;
-            Item(menu, "表示", () => { if (page == sheet && page.ShowSource) Guard(ToggleSheet); });
-            Item(menu, "ソース", () => { if (page == sheet && !page.ShowSource) Guard(ToggleSheet); });
+            Item(menu, Tr("Preview"), () => { if (page == sheet && page.ShowSource) Guard(ToggleSheet); });
+            Item(menu, Tr("Source"), () => { if (page == sheet && !page.ShowSource) Guard(ToggleSheet); });
             menu.ShowAt(ModeButton);
             return;
         }
-        Item(menu, "編集", () => SelectMode("source"));
-        Item(menu, "ライブプレビュー", () => SelectMode("live"));
-        Item(menu, "左右に分割", () => SelectMode("split"));
-        Item(menu, "閲覧", () => SelectMode("read"));
+        Item(menu, Tr("Edit"), () => SelectMode("source"));
+        Item(menu, Tr("Live preview"), () => SelectMode("live"));
+        Item(menu, Tr("Split view"), () => SelectMode("split"));
+        Item(menu, Tr("Read"), () => SelectMode("read"));
         menu.ShowAt(ModeButton);
     }
     private void SelectMode(string mode)
@@ -58,10 +58,11 @@ public sealed partial class Workspace
         if (mode == "split" && ready && PageArea.ActualWidth <= 620)
         {
             if (Shell.ActualWidth > 640) focused = true;
-            else { Message("ウィンドウの幅を広げると左右に並べて表示できます。"); return; }
+            else { Message(Tr("Not enough space for split view.")); return; }
         }
         if (mode == "read" && prefs.Mode is "live" or "source" or "split")
             prefs.LastEditingMode = prefs.Mode;
+        if (mode == "read") HideFind();
         prefs.Mode = mode;
         ApplyMode();
         if (ready) { Schedule(syntax, 1); FocusEditor(); }
@@ -83,7 +84,18 @@ public sealed partial class Workspace
         }
         Layout();
     }
-    private void AddLink(object? sender = null, RoutedEventArgs? e = null) => Insert("[[");
+    private void AddLink(object? sender = null, RoutedEventArgs? e = null)
+    {
+        if (!CanEdit) return;
+        var selection = Editor.TextDocument.Selection;
+        int start = selection.StartPosition, end = Math.Min(selection.EndPosition, Snapshot().Length);
+        if (start < end)
+        {
+            string selected = Snapshot()[start..end];
+            Insert("[[" + selected + "]]");
+        }
+        else Insert("[[");
+    }
     private void AddTask(object sender, RoutedEventArgs e) => Insert("- [ ] ");
 
     private void Insert(string value)
@@ -121,13 +133,6 @@ public sealed partial class Workspace
         button.Margin = new(indent, 0, 0, 0);
         area.Children.Add(button);
     }
-    private static void EmptyHint(StackPanel area, string text)
-    {
-        if (area.Children.Count == 0) area.Children.Add(new TextBlock
-        {
-            Text = text, Opacity = 0.60, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(8, 3, 8, 12)
-        });
-    }
     private async Task UpdateBacklinks()
     {
         var owner = vault;
@@ -138,7 +143,6 @@ public sealed partial class Workspace
         if (vault != owner || current?.Path != path) return;
         References.Children.Clear();
         foreach (var entry in refs.Take(100)) LinkButton(References, entry, () => Open(entry));
-        EmptyHint(References, "このノートへのリンクはありません");
     }
 
     private async Task Render()
@@ -148,8 +152,9 @@ public sealed partial class Workspace
         long tick = serial;
         var text = Snapshot();
         int caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
-        Stats.Text = $"{text.AsSpan()[..caret].Count('\n') + 1:N0} 行   ·   {text.Length:N0} 文字";
-        UpdateCompletions(text, caret);
+        Stats.Text = Tr("Line {0}  ·  {1} characters", (text.AsSpan()[..caret].Count('\n') + 1).ToString("N0"), (text.Length).ToString("N0"));
+        if (Finding) Locate(0, select: false);
+        else UpdateCompletions(text, caret);
         if (parsedAt != tick || parsed == null)
         {
             if (parsing == null || parsingAt != tick)
@@ -177,11 +182,9 @@ public sealed partial class Workspace
                     return Task.CompletedTask;
                 }, (heading.Level - 1) * 10);
             }
-            EmptyHint(Outline, "# で見出しを作成できます");
             Links.Children.Clear();
             foreach (var target in parsed.Links.Select(l => l.Target).Distinct().Take(100))
                 LinkButton(Links, target, () => Follow(target));
-            EmptyHint(Links, "[[ノート名]] でつなげる");
         }
         if (prefs.Mode == "live") DrawInline(text, parsed);
         else if (prefs.Mode is "split" or "read") await DrawPreview(text, parsed);
@@ -297,7 +300,7 @@ public sealed partial class Workspace
                 var tick = serial;
                 int marker = end - raw.Length;
                 box.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
-                ToolTipService.SetToolTip(box, "タスクの状態を切り替え   Ctrl+Enter");
+                ToolTipService.SetToolTip(box, Tr("Toggle task   Ctrl+Enter"));
             }
             Canvas.SetLeft(box, origin.X + rect.X);
             Canvas.SetTop(box, origin.Y + rect.Y - scroll);
@@ -333,7 +336,7 @@ public sealed partial class Workspace
             case "strike": run.Text = raw.Trim('~'); run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough; break;
             case "code":
                 run.Text = raw.Trim((char)96);
-                run.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+                run.FontFamily = new FontFamily(prefs.CodeFont);
                 run.Foreground = accent;
                 break;
             case "task":
@@ -369,6 +372,8 @@ public sealed partial class Workspace
         previewState = state;
         Preview.Blocks.Clear();
         Preview.FontSize = Editor.FontSize;
+        Preview.FontFamily = Editor.FontFamily;
+        Preview.MaxWidth = Editor.MaxWidth;
         var rich = new Paragraph { LineHeight = Editor.FontSize * 1.7 };
         var accent = Themed("JadeBrush");
         int offset = 0;
@@ -461,7 +466,7 @@ public sealed partial class Workspace
                 if (Stale()) break;
                 var link = new HyperlinkButton { Content = "📎 " + TargetName(path), Padding = new(2, 0, 2, 0) };
                 link.Click += (_, _) => Guard(() => OpenAttachment(path));
-                ToolTipService.SetToolTip(link, "既定のアプリで開く");
+                ToolTipService.SetToolTip(link, Tr("Open in default app"));
                 slot.Child = link;
             }
         }
@@ -487,7 +492,7 @@ public sealed partial class Workspace
         var found = await LocateAttachment(target);
         var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(found.File);
         if (!await Launcher.LaunchFileAsync(file))
-            Message($"「{found.Path}」を開けるアプリがありません。");
+            Message(Tr("No app can open “{0}”.", found.Path));
     }
 
     private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result)
@@ -527,10 +532,27 @@ public sealed partial class Workspace
                 try { await OpenAttachment(target); return; }
                 catch (IOException) { }
             }
-            Message($"「{target}」に対応するノートがありません。");
+            var candidate = await owner.Call<System.Text.Json.JsonElement>("newLinkPath", new() { ["target"] = target });
+            if (owner != vault) return;
+            if (candidate.GetProperty("path").GetString() is { } pathToCreate)
+            {
+                await Navigate(async () =>
+                {
+                    if (!await Confirm(Tr("New note"), Label(Tr("Create “{0}”?", pathToCreate)), Tr("Create"))) return;
+                    var note = await owner.Save(new Note(pathToCreate, "", ""));
+                    RememberBack();
+                    RevealFolder(ParentPath(pathToCreate));
+                    LoadNote(note);
+                    if (prefs.Mode == "read") ToggleReading();
+                    await Refresh();
+                    ScheduleSync();
+                });
+                return;
+            }
+            Message(Tr("Note not found: {0}", target));
             return;
         }
-        string? path = options.Length == 1 ? options[0] : await Pick("リンク先を選ぶ", options);
+        string? path = options.Length == 1 ? options[0] : await Pick(Tr("Select a link target"), options);
         if (path is not null) await Open(path, split.ElementAtOrDefault(1));
     }
 
@@ -594,6 +616,23 @@ public sealed partial class Workspace
     {
         if (e.Key == VirtualKey.Escape) { CloseCompletions(); FocusEditor(); e.Handled = true; }
     }
+    private int CharacterAt(Windows.Foundation.Point point)
+    {
+        var position = new Windows.Foundation.Point(point.X - Editor.Padding.Left,
+            point.Y + (Scroller(Editor)?.VerticalOffset ?? 0) - Editor.Padding.Top);
+        return Math.Clamp(Editor.TextDocument.GetRangeFromPoint(position, PointOptions.ClientCoordinates).StartPosition, 0, Snapshot().Length);
+    }
+
+    private void EditorPointer(object sender, PointerRoutedEventArgs e)
+    {
+        if (!CanEdit || !IsKeyDown(VirtualKey.Control) || parsedAt != serial || parsed == null) return;
+        var point = e.GetCurrentPoint(Editor);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        int at = CharacterAt(point.Position);
+        if (parsed.Links.FirstOrDefault(link => link.Start <= at && at < link.End) is not { } target) return;
+        e.Handled = true;
+        Guard(() => Follow(target.Target));
+    }
     private void EditorKeys(object sender, KeyRoutedEventArgs e)
     {
         if (composing) return;
@@ -609,6 +648,7 @@ public sealed partial class Workspace
             if (e.Key is VirtualKey.Tab or VirtualKey.Enter && Completions.SelectedItem is string selected)
             { Complete(selected); e.Handled = true; }
         }
+        else if (EditKey(e.Key)) e.Handled = true;
         else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control) && parsedAt == serial && parsed != null)
         {
             int pos = Editor.TextDocument.Selection.StartPosition;

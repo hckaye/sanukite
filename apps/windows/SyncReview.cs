@@ -22,19 +22,19 @@ public sealed partial class Workspace
     private UIElement PreviewView(SyncPreview plan)
     {
         var body = Column(
-            Subheading($"この端末   {plan.LocalCount:N0} 件   ·   {SizeText(plan.LocalBytes)}"),
+            Subheading(Tr("This device: {0} files  ·  {1}", (plan.LocalCount).ToString("N0"), SizeText(plan.LocalBytes))),
             Label(vault.Root),
-            Subheading($"同期先   {plan.RemoteCount:N0} 件   ·   {SizeText(plan.RemoteBytes)}"),
+            Subheading(Tr("Remote: {0} files  ·  {1}", (plan.RemoteCount).ToString("N0"), SizeText(plan.RemoteBytes))),
             Label(Destination));
         if (session.Provider == Official)
-            body.Children.Add(Label("同期先は暗号化後の容量で、削除記録も含みます。"));
+            body.Children.Add(Label(Tr("Remote storage includes encryption and deletion records.")));
         if (plan.Overlap > 0)
         {
-            body.Children.Add(Subheading($"同名のファイル   {plan.Overlap:N0} 件"));
+            body.Children.Add(Subheading(Tr("Matching names: {0}", (plan.Overlap).ToString("N0"))));
             body.Children.Add(Label(string.Join("\n", plan.Samples) +
-                (plan.Overlap > plan.Samples.Length ? $"\nほか {plan.Overlap - plan.Samples.Length:N0} 件" : "")));
+                (plan.Overlap > plan.Samples.Length ? Tr("\n{0} more", (plan.Overlap - plan.Samples.Length).ToString("N0")) : "")));
         }
-        body.Children.Add(Label("Markdown と対応する添付を双方向に同期します。同名で内容が異なる場合は両方を保持し、確認を求めます。開始後の変更や削除は接続した端末に反映されます。"));
+        body.Children.Add(Label(Tr("Notes and attachments sync both ways, including deletions. Conflicting versions are kept for review.")));
         return new ScrollViewer { Content = body, MaxHeight = 400 };
     }
 
@@ -47,17 +47,17 @@ public sealed partial class Workspace
         try
         {
             await Save();
-            State.Text = "同期先を確認中";
+            State.Text = Tr("Checking remote…");
             var plan = await WithCredentials<SyncPreview>("syncPreview");
             lastSyncError = null;
             if (closed || closing || dirty || composing || dialogOpen) return;
             var action = plan.Action switch {
-                "create" => "送信して開始", "open" => "受信して開始", _ => "統合して開始"
+                "create" => Tr("Upload and start"), "open" => Tr("Download and start"), _ => Tr("Merge and start")
             };
-            if (await Ask("同期する内容を確認", PreviewView(plan), action, close:"後で") != ContentDialogResult.Primary) return;
+            if (await Ask(Tr("Review sync"), PreviewView(plan), action, close:Tr("Later")) != ContentDialogResult.Primary) return;
             await vault.Run("approveSync", new() { ["token"] = plan.Token });
             awaitingReview = false;
-            syncLabel = "同期を確認中";
+            syncLabel = Tr("Checking sync…");
         }
         catch (Exception error) { lastSyncError = error.Message; throw; }
         finally
@@ -71,27 +71,27 @@ public sealed partial class Workspace
     private UIElement QueueView(SyncDetails status)
     {
         var body = Column(Subheading(Destination));
-        if (status.Review) body.Children.Add(Label("確認が終わるまで送受信は始まりません。"));
+        if (status.Review) body.Children.Add(Label(Tr("Waiting for approval")));
         if (lastSyncError != null) body.Children.Add(Label(lastSyncError));
-        body.Children.Add(Subheading($"送信待ち   {status.Pending:N0} 件      要確認   {status.Conflicts:N0} 件"));
+        body.Children.Add(Subheading(Tr("Pending: {0}   Conflicts: {1}", (status.Pending).ToString("N0"), (status.Conflicts).ToString("N0"))));
         foreach (var item in status.Items)
         {
             var operation = item.Operation switch {
-                "delete" => "削除", "download" => "受信", "create" => "新規", _ => "更新"
+                "delete" => Tr("Delete"), "download" => Tr("Download"), "create" => Tr("New"), _ => Tr("Update")
             };
             var note = item.Reason switch {
-                "draft" => "下書きの確認待ち", "conflict" => "両方に変更あり", _ => "送信待ち"
+                "draft" => Tr("Draft"), "conflict" => Tr("Conflict"), _ => Tr("Pending upload")
             };
             body.Children.Add(Label($"{item.Path}\n{operation}   ·   {SizeText(item.Bytes)}   ·   {note}"));
         }
         if (status.Total > status.Items.Length)
-            body.Children.Add(Label($"ほか {status.Total - status.Items.Length:N0} 件"));
+            body.Children.Add(Label(Tr("{0} more", (status.Total - status.Items.Length).ToString("N0"))));
         return new ScrollViewer { Content = body, MaxHeight = 400 };
     }
 
     private string DisconnectNotice(SyncDetails status) =>
-        $"{Destination}\n\n送信待ち {status.Pending:N0} 件。端末のファイルは残ります。接続先のデータは削除されません。未送信の変更はこの接続先に届きません。\n\n端末から認証情報を削除します。接続先でも端末の登録やアクセス権を解除してください。" +
+        Tr("{0}\n\nUnsent changes: {1}. Disconnecting removes credentials from this device. Local and remote files remain. Revoke access separately at the service.", Destination, (status.Pending).ToString("N0")) +
         (session.Provider == Official
-            ? "\n\n契約は継続します。解約する場合は購入元で自動更新を止めてください。契約満了後 30 日以内に書き出してください。"
+            ? Tr("\n\nYour subscription continues. Cancel through the store. Export your data within 30 days after expiry.")
             : "");
 }

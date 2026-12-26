@@ -67,7 +67,7 @@
             </StackPanel>
             <Grid Grid.Row="1" ColumnSpacing="6">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="VaultMenu" AutomationProperties.Name="Vault を選ぶ" Padding="12,9">
+                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="VaultMenu" AutomationProperties.Name="{x:Bind local:UiText.Get('Switch vault')}" Padding="12,9">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <FontIcon Glyph="&#xED25;" FontSize="15" Foreground="#A1F3CD"/>
@@ -75,27 +75,32 @@
                         <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="10"/>
                     </Grid>
                 </Button>
-                <Button Grid.Column="1" Background="#A1F3CD" Foreground="#132421" Click="NewNote" AutomationProperties.Name="新規ノート" ToolTipService.ToolTip="新規ノート  Ctrl+N" Width="40" Height="40" Padding="0">
+                <Button Grid.Column="1" Background="#A1F3CD" Foreground="#132421" Click="NewNote" AutomationProperties.Name="{x:Bind local:UiText.Get('New note')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('New note  Ctrl+N')}" Width="40" Height="40" Padding="0">
                     <FontIcon Glyph="&#xE710;" FontSize="16"/>
                 </Button>
             </Grid>
-            <TextBox Grid.Row="2" x:Name="Query" PlaceholderText="検索　 Ctrl+O" TextChanged="OnQuery" KeyDown="QueryKey" AutomationProperties.Name="ノートを検索" />
+            <TextBox Grid.Row="2" x:Name="Query" PlaceholderText="{x:Bind local:UiText.Get('Search')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Search notes  Ctrl+O')}" TextChanged="OnQuery" KeyDown="QueryKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Search notes')}" />
             <Grid Grid.Row="3" Padding="8,0,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock x:Name="TreeTitle" VerticalAlignment="Center" Foreground="#A4B9B4" FontSize="12" Text="ノート" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="TreeTitle" VerticalAlignment="Center" Foreground="#A4B9B4" FontSize="12" Text="{x:Bind local:UiText.Get('Notes')}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                 <StackPanel x:Name="SearchPages" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed">
-                    <Button x:Name="PreviousPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="前の検索結果" ToolTipService.ToolTip="前の検索結果   Ctrl+PageUp">
+                    <Button x:Name="PreviousPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="{x:Bind local:UiText.Get('Previous results')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Previous results   Ctrl+PageUp')}">
                         <FontIcon Glyph="&#xE76B;" FontSize="13"/>
                     </Button>
-                    <Button x:Name="NextPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="次の検索結果" ToolTipService.ToolTip="次の検索結果   Ctrl+PageDown">
+                    <Button x:Name="NextPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="{x:Bind local:UiText.Get('Next results')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Next results   Ctrl+PageDown')}">
                         <FontIcon Glyph="&#xE76C;" FontSize="13"/>
                     </Button>
                 </StackPanel>
-                <Button x:Name="RefreshFiles" Grid.Column="1" Style="{StaticResource Tool}" HorizontalAlignment="Right" Click="Rescan" AutomationProperties.Name="再スキャン" ToolTipService.ToolTip="Vault を再スキャン">
-                    <FontIcon Glyph="&#xE72C;" FontSize="13"/>
-                </Button>
+                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <StackPanel x:Name="TreeButtons" Orientation="Horizontal">
+                        <Button Style="{StaticResource Tool}" Click="FolderClick" AutomationProperties.Name="{x:Bind local:UiText.Get('New folder')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('New folder')}"><FontIcon Glyph="&#xE8F4;" FontSize="14"/></Button>
+                        <Button Style="{StaticResource Tool}" Click="CollapseFolders" AutomationProperties.Name="{x:Bind local:UiText.Get('Collapse all')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Collapse all')}"><FontIcon Glyph="&#xE70E;" FontSize="14"/></Button>
+                        <Button Style="{StaticResource Tool}" Click="FilesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('File options')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('File options')}"><FontIcon Glyph="&#xE712;" FontSize="14"/></Button>
+                    </StackPanel>
+                    <Button x:Name="RefreshFiles" Style="{StaticResource Tool}" Click="Rescan" AutomationProperties.Name="{x:Bind local:UiText.Get('Refresh')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Refresh files')}"><FontIcon Glyph="&#xE72C;" FontSize="13"/></Button>
+                </StackPanel>
             </Grid>
-            <ListView x:Name="FileList" Grid.Row="4" IsItemClickEnabled="True" ItemClick="OpenItem" KeyDown="ListKey" AutomationProperties.Name="Vault のノート">
+            <ListView x:Name="FileList" Background="Transparent" Grid.Row="4" IsItemClickEnabled="True" ItemClick="OpenItem" KeyDown="ListKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Vault files')}">
                 <ListView.Resources>
                     <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#31524A"/>
                     <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#A1F3CD"/>
@@ -114,21 +119,11 @@
                 </ListView.ItemTemplate>
             </ListView>
             <Border Grid.Row="5" BorderBrush="#394A45" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-                <StackPanel>
-                    <Button Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="コマンド" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
-                        <StackPanel Orientation="Horizontal" Spacing="12">
-                            <FontIcon Glyph="&#xE756;" FontSize="16"/><TextBlock Text="コマンド"/><TextBlock Foreground="#A4B9B4" Text="Ctrl+P"/>
-                        </StackPanel>
-                    </Button>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="提案と変更履歴" ToolTipService.ToolTip="提案と変更履歴">
-                            <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE8AB;" FontSize="16"/><TextBlock Text="変更"/></StackPanel>
-                        </Button>
-                        <Button Style="{StaticResource Tool}" Click="PluginsClick" AutomationProperties.Name="JavaScript 拡張" ToolTipService.ToolTip="JavaScript 拡張">
-                            <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xEA86;" FontSize="16"/><TextBlock Text="拡張"/></StackPanel>
-                        </Button>
-                        <Button Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="設定" ToolTipService.ToolTip="設定"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
-                    </StackPanel>
+                <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="12">
+                    <Button Width="44" Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Commands')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Commands    Ctrl+P')}"><FontIcon Glyph="&#xE756;" FontSize="16"/></Button>
+                    <Button Width="44" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggestions and history')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggestions and history')}"><FontIcon Glyph="&#xE81C;" FontSize="16"/></Button>
+                    <Button Width="44" Style="{StaticResource Tool}" Click="PluginsClick" AutomationProperties.Name="{x:Bind local:UiText.Get('JavaScript plugins')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('JavaScript plugins')}"><FontIcon Glyph="&#xEA86;" FontSize="16"/></Button>
+                    <Button Width="44" Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Settings    Ctrl+,')}"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
                 </StackPanel>
             </Border>
         </Grid>
@@ -144,47 +139,73 @@
             <Grid x:Name="NoteTools" x:Load="False" Background="{ThemeResource PanelBrush}" Padding="10,2,12,0" ColumnSpacing="6">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Button Style="{StaticResource Tool}" Click="ToggleLeft" AutomationProperties.Name="サイドバー" ToolTipService.ToolTip="サイドバー  Ctrl+B">
+                    <Button Style="{StaticResource Tool}" Click="ToggleLeft" AutomationProperties.Name="{x:Bind local:UiText.Get('Sidebar')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Sidebar  Ctrl+Shift+B')}">
                         <FontIcon Glyph="&#xE700;" FontSize="15"/>
                     </Button>
-                    <Button x:Name="BackButton" Style="{StaticResource Tool}" Click="GoBack" AutomationProperties.Name="戻る" ToolTipService.ToolTip="戻る  Alt+←">
+                    <Button x:Name="BackButton" Style="{StaticResource Tool}" Click="GoBack" AutomationProperties.Name="{x:Bind local:UiText.Get('Back')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Back  Alt+←')}">
                         <FontIcon Glyph="&#xE72B;" FontSize="15"/>
                     </Button>
+                    <Button x:Name="ForwardButton" Style="{StaticResource Tool}" Click="GoForward" AutomationProperties.Name="{x:Bind local:UiText.Get('Forward')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Forward  Alt+→')}"><FontIcon Glyph="&#xE72A;" FontSize="15"/></Button>
                 </StackPanel>
                 <ScrollViewer Grid.Column="1" x:Name="TabScroller" HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled">
                     <StackPanel Orientation="Horizontal" x:Name="Tabs" Spacing="2"/>
                 </ScrollViewer>
-                <Button Grid.Column="2" x:Name="ModeButton" Style="{StaticResource Tool}" Click="ModeMenu" ToolTipService.ToolTip="表示モード  Ctrl+E">
+                <Button Grid.Column="2" x:Name="ModeButton" Style="{StaticResource Tool}" Click="ModeMenu" ToolTipService.ToolTip="{x:Bind local:UiText.Get('View mode  Ctrl+E')}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon x:Name="ModeIcon" Glyph="&#xE70F;" FontSize="14"/>
-                        <TextBlock x:Name="ModeLabel" Text="編集" FontSize="13"/>
+                        <TextBlock x:Name="ModeLabel" Text="{x:Bind local:UiText.Get('Edit')}" FontSize="13"/>
                         <FontIcon Glyph="&#xE70D;" FontSize="10"/>
                     </StackPanel>
                 </Button>
-                <Button Grid.Column="3" Style="{StaticResource Tool}" Click="ToggleFocus" ToolTipService.ToolTip="集中モード  F11" AutomationProperties.Name="集中モード"><FontIcon Glyph="&#xE740;" FontSize="15"/></Button>
-                <Button Grid.Column="4" Style="{StaticResource Tool}" Click="ToggleRight" ToolTipService.ToolTip="アウトラインとリンク" AutomationProperties.Name="アウトラインとリンク"><FontIcon Glyph="&#xE8FD;" FontSize="15"/></Button>
-                <Button Grid.Column="5" x:Name="NoteActions" Style="{StaticResource Tool}" Click="NoteMenu" ToolTipService.ToolTip="ノートの操作" AutomationProperties.Name="ノートの操作"><FontIcon Glyph="&#xE712;" FontSize="15"/></Button>
+                <Button Grid.Column="3" Style="{StaticResource Tool}" Click="ToggleFocus" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Focus mode  F11')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Focus mode')}"><FontIcon Glyph="&#xE740;" FontSize="15"/></Button>
+                <Button Grid.Column="4" Style="{StaticResource Tool}" Click="ToggleRight" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Outline and links')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Outline and links')}"><FontIcon Glyph="&#xE8FD;" FontSize="15"/></Button>
+                <Button Grid.Column="5" x:Name="NoteActions" Style="{StaticResource Tool}" Click="NoteMenu" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Note actions')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Note actions')}"><FontIcon Glyph="&#xE712;" FontSize="15"/></Button>
             </Grid>
             <InfoBar x:Name="Notice" x:Load="False" Grid.Row="1" IsOpen="False" Severity="Warning" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
             <Grid Grid.Row="2" x:Name="NoteArea">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="Right" Width="238"/></Grid.ColumnDefinitions>
                 <Grid x:Name="PageArea" Padding="24,14,24,8" RowSpacing="12">
-                    <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="32"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <StackPanel Spacing="8">
                     <Grid x:Name="EditingTools" x:Load="False" ColumnSpacing="4">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <Button Style="{StaticResource Tool}" Click="Rename" ToolTipService.ToolTip="名前を変更  F2">
+                        <Button Style="{StaticResource Tool}" Click="Rename" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Rename  F2')}">
                             <TextBlock x:Name="Breadcrumb" FontSize="13" Foreground="{ThemeResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                         </Button>
-                        <Button Grid.Column="1" Style="{StaticResource Tool}" Click="AddTask" AutomationProperties.Name="タスクを挿入" ToolTipService.ToolTip="タスクを挿入"><FontIcon Glyph="&#xE73A;" FontSize="16"/></Button>
-                        <Button Grid.Column="2" Style="{StaticResource Tool}" Click="AddLink" AutomationProperties.Name="リンクを挿入" ToolTipService.ToolTip="リンクを挿入  Ctrl+K"><FontIcon Glyph="&#xE71B;" FontSize="16"/></Button>
-                        <Button Grid.Column="3" Style="{StaticResource Tool}" Click="Attach" AutomationProperties.Name="添付" ToolTipService.ToolTip="添付"><FontIcon Glyph="&#xE723;" FontSize="16"/></Button>
+                        <Button Grid.Column="1" Style="{StaticResource Tool}" Click="AddTask" AutomationProperties.Name="{x:Bind local:UiText.Get('Insert task')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Insert task')}"><FontIcon Glyph="&#xE73A;" FontSize="16"/></Button>
+                        <Button Grid.Column="2" Style="{StaticResource Tool}" Click="AddLink" AutomationProperties.Name="{x:Bind local:UiText.Get('Insert link')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Insert link  Ctrl+K')}"><FontIcon Glyph="&#xE71B;" FontSize="16"/></Button>
+                        <Button Grid.Column="3" Style="{StaticResource Tool}" Click="Attach" AutomationProperties.Name="{x:Bind local:UiText.Get('Attach')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Attach')}"><FontIcon Glyph="&#xE723;" FontSize="16"/></Button>
                     </Grid>
+                    <StackPanel x:Name="FindPanel" x:Load="False" Visibility="Collapsed" Spacing="5" KeyDown="FindKeys">
+                        <Grid ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ToggleButton x:Name="ReplaceToggle" Click="ToggleReplace" AutomationProperties.Name="{x:Bind local:UiText.Get('Replace')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Replace')}" Padding="8,6">
+                                <FontIcon Glyph="&#xE8AB;" FontSize="13"/>
+                            </ToggleButton>
+                            <TextBox Grid.Column="1" x:Name="Needle" MinWidth="40" PlaceholderText="{x:Bind local:UiText.Get('Find in note')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Find in note')}" IsSpellCheckEnabled="False" TextChanged="FindChanged"/>
+                            <TextBlock Grid.Column="2" x:Name="FindCount" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource MutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+                            <ToggleButton x:Name="MatchCase" Grid.Column="3" Click="CaseChanged" Content="Aa" AutomationProperties.Name="{x:Bind local:UiText.Get('Match case')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Match case')}" Padding="8,5"/>
+                            <Button Grid.Column="4" Style="{StaticResource Tool}" Click="FindUp" AutomationProperties.Name="{x:Bind local:UiText.Get('Previous match')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Previous match')}"><FontIcon Glyph="&#xE74A;" FontSize="13"/></Button>
+                            <Button Grid.Column="5" Style="{StaticResource Tool}" Click="FindDown" AutomationProperties.Name="{x:Bind local:UiText.Get('Next match')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Next match')}"><FontIcon Glyph="&#xE74B;" FontSize="13"/></Button>
+                            <Button Grid.Column="6" Style="{StaticResource Tool}" Click="HideFind" AutomationProperties.Name="{x:Bind local:UiText.Get('Close search')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Close search')}"><FontIcon Glyph="&#xE711;" FontSize="13"/></Button>
+                        </Grid>
+                        <Grid x:Name="ReplacePanel" Visibility="Collapsed" ColumnSpacing="4" Margin="36,0,0,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBox x:Name="Replacement" MinWidth="40" PlaceholderText="{x:Bind local:UiText.Get('Replace with')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Replace with')}" IsSpellCheckEnabled="False"/>
+                            <Button Grid.Column="1" x:Name="ReplaceButton" Click="ReplaceOne" Content="{x:Bind local:UiText.Get('Replace')}"/>
+                            <Button Grid.Column="2" x:Name="ReplaceAllButton" Click="ReplaceAll" Content="{x:Bind local:UiText.Get('Replace all')}"/>
+                        </Grid>
+                    </StackPanel>
+                    </StackPanel>
                     <Grid Grid.Row="1" ColumnSpacing="14">
                         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SourceColumn" Width="*"/><ColumnDefinition x:Name="PreviewColumn" Width="0"/></Grid.ColumnDefinitions>
                         <!-- Give RichEdit one family and let DirectWrite handle fallback.
                              A comma-separated family list makes mixed Japanese runs slow to load. -->
                         <RichEditBox x:Name="Editor" FontSize="17" FontFamily="Yu Gothic UI" AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" Padding="8,8,10,12" MaxWidth="880"
-                            ClipboardCopyFormat="PlainText" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AllowDrop="False" PlaceholderText="ここから書き始める…" AutomationProperties.Name="Markdown 本文"
+                            ClipboardCopyFormat="PlainText" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AllowDrop="True" AutomationProperties.Name="{x:Bind local:UiText.Get('Markdown editor')}"
                             ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <RichEditBox.Resources>
                                 <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
@@ -196,20 +217,20 @@
                             AutomationProperties.AccessibilityView="Raw"/>
                         <Border x:Name="PreviewBox" x:Load="False" Grid.Column="1" Visibility="Collapsed" BorderBrush="{ThemeResource RuleBrush}" Padding="16,6,0,0">
                             <ScrollViewer>
-                                <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" MaxWidth="800" AutomationProperties.Name="閲覧"/>
+                                <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" MaxWidth="800" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
                             </ScrollViewer>
                         </Border>
                     </Grid>
-                    <ListView x:Name="Completions" x:Load="False" Grid.Row="2" MaxHeight="160" Visibility="Collapsed" IsItemClickEnabled="True" ItemClick="CompleteLink" KeyDown="CompletionKey" AutomationProperties.Name="リンク候補"/>
+                    <ListView x:Name="Completions" x:Load="False" Grid.Row="2" MaxHeight="160" Visibility="Collapsed" IsItemClickEnabled="True" ItemClick="CompleteLink" KeyDown="CompletionKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Link suggestions')}"/>
                 </Grid>
                 <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Visibility="Collapsed" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,0,12,10">
                     <ScrollViewer>
                         <StackPanel>
-                            <TextBlock Text="アウトライン" Style="{StaticResource Group}"/>
+                            <TextBlock Text="{x:Bind local:UiText.Get('Outline')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="Outline" Spacing="2"/>
-                            <TextBlock Text="リンク" Style="{StaticResource Group}"/>
+                            <TextBlock Text="{x:Bind local:UiText.Get('Links')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="Links" Spacing="2"/>
-                            <TextBlock Text="バックリンク" Style="{StaticResource Group}"/>
+                            <TextBlock Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="References" Spacing="2"/>
                         </StackPanel>
                     </ScrollViewer>
@@ -221,15 +242,15 @@
                 <Grid.RowDefinitions><RowDefinition Height="Auto" MinHeight="44"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <Grid Padding="14,5,12,5" ColumnSpacing="6" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="0,0,0,1">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <ComboBox x:Name="AppFiles" Visibility="Collapsed" MaxWidth="240" VerticalAlignment="Center" SelectionChanged="AppFileChanged" AutomationProperties.Name="編集するファイル"/>
+                    <ComboBox x:Name="AppFiles" Visibility="Collapsed" MaxWidth="240" VerticalAlignment="Center" SelectionChanged="AppFileChanged" AutomationProperties.Name="{x:Bind local:UiText.Get('File to edit')}"/>
                     <TextBlock x:Name="AppHint" Grid.Column="1" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource MutedBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
-                    <Button x:Name="AppRun" Grid.Column="2" Visibility="Collapsed" Click="AppRunClick" Content="この版を実行…"/>
-                    <Button x:Name="AppStop" Grid.Column="3" Visibility="Collapsed" Click="AppStopClick" Content="停止" ToolTipService.ToolTip="スクリプトを止めて静的に表示"/>
-                    <Button x:Name="AppNote" Grid.Column="4" Visibility="Collapsed" Click="AppNoteClick" Content="ノートを選ぶ" ToolTipService.ToolTip="このアプリが読めるノートを追加"/>
+                    <Button x:Name="AppRun" Grid.Column="2" Visibility="Collapsed" Click="AppRunClick" Content="{x:Bind local:UiText.Get('Run…')}"/>
+                    <Button x:Name="AppStop" Grid.Column="3" Visibility="Collapsed" Click="AppStopClick" Content="{x:Bind local:UiText.Get('Stop')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Stop scripts')}"/>
+                    <Button x:Name="AppNote" Grid.Column="4" Visibility="Collapsed" Click="AppNoteClick" Content="{x:Bind local:UiText.Get('Choose note')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Grant access to a note')}"/>
                 </Grid>
                 <Grid x:Name="AppSurface" Grid.Row="1"/>
                 <TextBox x:Name="SourceEditor" Grid.Row="1" Visibility="Collapsed" AcceptsReturn="True" TextWrapping="NoWrap" FontSize="14" FontFamily="Cascadia Mono, Consolas, Yu Gothic UI"
-                    IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" BorderThickness="0" Background="Transparent" Padding="18,12,18,12" AutomationProperties.Name="ソース"
+                    IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" BorderThickness="0" Background="Transparent" Padding="18,12,18,12" AutomationProperties.Name="{x:Bind local:UiText.Get('Source')}"
                     ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto">
                     <TextBox.Resources>
                         <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
@@ -242,15 +263,15 @@
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <ComboBox x:Name="Model" SelectedIndex="0" AutomationProperties.Name="AI エージェント">
+                    <ComboBox x:Name="Model" SelectedIndex="0" AutomationProperties.Name="{x:Bind local:UiText.Get('AI panel')}">
                         <x:String>Codex</x:String><x:String>Claude Code</x:String><x:String>Gemini CLI</x:String>
                     </ComboBox>
                     <TextBlock x:Name="Activity" Grid.Column="1" VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
-                        <Button Style="{StaticResource Tool}" Click="ChangesClick" Content="変更"/>
-                        <Button Style="{StaticResource Tool}" Click="ResetChat" Content="新規"/>
-                        <Button Style="{StaticResource Tool}" Click="ExpandAgent" AutomationProperties.Name="AI を拡大"><FontIcon Glyph="&#xE740;" FontSize="16"/></Button>
-                        <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="AI を閉じる"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
+                        <Button Style="{StaticResource Tool}" Click="ChangesClick" Content="{x:Bind local:UiText.Get('Changes')}"/>
+                        <Button Style="{StaticResource Tool}" Click="ResetChat" Content="{x:Bind local:UiText.Get('New')}"/>
+                        <Button Style="{StaticResource Tool}" Click="ExpandAgent" AutomationProperties.Name="{x:Bind local:UiText.Get('Expand AI panel')}"><FontIcon Glyph="&#xE740;" FontSize="16"/></Button>
+                        <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Close AI panel')}"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
                     </StackPanel>
                 </Grid>
                 <ScrollViewer Grid.Row="1" x:Name="ThreadScroll">
@@ -258,22 +279,22 @@
                 </ScrollViewer>
                 <Grid Grid.Row="2" ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBox x:Name="Prompt" MaxHeight="100" AcceptsReturn="True" TextWrapping="Wrap" PlaceholderText="AI に依頼する   Ctrl+Enter" AutomationProperties.Name="依頼内容"/>
-                    <ToggleButton x:Name="AppRequest" Grid.Column="1" VerticalAlignment="Bottom" Content="アプリ作成" AutomationProperties.Name="HTML アプリの作成を依頼"
-                                  ToolTipService.ToolTip="HTML アプリの作成を依頼します。回答に含まれるファイルは、差分を確認して承認するまで保存しません。"/>
-                    <Button x:Name="SendButton" Grid.Column="2" VerticalAlignment="Bottom" Click="SendOrStop" Content="送信"/>
+                    <TextBox x:Name="Prompt" MaxHeight="100" AcceptsReturn="True" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Send  Ctrl+Enter')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Message')}"/>
+                    <ToggleButton x:Name="AppRequest" Grid.Column="1" VerticalAlignment="Bottom" Content="{x:Bind local:UiText.Get('Create app')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Request an HTML app')}"
+                                  ToolTipService.ToolTip="{x:Bind local:UiText.Get('Review suggested files before saving')}"/>
+                    <Button x:Name="SendButton" Grid.Column="2" VerticalAlignment="Bottom" Click="SendOrStop" Content="{x:Bind local:UiText.Get('Send')}"/>
                 </Grid>
             </Grid>
             <Border Grid.Row="4" x:Name="StatusBar" x:Load="False" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,3,12,3">
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="AI エージェント" ToolTipService.ToolTip="AI エージェント  Ctrl+&#96;"><TextBlock Text="✧  AI" FontWeight="SemiBold"/></Button>
+                    <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI panel  Ctrl+`')}"><TextBlock Text="AI" FontWeight="SemiBold"/></Button>
                     <TextBlock x:Name="Stats" Grid.Column="1" FontSize="12" Foreground="{ThemeResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                    <Button Grid.Column="2" Style="{StaticResource Tool}" Click="DraftsClick" x:Name="Recovery" Visibility="Collapsed" Content="下書き" />
-                    <Button Grid.Column="3" Style="{StaticResource Tool}" Click="SyncClick" AutomationProperties.LabeledBy="{Binding ElementName=State}" ToolTipService.ToolTip="保存状態と同期先">
+                    <Button Grid.Column="2" Style="{StaticResource Tool}" Click="DraftsClick" x:Name="Recovery" Visibility="Collapsed" Content="{x:Bind local:UiText.Get('Drafts')}" />
+                    <Button Grid.Column="3" Style="{StaticResource Tool}" Click="SyncClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Storage and sync')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Storage and sync')}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE72C;" FontSize="14" Foreground="{ThemeResource JadeBrush}"/>
-                            <TextBlock x:Name="State" Text="起動中" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+                            <TextBlock x:Name="State" Text="{x:Bind local:UiText.Get('Starting…')}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
                     </Button>
                 </Grid>

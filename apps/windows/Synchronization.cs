@@ -26,7 +26,7 @@ public sealed partial class Workspace
         }
     }
     private readonly DispatcherTimer syncTimer = new();
-    private const string ReviewLabel = "要確認 · 同期を開始";
+    private static string ReviewLabel => Tr("Review sync");
     private bool syncing, awaitingReview;
     private string? lastSyncError;
     private static readonly Dictionary<string,string> Providers = new()
@@ -46,31 +46,31 @@ public sealed partial class Workspace
     {
         if (vault.IsOfflineFolder)
         {
-            Message("オフラインメモは端末内にだけ保存します。同期するには通常の Vault を開いてください。");
+            Message(Tr("Open a vault to sync notes."));
             return;
         }
         if (blockedReason != null || waitingExternal != null) { await Drafts(); return; }
-        if (syncing) { Message("同期中です。編集は続けられます。"); return; }
+        if (syncing) { Message(Tr("Syncing…")); return; }
         if (session.Peer == null)
         {
-            string[] choices = ["この端末のみ", "OS 同期フォルダー（iCloud Drive など）", "Sanukite Server に接続", ..Providers.Keys];
+            string[] choices = [Tr("This device only"), Tr("OS sync folder"), Tr("Connect to Sanukite Server"), ..Providers.Keys];
             if (OperatorFile != null) choices = [..choices, Official];
-            var selected = await Pick("同期先を選択", choices);
+            var selected = await Pick(Tr("Choose a sync service"), choices);
             if (selected == null) return;
             if (selected == choices[1])
             {
-                if (await Confirm("OS 同期フォルダー", Label("端末に取得済みのフォルダーを開きます。フォルダー内のファイルや設定を同期するのは OS または提供元です。"), "選択") &&
+                if (await Confirm(Tr("OS sync folder"), Label(Tr("Open a local copy of a folder managed by your sync provider.")), Tr("Select")) &&
                     await PickFolder() is { } path)
                 {
                     await Navigate(() => Switch(path));
-                    if (session.Peer != null) throw new IOException("別の同期先に接続中です。");
+                    if (session.Peer != null) throw new IOException(Tr("Another sync service is connected."));
                     session.OsFolder = true;
                     prefs.Persist();
                 }
             }
             else if (selected == Official)
             {
-                if (session.OsFolder) throw new IOException("OS の同期を解除してから接続してください。");
+                if (session.OsFolder) throw new IOException(Tr("Disable OS sync first."));
                 syncing = true;
                 try { await ManagedConnect(); }
                 finally { syncing = false; }
@@ -78,20 +78,21 @@ public sealed partial class Workspace
             }
             else if (Providers.TryGetValue(selected, out var provider))
             {
-                if (session.OsFolder) throw new IOException("OS の同期を解除し、先に「この端末のみ」を選んでください。");
+                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select This device only."));
                 await ConnectProvider(selected, provider);
             }
             else if (selected == choices[2])
             {
-                if (session.OsFolder) throw new IOException("OS の同期を解除し、先に「この端末のみ」を選んでください。");
-                var invite = new PasswordBox { Header = "招待文字列", PlaceholderText = "Server の招待を貼り付けてください" };
-                var destination = Label("招待を貼り付けると接続先を表示します。");
-                var pin = new PasswordBox { Header = "PIN（設定された招待のみ）", MaxLength = 12, IsEnabled = false };
-                var warning = Label(vault.Root + "\n\nこの Vault の Markdown と添付を送受信します。サーバー管理者は内容を読めます。誤削除も他端末へ伝わります。");
+                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select This device only."));
+                var invite = new PasswordBox { Header = Tr("Invitation link") };
+                var destination = Label("");
+                destination.Visibility = Visibility.Collapsed;
+                var pin = new PasswordBox { Header = Tr("PIN (if required)"), MaxLength = 12, IsEnabled = false };
+                var warning = Label(vault.Root + Tr("\n\nThe server administrator can read notes and attachments. Deletions sync across devices."));
                 var owner = vault;
                 // A code that the camera reads goes into the field like a pasted invitation.
                 var scanner = new InviteScanner(DispatcherQueue, code => invite.Password = code);
-                var choice = await Ask("Sanukite Server", Column(warning, invite, scanner.Area, destination, pin), "接続", init: dialog =>
+                var choice = await Ask("Sanukite Server", Column(warning, invite, scanner.Area, destination, pin), Tr("Connect"), init: dialog =>
                 {
                     int revision = 0;
                     dialog.IsPrimaryButtonEnabled = false;
@@ -103,16 +104,17 @@ public sealed partial class Workspace
                         dialog.IsPrimaryButtonEnabled = pin.IsEnabled = false;
                         pin.Password = "";
                         string code = invite.Password.Trim();
-                        destination.Text = code == "" ? "招待を貼り付けると接続先を表示します。" : "接続先を確認中…";
+                        destination.Visibility = Visible(code != "");
+                        destination.Text = Tr("Checking server…");
                         if (code == "") return;
                         try
                         {
                             var origin = await owner.InviteOrigin(code);
                             if (check != revision) return;
-                            destination.Text = $"接続先  {origin}";
+                            destination.Text = Tr("Server  {0}", origin);
                             dialog.IsPrimaryButtonEnabled = pin.IsEnabled = true;
                         }
-                        catch (Exception) { if (check == revision) destination.Text = "招待文字列を確認してください。"; }
+                        catch (Exception) { if (check == revision) destination.Text = Tr("Invalid invitation."); }
                     };
                 });
                 if (choice != ContentDialogResult.Primary || owner != vault || !pin.IsEnabled) return;
@@ -132,7 +134,7 @@ public sealed partial class Workspace
             {
                 session.OsFolder = false;
                 prefs.Persist();
-                Message("アプリからの送受信は停止中です。OS の設定は変更していません。");
+                Message(Tr("App sync paused. OS settings are unchanged."));
             }
             return;
         }
@@ -144,22 +146,22 @@ public sealed partial class Workspace
         awaitingReview = status.Review;
         if (session.Provider == Official && vault.GetCredentials() is string managed)
         {
-            var menu = await Pick(Official, ["保存状態と同期", "契約・容量・アカウント"]);
+            var menu = await Pick(Official, [Tr("Storage and sync"), Tr("Subscription and storage")]);
             if (menu == null) return;
-            if (menu == "契約・容量・アカウント")
+            if (menu == Tr("Subscription and storage"))
             {
                 var data = JsonSerializer.Deserialize(managed, WireJson.Default.Managed)!;
                 await Account(data.Endpoint, data.Token, true);
                 return;
             }
         }
-        var decision = await Ask("保存と同期", QueueView(status), status.Review ? "内容を確認" : "今すぐ同期",
-            status.Conflicts > 0 ? "競合を確認" : "接続を解除", "閉じる");
+        var decision = await Ask(Tr("Storage and sync"), QueueView(status), status.Review ? Tr("Review") : Tr("Sync now"),
+            status.Conflicts > 0 ? Tr("Resolve conflicts") : Tr("Disconnect"), Tr("Close"));
         if (decision == ContentDialogResult.Primary)
         {
             if (status.Review) { await ReviewConnection(); return; }
             if (lastSyncError != null && session.Provider != null && vault.GetCredentials() is { } credentials &&
-                await Confirm("認証の更新", Label("保存された認証情報を更新して再試行しますか？"), "更新"))
+                await Confirm(Tr("Refresh credentials"), Label(Tr("Refresh saved credentials and try again?")), Tr("Update")))
             {
                 var owner = vault;
                 if (session.Provider == Official) await RefreshManaged(owner, credentials);
@@ -173,16 +175,16 @@ public sealed partial class Workspace
         }
         if (decision != ContentDialogResult.Secondary) return;
         if (status.Conflicts > 0) await Navigate(ResolveConflicts);
-        else if (await Confirm("接続を解除", Label(DisconnectNotice(status)), "解除"))
+        else if (await Confirm(Tr("Disconnect"), Label(DisconnectNotice(status)), Tr("Disconnect")))
         {
             syncTimer.Stop();
-            if (syncing) throw new IOException("同期中です。終了後にもう一度お試しください。");
+            if (syncing) throw new IOException(Tr("Sync in progress."));
             await vault.Run("disconnect");
             vault.SetCredentials(null);
             session.Peer = null;
             session.Provider = null;
             awaitingReview = false;
-            syncLabel = State.Text = "端末に保存済み";
+            syncLabel = State.Text = Tr("Saved");
             lastSyncError = null;
             prefs.Persist();
         }
@@ -190,24 +192,24 @@ public sealed partial class Workspace
 
     private async Task ManagedConnect()
     {
-        string file = OperatorFile ?? throw new IOException("運営者設定がありません。");
+        string file = OperatorFile ?? throw new IOException(Tr("Service not configured."));
         using var config = JsonDocument.Parse(await File.ReadAllBytesAsync(file));
         string endpoint = config.RootElement.GetProperty("endpoint").GetString()!;
         var settings = JsonNode.Parse(config.RootElement.GetProperty("oidc").GetRawText());
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var url) || url.Scheme != "https")
-            throw new IOException("同期先の HTTPS URL を確認してください。");
-        var slot = new ComboBox { ItemsSource = new[] { "1","2","3" }, SelectedIndex = 0, Header = "同期する Vault 番号" };
-        var key = new PasswordBox { Header = "既存の復旧キー（初回のみ空欄）" };
-        var qr = new CheckBox { Content = "別の端末で QR ログイン",
+            throw new IOException(Tr("Check the HTTPS URL."));
+        var slot = new ComboBox { ItemsSource = new[] { "1","2","3" }, SelectedIndex = 0, Header = Tr("Vault number") };
+        var key = new PasswordBox { Header = Tr("Recovery key (leave blank for a new vault)") };
+        var qr = new CheckBox { Content = Tr("Sign in with a QR code"),
             Visibility = settings?["device_url"] == null ? Visibility.Collapsed : Visibility.Visible };
-        if (!await Confirm(Official, Column(Label($"{endpoint}\n{vault.Root}\n\n契約済みアカウントを接続します。新しい端末では既存の復旧キーが必要です。"),slot,key,qr), "認証に進む")) return;
+        if (!await Confirm(Official, Column(Label(Tr("{0}\n{1}\n\nAn existing vault requires its recovery key.", endpoint, vault.Root)),slot,key,qr), Tr("Sign in"))) return;
         string recovery = key.Password.Trim();
         if (recovery.Length == 0)
         {
             recovery = (await vault.Call<CloudKey>("officialKey")).Key;
-            if (!await Confirm("新しい復旧キーを保存", Column(
-                Label("既存の Vault には使用できません。すべての端末と復旧キーを失うと運営者でも復旧できません。"),
-                Body("復旧キー", recovery)), "安全に保管しました")) return;
+            if (!await Confirm(Tr("Save your recovery key"), Column(
+                Label(Tr("For new vaults only. Losing this key and all your devices makes recovery impossible.")),
+                Body(Tr("Recovery key"), recovery)), Tr("I saved the key"))) return;
         }
         Token? token;
         if (qr.IsChecked == true) token = await DeviceLogin(settings!);
@@ -229,8 +231,8 @@ public sealed partial class Workspace
     private Task<Token?> DeviceLogin(JsonNode settings)
     {
         var owner = vault;
-        var preparing = Column(Label("ログイン用の QR を取得しています…"), new ProgressBar { IsIndeterminate = true });
-        return WaitForLogin("QR ログイン", preparing, async (dialog, cancel) =>
+        var preparing = Column(Label(Tr("Getting QR code…")), new ProgressBar { IsIndeterminate = true });
+        return WaitForLogin(Tr("QR sign-in"), preparing, async (dialog, cancel) =>
         {
             var step = await owner.Call<JsonElement>("oidcDeviceBegin", new() { ["settings"] = settings }, cancel);
             cancel.ThrowIfCancellationRequested();
@@ -241,9 +243,9 @@ public sealed partial class Workspace
             cancel.ThrowIfCancellationRequested();
             var expires = DateTimeOffset.FromUnixTimeSeconds(step.GetProperty("expires").GetInt64()).ToLocalTime();
             dialog.Content = Column(new Image { Source = bitmap, Width = 248, Height = 248 },
-                Label("別の端末で読み取り、URL とコードを確認して承認してください。"),
+                Label(Tr("Scan with another device and verify the URL and code before approving.")),
                 Label(step.GetProperty("url").GetString()!),
-                Label($"{step.GetProperty("user_code").GetString()}　有効期限 {expires:HH:mm:ss}"));
+                Label(Tr("{0}  ·  Expires at {1}", step.GetProperty("user_code").GetString(), expires.ToString("T"))));
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(step.GetProperty("interval").GetInt32()), cancel);
@@ -256,7 +258,7 @@ public sealed partial class Workspace
     private static async Task RefreshManaged(Vault owner, string saved)
     {
         var data = JsonSerializer.Deserialize(saved, WireJson.Default.Managed)!;
-        if (data.Refresh.Length == 0) throw new IOException("同期先の再接続が必要です。");
+        if (data.Refresh.Length == 0) throw new IOException(Tr("Reconnect to the sync service."));
         var token = Token.Read(await owner.Call<JsonElement>("oidcRefresh", new() { ["refresh"] = data.Refresh }));
         var binding = await owner.Call<Pairing>("officialConnect", new() { ["endpoint"] = data.Endpoint, ["token"] = token.Access, ["vault"] = data.Slot, ["key"] = data.Key });
         owner.SetCredentials(JsonSerializer.Serialize(data with { Credentials = binding.Credentials, Refresh = token.Refresh, Token = token.Access }, WireJson.Default.Managed));
@@ -265,7 +267,7 @@ public sealed partial class Workspace
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var url) || url.Scheme != "https" ||
             url.Host is not ("checkout.stripe.com" or "billing.stripe.com") ||
-            !await Windows.System.Launcher.LaunchUriAsync(url)) throw new IOException("決済画面を開けません。");
+            !await Windows.System.Launcher.LaunchUriAsync(url)) throw new IOException(Tr("Cannot open checkout."));
     }
     private async Task<bool> Account(string endpoint, string token, bool linked)
     {
@@ -277,9 +279,9 @@ public sealed partial class Workspace
                 config.RootElement.TryGetProperty("sales_enabled", out var enabled) && enabled.ValueKind == JsonValueKind.True;
         }
         var profile = await vault.Call<Profile>("officialAccount", new() { ["endpoint"] = endpoint, ["token"] = token });
-        const string manage = "Stripe で契約を管理", restore = "Stripe の購入を復元", delete = "アカウントを削除";
-        const string month = "月払いで申し込む", year = "年払いで申し込む";
-        string done = linked ? "閉じる" : "この Vault を接続";
+        string manage = Tr("Manage subscription in Stripe"), restore = Tr("Restore Stripe purchase"), delete = Tr("Delete account");
+        string month = Tr("Subscribe monthly"), year = Tr("Subscribe annually");
+        string done = linked ? Tr("Close") : Tr("Connect this vault");
         List<string> actions = [done];
         if (profile.Source == "stripe") actions.Add(manage);
         if (!profile.Active)
@@ -288,18 +290,19 @@ public sealed partial class Workspace
             actions.Add(restore);
         }
         actions.Add(delete);
-        var options = new ComboBox { ItemsSource = actions, SelectedIndex = 0, Header = "アカウントの操作" };
-        string expiry = profile.Expires > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(profile.Expires).ToLocalTime().ToString("d") : "未契約";
-        string details = $"{(profile.Active ? "契約中" : "契約なし")}  ·  {profile.Source}  ·  期限 {expiry}\n使用量  {profile.Used:N0} / {profile.Capacity:N0} バイト\n{profile.Account}";
-        if (profile.ReadUntil is long until && until > 0) details += $"\n書き出し期限  {DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime():d}";
-        if (!await Confirm(Official, Column(Label(details),options), "次へ")) return false;
+        var options = new ComboBox { ItemsSource = actions, SelectedIndex = 0, Header = Tr("Account") };
+        string expiry = profile.Expires > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(profile.Expires).ToLocalTime().ToString("d") : Tr("No subscription");
+        string details = Tr("{0}  ·  {1}  ·  Expires {2}\nStorage  {3} / {4} bytes\n{5}",
+            profile.Active ? Tr("Active") : Tr("No subscription"), profile.Source, expiry, profile.Used.ToString("N0"), profile.Capacity.ToString("N0"), profile.Account);
+        if (profile.ReadUntil is long until && until > 0) details += Tr("\nExport by {0}", (DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime()).ToString("d"));
+        if (!await Confirm(Official, Column(Label(details),options), Tr("Next"))) return false;
         switch ((string)options.SelectedItem)
         {
-            case manage:
+            case var optionManage when optionManage == manage:
                 await OpenStripe((await vault.Call<PaymentUrl>("officialManage", new() { ["endpoint"] = endpoint, ["token"] = token })).Url);
                 return false;
-            case delete:
-                if (!await Confirm("アカウントを削除", Label("公式同期のすべての Vault が削除対象になります。端末のコピーは残ります。ストアの定期購入は購入元でも解約してください。削除後は元に戻せません。"), "削除を申請")) return false;
+            case var optionDelete when optionDelete == delete:
+                if (!await Confirm(Tr("Delete account"), Label(Tr("All vaults in Sanukite Sync will be permanently deleted. Local copies remain. Cancel store subscriptions separately.")), Tr("Request deletion"))) return false;
                 await vault.Run("officialDelete", new() { ["endpoint"] = endpoint, ["token"] = token, ["account"] = profile.Account });
                 if (linked)
                 {
@@ -309,23 +312,23 @@ public sealed partial class Workspace
                     session.Peer = session.Provider = null;
                     awaitingReview = false;
                     prefs.Persist();
-                    State.Text = syncLabel = "端末に保存済み";
+                    State.Text = syncLabel = Tr("Saved");
                 }
-                Message("削除を申請しました。");
+                Message(Tr("Deletion requested."));
                 return false;
-            case month: case year: case restore:
+            case var selection when selection == month || selection == year || selection == restore:
                 string option = (string)options.SelectedItem;
-                var reference = new PasswordBox { Header = "Stripe の購入参照番号" };
+                var reference = new PasswordBox { Header = Tr("Stripe payment reference") };
                 if (option != restore)
                 {
-                    if (!sales || !await Confirm(option, Label("ブラウザーで金額、更新周期、解約条件を確認してください。お支払い後にこの画面に戻ってください。"), "決済画面を開く")) return false;
+                    if (!sales || !await Confirm(option, Label(Tr("Check pricing, renewal and cancellation terms in your browser.")), Tr("Open checkout"))) return false;
                     var checkout = await vault.Call<PaymentUrl>("officialCheckout", new() { ["endpoint"] = endpoint, ["token"] = token, ["period"] = option == month ? "month" : "year" });
                     reference.Password = checkout.Reference ?? "";
                     await OpenStripe(checkout.Url);
                 }
-                if (!await Confirm("購入を確認", reference, "照合")) return false;
+                if (!await Confirm(Tr("Verify purchase"), reference, Tr("Verify"))) return false;
                 profile = await vault.Call<Profile>("officialSubscription", new() { ["endpoint"] = endpoint, ["token"] = token, ["source"] = "stripe", ["reference"] = reference.Password.Trim() });
-                if (!profile.Active) { Message("有効な契約を確認できませんでした。"); return false; }
+                if (!profile.Active) { Message(Tr("No active subscription found.")); return false; }
                 break;
         }
         return !linked;
@@ -334,25 +337,25 @@ public sealed partial class Workspace
     private async Task<string?> BrowserLogin(string name, Authorization auth, string redirectUri, bool github = false)
     {
         if (!Uri.TryCreate(auth.Url, UriKind.Absolute, out var url) || url.Scheme != "https" || url.UserInfo != "")
-            throw new IOException("認証 URL を確認してください。");
+            throw new IOException(Tr("Check the sign-in URL."));
         using var callback = github ? null : new BrowserRedirect(redirectUri, url);
         if (!await Windows.System.Launcher.LaunchUriAsync(url))
-            throw new IOException("ブラウザーを起動できません。");
+            throw new IOException(Tr("Cannot open browser."));
         if (github)
         {
-            var code = new TextBox { Text = auth.UserCode, IsReadOnly = true, Header = "デバイスコード" };
-            return await Confirm(name, Column(Label("次のコードを GitHub に入力し、許可してから続けてください。"), code), "承認しました")
+            var code = new TextBox { Text = auth.UserCode, IsReadOnly = true, Header = Tr("Device code") };
+            return await Confirm(name, Column(Label(Tr("Enter this code on GitHub and approve access.")), code), Tr("Approved"))
                 ? "" : null;
         }
         if (!callback!.Automatic)
         {
-            var manual = new PasswordBox { Header = "ブラウザー認証後の転送先 URL 全体" };
-            var hint = Label("この転送先は自動受信に対応していません。認証後の URL を貼り付けてください。第三者と共有しないでください。");
-            return await Confirm(name, Column(hint, manual), "接続") ? callback.ValidateManual(manual.Password.Trim()) : null;
+            var manual = new PasswordBox { Header = Tr("Redirect URL after sign-in") };
+            var hint = Label(Tr("Paste the entire URL. Do not share it."));
+            return await Confirm(name, Column(hint, manual), Tr("Connect")) ? callback.ValidateManual(manual.Password.Trim()) : null;
         }
 
         var progress = new ProgressBar { IsIndeterminate = true };
-        var message = Label("ブラウザーで認証を完了してください。応答を受け取ると自動で続行します。3 分で待機を終了します。");
+        var message = Label(Tr("Waiting for sign-in in your browser (3 minutes)…"));
         return await WaitForLogin(name, Column(message, progress), (_, cancel) => callback.ReceiveAsync(cancel), TimeSpan.FromMinutes(3));
     }
 
@@ -383,7 +386,7 @@ public sealed partial class Workspace
             return cancelled || closed || owner != vault ? null : result;
         }
         catch (OperationCanceledException) when (cancelled) { return null; }
-        catch (OperationCanceledException) { throw new IOException("認証の待機時間を過ぎました。もう一度お試しください。"); }
+        catch (OperationCanceledException) { throw new IOException(Tr("Sign-in timed out. Try again.")); }
         finally
         {
             finished = true;
@@ -398,15 +401,15 @@ public sealed partial class Workspace
         var preset = await owner.Call<JsonElement>("providerPreset", new() { ["provider"] = provider });
         if (owner != vault || closing || closed || syncing || navigating) return;
         bool registered = preset.ValueKind == JsonValueKind.Object;
-        var clientId = new TextBox { Header = "アプリのクライアント ID" };
-        var redirect = new TextBox { Header = "登録済みのリダイレクト URI", Text = "http://127.0.0.1:47838/callback" };
+        var clientId = new TextBox { Header = Tr("Client ID") };
+        var redirect = new TextBox { Header = Tr("Redirect URI"), Text = "http://127.0.0.1:47838/callback" };
         var destination = new TextBox { Header = provider switch
         {
-            "github" => "非公開リポジトリ（所有者/名前）",
-            "dropbox" or "onedrive" => "アプリ内の同期フォルダー名",
-            _ => "同期フォルダー ID"
+            "github" => Tr("Private repository (owner/name)"),
+            "dropbox" or "onedrive" => Tr("Sync folder"),
+            _ => Tr("Sync folder ID")
         }};
-        var broker = new TextBox { Header = "トークン交換先の HTTPS オリジン（必要な場合）" };
+        var broker = new TextBox { Header = Tr("Token endpoint (HTTPS, if required)") };
         if (registered)
         {
             clientId.Text = preset.GetProperty("client_id").GetString()!;
@@ -414,18 +417,17 @@ public sealed partial class Workspace
             broker.Text = preset.GetProperty("broker").GetString()!;
         }
         if (provider is "onedrive" or "dropbox") destination.Text = owner.Name;
-        var create = new CheckBox { Content = "同期フォルダーを新規作成する", Visibility = Visible(provider is "onedrive" or "dropbox") };
+        var create = new CheckBox { Content = Tr("Create sync folder"), Visibility = Visible(provider is "onedrive" or "dropbox") };
         if (provider == "github") redirect.Visibility = Visibility.Collapsed;
         if (provider is not ("box" or "google")) broker.Visibility = Visibility.Collapsed;
-        var notice = Label((registered ? "" : "試験機能です。登録済みのアプリ情報が必要です。\n") +
-            owner.Root + "\n本文と添付を送受信します。" +
-            (provider == "github" ? "変更や削除の履歴は Git に残ります。" : "接続先の管理者が内容を読める場合があります。"));
+        var notice = Label(owner.Root + Tr("\nNotes and attachments will sync. ") +
+            (provider == "github" ? Tr("Git keeps a history of changes and deletions.") : Tr("Service administrators may be able to read them.")));
         var details = Column(clientId, redirect);
         UIElement registration = registered
-            ? new Expander { Header = "アプリの登録情報を確認・変更", Content = details, HorizontalAlignment = HorizontalAlignment.Stretch }
+            ? new Expander { Header = Tr("App registration"), Content = details, HorizontalAlignment = HorizontalAlignment.Stretch }
             : details;
         var form = Column(notice, destination, create, broker, registration);
-        if (!await Confirm(name, new ScrollViewer { MaxHeight = 430, Content = form }, "ブラウザーで認証")) return;
+        if (!await Confirm(name, new ScrollViewer { MaxHeight = 430, Content = form }, Tr("Sign in with browser"))) return;
         if (owner != vault || closing || closed || syncing || navigating) return;
         var settings = new JsonObject
         {
@@ -469,7 +471,7 @@ public sealed partial class Workspace
         }
     }
 
-    private string SavedCredentials() => vault.GetCredentials() ?? throw new IOException("このユーザーの認証情報を確認してください。");
+    private string SavedCredentials() => vault.GetCredentials() ?? throw new IOException(Tr("Check your credentials."));
     private string SyncKey() => session.Provider == Official
         ? JsonSerializer.Deserialize(SavedCredentials(), WireJson.Default.Managed)!.Credentials : SavedCredentials();
 
@@ -492,7 +494,7 @@ public sealed partial class Workspace
         if (syncing || awaitingReview || session.Peer == null || closed || closing) return;
         if (composing || navigating || dialogOpen || dirty) { ScheduleSync(1500); return; }
         syncing = true;
-        State.Text = "同期中";
+        State.Text = Tr("Syncing…");
         try
         {
             var result = await WithCredentials<SyncResult>("sync");
@@ -504,15 +506,15 @@ public sealed partial class Workspace
                 return;
             }
             if (session.Provider == null && !closed) Guard(() => WatchChanges(vault, SyncKey()));
-            syncLabel = result.Conflicts > 0 ? $"要確認   {result.Conflicts}" :
-                result.Drafts > 0 ? $"下書きを確認   {result.Drafts}" :
-                result.Pending > 0 ? $"送信待ち   {result.Pending}" : "同期済み";
+            syncLabel = result.Conflicts > 0 ? Tr("Conflicts: {0}", result.Conflicts) :
+                result.Drafts > 0 ? Tr("Drafts: {0}", result.Drafts) :
+                result.Pending > 0 ? Tr("Pending: {0}", result.Pending) : Tr("Synced");
             if (result.Received > 0) { rescan = true; ScheduleCheck(); }
         }
         catch (Exception ex)
         {
             lastSyncError = ex.Message;
-            syncLabel = "送信待ち · 再試行";
+            syncLabel = Tr("Pending · Retrying");
         }
         finally
         {
@@ -525,21 +527,21 @@ public sealed partial class Workspace
     private async Task ResolveConflicts()
     {
         var entries = await vault.Call<Conflict[]>("conflicts");
-        var path = await Pick("競合を確認", entries.Select(r => r.Path).ToArray());
+        var path = await Pick(Tr("Resolve conflicts"), entries.Select(r => r.Path).ToArray());
         if (path == null) return;
         var item = entries.First(c => c.Path == path);
-        var left = Body("この端末", item.Local ?? "（削除）");
-        var right = Body("同期先", item.Remote ?? "（削除）");
+        var left = Body(Tr("This device"), item.Local ?? Tr("(deleted)"));
+        var right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)"));
         var labels = item.Choices.Select(value => value switch
         {
-            "both" => "両方を保持", "local" => "この端末の版", "remote" => "同期先の版", _ => "手動で統合"
+            "both" => Tr("Keep both"), "local" => Tr("Local version"), "remote" => Tr("Remote version"), _ => Tr("Merge manually")
         }).ToArray();
-        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = "残す版" };
-        if (!await Confirm(path, Column(left, right, choices), "次へ")) return;
+        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = Tr("Keep") };
+        if (!await Confirm(path, Column(left, right, choices), Tr("Next"))) return;
         string choice = item.Choices[choices.SelectedIndex];
-        var manual = Body("統合した内容", item.Local ?? item.Remote ?? "", true);
-        if (choice == "manual" && !await Confirm("手動で統合", Column(right = Body("同期先", item.Remote ?? "（削除）"), manual), "保存")) return;
-        if (choice is "local" or "remote" && !await Confirm("選択した版を採用", Label("もう一方の内容を置き換えます。"), "採用")) return;
+        var manual = Body(Tr("Merged text"), item.Local ?? item.Remote ?? "", true);
+        if (choice == "manual" && !await Confirm(Tr("Merge manually"), Column(right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
+        if (choice is "local" or "remote" && !await Confirm(Tr("Use this version?"), Label(Tr("This replaces the other version.")), Tr("Use this version"))) return;
         await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") });
         if (current?.Path == path)
         {

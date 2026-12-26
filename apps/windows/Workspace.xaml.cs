@@ -23,9 +23,9 @@ public sealed partial class Workspace : UserControl
     private Vault vault = null!;
     private VaultSession session = null!;
     private Note? current;
-    private string[] files = [];
+    private string[] files = [], attachments = [];
     private sealed record Visit(string Path, Position Pos, string Query, string? Result, double Scroll, string[] PageStarts);
-    private readonly Stack<Visit> back = [];
+    private readonly Stack<Visit> back = [], forward = [];
     private readonly SemaphoreSlim saveGate = new(1, 1);
     private FileSystemWatcher? watcher;
     private readonly DispatcherTimer autosave = new(), syntax = new(), monitor = new(), lookup = new();
@@ -34,7 +34,7 @@ public sealed partial class Workspace : UserControl
     private long serial;
     private string? editSnapshot;
     private int scanTicket;
-    private string syncLabel = "端末に保存済み";
+    private string syncLabel = "";
     private string? blockedReason;
     private string? waitingExternal;
 
@@ -49,6 +49,8 @@ public sealed partial class Workspace : UserControl
     internal Workspace(Window host, Task<Resume> preparation)
     {
         window = host;
+        resume = preparation.GetAwaiter().GetResult();
+        prefs = resume.Preferences;
         InitializeComponent();
         window.Title = "Sanukite";
         // The presenter is made here. Native AOT hands out the one a new window has as its base
@@ -64,11 +66,9 @@ public sealed partial class Workspace : UserControl
         AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height));
         opened = new(width, height);
         smallest = new(presenter.PreferredMinimumWidth.Value, presenter.PreferredMinimumHeight.Value);
-        resume = preparation.GetAwaiter().GetResult();
-        prefs = resume.Preferences;
         Shell.RequestedTheme = prefs.Theme;
         Shell.ActualThemeChanged += (_, _) => ApplyTheme();
-        Editor.FontSize = Math.Clamp(prefs.FontSize, 13, 32);
+        ApplyEditorSettings();
         if (resume.Read is { IsCompletedSuccessfully: true } read && read.Result is { } first)
         {
             SetDocument(first.Text);
@@ -106,6 +106,7 @@ public sealed partial class Workspace : UserControl
                 Schedule(syntax, 150);
         };
         Editor.PreviewKeyDown += EditorKeys;
+        Editor.AddHandler(PointerPressedEvent, new PointerEventHandler(EditorPointer), true);
         Shell.SizeChanged += (_, _) => Layout();
         Shell.Loaded += Start;
         autosave.Tick += (_, _) => { autosave.Stop(); Guard(Save); };
@@ -160,7 +161,7 @@ public sealed partial class Workspace : UserControl
         catch (Exception ex) { Warn(ex); }
     }
     private void Warn(Exception error) => Message(error is DllNotFoundException
-        ? "sanukite.dll が見つかりません。Rust コアを先にビルドしてください。"
+        ? Tr("sanukite.dll not found. Reinstall Sanukite.")
         : error.Message, InfoBarSeverity.Error);
 
     private void Message(string text, InfoBarSeverity severity = InfoBarSeverity.Informational)
@@ -197,9 +198,9 @@ public sealed partial class Workspace : UserControl
             PreviewBox.Visibility = Visible(preview);
             PreviewBox.BorderThickness = new(source ? 1 : 0, 0, 0, 0);
         }
-        ModeLabel.Text = sheetVisible ? (sheet is { Html: true, ShowSource: false } ? "表示" : "ソース")
-            : prefs.Mode switch { "read" => "閲覧", "live" => "ライブ", "split" when preview => "分割", _ => "編集" };
-        AutomationProperties.SetName(ModeButton, "表示モード: " + ModeLabel.Text);
+        ModeLabel.Text = sheetVisible ? (sheet is { Html: true, ShowSource: false } ? Tr("Preview") : Tr("Source"))
+            : prefs.Mode switch { "read" => Tr("Read"), "live" => Tr("Live preview"), "split" when preview => Tr("Split"), _ => Tr("Edit") };
+        AutomationProperties.SetName(ModeButton, Tr("View mode: ") + ModeLabel.Text);
         LayoutAgent();
     }
 
@@ -242,7 +243,7 @@ public sealed partial class Workspace : UserControl
 
     private async Task RestoreFirst(string fallback)
     {
-        if (resume is not { Root: { } root, Read: { } read }) throw new IOException("Vault を確認してください。");
+        if (resume is not { Root: { } root, Read: { } read }) throw new IOException(Tr("Check the vault."));
         resume = null;
         if (!read.IsCompleted) Editor.IsReadOnly = true;
         Note? first;
@@ -257,7 +258,7 @@ public sealed partial class Workspace : UserControl
             if (closed || closing) return;
             await ActivateVault(new Vault(fallback), null, temporary: true);
             if (prefs.Mode == "read") { EnsurePanels(); ToggleReading(); }
-            Message("前回のノートを開けないため、端末内のオフラインメモを開きました。左上から元の Vault に戻れます。", InfoBarSeverity.Warning);
+            Message(Tr("Cannot open the last note. Using offline notes."), InfoBarSeverity.Warning);
             return;
         }
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
@@ -268,7 +269,7 @@ public sealed partial class Workspace : UserControl
         if (closed) return;
         args.Cancel = true;
         if (closing || dialogOpen || navigating) return;
-        if (composing) { Message("入力を確定してから閉じてください。"); return; }
+        if (composing) { Message(Tr("Finish composing text before closing.")); return; }
         Guard(async () =>
         {
             closing = true;
@@ -316,13 +317,13 @@ public sealed partial class Workspace : UserControl
 
     private async Task Switch(string root)
     {
-        if (syncing) throw new IOException("同期の終了後に切り替えてください。");
+        if (syncing) throw new IOException(Tr("Wait for sync to finish."));
         if (!await LeaveSheet()) return;
         var next = new Vault(root);
         var prev = prefs.Vaults.FirstOrDefault(v => v.Root == next.Root);
         Note? initial = null;
         try { initial = await next.FirstNote(prev?.Active).WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (TimeoutException) { throw new IOException("保存先が応答しません。接続を確認してから再試行してください。"); }
+        catch (TimeoutException) { throw new IOException(Tr("The storage location did not respond.")); }
         catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
         {
             Message(e.Message, InfoBarSeverity.Warning);
@@ -337,11 +338,18 @@ public sealed partial class Workspace : UserControl
         vault = next;
         session = prefs.Select(vault.Root);
         approvals.Clear();
+        if (Notice != null) Notice.IsOpen = false;
         back.Clear();
+        forward.Clear();
+        recentlyClosed.Clear();
         searchToken?.Cancel();
         returningTo = null;
         displayedQuery = "";
         files = [];
+        folders = [];
+        attachments = [];
+        bookmarks.Clear();
+        modified.Clear();
         // A page and the note references it was given never follow into another Vault.
         CloseSheet();
         sources = [];
@@ -357,7 +365,7 @@ public sealed partial class Workspace : UserControl
             ResetPages();
             FileList.ItemsSource = null;
         }
-        syncLabel = session.Peer == null ? "端末に保存済み" : "同期を確認中";
+        syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         awaitingReview = false;
         lastSyncError = null;
         // Paths and even file contents can match across Vaults. Never reuse
@@ -395,7 +403,9 @@ public sealed partial class Workspace : UserControl
         FindName(nameof(Inspector));
         FindName(nameof(StatusBar));
         panelsReady = true;
+        ApplyEditorSettings();
         ConfigureSearch();
+        ConfigureExplorer();
         ConfigureShortcuts();
         VaultLabel.Text = vault.Name;
         ApplyMode();
@@ -404,15 +414,18 @@ public sealed partial class Workspace : UserControl
         Guard(UpdateBacklinks);
     }
 
-    private static Note Blank() => new($"メモ {DateTime.Now:yyyy-MM-dd HHmmss-fff}.md", "", "");
-    private void NewNote(object? sender = null, RoutedEventArgs? e = null) =>
-        Guard(() => Navigate(() =>
-        {
-            if (current is { Version.Length: > 0 }) RememberBack();
-            LoadNote(Blank());
-            if (prefs.Mode == "read") ToggleReading();
-            return Task.CompletedTask;
-        }));
+    private Note Blank(string folder = "") => new(AvailableName(folder, Tr("Untitled"), ".md"), "", "");
+    private void NewNote(object? sender = null, RoutedEventArgs? e = null) => Guard(() =>
+        CreateNote(session.NewNoteInFolder && current != null ? ParentPath(current.Path) : ""));
+
+    private Task CreateNote(string folder) => Navigate(() =>
+    {
+        RememberBack();
+        RevealFolder(folder);
+        LoadNote(Blank(folder));
+        if (prefs.Mode == "read") ToggleReading();
+        return Task.CompletedTask;
+    });
 
     private void SetDocument(string text)
     {
@@ -477,6 +490,7 @@ public sealed partial class Workspace : UserControl
     {
         syntax.Stop();
         autosave.Stop();
+        HideFind();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
         var previous = !dirty && !composing && current is { Version.Length: > 0 } && current.Path == note.Path
@@ -528,13 +542,18 @@ public sealed partial class Workspace : UserControl
         return null;
     }
     private Position Here => new(Editor.TextDocument.Selection.StartPosition, Scroller(Editor)?.VerticalOffset ?? 0);
+    private Visit CurrentVisit(string? result = null)
+    {
+        var query = Query?.Text ?? "";
+        return new(current!.Path, Here, query, result ?? (FileList?.SelectedItem as Row)?.Path,
+            query.Length > 0 && FileList != null ? Scroller(FileList)?.VerticalOffset ?? 0 : 0,
+            query.Trim() == displayedQuery ? pageStarts : [""]);
+    }
     private void RememberBack(string? result = null)
     {
-        if (current is not { Version.Length: > 0 }) return;
-        var query = Query?.Text ?? "";
-        back.Push(new(current.Path, Here, query, result ?? (FileList?.SelectedItem as Row)?.Path,
-            query.Length > 0 && FileList != null ? Scroller(FileList)?.VerticalOffset ?? 0 : 0,
-            query.Trim() == displayedQuery ? pageStarts : [""]));
+        forward.Clear();
+        if (current is { Version.Length: > 0 }) back.Push(CurrentVisit(result));
+        if (panelsReady) ForwardButton.IsEnabled = false;
     }
     private void Remember()
     {
@@ -558,8 +577,8 @@ public sealed partial class Workspace : UserControl
     private string Snapshot() => dirty ? editSnapshot ??= Source() : current!.Text;
     private void AfterEditing()
     {
-        if (State != null) State.Text = blockedReason == null ? "編集中" : "要確認";
-        Schedule(autosave, 450);
+        if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Needs attention");
+        Schedule(autosave, Math.Clamp(prefs.AutoSaveDelay, 100, 5000));
         Schedule(syntax, 180);
     }
 
@@ -575,6 +594,15 @@ public sealed partial class Workspace : UserControl
             if (note.Text != current.Text)
             {
                 var isNew = note.Version.Length == 0;
+                if (isNew && await Task.Run(() => File.Exists(Path.Combine(vault.Root, note.Path))))
+                {
+                    files = await vault.Call<string[]>("list");
+                    var unique = AvailableName(ParentPath(note.Path), Tr("Untitled"), ".md");
+                    session.Tabs.Remove(note.Path);
+                    if (!session.Tabs.Contains(unique)) session.Tabs.Add(unique);
+                    current = current with { Path = unique };
+                    note = note with { Path = unique };
+                }
                 try
                 {
                     current = await vault.Save(note);
@@ -591,15 +619,15 @@ public sealed partial class Workspace : UserControl
                 catch (Exception error)
                 {
                     blockedReason = error.Message;
-                    State.Text = "要確認";
+                    State.Text = Tr("Needs attention");
                     Recovery.Visibility = Visibility.Visible;
                     throw;
                 }
             }
             dirty = serial != tick;
             blockedReason = null;
-            if (session.Peer != null) { syncLabel = awaitingReview ? ReviewLabel : "送信待ち"; ScheduleSync(); }
-            State.Text = dirty ? "編集中" : syncLabel;
+            if (session.Peer != null) { syncLabel = awaitingReview ? ReviewLabel : Tr("Pending upload"); ScheduleSync(); }
+            State.Text = dirty ? Tr("Editing") : syncLabel;
         }
         finally { saveGate.Release(); }
     }
@@ -611,9 +639,7 @@ public sealed partial class Workspace : UserControl
             IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.DirectoryName
         };
-        // Notes, and the files an HTML app is made of: a changed app has to stop.
-        foreach (string type in (string[])["md", ..SourceTypes, "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg"])
-            watcher.Filters.Add("*." + type);
+        // Directory notifications also cover empty folders and moves made in File Explorer.
         void Change(object sender, FileSystemEventArgs args) => DispatcherQueue.TryEnqueue(() =>
         {
             if (sender != watcher || closed) return;
@@ -643,8 +669,8 @@ public sealed partial class Workspace : UserControl
         if (dirty || composing || navigating || dialogOpen)
         {
             waitingExternal = latest?.Version ?? "";
-            State.Text = "要確認";
-            Message("外部で変更されました。下書きから両方の内容を確認できます。", InfoBarSeverity.Warning);
+            State.Text = Tr("Needs attention");
+            Message(Tr("The file changed on disk. Your draft is available."), InfoBarSeverity.Warning);
             return;
         }
         var returnFocus = Editor.FocusState != FocusState.Unfocused;
@@ -653,12 +679,11 @@ public sealed partial class Workspace : UserControl
         {
             session.Tabs.Remove(note.Path);
             LoadNote(Blank(), reveal: false);
-            Message($"{note.Path} は削除されました。「削除・移動前のノートを復元」から確認できます。");
+            Message(Tr("“{0}” was deleted.", note.Path));
         }
         else
         {
             LoadNote(latest, Here, reveal: false);
-            Message("外部の変更を読み込みました。");
         }
         if (!returnFocus) before?.Focus(FocusState.Programmatic);
     }
@@ -669,17 +694,33 @@ public sealed partial class Workspace : UserControl
         EnsurePanels();
         int ticket = ++scanTicket;
         var owner = vault;
-        var list = await owner.Call<string[]>("list");
+        var list = await owner.Call<string[]>("list", new() { ["includeAttachments"] = true });
         var pages = await owner.Call<string[]>("sourceList");
+        var directories = await owner.Call<string[]>("folders");
+        var marked = await owner.Call<string[]>("bookmarks");
+        var times = prefs.Order == FileOrder.Modified ? await Task.Run(() =>
+            list.Concat(pages).Distinct().ToDictionary(path => path,
+                path => File.GetLastWriteTimeUtc(Path.Combine(owner.Root, path)))) : new Dictionary<string,DateTime>();
         if (ticket != scanTicket || owner != vault) return;
-        files = list;
+        files = list.Where(p => p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
+        attachments = list.Where(p => !p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
         sources = pages;
+        folders = directories;
+        bookmarks = marked.ToHashSet();
+        if (current is { Version.Length: 0 } && !dirty && files.Contains(current.Path, StringComparer.OrdinalIgnoreCase))
+        {
+            session.Tabs.Remove(current.Path);
+            current = Blank(ParentPath(current.Path));
+            session.Tabs.Add(current.Path);
+            UpdateTitle();
+        }
+        modified = times;
         if (Query.Text.Length == 0) RefreshTree();
-        TreeTitle.Text = "索引を更新中…";
+        TreeTitle.Text = Tr("Updating index…");
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
         if (Query.Text.Length > 0) await Search();
-        else TreeTitle.Text = $"ノート   {files.Length:N0}";
+        else TreeTitle.Text = Tr("Notes   {0}", (files.Length).ToString("N0"));
         await UpdateBacklinks();
     }
     private void Rescan(object sender, RoutedEventArgs e) => Guard(Refresh);

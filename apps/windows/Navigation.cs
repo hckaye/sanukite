@@ -96,9 +96,10 @@ public sealed partial class Workspace
             nextStart = page.Next;
             int first = (starts.Length - 1) * PageSize;
             bool paged = first > 0 || nextStart != null;
-            TreeTitle.Text = found.Length == 0 ? "該当なし" : paged ? $"{first+1:N0}–{first+found.Length:N0} 件" : $"検索結果   {found.Length} 件";
+            TreeTitle.Text = found.Length == 0 ? Tr("No results") : paged ? Tr("{0}–{1}", (first+1).ToString("N0"), (first+found.Length).ToString("N0")) : Tr("Results   {0}", found.Length);
             RefreshFiles.Visibility = Visible(!paged);
             SearchPages.Visibility = Visible(paged);
+            TreeButtons.Visibility = Visibility.Collapsed;
             PreviousPage.IsEnabled = first > 0;
             NextPage.IsEnabled = nextStart != null;
             displayedQuery = q;
@@ -120,7 +121,6 @@ public sealed partial class Workspace
         finally { if (searchToken == cancel) searchToken = null; }
     }
 
-    // A folder lists its notes in the order of the Vault, then its HTML apps and their sources.
     private sealed class Branch
     {
         public readonly List<(string Path, string Name, Branch? Folder, bool Source)> Items = [];
@@ -130,38 +130,43 @@ public sealed partial class Workspace
     {
         if (!ready || Query.Text.Trim().Length > 0) return;
         var root = new Branch();
-        void Add(string path, bool source)
+        Branch Folder(string path)
         {
-            var at = root;
-            int start = 0;
-            for (int slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', start))
-            {
-                string prefix = path[..slash];
-                if (!at.Folders.TryGetValue(prefix, out var next))
-                {
-                    at.Folders[prefix] = next = new();
-                    at.Items.Add((prefix, path[start..slash], next, false));
-                }
-                at = next;
-                start = slash + 1;
-            }
-            at.Items.Add((path, source ? path[start..] : Path.GetFileNameWithoutExtension(path), null, source));
+            if (path == "") return root;
+            var parent = Folder(ParentPath(path));
+            if (parent.Folders.TryGetValue(path, out var existing)) return existing;
+            var created = parent.Folders[path] = new Branch();
+            parent.Items.Add((path, Path.GetFileName(path), created, false));
+            return created;
         }
+        void Add(string path, bool source) => Folder(ParentPath(path)).Items.Add(
+            (path, source || !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path), null, source));
+        foreach (var path in folders) Folder(path);
         foreach (var path in files) Add(path, false);
         foreach (var path in sources) Add(path, true);
+        foreach (var path in attachments) Add(path, false);
         var rows = new List<Row>();
         void List(Branch branch, int depth)
         {
-            foreach (var (path, name, folder, source) in branch.Items)
+            var items = branch.Items.OrderByDescending(item => item.Folder != null);
+            items = prefs.Order switch
             {
-                if (folder == null) { rows.Add(new(path, name, "", depth, Source: source)); continue; }
+                FileOrder.Descending => items.ThenByDescending(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
+                FileOrder.Modified => items.ThenByDescending(item => modified.GetValueOrDefault(item.Path))
+                    .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
+                _ => items.ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+            };
+            foreach (var (path, name, folder, source) in items)
+            {
+                if (folder == null) { rows.Add(new(path, name, "", depth, Source: source, Bookmarked: bookmarks.Contains(path))); continue; }
                 bool hidden = session.Collapsed.Contains(path);
                 rows.Add(new(path, name, "", depth, true, hidden));
                 if (!hidden) List(folder, depth + 1);
             }
         }
         List(root, 0);
-        TreeTitle.Text = files.Length == 0 ? "＋ から新規ノートを作成" : $"ノート   {files.Length:N0}";
+        TreeButtons.Visibility = Visibility.Visible;
+        TreeTitle.Text = Tr("Notes   {0}", (files.Length).ToString("N0"));
         FileList.ItemsSource = rows;
         SelectCurrentFile();
     }
@@ -181,6 +186,7 @@ public sealed partial class Workspace
             FileList.SelectedIndex = ((List<Row>)FileList.ItemsSource).FindIndex(r => r.Path == row.Path);
         }
         else if (row.Source) Guard(() => OpenSheet(row.Path));
+        else if (row.Attachment) Guard(() => OpenAttachment(row.Path));
         else Guard(() => Open(row.Path, query: Query.Text.Trim()));
     }
     private void OpenItem(object sender, ItemClickEventArgs e) => SelectRow((Row)e.ClickedItem);
@@ -210,6 +216,20 @@ public sealed partial class Workspace
     {
         if (PageKey(e)) return;
         if (e.Key == VirtualKey.Escape) { Query.Focus(FocusState.Keyboard); e.Handled = true; }
+        if (FileList.SelectedItem is not Row row || displayedQuery != Query.Text.Trim()) return;
+        if (e.Key == VirtualKey.F2 && row.Editable) { e.Handled = true; Guard(() => RenameEntry(row)); }
+        if (e.Key == VirtualKey.Delete && row.Editable) { e.Handled = true; Guard(() => DeleteEntry(row)); }
+        if (e.Key is VirtualKey.Left or VirtualKey.Right && !IsKeyDown(VirtualKey.Menu))
+        {
+            e.Handled = true;
+            bool right = e.Key == VirtualKey.Right;
+            if (row.IsFolder && row.Closed == right) SelectRow(row);
+            else if (right && row.IsFolder && FileList.SelectedIndex + 1 < FileList.Items.Count &&
+                FileList.Items[FileList.SelectedIndex+1] is Row child && child.Depth > row.Depth)
+                FileList.SelectedIndex++;
+            else if (!right && row.Depth > 0 && FileList.ItemsSource is List<Row> tree)
+                FileList.SelectedIndex = tree.FindIndex(entry => entry.Path == ParentPath(row.Path));
+        }
     }
     private bool NeedsLookup()
     {
@@ -254,7 +274,7 @@ public sealed partial class Workspace
 
     private Task Open(string path, string? heading = null, string? query = null) => Navigate(async () =>
     {
-        if (current?.Path != path)
+        if (current?.Path != path || current.Version == "")
         {
             var note = await vault.Read(path);
             RememberBack(path);
@@ -275,28 +295,30 @@ public sealed partial class Workspace
             var parsed = await vault.Parse(current.Text, current.Path);
             var found = parsed.Headings.FirstOrDefault(h => h.Title.Equals(heading, StringComparison.OrdinalIgnoreCase));
             if (found != null) Jump(found.Start);
-            else Message("見出しが見つかりません。");
+            else Message(Tr("Heading not found."));
         }
         RevealNotes();
         if (!IsSmoke) prefs.Persist();
     });
     private void GoBack(object? sender = null, RoutedEventArgs? e = null) => Guard(ReturnToPrevious);
-    private async Task ReturnToPrevious()
+    private void GoForward(object? sender = null, RoutedEventArgs? e = null) => Guard(() => Revisit(forward, back));
+    private Task ReturnToPrevious() => Revisit(back, forward);
+    private async Task Revisit(Stack<Visit> from, Stack<Visit> to)
     {
         bool restore = false;
         await Navigate(async () =>
         {
-            if (back.Count == 0) return;
-            // Another app or device may have deleted a note since.
-            while (back.TryPeek(out var gone) && await vault.Lacks(gone.Path)) back.Pop();
-            if (!back.TryPeek(out var previous))
+            if (from.Count == 0) return;
+            while (from.TryPeek(out var gone) && await vault.Lacks(gone.Path)) from.Pop();
+            if (!from.TryPeek(out var previous))
             {
                 UpdateTitle();
-                Message("前に開いていたノートは削除されています。");
+                Message(Tr("The previous note was deleted."));
                 return;
             }
             var note = await vault.Read(previous.Path);
-            back.Pop();
+            if (current is { Version.Length: >0 }) to.Push(CurrentVisit());
+            from.Pop();
             returningTo = previous;
             Query.Text = previous.Query;
             LoadNote(note, previous.Pos);
@@ -309,11 +331,12 @@ public sealed partial class Workspace
     {
         if (current == null) return;
         string? front = sheetVisible ? sheet?.Path : null;
-        string display = front ?? (current.Version == "" ? "無題のメモ" : current.Path);
+        string display = front ?? (current.Version == "" ? Tr("Untitled") : current.Path);
         window.Title = $"{display}   ·   {vault.Name}   /   Sanukite";
         Breadcrumb.Text = display.Replace("/", "  /  ");
         BackButton.IsEnabled = back.Count > 0;
-        State.Text = dirty ? "編集中" : (current.Version == "" ? "入力すると自動保存" : syncLabel);
+        ForwardButton.IsEnabled = forward.Count > 0;
+        State.Text = dirty ? Tr("Editing") : (current.Version == "" && session.Peer == null ? "" : syncLabel);
         Tabs.Children.Clear();
         SelectCurrentFile();
         foreach (string path in session.Tabs)
@@ -323,14 +346,16 @@ public sealed partial class Workspace
             var tab = new StackPanel { Orientation = Orientation.Horizontal, Padding = new(3,3,3,4),
                 CornerRadius = new(8,8,0,0), Background = active ? Themed("CanvasBrush") : null };
             var label = new TextBlock {
-                Text = page ? Path.GetFileName(path) : active && current.Version == "" ? "無題のメモ" : Path.GetFileNameWithoutExtension(path),
+                Text = page ? Path.GetFileName(path) : active && current.Version == "" ? Tr("Untitled") : Path.GetFileNameWithoutExtension(path),
                 FontSize = 13, MaxWidth = 154, TextTrimming = TextTrimming.CharacterEllipsis,
                 FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
             };
-            var open = ToolButton(label, path, () => page ? OpenSheet(path) : Open(path));
+            var open = ToolButton(label, path, () => OpenTab(path));
+            if (session.Pinned.Contains(path)) tab.Children.Add(new FontIcon { Glyph = "\uE718", FontSize = 11 });
+            SetTabMenu(tab, path);
             if (active) open.Foreground = Themed("JadeBrush");
             tab.Children.Add(open);
-            tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, "タブを閉じる", () => CloseTab(path)));
+            tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close tab"), () => CloseTab(path)));
             Tabs.Children.Add(tab);
             if (active) tab.Loaded += (_, _) => tab.StartBringIntoView();
         }
@@ -349,7 +374,7 @@ public sealed partial class Workspace
         if (IsSource(path))
         {
             if (sheet?.Path == path && !await LeaveSheet()) return;
-            session.Tabs.Remove(path);
+            RemoveTab(path);
             UpdateTitle();
         }
         else if (current?.Path == path)
@@ -358,12 +383,12 @@ public sealed partial class Workspace
             foreach (string tab in session.Tabs.Where(p => p != path && !IsSource(p)).Reverse())
                 if (!await vault.Lacks(tab)) { next = tab; break; }
             var note = next is null ? Blank() : await vault.Read(next);
-            session.Tabs.Remove(path);
+            RemoveTab(path);
             LoadNote(note);
         }
         else
         {
-            session.Tabs.Remove(path);
+            RemoveTab(path);
             UpdateTitle();
         }
     });
@@ -388,7 +413,7 @@ public sealed partial class Workspace
     private void VaultMenu(object sender, RoutedEventArgs e)
     {
         var menu = new MenuFlyout();
-        Item(menu, "フォルダーを開く…", () => Guard(OpenVault));
+        Item(menu, Tr("Open folder…"), () => Guard(OpenVault));
         menu.Items.Add(new MenuFlyoutSeparator());
         foreach (var entry in prefs.Vaults)
             Item(menu, entry.Root, () => Guard(() => Navigate(() => Switch(entry.Root))));
@@ -399,73 +424,43 @@ public sealed partial class Workspace
     {
         if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }
         var menu = new MenuFlyout();
-        Item(menu, "新規ノート      Ctrl+N", () => NewNote());
-        Item(menu, "保存                Ctrl+S", () => Guard(Save));
-        Item(menu, "名前・場所を変更      F2", () => Rename());
-        Item(menu, "過去の版", () => Guard(History));
-        Item(menu, MissingTitle, () => Guard(MissingNotes));
-        Item(menu, "下書きの復旧", () => Guard(Drafts));
-        Item(menu, "削除…", () => Guard(Delete));
+        Item(menu, Tr("New note      Ctrl+N"), () => NewNote());
+        Item(menu, Tr("Open today's note"), () => Guard(DailyNote));
+        Item(menu, Tr("Save                Ctrl+S"), () => Guard(Save));
+        Item(menu, Tr("Insert template"), () => Guard(InsertTemplate));
+        Item(menu, Tr("Rename      F2"), () => Rename());
+        if (current is { Version.Length: > 0 } note)
+        {
+            Item(menu, BookmarkLabel(note.Path), () => Guard(() => ToggleBookmark(note.Path)));
+            Item(menu, Tr("Move to…"), () => Guard(() => ChooseDestination(new Row(note.Path, ""))));
+            Item(menu, Tr("Duplicate"), () => Guard(() => Duplicate(note.Path)));
+        }
         menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, "コマンド      Ctrl+P", () => Guard(Palette));
-        Item(menu, "Vault を開く…", () => Guard(OpenVault));
-        Item(menu, "設定", () => Guard(Settings));
+        Item(menu, Tr("Find in note    Ctrl+F"), () => ShowFind(false));
+        Item(menu, Tr("Replace    Ctrl+H"), () => ShowFind(true));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Item(menu, Tr("Version history"), () => Guard(History));
+        Item(menu, MissingTitle, () => Guard(MissingNotes));
+        Item(menu, Tr("Drafts"), () => Guard(Drafts));
+        Item(menu, Tr("Delete…"), () => Guard(Delete));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Item(menu, Tr("Commands      Ctrl+P"), () => Guard(Palette));
+        Item(menu, Tr("Open vault…"), () => Guard(OpenVault));
+        Item(menu, Tr("Settings"), () => Guard(Settings));
         menu.ShowAt((FrameworkElement)sender);
     }
-    private void Rename(object? sender = null, RoutedEventArgs? e = null) => Guard(() => Navigate(async () =>
+    private void Rename(object? sender = null, RoutedEventArgs? e = null)
     {
-        if (current == null || sheetVisible) return;
-        var input = new TextBox { Text = current.Path[..^3], Header = "サブフォルダーは / で区切ります" };
-        input.SelectAll();
-        var box = new StackPanel { Spacing = 12 };
-        box.Children.Add(input);
-        if (current.Version.Length > 0)
-        {
-            var refs = await vault.Call<string[]>("backlinks", new() { ["path"] = current.Path });
-            if (refs.Length > 0) box.Children.Add(Label("名前の変更後、更新できるリンクの差分を確認します。\n" + string.Join("\n", refs.Take(10))));
-        }
-        if (!await Confirm("名前・場所を変更", box, "保存")) return;
-        var to = input.Text.Trim();
-        if (to.Length == 0) return;
-        if (!to.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) to += ".md";
-        if (to != current.Path) await RenameTo(to);
-    }));
-    private async Task RenameTo(string to)
-    {
-        if (current == null) return;
-        RenameResult? outcome = null;
-        if (current.Version != "")
-            outcome = await vault.Call<RenameResult>("rename", new() { ["path"] = current.Path, ["version"] = current.Version, ["to"] = to, ["suggestLinks"] = true });
-        var note = outcome == null ? await vault.Save(new Note(to, current.Text, ""))
-            : new Note(outcome.Path, outcome.Text, outcome.Version);
-        session.Tabs.Remove(current.Path);
-        var visits = back.Reverse().Select(visit => visit with
-        {
-            Path = visit.Path == current.Path ? to : visit.Path,
-            Result = visit.Result == current.Path ? to : visit.Result,
-        }).ToArray();
-        back.Clear();
-        foreach (var visit in visits) back.Push(visit);
-        LoadNote(note, Here);
-        if (outcome?.Proposals is { Length: >0 } proposals) await Review(proposals);
-        if (outcome?.Skipped is { Length: >0 } skipped) Message("リンクの再確認が必要です。 " + string.Join("、", skipped));
-        Guard(Refresh);
-        ScheduleSync();
+        if (FileList.FocusState != FocusState.Unfocused && FileList.SelectedItem is Row { Editable: true } row)
+            Guard(() => RenameEntry(row));
+        else if (!sheetVisible && current != null)
+            Guard(() => RenameEntry(new Row(current.Path, "")));
     }
+    private Task RenameTo(string to) => current == null ? Task.CompletedTask : RenameNote(current, to);
 
     internal sealed record RenameResult(string Path, string Text, string Version, Proposal[] Proposals, string[] Skipped);
 
-    private Task Delete() => Navigate(async () =>
-    {
-        if (current is not { Version.Length: > 0 }) return;
-        if (!await Confirm("ノートを削除", Label($"「{current.Path}」を削除します。接続中の他の端末にも削除が伝わります。"), "削除")) return;
-        await vault.Run("delete", new() { ["path"] = current.Path, ["version"] = current.Version });
-        session.Tabs.Remove(current.Path);
-        back.Clear();
-        LoadNote(Blank());
-        Guard(Refresh);
-        ScheduleSync();
-    });
+    private Task Delete() => current == null ? Task.CompletedTask : DeleteEntry(new Row(current.Path, ""));
 
     private void Attach(object sender, RoutedEventArgs e) => Guard(async () =>
     {
@@ -473,14 +468,14 @@ public sealed partial class Workspace
         var note = current;
         var picker = new FileOpenPicker();
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
-        foreach (var ext in new[]{".png",".jpeg",".jpg",".gif",".pdf",".webp",".mp3",".mp4",".wav",".heic",".mov"})
-            picker.FileTypeFilter.Add(ext);
+        foreach (var ext in await vault.Call<string[]>("attachmentTypes"))
+            picker.FileTypeFilter.Add("." + ext);
         var file = await picker.PickSingleFileAsync();
         if (file is null || current?.Path != note.Path || composing) return;
         if ((await file.GetBasicPropertiesAsync()).Size > 50u*1024*1024)
-            throw new IOException("50 MiB までの添付を選択してください。");
+            throw new IOException(Tr("Attachments cannot exceed 50 MiB."));
         var owner = vault;
-        var path = "添付/" + file.Name;
+        var path = JoinPath(session.AttachmentFolder, file.Name);
         var base64 = await Task.Run(() => Convert.ToBase64String(File.ReadAllBytes(file.Path)));
         var result = await owner.Call<Attached>("attach", new() { ["path"] = path, ["base64"] = base64 });
         if (owner == vault && current?.Path == note.Path && !composing) Insert("![[" + result.Path + "]]");

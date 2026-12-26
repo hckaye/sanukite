@@ -21,7 +21,7 @@ internal sealed class BrowserRedirect : IDisposable
             string.IsNullOrEmpty(args.GetValueOrDefault("state")) ||
             !Uri.TryCreate(registered, UriKind.Absolute, out var uri) ||
             uri.UserInfo != "" || uri.Query != "" || uri.Fragment != "")
-            throw new IOException("登録済みのリダイレクト URI を確認してください。");
+            throw new IOException(Tr("Check the registered redirect URI."));
         this.registered = registered;
         state = args["state"];
         redirect = uri;
@@ -32,10 +32,10 @@ internal sealed class BrowserRedirect : IDisposable
         {
             "127.0.0.1" => IPAddress.Loopback,
             "[::1]" => IPAddress.IPv6Loopback,
-            _ => throw new IOException("転送先にはループバック IP アドレスを指定してください。")
+            _ => throw new IOException(Tr("Use a loopback IP address."))
         };
         if (uri.Port == 0 || registered != uri.AbsoluteUri && registered + "/" != uri.AbsoluteUri)
-            throw new IOException("転送先のポートとパスを確認してください。");
+            throw new IOException(Tr("Check the redirect port and path."));
         try
         {
             listener = new TcpListener(address, uri.Port) { ExclusiveAddressUse = true };
@@ -45,7 +45,7 @@ internal sealed class BrowserRedirect : IDisposable
         {
             listener?.Stop();
             // Never launch a browser if another process is holding this redirect.
-            throw new IOException("認証用のポートを開けません。他の認証画面を閉じるか、登録済みの別の URI を選んでください。");
+            throw new IOException(Tr("Port unavailable. Close other sign-in windows or use a different redirect URI."));
         }
     }
 
@@ -74,7 +74,7 @@ internal sealed class BrowserRedirect : IDisposable
     {
         if (Automatic || callback.Length > 16384 || !callback.StartsWith(registered + "?", StringComparison.Ordinal) ||
             !Matches(callback[(registered.Length+1)..]))
-            throw new IOException("この認証画面の転送先 URL 全体を貼り付けてください。");
+            throw new IOException(Tr("Paste the entire redirect URL."));
         return callback;
     }
 
@@ -94,8 +94,8 @@ internal sealed class BrowserRedirect : IDisposable
                 callback = await ReadCallback(stream, attempt.Token).ConfigureAwait(false);
                 // Never reflect a query string, account name or error details into the response.
                 string status = callback != null ? "200 OK" : "400 Bad Request";
-                string body = callback != null ? "認証の応答を受け取りました。このタブを閉じて Sanukite に戻ってください。"
-                    : "この要求は受け付けられません。";
+                string body = callback != null ? Tr("Sign-in received. You can close this tab.")
+                    : Tr("Invalid request.");
                 var reply = Encoding.UTF8.GetBytes($"HTTP/1.1 {status}\r\nConnection: close\r\n" +
                     "Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n" +
                     "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n" +

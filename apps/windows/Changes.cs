@@ -24,32 +24,32 @@ public sealed partial class Workspace
             var items = await vault.Call<Proposal[]>(applied ? "appliedProposals" : "proposals");
             if (items.Length == 0)
             {
-                string empty = applied ? "取り消せる承認はありません。" : "確認待ちの変更はありません。";
-                if (await Ask("変更", Label(empty), OtherList(applied), close: "閉じる") != ContentDialogResult.Primary) return;
+                string empty = applied ? Tr("No approvals to undo.") : Tr("No pending changes.");
+                if (await Ask(Tr("Changes"), Label(empty), OtherList(applied), close: Tr("Close")) != ContentDialogResult.Primary) return;
             }
             else if (!await Review(items, applied, true)) return;
             applied = !applied;
         }
     });
-    private static string OtherList(bool applied) => applied ? "確認待ち" : "承認履歴";
+    private static string OtherList(bool applied) => applied ? Tr("Pending") : Tr("Approval history");
 
     // All callers enter through Navigate, which saves first and locks the native
     // editing surface. Also guard an in-flight sync, an external write and IME.
     private string? ChangedReason(Proposal item, Note actual, bool undo)
     {
         if (sheet is { Loaded: true, Dirty: true } edited && edited.File.Path.Equals(item.Path, StringComparison.OrdinalIgnoreCase))
-            return "編集中のソースを保護しました。保存してから確認してください。";
+            return Tr("Save the source file first.");
         if (current != null && current.Path.Equals(item.Path, StringComparison.OrdinalIgnoreCase))
         {
             if (dirty || composing || blockedReason != null || waitingExternal != null || Source() != current.Text)
-                return "編集中の原稿を保護しました。保存状態を確認してください。";
+                return Tr("Unsaved changes in the editor.");
             if (current.Version != actual.Version)
-                return "外部の変更があります。ノートを再度開いてください。";
+                return Tr("The note changed on disk. Reopen it.");
         }
         bool matches = undo
             ? actual.Text == item.After.Replace("\r\n", "\n").Replace('\r', '\n')
             : actual.Version == item.Version && actual.Text == item.Before;
-        return matches ? null : "版が変わりました。現在の内容と比較してください。";
+        return matches ? null : Tr("The file changed. Review the new version.");
     }
 
     private async Task<Outcome[]> ProcessChanges(Proposal[] selected, ReviewAction action)
@@ -63,11 +63,11 @@ public sealed partial class Workspace
             try
             {
                 if (closed || owner != vault || !navigating || !Editor.IsReadOnly || syncing || composing)
-                    throw new IOException("処理を保留しました。同期や入力の完了後に再試行してください。");
+                    throw new IOException(Tr("Wait for editing or sync to finish."));
                 if (action == ReviewAction.Reject)
                 {
                     await owner.Run("reject", new() { ["id"] = item.Id });
-                    results.Add(new(item, true, "却下しました"));
+                    results.Add(new(item, true, Tr("Rejected")));
                     continue;
                 }
                 bool undo = action == ReviewAction.Undo;
@@ -79,8 +79,8 @@ public sealed partial class Workspace
                 bool active = current != null && current.Path.Equals(saved.Path, StringComparison.OrdinalIgnoreCase);
                 bool keepDraft = active && (dirty || composing || waitingExternal != null || blockedReason != null);
                 if (active && !keepDraft) LoadNote(saved, Here, reveal: false);
-                string status = undo ? "取り消しました" : "承認しました";
-                results.Add(new(item, true, keepDraft ? status + "。未保存の原稿を別途確認してください。" : status));
+                string status = undo ? Tr("Undone") : Tr("Approved");
+                results.Add(new(item, true, keepDraft ? status + Tr(". Unsaved changes remain.") : status));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -115,7 +115,7 @@ public sealed partial class Workspace
             if (decision.Action == ReviewAction.RestoreCopy)
             {
                 var item = decision.Items.Single();
-                if (await Confirm("変更前の内容を復元", Column(Label(item.Path), Body("新しいノートに保存", item.Before)), "別のノートに保存"))
+                if (await Confirm(Tr("Restore previous version"), Column(Label(item.Path), Body(Tr("Save as new note"), item.Before)), Tr("Save a copy")))
                 {
                     await CopyRevision(item.Before);
                     return false;
@@ -123,22 +123,22 @@ public sealed partial class Workspace
                 continue;
             }
             if (decision.Action == ReviewAction.Reject &&
-                !await Confirm("提案を却下", Label($"選択した {decision.Items.Length} 件の提案を削除します。ノートの内容は変わりません。"), "却下"))
+                !await Confirm(Tr("Reject changes"), Label(Tr("Reject {0} suggestions? The notes will not change.", decision.Items.Length)), Tr("Reject")))
                 continue;
 
             var outcomes = await ProcessChanges(decision.Items, decision.Action);
             if (outcomes is [{ Success: true } only])
             {
-                Message(only.Detail + (decision.Action == ReviewAction.Approve ? "「承認履歴」から取り消せます。" : ""));
+                Message(only.Detail + (decision.Action == ReviewAction.Approve ? Tr("Undo from approval history.") : ""));
                 return false;
             }
             var successes = outcomes.Where(r => r.Success).Select(r => r.Item).ToArray();
             var failures = outcomes.Where(r => !r.Success).Select(r => r.Item).ToArray();
-            var status = string.Join("\n\n", outcomes.Select(r => $"{(r.Success ? "完了" : "保留")}   {r.Item.Path}\n{r.Detail}"));
+            var status = string.Join("\n\n", outcomes.Select(r => $"{(r.Success ? Tr("Done") : Tr("Pending"))}   {r.Item.Path}\n{r.Detail}"));
             bool canUndo = decision.Action == ReviewAction.Approve && successes.Length > 0;
-            var answer = await Ask($"完了 {successes.Length} 件   保留 {failures.Length} 件",
+            var answer = await Ask(Tr("Completed: {0}   Pending: {1}", successes.Length, failures.Length),
                 new ScrollViewer { MaxHeight = 360, Content = Label(status) },
-                failures.Length > 0 ? "保留分を再確認" : "", canUndo ? "承認分の取り消しを確認" : "", "閉じる");
+                failures.Length > 0 ? Tr("Review pending changes") : "", canUndo ? Tr("Review undo") : "", Tr("Close"));
             if (answer == ContentDialogResult.Primary) items = failures;
             else if (answer == ContentDialogResult.Secondary && canUndo)
             {
@@ -157,10 +157,10 @@ public sealed partial class Workspace
         int initial = undo ? Math.Max(0, Array.FindIndex(groups, g => g.Any(p => approvals.Contains(p.Id)))) : 0;
         var sources = new ComboBox
         {
-            ItemsSource = groups.Select(g => $"{SourceLabel(g.Key)}   ·   {g.Count()} 件").ToArray(), SelectedIndex = initial,
+            ItemsSource = groups.Select(g => Tr("{0}  ·  {1}", SourceLabel(g.Key), g.Count())).ToArray(), SelectedIndex = initial,
             HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = 340
         };
-        AutomationProperties.SetName(sources, "提案元");
+        AutomationProperties.SetName(sources, Tr("Suggested by"));
         var other = new Button { Content = OtherList(undo), Visibility = Visible(canSwitch) };
         var header = new Grid { ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new ColumnDefinition());
@@ -169,11 +169,11 @@ public sealed partial class Workspace
         Grid.SetColumn(other, 1);
         header.Children.Add(other);
         var rows = new ListView { MaxHeight = 126, SelectionMode = ListViewSelectionMode.Single };
-        AutomationProperties.SetName(rows, "変更するノート");
-        var all = new CheckBox { Content = "この提案元をすべて選択" };
-        var page = new ComboBox { ItemsSource = new[]{ "差分", "変更前", "現在のノート", "変更後" }, SelectedIndex = 0 };
-        AutomationProperties.SetName(page, "表示する内容");
-        var restore = new Button { Content = "変更前の内容を別のノートに復元", Visibility = Visible(undo) };
+        AutomationProperties.SetName(rows, Tr("Files"));
+        var all = new CheckBox { Content = Tr("Select all from this source") };
+        var page = new ComboBox { ItemsSource = new[]{ Tr("Compare"), Tr("Before"), Tr("Current"), Tr("After") }, SelectedIndex = 0 };
+        AutomationProperties.SetName(page, Tr("View"));
+        var restore = new Button { Content = Tr("Save previous version as a copy"), Visibility = Visible(undo) };
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         tools.Children.Add(page);
         tools.Children.Add(restore);
@@ -182,7 +182,7 @@ public sealed partial class Workspace
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Yu Gothic UI"),
             IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap
         };
-        AutomationProperties.SetName(text, "変更の内容");
+        AutomationProperties.SetName(text, Tr("Changes"));
         var detail = new ScrollViewer
         {
             Content = text, Height = Math.Clamp((Shell.ActualHeight - 460) * .64, 88, 175),
@@ -206,7 +206,7 @@ public sealed partial class Workspace
             if (page.SelectedIndex == 0)
             {
                 var block = ChangeBlock(item);
-                paragraph.Inlines.Add(new Run { Text = $"{block.line} 行目から", Foreground = Themed("MutedBrush") });
+                paragraph.Inlines.Add(new Run { Text = Tr("From line {0}", block.line), Foreground = Themed("MutedBrush") });
                 if (block.removed.Length > 0) paragraph.Inlines.Add(new Run { Text = "\n" + block.removed });
                 if (block.added.Length > 0) paragraph.Inlines.Add(new Run { Text = "\n" + block.added, Foreground = Themed("JadeBrush") });
             }
@@ -220,7 +220,7 @@ public sealed partial class Workspace
             int stamp = ++ticket;
             if (index < 0 || index >= group.Length) return;
             var item = focusedItem = group[index];
-            actual = status.Text = "現在の版を確認中…";
+            actual = status.Text = Tr("Checking version…");
             ShowPage();
             try
             {
@@ -228,7 +228,7 @@ public sealed partial class Workspace
                 if (stamp != ticket || closed || owner != vault) return;
                 actual = saved.Text;
                 var reason = ChangedReason(item, saved, undo);
-                status.Text = item.Path + "    " + (reason ?? (undo ? "承認後の内容と一致" : "提案時の版と一致"));
+                status.Text = item.Path + "    " + (reason ?? (undo ? Tr("Matches approved version") : Tr("Matches proposed version")));
             }
             catch (IOException ex)
             {
@@ -245,8 +245,8 @@ public sealed partial class Workspace
             {
                 int n = checks.Count(c => c.IsChecked == true);
                 all.IsChecked = n == checks.Length ? true : n == 0 ? false : null;
-                string count = n > 0 ? $"{n} 件" : "選択分";
-                dialog.PrimaryButtonText = undo ? $"{count}を取り消す" : $"{count}を承認";
+                string count = n > 0 ? Tr("{0}", n) : Tr("selected");
+                dialog.PrimaryButtonText = undo ? Tr("Undo ({0})", count) : Tr("Approve ({0})", count);
                 dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = n > 0;
             }
             void Populate()
@@ -295,9 +295,9 @@ public sealed partial class Workspace
         var content = Column(header, all, rows, tools, status, detail);
         content.Spacing = 6;
         content.Width = Math.Clamp(Shell.ActualWidth - 115, 250, 460);
-        await Ask(undo ? "承認履歴から取り消す" : "変更を確認",
+        await Ask(undo ? Tr("Undo from history") : Tr("Review changes"),
             new ScrollViewer { MaxHeight = Math.Clamp(Shell.ActualHeight - 222, 200, 590), Content = content },
-            "選択分を承認", undo ? "" : "選択分を却下", "閉じる", Configure);
+            Tr("Approve selected"), undo ? "" : Tr("Reject selected"), Tr("Close"), Configure);
         ++ticket;
         return decision;
     }

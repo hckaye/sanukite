@@ -316,6 +316,7 @@ public sealed partial class Workspace
             await CheckApps(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_SERVER") == "1")
                 await CheckFirstSync(folder, Check);
+            await CheckEditorCommands(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
                 await RenderFixture(folder);
             await vault.Save(current! with { Text = "外部" });
@@ -379,7 +380,7 @@ public sealed partial class Workspace
             check(scanned == null && scanner.Status == "", "A picture without a QR code changes nothing");
             using (var other = await Code("https://example.com/"))
                 await scanner.Feed(other);
-            check(scanned == null && scanner.Status == "Sanukite Server の招待ではない QR です。",
+            check(scanned == null && scanner.Status == "Sanukite Serverの招待QRコードではありません",
                 "A QR code that is no invitation is refused");
             using (var code = await Code(invite, 3))
             using (var opaque = SoftwareBitmap.Convert(code, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore))
@@ -447,12 +448,12 @@ public sealed partial class Workspace
         await CaptureFixture("search");
         SelectMode("source");
     }
-    private async Task CaptureFixture(string mode)
+    private async Task CaptureFixture(string mode, UIElement? target = null)
     {
         await Task.Delay(250);
         Shell.UpdateLayout();
         var surface = new RenderTargetBitmap();
-        await surface.RenderAsync(Shell);
+        await surface.RenderAsync(target ?? Shell);
         var pixels = await surface.GetPixelsAsync();
         var bytes = new byte[pixels.Length];
         using (var reader = DataReader.FromBuffer(pixels)) reader.ReadBytes(bytes);

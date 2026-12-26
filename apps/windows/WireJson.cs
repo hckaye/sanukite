@@ -34,6 +34,7 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(AppNote))]
 [JsonSerializable(typeof(Row[]))]
 [JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(Dictionary<string,string>))]
 [JsonSerializable(typeof(Workspace.CloudVersion[]))]
 [JsonSerializable(typeof(Workspace.CloudText))]
 [JsonSerializable(typeof(Workspace.Managed))]
@@ -41,4 +42,5 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(Workspace.CloudKey))]
 [JsonSerializable(typeof(Workspace.Profile))]
 [JsonSerializable(typeof(Workspace.RenameResult))]
+[JsonSerializable(typeof(Workspace.LinkChanges))]
 internal partial class WireJson : JsonSerializerContext { }

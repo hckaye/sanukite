@@ -174,7 +174,7 @@ public sealed partial class Workspace
         check(page.ShowSource && SourceText() == expected && !page.Dirty && page.View != null &&
             SourceEditor.Visibility == Visibility.Visible && ModeLabel.Text == "ソース",
             "Source view shows the original text in a native editor");
-        CheckNames("The source of an HTML app", this, check, "ソース", "表示モード: ソース");
+        CheckNames("The source of an HTML app", this, check, "ソース", Tr("View mode: ") + "ソース");
         int caret = expected.IndexOf("未読の本", StringComparison.Ordinal);
         SourceEditor.Select(caret, 4);
         await ToggleSheet();
@@ -388,7 +388,7 @@ public sealed partial class Workspace
             await StartPrompt(vault, "依頼アプリ", "Codex", Agents[Model.SelectedIndex]);
             await Until(() => Task.FromResult(activeTask == null && finished != null), "answer of the assistant");
             var buttons = Messages.Children.OfType<Button>().Select(button => button.Content as string ?? "").ToArray();
-            check(Model.SelectedIndex == 0 && answer!.Text.Contains("FILE: " + entry) && buttons.Any(label => label.StartsWith("生成されたファイルを確認   2 件")),
+            check(Model.SelectedIndex == 0 && answer!.Text.Contains("FILE: " + entry) && buttons.Any(label => label.StartsWith("ファイルを確認（2件）")),
                 "An app request to the assistant ends with a button that reviews the two files of the answer");
             var offered = await OfferFiles(finished!);
             check(offered.Select(p => p.Path).SequenceEqual([entry, script]) && offered.All(p => p is { Source: "codex", Version: "", Before: "" }) &&

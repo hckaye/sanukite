@@ -27,12 +27,12 @@ internal sealed class InviteScanner
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     private static extern void sanukite_free(IntPtr result);
 
-    private const string Scan = "招待 QR を読み取る";
-    private const string Prompt = "カメラに招待の QR を写してください。";
+    private static string Scan => Tr("Scan invitation QR code");
+    private static string Prompt => Tr("Scan the invitation QR code.");
     private readonly DispatcherQueue queue;
     private readonly Action<string> found;
     private readonly Button start = new() { Content = Scan };
-    private readonly Button next = new() { Content = "別のカメラに切り替える", Visibility = Visibility.Collapsed };
+    private readonly Button next = new() { Content = Tr("Switch camera"), Visibility = Visibility.Collapsed };
     private readonly SoftwareBitmapSource shown = new();
     // The picture is turned over like a mirror, so that a hand moves the way it is seen.
     private readonly Image view = new()
@@ -109,7 +109,7 @@ internal sealed class InviteScanner
     private async Task Start()
     {
         int mine = ++turn;
-        start.Content = "読み取りをやめる";
+        start.Content = Tr("Stop scanning");
         next.Visibility = cameras.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         view.Visibility = status.Visibility = Visibility.Visible;
         var (group, info) = cameras[chosen];
@@ -149,7 +149,7 @@ internal sealed class InviteScanner
         {
             if (mine != turn) return;
             await Stop();
-            status.Text = $"カメラを使えません。{e.Message}";
+            status.Text = Tr("Camera unavailable. {0}", e.Message);
             status.Visibility = Visibility.Visible;
         }
     }
@@ -220,11 +220,11 @@ internal sealed class InviteScanner
                     await Stop();
                     found(text);
                 }
-                else status.Text = "Sanukite Server の招待ではない QR です。";
+                else status.Text = Tr("Not a Sanukite Server invitation.");
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
-                if (mine == turn) status.Text = $"カメラの画像を読み取れません。{e.Message}";
+                if (mine == turn) status.Text = Tr("Cannot read the camera image. {0}", e.Message);
                 done.TrySetException(e);
             }
             finally { End(); }

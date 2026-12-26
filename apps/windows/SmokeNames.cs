@@ -66,15 +66,15 @@ public sealed partial class Workspace
         }
 
         await ToggleAgent();
-        CheckNames("The window with the agent", this, check, "コマンド", "提案と変更履歴", "JavaScript 拡張", "設定", "ノートを検索", "Vault のノート",
-            "調べもの 000", "表示モード: ", "Markdown 本文", State.Text, "AI エージェント", "依頼内容", "送信");
+        CheckNames("The window with the agent", this, check, "コマンド", "変更案と履歴", "プラグイン", "設定", "ノートを検索", "保管庫のファイル",
+            "調べもの 000", "表示モード", "Markdown本文", Tr("Storage and sync"), "AIパネル", "メッセージ", "送信");
         await ToggleAgent();
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
         await Dialog("設定", Settings, "外観", "文字サイズ");
-        await Dialog("名前・場所を変更", () => { Rename(); return Task.CompletedTask; }, "サブフォルダー");
+        await Dialog("名前を変更", () => { Rename(); return Task.CompletedTask; }, "ファイル名");
         await Until(() => Task.FromResult(!dialogOpen && !navigating), "The form for a new name closes");
         foreach (var (name, provider) in Providers)
-            await Dialog(name, () => ConnectProvider(name, provider), "アプリのクライアント ID");
+            await Dialog(name, () => ConnectProvider(name, provider), "クライアントID");
 
         // The form of a Server opens from the list of places to synchronize with.
         var connecting = SyncPanel();
@@ -86,7 +86,7 @@ public sealed partial class Workspace
         var select = Inside(places).OfType<Button>().Single(button => button.Content as string == "選択");
         ((IInvokeProvider)new ButtonAutomationPeer(select)).Invoke();
         var server = await Opened("Sanukite Server");
-        CheckNames("Sanukite Server", server, check, "招待文字列");
+        CheckNames("Sanukite Server", server, check, "招待リンク");
         server.Hide();
         await connecting;
 
@@ -94,7 +94,103 @@ public sealed partial class Workspace
         var proposal = await vault.Call<Proposal>("command", new() {
             ["path"] = item.Path, ["version"] = item.Version, ["start"] = 0,
             ["end"] = TextMap.ByteAt(item.Text, item.Text.Length), ["command"] = "markdownList" });
-        await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "変更するノート", "読み上げ.md", "表示する内容");
+        await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "対象ファイル", "読み上げ.md", "表示内容");
         await vault.Run("reject", new() { ["id"] = proposal.Id });
+
+        async Task PreferencesDialog(bool english)
+        {
+            var opening = Settings();
+            var box = await Opened(Tr("Settings"));
+            if (english && Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
+                await CaptureFixture("settings", box);
+            T Named<T>(string key) where T : DependencyObject =>
+                Inside(box).OfType<T>().First(node => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(node) == Tr(key));
+            var font = Named<ComboBox>("Text font");
+            var language = Named<ComboBox>("Language");
+            var size = Named<NumberBox>("Font size");
+            if (english)
+            {
+                Named<TextBox>("Search settings").Text = Tr("Text font");
+                await Until(() => Task.FromResult(((FrameworkElement)VisualTreeHelper.GetParent(language)).Visibility == Visibility.Collapsed),
+                    "Filter hides other settings");
+                box.UpdateLayout();
+                check(font.ActualWidth > 0 && ((FrameworkElement)VisualTreeHelper.GetParent(language)).Visibility == Visibility.Collapsed,
+                    "Filtering settings narrows the list to the matching controls");
+                Named<TextBox>("Search settings").Text = "";
+            }
+            font.SelectedItem = english ? "Arial" : Preferences.DefaultFont;
+            language.SelectedIndex = english ? 2 : 1;
+            size.Value = english ? 22 : 17;
+            var apply = Inside(box).OfType<Button>().First(b => b.Content as string == Tr("Apply"));
+            ((IInvokeProvider)new ButtonAutomationPeer(apply)).Invoke();
+            await opening;
+            var label = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(Query);
+            check(label == (english ? "Search notes" : "ノートを検索") &&
+                Editor.FontFamily.Source == (english ? "Arial" : Preferences.DefaultFont) && Editor.FontSize == (english ? 22 : 17),
+                $"Changing language, font and size applies to the open workspace ({label}, {Editor.FontFamily.Source}, {Editor.FontSize})");
+        }
+        await PreferencesDialog(true);
+        await PreferencesDialog(false);
+    }
+
+    private async Task CheckEditorCommands(string folder, Action<bool, string> check)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(folder, "作業")).FullName;
+        await Switch(root);
+        await vault.Run("createFolder", new() { ["path"] = "資料" });
+        var note = await vault.Save(new("文書.md", "- [x] 記録 🌸\n記録", ""));
+        var other = await vault.Save(new("資料/下書き.md", "原文", ""));
+        await Refresh();
+        await Open(note.Path);
+        var rows = (List<Row>)FileList.ItemsSource;
+        var directory = rows.Single(row => row.Path == "資料");
+        var row = rows.Single(row => row.Path == other.Path);
+        bool Has(Row? item, string name) => FileMenu(item).Items.OfType<MenuFlyoutItem>().Any(entry => entry.Text == name);
+        check(Has(null, "新規フォルダー") && Has(directory, "新規ノート") && Has(row, "移動…") && Has(row, "複製") && Has(row, "削除…"),
+            "Explorer menus distinguish the background, folders and notes");
+        await Navigate(() => RenameNote(other, "資料/改訂.md"));
+        check(current?.Path == note.Path && Source() == note.Text && (await vault.Read("資料/改訂.md")).Text == other.Text,
+            "Rename on a different row keeps the current editor");
+        await Duplicate("資料/改訂.md");
+        string copy = current!.Path;
+        check(copy != "資料/改訂.md" && Source() == other.Text, "Duplicate opens a copy with the original text");
+        await Navigate(() => MoveFolder("資料", "書庫"));
+        check(current.Path == copy.Replace("資料/", "書庫/") && session.Tabs.Contains(current.Path), "Moving a folder follows its open tab");
+        await ReturnToPrevious();
+        check(current.Path == note.Path && forward.Count == 1, "Back remembers the moved copy");
+        await Revisit(forward, back);
+        string moved = current.Path;
+        await CloseTab(moved);
+        await ReopenTab();
+        check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
+        await Open(note.Path);
+        var doc = Editor.TextDocument;
+        doc.Selection.SetRange(6, 8);
+        FormatSelection("**");
+        check(Snapshot() == "- [x] **記録** 🌸\n記録", "Bold wraps the selection as Markdown");
+        FormatSelection("**");
+        check(Snapshot() == note.Text, "A second bold command removes the markers");
+        ShowFind(true);
+        Replacement.Text = "観察";
+        Locate(1);
+        check(doc.Selection.StartPosition == note.Text.LastIndexOf("記録", StringComparison.Ordinal), "Next match crosses an emoji and a line ending");
+        ReplaceMatches(true);
+        check(Snapshot() == note.Text.Replace("記録", "観察"), "Replace all edits the native Markdown buffer");
+        HideFind();
+        doc.Undo();
+        check(Snapshot() == note.Text, "One Undo restores every replacement");
+        int at = note.Text.IndexOf('\n');
+        doc.Selection.SetRange(at, at);
+        check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n- [ ] \n記録", "Enter continues completed tasks as unchecked tasks");
+        check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n\n記録", "Enter on an empty task ends the list");
+        await Save();
+        await ToggleBookmark(note.Path);
+        check(bookmarks.Contains(note.Path) && Has(new Row(note.Path, ""), "ブックマークを解除"),
+            "Bookmark action updates the file menu");
+        await DailyNote();
+        var today = current!.Path;
+        Insert("今日の予定");
+        await DailyNote();
+        check(current.Path == today && Source() == "今日の予定", "Opening today's note twice keeps the first entry");
     }
 }

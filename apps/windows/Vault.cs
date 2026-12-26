@@ -74,14 +74,16 @@ internal record Candidate(string Insert, string Label, string Detail, string Kin
 internal record AttachmentFile(string Path, string Type, long Size, string File);
 
 public sealed record Row(string Path, string Title, string Detail = "", int Depth = 0,
-    bool IsFolder = false, bool Closed = false, bool Source = false)
+    bool IsFolder = false, bool Closed = false, bool Source = false, bool Bookmarked = false)
 {
-    public string Glyph => IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
+    public bool Attachment => !IsFolder && !Source && !Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+    public bool Editable => !Source && !Attachment;
+    public string Glyph => Bookmarked ? "\uE735" : Attachment ? "\uE723" : IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
     public Thickness Indent => new(Math.Min(80, Depth * 14), 0, 0, 0);
     public Visibility Details => Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     // The name of the row for a screen reader.
-    public override string ToString() => IsFolder ? $"{Title}、{(Closed ? "閉じたフォルダー" : "開いたフォルダー")}"
-        : Detail.Length == 0 ? Title : $"{Title}、{Detail}";
+    public override string ToString() => IsFolder ? $"{Title}  {(Closed ? Tr("Collapsed folder") : Tr("Expanded folder"))}"
+        : Detail.Length == 0 ? Title : $"{Title}  {Detail}";
 }
 
 internal sealed class Vault(string root)
@@ -95,7 +97,7 @@ internal sealed class Vault(string root)
     private static extern void sanukite_free(IntPtr result);
 
     public string Root { get; } = Path.GetFullPath(root);
-    public string Name => new DirectoryInfo(Root).Name;
+    public string Name => IsOfflineFolder ? Tr("Offline notes") : new DirectoryInfo(Root).Name;
     public static string OfflineFolder => Path.Combine(Preferences.Home, "オフラインメモ");
     public bool IsOfflineFolder => Root.Equals(OfflineFolder, StringComparison.OrdinalIgnoreCase);
 
@@ -104,7 +106,7 @@ internal sealed class Vault(string root)
     public Task<Note?> FirstNote(string? active, bool create = false) => Task.Run(async () =>
     {
         if (create) Directory.CreateDirectory(Root);
-        else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException("Vault の保存先を確認してください。");
+        else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
         return active == null ? null : await Read(active);
     });
 
@@ -116,11 +118,17 @@ internal sealed class Vault(string root)
             var payload = fields ?? new JsonObject();
             payload["op"] = op;
             payload["root"] = Root;
+            payload["language"] = UiText.Language;
             if (Workspace.IsSmoke && Environment.GetCommandLineArgs() is [_, "--smoke", "--startup", _])
                 payload["stateDir"] = Path.Combine(Directory.GetParent(Root)!.FullName, "state");
             cancel.ThrowIfCancellationRequested();
+            return Request<T>(payload);
+        }, cancel);
+
+    internal static T Request<T>(JsonObject payload)
+    {
             var result = sanukite_call(payload.ToJsonString());
-            if (result == IntPtr.Zero) throw new IOException("コアからの応答がありません。");
+            if (result == IntPtr.Zero) throw new IOException(Tr("The editor did not respond."));
             try
             {
                 using var json = JsonDocument.Parse(Marshal.PtrToStringUTF8(result)!);
@@ -133,11 +141,11 @@ internal sealed class Vault(string root)
                     throw new IOException(reason);
                 }
                 var info = (JsonTypeInfo<T>?)WireJson.Default.GetTypeInfo(typeof(T))
-                    ?? throw new InvalidOperationException($"Unknown response for {op}");
+                    ?? throw new InvalidOperationException($"Unknown response for {payload["op"]}");
                 return reply.GetProperty("data").Deserialize(info)!;
             }
             finally { sanukite_free(result); }
-        }, cancel);
+    }
 
     public Task Run(string op, JsonObject? fields = null) => Call<JsonElement>(op, fields);
     public Task<Note> Read(string path) => Call<Note>("read", new() { ["path"] = path });
@@ -168,6 +176,8 @@ internal sealed class Vault(string root)
     }
 }
 
+internal enum FileOrder { Name, Descending, Modified }
+
 internal sealed class Preferences
 {
     public static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sanukite", "Desktop");
@@ -175,6 +185,19 @@ internal sealed class Preferences
 
     public List<VaultSession> Vaults { get; set; } = [];
     public ElementTheme Theme { get; set; }
+    public string Language { get; set; } = "system";
+    public string Font { get; set; } = DefaultFont;
+    public string CodeFont { get; set; } = DefaultCodeFont;
+    public const string DefaultFont = "Yu Gothic UI";
+    public const string DefaultCodeFont = "Consolas";
+    public bool LimitWidth { get; set; } = true;
+    public bool SpellCheck { get; set; }
+    public bool ShowStats { get; set; } = true;
+    public bool ShowTools { get; set; } = true;
+    public int TabSize { get; set; } = 4;
+    public int AutoSaveDelay { get; set; } = 450;
+    public bool ContinueLists { get; set; } = true;
+    public FileOrder Order { get; set; }
     public double FontSize { get; set; } = 17;
     public bool Left { get; set; } = true;
     public bool Right { get; set; } = true;
@@ -220,7 +243,10 @@ internal sealed class VaultSession
     public List<string> Tabs { get; set; } = [];
     public Dictionary<string, Position> Positions { get; set; } = [];
     public Dictionary<string, Plugin> Plugins { get; set; } = [];
+    public HashSet<string> Pinned { get; set; } = [];
     public HashSet<string> Collapsed { get; set; } = [];
+    public bool NewNoteInFolder { get; set; }
+    public string AttachmentFolder { get; set; } = Tr("Attachments");
     public string? Peer { get; set; }
     public string? Provider { get; set; }
     public bool OsFolder { get; set; }
@@ -233,6 +259,7 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
     internal static Resume Prepare()
     {
         var settings = Workspace.IsSmoke ? new Preferences() : Preferences.Load();
+        UiText.Configure(Workspace.IsSmoke ? "ja" : settings.Language);
         var args = Environment.GetCommandLineArgs();
         string? root = null;
         if (Workspace.IsSmoke)

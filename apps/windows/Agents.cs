@@ -41,9 +41,8 @@ public sealed partial class Workspace
         var installed = await vault.Call<AgentList>("agentAvailability");
         if (closed || sending || activeTask != null) return;
         bool available = Model.SelectedIndex switch { 0 => installed.Codex, 1 => installed.Claude, _ => installed.Gemini };
-        Activity.Text = available ? "端末の CLI を使用" : "CLI のインストールとログインが必要です";
+        Activity.Text = available ? "" : Tr("{0} not found", Model.SelectedItem);
         SendButton.IsEnabled = available;
-        if (!available) Message($"{Model.SelectedItem} をインストールし、CLI からログインしてください。");
     }
     private void AgentClick(object sender, RoutedEventArgs e) => Guard(ToggleAgent);
     private async Task ToggleAgent()
@@ -53,7 +52,6 @@ public sealed partial class Workspace
         focused = false;
         Layout();
         if (!showAgent) { FocusEditor(); return; }
-        if (Messages.Children.Count == 0) ResetThread();
         Prompt.Focus(FocusState.Programmatic);
         await CheckAgents();
     }
@@ -64,7 +62,7 @@ public sealed partial class Workspace
     }
     private void ResetChat(object sender, RoutedEventArgs e)
     {
-        if (activeTask != null || sending) { Message("先に実行を停止してください。"); return; }
+        if (activeTask != null || sending) { Message(Tr("Stop the current request first.")); return; }
         Guard(async () => { await ReleaseResult(); ResetThread(); });
     }
     private void ResetThread()
@@ -73,7 +71,6 @@ public sealed partial class Workspace
         answer = null;
         Messages.Children.Clear();
         Prompt.Text = "";
-        Messages.Children.Add(Label("ログイン済みの CLI を使います。依頼内容と参照したノートが AI 提供元へ送られる場合があります。"));
     }
     private void SendOrStop(object sender, RoutedEventArgs e)
     {
@@ -87,8 +84,8 @@ public sealed partial class Workspace
         string name = Model.SelectedItem.ToString()!;
         string agent = Agents[Model.SelectedIndex];
         var owner = vault;
-        if (conversation == null && !await Confirm(name + " に依頼",
-            Label(vault.Root + "\n\n端末の CLI をこの Vault で実行します。依頼内容と参照したノートが AI 提供元へ送信される場合があります。CLI が直接行う変更には MCP の承認が適用されません。"), "送信")) return;
+        if (conversation == null && !await Confirm(Tr("Send to {0}", name),
+            Label(vault.Root + Tr("\n\nYour prompt and the notes accessed by the CLI may be sent to the AI provider. Direct file edits by the CLI bypass MCP approval.")), Tr("Send"))) return;
         if (vault != owner) return;
         await StartPrompt(owner, prompt, name, agent);
     }
@@ -96,7 +93,7 @@ public sealed partial class Workspace
     {
         sending = true;
         Model.IsEnabled = SendButton.IsEnabled = false;
-        Activity.Text = "起動中";
+        Activity.Text = Tr("Starting…");
         try
         {
             await Save();
@@ -108,11 +105,11 @@ public sealed partial class Workspace
             if (owner != vault || closed) { await owner.Run("agentStop", new() { ["id"] = result.Id }); return; }
             activeTask = result.Id;
             Prompt.Text = "";
-            Messages.Children.Add(Column(new TextBlock { Text = "あなた", Opacity = .7 },Label(prompt)));
+            Messages.Children.Add(Column(new TextBlock { Text = Tr("You"), Opacity = .7 },Label(prompt)));
             answer = Label("…");
             Messages.Children.Add(Column(new TextBlock { Text = name, Opacity = .7 },answer));
-            SendButton.Content = "停止";
-            Activity.Text = "実行中";
+            SendButton.Content = Tr("Stop");
+            Activity.Text = Tr("Running");
             Schedule(agentTimer, 280);
         }
         finally
@@ -120,7 +117,7 @@ public sealed partial class Workspace
             sending = false;
             Prompt.IsEnabled = true;
             SendButton.IsEnabled = true;
-            if (activeTask == null) { Model.IsEnabled = true; Activity.Text = "開始できませんでした"; }
+            if (activeTask == null) { Model.IsEnabled = true; Activity.Text = Tr("Could not start"); }
         }
     }
     private async Task ReadAgent()
@@ -142,14 +139,14 @@ public sealed partial class Workspace
             activeTask = null;
             agentTimer.Stop();
             Model.IsEnabled = true;
-            SendButton.Content = "送信";
+            SendButton.Content = Tr("Send");
             if (result.Success && result.Text != "")
-                Messages.Children.Add(ToolButton("選択した範囲に置換を提案", "ノート内の選択箇所と AI の応答の差分を確認",
+                Messages.Children.Add(ToolButton(Tr("Compare with selection"), Tr("Compare the response with selected text"),
                     () => ProposeAnswer(id)));
             if (result.Success && result.Files is { Length: > 0 } files)
-                Messages.Children.Add(ToolButton($"生成されたファイルを確認   {files.Length} 件", "回答に含まれるファイルと現在の内容の差分を確認してから保存",
+                Messages.Children.Add(ToolButton(Tr("Review files ({0})", files.Length), Tr("Compare files before saving"),
                     () => ProposeFiles(id)));
-            Activity.Text = result.Success ? "完了" : "失敗 · CLI のログイン状態を確認してください";
+            Activity.Text = result.Success ? Tr("Done") : Tr("Request failed. Check CLI sign-in.");
             ScheduleCheck();
         }
         catch { agentTimer.Stop(); throw; }
@@ -157,11 +154,11 @@ public sealed partial class Workspace
     }
     private Task ProposeAnswer(string id) => Navigate(async () =>
     {
-        if (id != finished || current == null) { Message("直前の応答だけを利用できます。"); return; }
+        if (id != finished || current == null) { Message(Tr("Only the latest response is available.")); return; }
         var selected = Editor.TextDocument.Selection;
         int start = TextMap.ByteAt(current.Text, selected.StartPosition);
         int end = TextMap.ByteAt(current.Text, selected.EndPosition);
-        if (start >= end) { Message("置き換えたい箇所をノート内で選択してください。"); return; }
+        if (start >= end) { Message(Tr("Select the text to replace.")); return; }
         var proposal = await vault.Call<Proposal>("agentPropose", new() { ["id"] = id, ["path"] = current.Path, ["version"] = current.Version, ["start"] = start, ["end"] = end });
         await Review([proposal]);
     });
@@ -169,7 +166,7 @@ public sealed partial class Workspace
     private Task<Proposal[]> OfferFiles(string id) => vault.Call<Proposal[]>("agentPropose", new() { ["id"] = id, ["files"] = true });
     private Task ProposeFiles(string id) => Navigate(async () =>
     {
-        if (id != finished) { Message("直前の応答だけを利用できます。"); return; }
+        if (id != finished) { Message(Tr("Only the latest response is available.")); return; }
         await Review(await OfferFiles(id));
     });
     private async Task ReleaseResult()
@@ -184,14 +181,14 @@ public sealed partial class Workspace
         activeTask = null;
         agentTimer.Stop();
         Model.IsEnabled = true;
-        SendButton.Content = "送信";
-        Activity.Text = "停止";
+        SendButton.Content = Tr("Send");
+        Activity.Text = Tr("Stop");
         await vault.Run("agentStop", new() { ["id"] = id });
     }
     private async Task EndAgent()
     {
         if (!agentConfigured) return;
-        if (sending) throw new IOException("AI の起動をお待ちください。");
+        if (sending) throw new IOException(Tr("Starting…"));
         await StopAgent();
         await ReleaseResult();
         showAgent = expanded = false;

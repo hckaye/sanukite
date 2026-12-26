@@ -333,8 +333,27 @@ impl Vault {
         Ok(first)
     }
     pub fn note(&self, path: &str) -> Result<Value> {
+        self.read_note(path, false)
+    }
+    fn read_note(&self, path: &str, allow_deletion: bool) -> Result<Value> {
         ensure!(note_path(path), "Markdown を選んでください");
-        let data = self.bytes(path)?.context("ノートが見つかりません")?;
+        let Some(data) = self.bytes(path)? else {
+            // Losing access to a folder must never close the editor as if a peer deleted a note.
+            if allow_deletion
+                && !self.has_unresolved_changes(path)?
+                && self
+                    .db
+                    .prepare(
+                        "SELECT 1 FROM outbox WHERE path=?1 AND body IS NULL
+                     UNION ALL SELECT 1 FROM shadow WHERE path=?1 AND body IS NULL
+                       AND NOT EXISTS(SELECT 1 FROM outbox WHERE path=?1)",
+                    )?
+                    .exists([path])?
+            {
+                return Ok(Value::Null);
+            }
+            bail!("ノートが見つかりません")
+        };
         Ok(json!({"path":path,"text":text_of(&data)?,"version":hash(&data)}))
     }
     pub(crate) fn has_unresolved_changes(&self, path: &str) -> Result<bool> {
@@ -530,6 +549,10 @@ impl Vault {
         match op {
             "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
             "read" => self.note(p()?),
+            "readCurrent" => {
+                let _guard = self.lock()?;
+                self.read_note(p()?, true)
+            }
             "missingNotes" => self.missing_notes(),
             "missingNote" => self.missing_note(p()?, None),
             "restoreMissing" => self.missing_note(p()?, Some(version()?)),

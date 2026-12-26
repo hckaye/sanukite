@@ -218,7 +218,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private suspend fun read(path: String) = io { it.obj("read", "path" to path).note() }
 
-    private fun show(value: Note, position: Position? = null, heading: String? = null) {
+    private fun show(value: Note, position: Position? = null, heading: String? = null, keepPanel: Boolean = false) {
         idle?.cancel()
         captureJob?.cancel()
         edit.load(value.text)
@@ -230,7 +230,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         display++
         ready = true
         status = if (note.version.isEmpty()) "新規メモ" else "端末に保存済み"
-        closePanel()
+        if (!keepPanel) closePanel()
         matching = emptyList()
         choices = emptyList()
         structure = Structure(emptyList(), emptyList(), emptyList())
@@ -734,11 +734,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(!external) { "外部フォルダの削除は保存元で行ってください。" }
         val base = note
         if (base.version.isNotEmpty()) io { it.run("delete", "path" to base.path, "version" to base.version) }
-        // The next start would look for this note.
-        prefs.edit().remove("$vaultName.path").apply()
-        stack.clear()
-        show(untitled())
+        closeDeleted()
         refreshLibrary(index = false)
+    }
+    private fun closeDeleted(keepPanel: Boolean = false) {
+        prefs.edit().remove("$vaultName.path").apply()
+        stack.removeAll { it.path == note.path }
+        show(untitled(), keepPanel = keepPanel)
     }
     fun attach(uri: Uri, insert: (String) -> Unit) = transition {
         val path = io { folders.attach(it, uri) }
@@ -1220,6 +1222,22 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (gate == SyncGate.REVIEW) connection = "同期の承認待ち"
         return canTransfer
     }
+    private suspend fun reloadCurrent(resolving: Boolean = false) {
+        val base = note
+        val rev = revision
+        if (dirty || edit.composing || base.version.isEmpty()) return
+        val fresh = io {
+            val value = it.run("readCurrent", "path" to base.path)
+            if (value === JSONObject.NULL) null else (value as JSONObject).note()
+        }
+        if (note !== base || !edit.captured(rev) || edit.composing || dirty || (busy && !resolving)) return
+        if (fresh == null) {
+            closeDeleted(keepPanel = true)
+            status = "削除されました。「削除・移動前のノートを復元」から確認できます。"
+        } else if (fresh.version != base.version) {
+            show(fresh, current, keepPanel = true)
+        }
+    }
     fun sync() {
         if (external) {
             if (!dirty && note.version.isNotEmpty()) reconcile(note.path)
@@ -1240,20 +1258,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (!applySyncGate(SyncGate.from(state))) return@task
                 connection = when {
                     state.getInt("conflicts") > 0 -> "要確認"
+                    state.getInt("drafts") > 0 -> "下書きを確認"
                     state.getInt("pending") > 0 -> "送信待ち"
                     else -> "同期済み"
                 }
-                val base = note
-                if (!dirty && base.version.isNotEmpty()) {
-                    val rev = revision
-                    val fresh = read(base.path)
-                    if (note === base && edit.captured(rev) && !dirty && fresh.version != base.version) {
-                        val visible = panel
-                        show(fresh, current)
-                        if (visible == Panel.SYNC) panel = visible
-                    }
-                }
                 if (state.optInt("received") > 0) refreshLibrary(index = false)
+                reloadCurrent()
             } catch (e: Exception) {
                 if (e !is CancellationException && selected === vault) {
                     connection = if (canTransfer) "送信待ち・再試行" else "接続を要確認"
@@ -1274,8 +1284,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         panel = Panel.CONFLICT
     }
     fun resolveConflict(id: String, choice: String, text: String) = transition {
+        val path = records.firstOrNull { it.getString("id") == id }?.getString("path")
         io { it.run("resolveConflict", "id" to id, "choice" to choice, "text" to text) }
         panel = Panel.CLOSED
+        if (path == note.path) reloadCurrent(resolving = true)
         refreshLibrary(index = false)
         sync()
     }

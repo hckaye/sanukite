@@ -41,8 +41,11 @@ fn restore_missing_notes_preserves_bytes_and_requires_the_previewed_version() {
     let path = "記録.md";
     let file = d.root.join(path);
     let original = "\u{feff}会議\r\n🌸\n";
+    let current = json!({"op":"readCurrent","path":path});
+    assert!(execute(&d.req(current.clone())).is_err());
     fs::write(&file, original).unwrap();
     let item = d.read();
+    assert_eq!(d.call(current.clone()), item);
     let delete = |version: &Value| d.call(json!({"op":"delete","path":path,"version":version}));
     let preview = || d.call(json!({"op":"missingNote","path":path}));
     let list = || d.call(json!({"op":"missingNotes"}));
@@ -673,5 +676,51 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
             2
         );
     }
+    let path = "記録.md";
+    let current = json!({"op":"readCurrent","path":path});
+    let version = b.read()["version"].clone();
+    b.call(json!({"op":"draft","path":path,"version":version,"text":"草稿"}));
+    let details = b.call(json!({"op":"syncDetails"}));
+    assert_eq!(details["drafts"], 1);
+    assert_eq!(details["pending"], 1);
+    assert_eq!(
+        details["items"],
+        json!([{"path":path,"operation":"update","bytes":6,"reason":"draft"}])
+    );
+    assert_eq!(sync(1)["sent"], 0);
+    let draft = &b.call(json!({"op":"drafts"}))[0];
+    b.call(json!({"op":"discard","id":draft["id"]}));
+    a.call(json!({"op":"delete","path":path,"version":version}));
+    assert_eq!(sync(0)["sent"], 1);
+    assert_eq!(sync(1)["conflicts"], 0);
+    assert!(b.call(current.clone()).is_null());
+    assert!(execute(&b.req(json!({"op":"read","path":path}))).is_err());
+    let prior = b.call(json!({"op":"missingNote","path":path}));
+    assert_eq!(prior["version"], version);
+    b.call(json!({"op":"restoreMissing","path":path,"version":version}));
+    assert_eq!(sync(1)["sent"], 1);
+    sync(0);
+    assert_eq!(a.call(current)["version"], version);
+
+    // Keep the local format, plus both inputs, after a hand-edited merge.
+    fs::write(b.root.join(path), "\u{feff}端末\r\n").unwrap();
+    a.save("同期先\n", &version);
+    sync(0);
+    assert_eq!(sync(1)["conflicts"], 1);
+    let conflict = &b.call(json!({"op":"conflicts"}))[0];
+    assert!(
+        conflict["choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("manual"))
+    );
+    b.call(json!({"op":"resolveConflict","id":conflict["id"],"choice":"manual","text":"統合\n"}));
+    assert_eq!(
+        fs::read_to_string(b.root.join(path)).unwrap(),
+        "\u{feff}統合\r\n"
+    );
+    let history = b.call(json!({"op":"history","path":path}));
+    assert_eq!(history[0]["text"], "同期先\n");
+    assert_eq!(history[1]["text"], "端末\n");
     server.abort();
 }

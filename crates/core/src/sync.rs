@@ -1,6 +1,6 @@
 use crate::cloud::{Official, Remote};
 use crate::{
-    vault::{note_path, rev, text_of, writing},
+    vault::{note_path, original_style, rev, text_of, writing},
     *,
 };
 use rusqlite::{OptionalExtension, params};
@@ -11,6 +11,16 @@ mod review;
 const EXTERNAL: &str = "sanukite-provider-v1:";
 
 type Body = Option<Vec<u8>>;
+fn conflict_choices(id: &str, path: &str) -> &'static [&'static str] {
+    if id.starts_with("copy-") {
+        &["both", "remote"]
+    } else if note_path(path) {
+        &["both", "local", "remote", "manual"]
+    } else {
+        &["both", "local", "remote"]
+    }
+}
+
 fn merge(path: &str, base: &Body, local: &Body, remote: &Body) -> Option<Body> {
     if local == remote || local == base {
         return Some(remote.clone());
@@ -77,11 +87,16 @@ impl Vault {
         Ok(())
     }
     fn status(&self) -> Result<Value> {
-        let (pending,conflicts,linked,review)=self.db.query_row(
-            "SELECT (SELECT count(*) FROM outbox),(SELECT count(*) FROM conflicts),EXISTS(SELECT 1 FROM sync_meta),EXISTS(SELECT 1 FROM sync_review)",
-            [],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?)))?;
+        let (pending, conflicts, drafts, linked, review) = self.db.query_row(
+            "SELECT (SELECT count(*) FROM outbox) +
+                    (SELECT count(DISTINCT path) FROM drafts WHERE path NOT IN (SELECT path FROM outbox)),
+                    (SELECT count(*) FROM conflicts), (SELECT count(DISTINCT path) FROM drafts),
+                    EXISTS(SELECT 1 FROM sync_meta), EXISTS(SELECT 1 FROM sync_review)",
+            [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,
+                        r.get::<_,bool>(3)?,r.get::<_,bool>(4)?)))?;
         Ok(
-            json!({"pending":if linked {pending}else{0},"conflicts":conflicts,"linked":linked,"review":review}),
+            json!({"pending":if linked {pending}else{0},"conflicts":conflicts,
+                  "drafts":drafts,"linked":linked,"review":review}),
         )
     }
     fn scan_local(&self) -> Result<()> {
@@ -208,8 +223,34 @@ impl Vault {
         Ok(())
     }
     fn pending_paths(&self) -> Result<Vec<String>> {
-        Ok(self.db.prepare("SELECT path FROM outbox WHERE path NOT IN (SELECT path FROM conflicts UNION SELECT path FROM drafts)")?
-            .query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(self
+            .db
+            .prepare("SELECT path FROM outbox")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    // Edits can arrive while an earlier file is uploading. Check eligibility and
+    // snapshot the exact revision under the edit lock, then release it before I/O.
+    fn pending_change(&self, path: &str, limit: usize) -> Result<Option<(String, Body, i64)>> {
+        let _lock = self.lock()?;
+        if self.has_unresolved_changes(path)? {
+            return Ok(None);
+        }
+        let change = self
+            .db
+            .query_row(
+                "SELECT id,outbox.body,COALESCE(seq,0) FROM outbox LEFT JOIN shadow USING(path)
+             WHERE path=? AND COALESCE(length(outbox.body),0)<=?",
+                params![path, limit],
+                |r| Ok((r.get(0)?, r.get::<_, Body>(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((_, body, _)) = &change
+            && &self.bytes(path)? != body
+        {
+            return Ok(None);
+        }
+        Ok(change)
     }
     fn ack(&self, path: &str, seq: i64, body: Option<&[u8]>, change: &str) -> Result<()> {
         let tx = writing(&self.db)?;
@@ -242,12 +283,11 @@ impl Vault {
             }
             let mut stale = false;
             for path in self.pending_paths()? {
-                let Some((change,body,base))=self.db.query_row(
-                    "SELECT id,outbox.body,COALESCE(seq,0) FROM outbox LEFT JOIN shadow USING(path) WHERE path=?",
-                    [&path],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Body>(1)?,r.get::<_,i64>(2)?))).optional()? else{continue};
-                if self.bytes(&path)? != body {
+                let Some((change, body, base)) =
+                    self.pending_change(&path, sanukite_transport::MAX_FILE)?
+                else {
                     continue;
-                }
+                };
                 match client.push(&change, &path, base, body.as_deref()) {
                     Ok(seq) => {
                         self.ack(&path, seq, body.as_deref(), &change)?;
@@ -353,18 +393,11 @@ impl Vault {
         persist(&remote)?;
         let mut pending = self.pending_paths()?.into_iter().peekable();
         while let Some(path) = pending.next() {
-            let Some((change, body)) = self
-                .db
-                .query_row("SELECT id,body FROM outbox WHERE path=?", [&path], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Body>(1)?))
-                })
-                .optional()?
+            let Some((change, body, _)) =
+                self.pending_change(&path, sanukite_transport::MAX_FILE)?
             else {
                 continue;
             };
-            if self.bytes(&path)? != body {
-                continue;
-            }
             if snapshot.id.starts_with("github:") && (body.is_some() || remote.contains_key(&path))
             {
                 // Group small notes into one optimistic commit. Bound both RAM and request sizes.
@@ -372,10 +405,11 @@ impl Vault {
                 let mut batch = vec![(path, change, body)];
                 while batch.len() < 64 && length < 4_000_000 {
                     let Some(next) = pending.peek() else { break };
-                    let Some((change,data))=self.db.query_row(
-                        "SELECT id,body FROM outbox WHERE path=? AND COALESCE(length(body),0)<=?",
-                        params![next,4_000_000-length],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Body>(1)?))).optional()? else{break};
-                    if data.is_none() && !remote.contains_key(next) || self.bytes(next)? != data {
+                    let Some((change, data, _)) = self.pending_change(next, 4_000_000 - length)?
+                    else {
+                        break;
+                    };
+                    if data.is_none() && !remote.contains_key(next) {
                         break;
                     }
                     length += data.as_ref().map_or(0, Vec::len);
@@ -447,9 +481,14 @@ impl Vault {
         )?;
         let current = self.bytes(&path)?;
         if current != local {
+            let next = if entry.starts_with("copy-") {
+                format!("copy-{}", id())
+            } else {
+                id()
+            };
             self.db.execute(
                 "UPDATE conflicts SET id=?,local=? WHERE id=?",
-                params![id(), current, entry],
+                params![next, current, entry],
             )?;
             bail!("編集中に変更されました。最新の差分を確認してください");
         }
@@ -461,18 +500,16 @@ impl Vault {
             "先に下書きを確認してください"
         );
         let choice = field(r, "choice")?;
-        if entry.starts_with("copy-") {
-            ensure!(
-                matches!(choice, "both" | "remote"),
-                "同期先を安全に上書きできません。「両方を保持」で別名保存してください"
-            );
-        }
+        ensure!(
+            conflict_choices(entry, &path).contains(&choice),
+            "この版は上書きや手動統合ができません。「両方を保持」で別名保存してください"
+        );
         let body = match choice {
             "remote" => remote.clone(),
             "local" => local.clone(),
             "manual" => {
-                ensure!(note_path(&path), "ノート以外は手動統合できません");
-                Some(field(r, "text")?.as_bytes().to_vec())
+                let original = local.as_deref().or(remote.as_deref()).unwrap_or_default();
+                Some(original_style(field(r, "text")?, original))
             }
             "both" => {
                 if let Some(bytes) = &local
@@ -493,6 +530,12 @@ impl Vault {
         self.commit(&path, &rev(local.as_deref()), body.as_deref(), false)?;
         let tx = writing(&self.db)?;
         if body != remote {
+            if let Some(bytes) = &remote {
+                tx.execute(
+                    "INSERT INTO history VALUES(?,?,?,?)",
+                    params![id(), path, rev(Some(bytes)), bytes],
+                )?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",
                 params![path, id(), body],
@@ -634,16 +677,27 @@ impl Vault {
             }
             "status" => self.status(),
             "conflicts" => {
-                let display = |b: Body| {
-                    b.map(|data| {
-                        text_of(&data)
-                            .unwrap_or_else(|_| format!("添付ファイル ({} bytes)", data.len()))
-                    })
-                };
                 let mut q = self
                     .db
                     .prepare("SELECT id,path,local,remote FROM conflicts")?;
-                let rows=q.query_map([],|row|Ok(json!({"id":row.get::<_,String>(0)?,"path":row.get::<_,String>(1)?,"local":display(row.get(2)?),"remote":display(row.get(3)?)})))?;
+                let rows = q.query_map([], |row| {
+                    let id: String = row.get(0)?;
+                    let path: String = row.get(1)?;
+                    let display = |b: Body| {
+                        b.map(|data| {
+                            if note_path(&path)
+                                && let Ok(text) = text_of(&data)
+                            {
+                                return text;
+                            }
+                            format!("添付ファイル ({} bytes)", data.len())
+                        })
+                    };
+                    Ok(
+                        json!({"id":id,"path":path,"choices":conflict_choices(&id,&path),
+                              "local":display(row.get(2)?),"remote":display(row.get(3)?)}),
+                    )
+                })?;
                 Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
             }
             "resolveConflict" => self.resolve_conflict(r),

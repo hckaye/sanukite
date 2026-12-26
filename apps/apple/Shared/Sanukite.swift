@@ -596,17 +596,39 @@ struct Conflict: View {
     @ObservedObject var desk: Desk
     let record: Version
     @State private var merged = ""
+    @State private var pending: String?
+    private var decision: String {
+        switch pending {
+        case "local": return "端末の版を使用しますか？"
+        case "remote": return "同期先の版を使用しますか？"
+        default: return "統合した内容を保存しますか？"
+        }
+    }
     var body: some View {
         Text("この端末").font(.headline)
         Text(record.local ?? "（削除）").textSelection(.enabled)
         Text("同期先").font(.headline)
         Text(record.remote ?? "（削除）").textSelection(.enabled)
         Button("両方を保持") { choose("both") }
-        Button("端末の版を使用") { choose("local") }
-        Button("同期先の版を使用") { choose("remote") }
-        TextEditor(text: $merged).frame(minHeight: 120).onAppear { merged = record.local ?? "" }
-            .accessibilityLabel("統合した内容")
-        Button("手動統合して保存") { choose("manual") }
+            .confirmationDialog(decision, isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), titleVisibility: .visible, presenting: pending) { choice in
+                Button("適用", role: .destructive) { choose(choice) }
+                Button("キャンセル", role: .cancel) {}
+            } message: { choice in
+                if (choice == "local" && record.local == nil) || (choice == "remote" && record.remote == nil) {
+                    Text("このファイルを削除します。")
+                } else { Text("両方の版を選んだ内容で置き換えます。") }
+            }
+        if record.choices?.contains("local") == true {
+            Button("端末の版を使用") { pending = "local" }
+        }
+        Button("同期先の版を使用") { pending = "remote" }
+        if record.choices?.contains("manual") == true {
+            TextEditor(text: $merged).frame(minHeight: 120).onAppear { merged = record.local ?? record.remote ?? "" }
+                .accessibilityLabel("統合した内容")
+            Button("手動統合して保存") { pending = "manual" }
+        }
     }
     private func choose(_ choice: String) { desk.settle(record.id, choice: choice, merged: merged) }
 }

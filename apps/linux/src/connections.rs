@@ -130,6 +130,7 @@ impl Ui {
                 "再接続が必要です"
             }
             Ok(s) if s["conflicts"] != 0 => "要確認",
+            Ok(s) if s["drafts"] != 0 => "下書きを確認",
             Ok(s) if s["pending"] != 0 || self.dirty.get() => "送信待ち",
             Ok(_) => "同期済み",
         };
@@ -517,8 +518,14 @@ impl Ui {
             false,
         ));
         let choices = choice("残す版");
-        for choice in ["両方を保持", "この端末", "同期先", "手動統合"] {
-            choices.append_text(choice);
+        let options = c["choices"].as_array().unwrap();
+        for choice in options {
+            choices.append_text(match choice.as_str() {
+                Some("both") => "両方を保持",
+                Some("local") => "この端末",
+                Some("remote") => "同期先",
+                _ => "手動統合",
+            });
         }
         choices.set_active(Some(0));
         layout.append(&choices);
@@ -526,7 +533,9 @@ impl Ui {
         {
             return Ok(());
         }
-        let choice = ["both", "local", "remote", "manual"][choices.active().unwrap_or(0) as usize];
+        let choice = options[choices.active().unwrap_or(0) as usize]
+            .as_str()
+            .unwrap();
         let mut text = String::new();
         if choice == "manual" {
             let v = gtk::TextView::builder()
@@ -534,7 +543,12 @@ impl Ui {
                 .height_request(210)
                 .build();
             speak_as(&v, "統合した内容");
-            v.buffer().set_text(c["local"].as_str().unwrap_or(""));
+            v.buffer().set_text(
+                c["local"]
+                    .as_str()
+                    .or_else(|| c["remote"].as_str())
+                    .unwrap_or(""),
+            );
             if self.ask("統合した内容", &scroll(&v), "保存", "").await != gtk::ResponseType::Accept
             {
                 return Ok(());
@@ -558,7 +572,9 @@ impl Ui {
         let path = self.page.borrow().path.clone();
         if c["path"] == path {
             if choice != "both" && choice != "manual" && c[choice].is_null() {
-                self.load(Page::blank(), 0)
+                self.config.borrow_mut().tabs.retain(|p| p != &path);
+                self.load(Page::blank(), 0);
+                self.remember()?;
             } else {
                 self.load(self.read(&path).await?, self.text.cursor_position());
             }

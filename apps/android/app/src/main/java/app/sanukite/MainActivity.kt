@@ -619,12 +619,36 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             fun version(key: String) = if (record.isNull(key)) "（削除）" else record.getString(key)
             Compare("この端末", version("local"))
             Compare("リモート", version("remote"))
-            var merged by remember(id) { mutableStateOf(if (record.isNull("local")) "" else version("local")) }
-            OutlinedTextField(merged, { merged = it }, label = { Text("手動統合") })
+            val choices = record.getJSONArray("choices").let { items ->
+                List(items.length()) { items.getString(it) }
+            }
+            var merged by remember(id) { mutableStateOf(if (record.isNull("local")) version("remote") else version("local")) }
+            var saving by remember(id) { mutableStateOf<String?>(null) }
+            if ("manual" in choices) OutlinedTextField(merged, { merged = it }, label = { Text("手動統合") })
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                for ((choice, title) in listOf("both" to "両方を保持", "local" to "端末", "remote" to "リモート", "manual" to "統合")) {
-                    TextButton({ d.resolveConflict(id, choice, merged) }) { Text(title) }
+                for (choice in choices) {
+                    val title = when (choice) {
+                        "both" -> "両方を保持"
+                        "local" -> "端末"
+                        "remote" -> "リモート"
+                        else -> "統合"
+                    }
+                    TextButton({
+                        if (choice == "both") d.resolveConflict(id, choice, merged) else saving = choice
+                    }) { Text(title) }
                 }
+            }
+            saving?.let { choice ->
+                val title = when (choice) {
+                    "local" -> "端末の版を採用しますか？"
+                    "remote" -> "リモートの版を採用しますか？"
+                    else -> "統合した内容を保存しますか？"
+                }
+                AlertDialog(onDismissRequest = { saving = null }, title = { Text(title) },
+                    text = { Text(if (choice != "manual" && record.isNull(choice))
+                        "このファイルを削除します。" else "両方の版を選んだ内容で置き換えます。") },
+                    dismissButton = { TextButton({ saving = null }) { Text("キャンセル") } },
+                    confirmButton = { TextButton({ saving = null; d.resolveConflict(id, choice, merged) }) { Text("適用") } })
             }
         } else {
             val text = record.getString("text")

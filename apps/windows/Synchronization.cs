@@ -505,6 +505,7 @@ public sealed partial class Workspace
             }
             if (session.Provider == null && !closed) Guard(() => WatchChanges(vault, SyncKey()));
             syncLabel = result.Conflicts > 0 ? $"要確認   {result.Conflicts}" :
+                result.Drafts > 0 ? $"下書きを確認   {result.Drafts}" :
                 result.Pending > 0 ? $"送信待ち   {result.Pending}" : "同期済み";
             if (result.Received > 0) { rescan = true; ScheduleCheck(); }
         }
@@ -529,9 +530,13 @@ public sealed partial class Workspace
         var item = entries.First(c => c.Path == path);
         var left = Body("この端末", item.Local ?? "（削除）");
         var right = Body("同期先", item.Remote ?? "（削除）");
-        var choices = new ComboBox { ItemsSource = new[]{"両方を保持", "この端末の版", "同期先の版", "手動で統合"}, SelectedIndex = 0, Header = "残す版" };
+        var labels = item.Choices.Select(value => value switch
+        {
+            "both" => "両方を保持", "local" => "この端末の版", "remote" => "同期先の版", _ => "手動で統合"
+        }).ToArray();
+        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = "残す版" };
         if (!await Confirm(path, Column(left, right, choices), "次へ")) return;
-        string choice = new[]{"both","local","remote","manual"}[choices.SelectedIndex];
+        string choice = item.Choices[choices.SelectedIndex];
         var manual = Body("統合した内容", item.Local ?? item.Remote ?? "", true);
         if (choice == "manual" && !await Confirm("手動で統合", Column(right = Body("同期先", item.Remote ?? "（削除）"), manual), "保存")) return;
         if (choice is "local" or "remote" && !await Confirm("選択した版を採用", Label("もう一方の内容を置き換えます。"), "採用")) return;

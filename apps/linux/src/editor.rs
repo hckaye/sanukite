@@ -572,11 +572,12 @@ impl Ui {
             return Ok(());
         }
         let root = self.root();
-        let page = self.read(&path).await?;
+        let page: Option<Page> =
+            serde_json::from_value(self.call("readCurrent", json!({"path":path})).await?)?;
         if self.root() != root
             || self.page.borrow().path != path
             || self.page.borrow().version != version
-            || page.version == version
+            || page.as_ref().is_some_and(|p| p.version == version)
         {
             return Ok(());
         }
@@ -585,8 +586,17 @@ impl Ui {
             self.report("外部で変更されました。下書きから両方の内容を回収できます。");
             return Ok(());
         }
-        self.load(page, self.text.cursor_position());
-        self.report("外部の変更を読み込みました。");
+        if let Some(page) = page {
+            self.load(page, self.text.cursor_position());
+            self.report("外部の変更を読み込みました。");
+        } else {
+            self.config.borrow_mut().tabs.retain(|p| p != &path);
+            self.load(Page::blank(), 0);
+            self.remember()?;
+            self.report(&format!(
+                "{path} は削除されました。「削除・移動前のノートを復元」から確認できます。"
+            ));
+        }
         Ok(())
     }
     pub async fn save(&self) -> Result<()> {

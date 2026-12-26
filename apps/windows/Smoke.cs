@@ -179,6 +179,11 @@ public sealed partial class Workspace
             Check(absent.Contains("朝.md") && restoredMorning.Text == "# 記録" &&
                 (await vault.Read("夜明け.md")).Text == restoredMorning.Text,
                 "Restore the previous path without replacing the renamed note");
+            await Open(restoredMorning.Path);
+            await vault.Run("delete", new() { ["path"] = restoredMorning.Path, ["version"] = restoredMorning.Version });
+            await CheckExternal();
+            Check(current is { Version.Length: 0 } && session.Active == null &&
+                !session.Tabs.Contains(restoredMorning.Path), "A confirmed deletion closes the clean note");
             await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
             SelectMode("live");

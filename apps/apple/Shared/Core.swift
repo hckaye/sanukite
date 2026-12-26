@@ -21,6 +21,7 @@ struct Version: Decodable, Identifiable {
     let id: String
     let path, version: String?
     let text, local, remote: String?
+    let choices: [String]?
 }
 struct Proposal: Decodable, Identifiable {
     let id: String
@@ -66,7 +67,7 @@ struct Connected: Decodable {
     }
 }
 struct SyncResult: Decodable {
-    let pending, conflicts, received: Int
+    let pending, conflicts, drafts, received: Int
     let review: Bool
 }
 struct SyncStatus: Decodable {
@@ -302,7 +303,7 @@ struct Core {
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
-        if ["read", "list", "search", "searchPage", "index", "history", "backlinks", "resolve", "linkCandidates",
+        if ["read", "readCurrent", "list", "search", "searchPage", "index", "history", "backlinks", "resolve", "linkCandidates",
             "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote"]
             .contains(operation) {

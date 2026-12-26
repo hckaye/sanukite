@@ -60,12 +60,12 @@ internal record Pairing(string Credentials, string Vault, string? Origin);
 internal record Authorization(string Url, string Pending,
     [property: System.Text.Json.Serialization.JsonPropertyName("user_code")] string? UserCode, int? Interval);
 internal record UpdatedKey(string Credentials);
-internal record SyncResult(int Pending, int Conflicts, int Sent, int Received, bool Review);
+internal record SyncResult(int Pending, int Conflicts, int Drafts, int Sent, int Received, bool Review);
 internal record SyncPreview(string Token, int LocalCount, long LocalBytes, int RemoteCount, long RemoteBytes,
     int Overlap, string[] Samples, string Action);
 internal record SyncItem(string Path, string Operation, long Bytes, string Reason);
 internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total);
-internal record Conflict(string Id, string Path, string? Local, string? Remote);
+internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
 internal record Reading(string Text, bool Closed, bool Success, string Session, string[]? Files = null);
 internal record ResourceId(string Id);

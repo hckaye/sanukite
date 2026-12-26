@@ -637,20 +637,30 @@ public sealed partial class Workspace : UserControl
         if (rescan) { rescan = false; Guard(Refresh); }
         if (current.Version == "") return;
         var note = current;
-        var latest = await vault.Read(note.Path);
-        if (current != note || latest.Version == current.Version) return;
+        var owner = vault;
+        var latest = await owner.Call<Note?>("readCurrent", new() { ["path"] = note.Path });
+        if (owner != vault || current != note || closing || closed || latest?.Version == current.Version) return;
         if (dirty || composing || navigating || dialogOpen)
         {
-            waitingExternal = latest.Version;
+            waitingExternal = latest?.Version ?? "";
             State.Text = "要確認";
             Message("外部で変更されました。下書きから両方の内容を確認できます。", InfoBarSeverity.Warning);
             return;
         }
         var returnFocus = Editor.FocusState != FocusState.Unfocused;
         var before = FocusManager.GetFocusedElement(Shell.XamlRoot) as Control;
-        LoadNote(latest, Here, reveal: false);
+        if (latest == null)
+        {
+            session.Tabs.Remove(note.Path);
+            LoadNote(Blank(), reveal: false);
+            Message($"{note.Path} は削除されました。「削除・移動前のノートを復元」から確認できます。");
+        }
+        else
+        {
+            LoadNote(latest, Here, reveal: false);
+            Message("外部の変更を読み込みました。");
+        }
         if (!returnFocus) before?.Focus(FocusState.Programmatic);
-        Message("外部の変更を読み込みました。");
     }
 
     private async Task Refresh()

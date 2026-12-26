@@ -12,18 +12,20 @@ impl Vault {
         if result["linked"] == true {
             // Never return a queued note, draft or attachment to a status view.
             let mut q = tx.prepare(
-                "WITH paths AS (SELECT path FROM outbox UNION SELECT path FROM conflicts)
+                "WITH draft AS (SELECT path,sum(length(CAST(body AS BLOB))) AS bytes FROM drafts GROUP BY path),
+                 paths AS (SELECT path FROM outbox UNION SELECT path FROM conflicts UNION SELECT path FROM draft)
                  SELECT p.path,
-                    CASE WHEN o.path IS NULL THEN 'download'
-                         WHEN o.body IS NULL THEN 'delete'
+                    CASE WHEN o.path IS NULL AND c.id IS NOT NULL THEN 'download'
+                         WHEN o.path IS NOT NULL AND o.body IS NULL THEN 'delete'
                          WHEN s.body IS NULL THEN 'create' ELSE 'update' END,
-                    CASE WHEN o.path IS NULL THEN COALESCE(length(c.remote),0)
+                    CASE WHEN o.path IS NULL THEN COALESCE(length(c.remote),d.bytes,0)
                          ELSE COALESCE(length(o.body),0) END,
                     CASE WHEN c.id IS NOT NULL THEN 'conflict'
-                         WHEN EXISTS(SELECT 1 FROM drafts d WHERE d.path=p.path) THEN 'draft'
+                         WHEN d.path IS NOT NULL THEN 'draft'
                          ELSE 'pending' END AS reason, count(*) OVER()
                  FROM paths p LEFT JOIN outbox o ON p.path=o.path
                     LEFT JOIN conflicts c ON p.path=c.path LEFT JOIN shadow s ON p.path=s.path
+                    LEFT JOIN draft d ON d.path=p.path
                  ORDER BY reason,p.path LIMIT 50",
             )?;
             let mut rows = q.query([])?;

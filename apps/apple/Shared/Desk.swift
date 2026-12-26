@@ -797,12 +797,15 @@ private struct VaultSnapshot {
     func remove() {
         transition {
             try await self.core.run("delete", ["path": self.note.path, "version": self.note.version])
-            // The next start would look for this note, and not open a folder without it.
-            self.defaults.removeObject(forKey: "position." + self.core.root.path)
-            self.stack = []
-            self.show(self.untitled())
+            self.closeDeleted()
             self.refreshLibrary(index: false)
         }
+    }
+    private func closeDeleted(keepPanel: Bool = false) {
+        let path = note.path
+        defaults.removeObject(forKey: "position." + core.root.path)
+        stack.removeAll { $0.position.path == path }
+        show(untitled(), keepPanel: keepPanel)
     }
     func attach(_ file: URL) {
         transition {
@@ -1213,6 +1216,19 @@ private struct VaultSnapshot {
             return try await authenticated(type, operation, current, fields: fields, retry: false)
         }
     }
+    private func reloadCurrent(resolving: Bool = false) async throws {
+        let rev = revision, current = core, path = note.path
+        guard !dirty, !composing, !note.version.isEmpty else { return }
+        let latest = try await current.get(Note?.self, "readCurrent", ["path": path])
+        guard rev == revision, current.root == core.root, note.path == path,
+              (!busy || resolving), !dirty, !composing else { return }
+        if let latest {
+            if latest.version != note.version { show(latest, at: position, keepPanel: true) }
+        } else {
+            closeDeleted(keepPanel: true)
+            status = "削除されました。「削除・移動前のノートを復元」から確認できます。"
+        }
+    }
     func sync() {
         if core.selectedFolder && syncPhase == .unlinked && ready {
             let rev = revision
@@ -1243,19 +1259,17 @@ private struct VaultSnapshot {
             do {
                 let result = try await self.authenticated(SyncResult.self, "sync", current)
                 if result.review { self.requireReview(); return }
-                self.connection = result.conflicts > 0 ? "要確認" : result.pending > 0 ? "送信待ち" : "同期済み"
+                if result.conflicts > 0 { self.connection = "要確認" }
+                else if result.drafts > 0 { self.connection = "下書きを確認" }
+                else { self.connection = result.pending > 0 ? "送信待ち" : "同期済み" }
                 if result.received > 0 { self.refreshLibrary(index: false) }
-                let rev = self.revision
-                if !self.dirty && !self.note.version.isEmpty {
-                    let latest = try await current.get(Note.self, "read", ["path": self.note.path])
-                    if rev == self.revision && !self.busy && !self.dirty && !self.composing && latest.version != self.note.version {
-                        self.show(latest, at: self.position, keepPanel: self.panel != nil)
-                    }
-                }
+            } catch is CancellationError {
+                return
             } catch {
                 self.connection = "送信待ち・再試行"
                 throw error
             }
+            try await self.reloadCurrent()
         }
     }
     func conflicts() {
@@ -1269,8 +1283,10 @@ private struct VaultSnapshot {
     }
     func settle(_ id: String, choice: String, merged: String) {
         transition {
+            let path = self.records.first { $0.id == id }?.path
             try await self.core.run("resolveConflict", ["id": id, "choice": choice, "text": merged])
             self.panel = nil
+            if path == self.note.path { try await self.reloadCurrent(resolving: true) }
             self.refreshLibrary(index: false)
             self.sync()
         }

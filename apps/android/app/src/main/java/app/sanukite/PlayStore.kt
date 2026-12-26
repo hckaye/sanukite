@@ -48,13 +48,13 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
             override fun onBillingSetupFinished(result: BillingResult) {
                 connecting = false
                 if (result.responseCode == BillingClient.BillingResponseCode.OK) query()
-                else message = "ストアを利用できません"
+                else message = tr("Store unavailable.")
             }
             override fun onBillingServiceDisconnected() {
                 generation++
                 confirmed = false
                 connecting = false
-                message = "接続を確認して復元してください"
+                message = tr("Check your connection and restore purchases.")
             }
         })
     }
@@ -74,7 +74,7 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
         client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build()) { result, list ->
             if (id != generation) return@queryPurchasesAsync
             if (result.responseCode != BillingClient.BillingResponseCode.OK) {
-                message = "購入情報を確認できません"
+                message = tr("Couldn’t verify purchase details.")
                 return@queryPurchasesAsync
             }
             val purchase = list.firstOrNull { productId in it.products }
@@ -87,13 +87,13 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
         removed = value
         prefs.edit().putBoolean("removed", value).apply()
         confirmed = true
-        message = if (value) "広告削除を購入済み" else ""
+        message = if (value) tr("Ad removal purchased") else ""
     }
 
     private fun verify(purchase: Purchase, id: Long) {
         confirmed = false
         if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) {
-            message = "購入確定を待っています"
+            message = tr("Purchase pending")
             return
         }
         scope.launch {
@@ -119,12 +119,12 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
                 }.getOrNull()
             }
             if (id != generation) return@launch
-            if (valid != true) { message = "購入を検証できません。後で再試行してください"; return@launch }
+            if (valid != true) { message = tr("Couldn’t verify purchase. Try again later."); return@launch }
             apply(true)
             if (!purchase.isAcknowledged) {
                 val params = AcknowledgePurchaseParams.newBuilder().setPurchaseToken(purchase.purchaseToken).build()
                 client.acknowledgePurchase(params) {
-                    if (it.responseCode != BillingClient.BillingResponseCode.OK) message = "ストアへの確認を再試行します"
+                    if (it.responseCode != BillingClient.BillingResponseCode.OK) message = tr("Retrying store verification")
                 }
             }
         }
@@ -164,8 +164,8 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
                     val offer = product.subscriptionOfferDetails?.firstOrNull { it.offerId == null } ?: return@mapNotNull null
                     val price = offer.pricingPhases.pricingPhaseList.singleOrNull() ?: return@mapNotNull null
                     val period = when (price.billingPeriod) {
-                        "P1M" -> "月額"
-                        "P1Y" -> "年額"
+                        "P1M" -> tr("Monthly")
+                        "P1Y" -> tr("Yearly")
                         else -> return@mapNotNull null
                     }
                     Plan(product, offer.offerToken, period + " " + price.formattedPrice)
@@ -183,7 +183,7 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
             desk.reservePurchase(account.uuid)
             currentCoroutineContext().ensureActive()
             check(client.isReady && !activity.isFinishing && !activity.isDestroyed && plan in plans) {
-                "ストアの状態が変わりました。再試行してください。"
+                tr("Store status changed. Try again.")
             }
             val product = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(plan.product)
                 .setOfferToken(plan.offer).build()
@@ -191,11 +191,11 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
                 .setObfuscatedAccountId(account.uuid).build()
             val result = client.launchBillingFlow(activity, options)
             if (result.responseCode == BillingClient.BillingResponseCode.OK) confirmed = false
-            else cloud.message = "購入画面を開けません。契約状態を確認してください。"
+            else cloud.message = tr("Can’t open checkout. Check your subscription.")
         } catch (cancel: CancellationException) { throw cancel }
-        catch (error: IllegalStateException) { cloud.message = error.message ?: "購入枠を確認できません。" }
-        catch (_: Unauthorized) { cloud.message = "ログインし直してください。" }
-        catch (_: Exception) { cloud.message = "購入枠を確認できません。接続と契約状態を確認してください。" }
+        catch (error: IllegalStateException) { cloud.message = error.forDisplay("Can’t verify purchase eligibility.") }
+        catch (_: Unauthorized) { cloud.message = tr("Sign in again.") }
+        catch (_: Exception) { cloud.message = tr("Can’t verify purchase eligibility. Check your connection and subscription.") }
         finally { preparing = false }
     }
     fun restorePlans() {
@@ -208,19 +208,19 @@ class PlayStore(private val activity: Activity, private val scope: CoroutineScop
     }
     private fun claim(purchase: Purchase) {
         if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) {
-            cloud.message = "購入の確定を待っています"
+            cloud.message = tr("Purchase pending")
             return
         }
         scope.launch {
             try {
                 val info = desk.claim(purchase.purchaseToken).await()
                 if (!info.active || purchase.accountIdentifiers?.obfuscatedAccountId != info.uuid) {
-                    cloud.message = "契約アカウントを確認してください"
+                    cloud.message = tr("Check your subscription account.")
                     return@launch
                 }
                 cloud.message = ""
                 // Subscription acknowledgement is part of the server-side verification.
-            } catch (_: Exception) { cloud.message = "ログインして契約を復元してください" }
+            } catch (_: Exception) { cloud.message = tr("Sign in to restore your subscription.") }
         }
     }
 }

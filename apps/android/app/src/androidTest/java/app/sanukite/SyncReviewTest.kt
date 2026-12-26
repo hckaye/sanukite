@@ -34,8 +34,8 @@ class SyncReviewTest {
             {"path":"日誌.md","bytes":50,"operation":"update","reason":"draft"},
             {"path":"古い画像.png","bytes":0,"operation":"delete","reason":"pending"}]}"""))
         assertEquals(52, details.total)
-        assertEquals("競合", details.items[0].reason)
-        assertEquals("下書きの確認待ち", details.items[1].reason)
-        assertEquals("削除", details.items[2].operation)
+        assertEquals(tr("Conflict"), details.items[0].reason)
+        assertEquals(tr("Draft pending review"), details.items[1].reason)
+        assertEquals(tr("Delete"), details.items[2].operation)
     }
 }

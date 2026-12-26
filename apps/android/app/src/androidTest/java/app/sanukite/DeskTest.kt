@@ -1,7 +1,11 @@
 package app.sanukite
 
 import android.os.Bundle
+import android.graphics.Typeface
+import android.util.TypedValue
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.descendants
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -37,6 +41,50 @@ class DeskTest {
         work(desk)
     }
 
+    @Test fun typographyAppliesToTheEditorAndPersists() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("editor") { onMain { desk.ready && root.descendants.any { it is NativeEditor } } }
+            val prefs = desk.preferences
+            val font = prefs.font
+            val size = prefs.size
+            val spacing = prefs.spacing
+            try {
+                onMain {
+                    desk.panel = Panel.SETTINGS
+                    prefs.textFont("monospace")
+                    prefs.textSize(23)
+                    prefs.lineHeight(18)
+                }
+                until("typography applied") { onMain {
+                    val editor = root.descendants.filterIsInstance<NativeEditor>().first()
+                    val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 23f, editor.resources.displayMetrics)
+                    editor.typeface == Typeface.create("monospace", Typeface.NORMAL) &&
+                        editor.textSize == px && editor.lineSpacingMultiplier == 1.8f
+                } }
+                val loaded = EditorPreferences(instrumentation.targetContext.getSharedPreferences("desk", 0))
+                assertEquals("monospace", loaded.font)
+                assertEquals(23, loaded.size)
+                assertEquals(18, loaded.spacing)
+                onMain { prefs.resetType() }
+                assertEquals("", prefs.font)
+                assertEquals(17, prefs.size)
+            } finally {
+                onMain {
+                    prefs.textFont(font)
+                    prefs.textSize(size)
+                    prefs.lineHeight(spacing)
+                    desk.closePanel()
+                }
+            }
+        }
+    }
+
     @Test fun aPanelOpensAtItsTopAfterAScrolledOne() {
         fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
             listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::nodes)
@@ -50,16 +98,77 @@ class DeskTest {
             pages.mkdirs()
             for (i in 10 until 50) File(pages, "page-$i.html").writeText("<p>$i</p>\n")
             onMain { desk.vaults = List(40) { "Vault $it" }; desk.panel = Panel.VAULT }
-            until("the top of the first panel") { shown("Vault 管理") }
+            until("the top of the first panel") { shown(tr("Vaults")) }
             until("its end") {
                 window().firstOrNull { down in it.actionList }?.performAction(down.id)
                 Thread.sleep(400)
-                shown("設定　広告")
+                shown(tr("Settings"))
             }
             onMain { desk.listSources() }
-            try { until("the top of the next panel", 10) { shown("HTML アプリとソース") && shown("$name/page-10.html") } }
+            try { until("the top of the next panel", 10) { shown(tr("HTML apps and sources")) && shown("$name/page-10.html") } }
             finally { pages.deleteRecursively() }
             onMain { desk.closePanel() }
+        }
+    }
+
+    @Test fun movingAFolderKeepsTheActiveNoteTabsAndHistory() {
+        val folder = "移動-" + UUID.randomUUID()
+        val renamed = "$folder-2"
+        started { desk ->
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            action { desk.createFolder(folder) }
+            until("empty folder in tree") { onMain { folder in desk.folderPaths } }
+            action { desk.createNote("$folder/朝") }
+            onMain { desk.toggleBookmark("$folder/朝.md") }
+            until("bookmark added") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            action { desk.createNote("$folder/昼", "$folder/朝.md") }
+            action { desk.rename(renamed, folder, folder = true) }
+            until("bookmark moved") { onMain { "$renamed/朝.md" in desk.bookmarks } }
+            assertEquals("$renamed/昼.md", onMain { desk.note.path })
+            assertEquals(listOf("$renamed/朝.md", "$renamed/昼.md"), onMain { desk.tabs.filter { it.startsWith(renamed) } })
+            action { desk.back() }
+            assertEquals("$renamed/朝.md", onMain { desk.note.path })
+            action { desk.trash("$renamed/昼.md") }
+            assertEquals("$renamed/朝.md", onMain { desk.note.path })
+            action { desk.trash() }
+            action { desk.deleteFolder(renamed) }
+            until("folder and bookmark removed") { onMain {
+                desk.folderPaths.none { it.startsWith(folder) } && desk.bookmarks.none { it.startsWith(folder) }
+            } }
+        }
+    }
+
+    @Test fun followingAMissingLinkAsksFirstAndNeverOverwritesANewFile() {
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            val title = "参照-" + UUID.randomUUID()
+            fun follow(target: String) {
+                onMain { desk.resolve(target) }
+                until("creation prompt") { onMain { desk.missingLink == "$target.md" } }
+            }
+            follow(title)
+            onMain { desk.settleMissingLink(false) }
+            assertTrue(!File(files, "$title.md").exists())
+            follow(title)
+            onMain { desk.settleMissingLink(true) }
+            until("created note") { onMain { !desk.busy && desk.note.path == "$title.md" } }
+            assertEquals("", File(files, "$title.md").readText())
+            val collision = "$title-2"
+            follow(collision)
+            val occupied = File(files, "$collision.md")
+            occupied.writeText("# 既存の内容\n")
+            try {
+                onMain { desk.settleMissingLink(true) }
+                until("write rejected") { onMain { !desk.busy && desk.problem.isNotBlank() } }
+                assertEquals("# 既存の内容\n", occupied.readText())
+                assertEquals("$title.md", onMain { desk.note.path })
+            } finally { occupied.delete() }
+            onMain { desk.trash() }
+            until("cleanup") { onMain { !desk.busy } }
         }
     }
 

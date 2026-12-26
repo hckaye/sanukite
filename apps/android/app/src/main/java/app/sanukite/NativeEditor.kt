@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.text.*
 import android.text.style.*
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.KeyEvent
@@ -28,6 +29,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var paintMode: Mode? = null
     private var accent = 0
     private var paintedAccent = 0
+    private var paintedSize = 0
+    private var paintedSpacing = 0
+    private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
     private val input by lazy { keyListener }
     private val capture = Runnable { snapshot(immediate = false) }
     private var restyleQueued = false
@@ -91,9 +95,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         val pad = (20 * resources.displayMetrics.density).toInt()
         setPadding(pad, pad, pad, pad * 4)
         textSize = 17f
-        speakAs("Markdown 本文")
+        speakAs("Markdown body")
         doOnTextChanged { value, start, before, count ->
             if (!loading && value != null) {
+                clearMatch()
                 desk.changed(start, before, count, value.length)
                 bufferRevision = desk.revision
                 removeCallbacks(capture)
@@ -111,6 +116,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val connection = super.onCreateInputConnection(outAttrs) ?: return null
         return object : InputConnectionWrapper(connection, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                if (newCursorPosition == 1 && text?.toString() == "\n" && continueList()) return true
+                return super.commitText(text, newCursorPosition)
+            }
             override fun finishComposingText(): Boolean {
                 val result = super.finishComposingText()
                 // Some IMEs only remove composing spans on confirmation, without a text edit.
@@ -139,9 +148,25 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             desk.cursorEnd = end
         }
     }
-    fun update(foreground: Int, primary: Int) {
+    fun update(foreground: Int, primary: Int, face: Typeface) {
         if (currentTextColor != foreground) setTextColor(foreground)
-        accent = primary
+        if (accent != primary) {
+            accent = primary
+            highlightColor = androidx.core.graphics.ColorUtils.setAlphaComponent(primary, 76)
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                textCursorDrawable?.mutate()?.let { it.setTint(primary); textCursorDrawable = it }
+            }
+        }
+        val preferences = desk.preferences
+        if (typeface != face) typeface = face
+        if (paintedSize != preferences.size) {
+            paintedSize = preferences.size
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, paintedSize.toFloat())
+        }
+        if (paintedSpacing != preferences.spacing) {
+            paintedSpacing = preferences.spacing
+            setLineSpacing(0f, paintedSpacing / 10f)
+        }
         if (shown != desk.display) {
             val index = desk.cursor
             val end = desk.cursorEnd
@@ -240,7 +265,83 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val first = desk.matching.firstOrNull()
         if (keyCode == KeyEvent.KEYCODE_TAB && event.hasNoModifiers() && first != null && complete(first)) return true
+        if (keyCode == KeyEvent.KEYCODE_TAB && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON)) &&
+            desk.mode != Mode.READ && !composing && desk.panel == Panel.CLOSED) {
+            format(if (event.isShiftPressed) LineStyle.OUTDENT else LineStyle.INDENT)
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
         return super.onKeyDown(keyCode, event)
+    }
+    private fun continueList(): Boolean {
+        if (!desk.preferences.smartLists || !isEnabled || hasSelection() || selectionStart <= 0 ||
+            composing || desk.mode == Mode.READ || desk.panel != Panel.CLOSED) return false
+        val caret = selectionStart
+        val start = text.lastIndexOf('\n', caret - 1) + 1
+        if (caret - start > 4096) return false
+        val prefix = listContinuation(TextUtils.substring(text, start, caret)) ?: return false
+        if (prefix.isEmpty() && (caret == length() || text[caret] == '\n')) {
+            text.delete(start, caret)
+            setSelection(start)
+        } else replace("\n" + prefix)
+        return true
+    }
+    fun wikiLink() {
+        if (hasSelection()) wrap("[[", "]]") else replace("[[")
+    }
+    fun wrap(left: String, right: String = left) {
+        if (composing || desk.mode == Mode.READ || !isEnabled || selectionStart < 0) return
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        val selected = TextUtils.substring(text, start, end)
+        val around = start >= left.length && end + right.length <= length() &&
+            TextUtils.substring(text, start - left.length, start) == left &&
+            TextUtils.substring(text, end, end + right.length) == right
+        requestFocus()
+        if (around) {
+            text.replace(start - left.length, end + right.length, selected)
+            setSelection(start - left.length, end - left.length)
+        } else {
+            text.replace(start, end, left + selected + right)
+            setSelection(start + left.length, end + left.length)
+        }
+        snapshot(immediate = false)
+    }
+    internal fun format(style: LineStyle) {
+        if (composing || desk.mode == Mode.READ || !isEnabled || selectionStart < 0) return
+        val first = minOf(selectionStart, selectionEnd)
+        val last = maxOf(selectionStart, selectionEnd)
+        val start = text.lastIndexOf('\n', first - 1) + 1
+        val stop = if (last > first && text[last - 1] == '\n') last
+            else text.indexOf('\n', last).let { if (it == -1) length() else it }
+        val lines = TextUtils.substring(text, start, stop)
+        val changed = formatLines(lines, style)
+        if (lines == changed) return
+        requestFocus()
+        text.replace(start, stop, changed)
+        val end = start + changed.length
+        if (first == last) setSelection((first + changed.length - lines.length).coerceIn(start, end))
+        else setSelection(start, end)
+        snapshot(immediate = false)
+    }
+    fun clearMatch() { text?.removeSpan(searchHighlight) }
+    fun showMatch(revision: Long, start: Int, end: Int) {
+        if (bufferRevision != revision || composing || !desk.findOpen || start !in 0 until end || end > length()) return
+        text.setSpan(searchHighlight, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        setSelection(start, end)
+        bringPointIntoView(start)
+    }
+    fun replaceMatch(revision: Long, start: Int, end: Int, value: String): Boolean {
+        if (composing || !isEnabled || desk.mode == Mode.READ || !desk.findOpen ||
+            bufferRevision != revision || desk.revision != revision || start !in 0 until end || end > length()) return false
+        beginBatchEdit()
+        try {
+            clearMatch()
+            text.replace(start, end, value)
+            setSelection(start + value.length)
+        } finally { endBatchEdit() }
+        snapshot()
+        return true
     }
     fun replace(value: String, delta: Int = 0, completion: Boolean = false) {
         if (composing || desk.mode == Mode.READ) return
@@ -260,10 +361,11 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
 }
 
 /** Names a field for a screen reader. A content description can get in the way of the text in it, a hint does not. */
-internal fun EditText.speakAs(name: String) {
+internal fun EditText.speakAs(label: String) {
     accessibilityDelegate = object : View.AccessibilityDelegate() {
         override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
             super.onInitializeAccessibilityNodeInfo(host, info)
+            val name = tr(label)
             info.hintText = name
             if (text.isNullOrEmpty()) {
                 info.text = name

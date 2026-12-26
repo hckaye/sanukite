@@ -2,6 +2,92 @@ package app.sanukite
 
 const val LONG_NOTE = 64_000
 
+private val listMarker = Regex("""^([ \t]*)(?:([-+*])|(\d{1,9})([.)]))[ \t]+(\[[xX ]\]([ \t]+|$))?""")
+
+/** null lets the IME handle Enter, an empty prefix ends a list. */
+internal fun listContinuation(line: String): String? {
+    val match = listMarker.find(line) ?: return null
+    if (line.substring(match.value.length).isBlank()) return ""
+    val (indentation, bullet, number, delimiter, task) = match.destructured
+    val marker = if (bullet.isNotEmpty()) bullet else (number.toInt() + 1).toString() + delimiter
+    return indentation + marker + if (task.isEmpty()) " " else " [ ] "
+}
+
+internal enum class LineStyle(val prefix: String) {
+    INDENT("    "), OUTDENT(""), HEADING("# "), QUOTE("> "), TASK("- [ ] "), BULLET("- "), NUMBER("1. ")
+}
+
+internal fun formatLines(block: String, style: LineStyle): String {
+    val endsOnBreak = block.endsWith('\n')
+    val lines = block.removeSuffix("\n").split('\n')
+    val list = style == LineStyle.TASK || style == LineStyle.BULLET || style == LineStyle.NUMBER
+    val remove = lines.all { line ->
+        val content = line.trimStart(' ', '\t')
+        when (style) {
+            LineStyle.INDENT, LineStyle.OUTDENT -> false
+            LineStyle.NUMBER -> listMarker.find(content)?.groups?.get(3) != null
+            LineStyle.TASK -> listMarker.find(content)?.groups?.get(5) != null
+            LineStyle.BULLET -> listMarker.find(content)?.let { it.groups[2] != null && it.groups[5] == null } == true
+            else -> content.startsWith(style.prefix)
+        }
+    }
+    var number = 0
+    return lines.joinToString("\n", postfix = if (endsOnBreak) "\n" else "") { line ->
+        when (style) {
+            LineStyle.INDENT -> style.prefix + line
+            LineStyle.OUTDENT -> if (line.startsWith('\t')) line.drop(1)
+                else line.drop(line.take(4).takeWhile { it == ' ' }.length)
+            else -> {
+                val content = line.trimStart(' ', '\t')
+                val indent = line.substring(0, line.length - content.length)
+                val body = when {
+                    list -> content.drop(listMarker.find(content)?.value?.length ?: 0)
+                    remove -> content.removePrefix(style.prefix)
+                    else -> content
+                }
+                val prefix = when {
+                    remove -> ""
+                    style == LineStyle.NUMBER -> (++number).toString() + ". "
+                    else -> style.prefix
+                }
+                indent + prefix + body
+            }
+        }
+    }
+}
+
+internal data class TextMatch(val start: Int, val number: Int, val count: Int, val previous: Int, val next: Int)
+
+/** Keep only the two neighbouring offsets even when a large note has millions of matches. */
+internal fun findText(text: String, query: String, from: Int, matchCase: Boolean): TextMatch? {
+    if (query.isEmpty()) return null
+    var first = -1
+    var second = -1
+    var last = -1
+    var start = -1
+    var previous = -1
+    var next = -1
+    var count = 0
+    var number = 0
+    var offset = 0
+    while (offset <= text.length - query.length) {
+        val at = text.indexOf(query, startIndex = offset, ignoreCase = !matchCase)
+        if (at < 0) break
+        count++
+        if (count == 1) first = at else if (count == 2) second = at
+        if (start < 0 && at >= from) {
+            start = at
+            number = count
+            previous = last
+        } else if (start >= 0 && next < 0) next = at
+        last = at
+        offset = at + query.length
+    }
+    if (count == 0) return null
+    if (start < 0) return TextMatch(first, 1, count, last, if (second < 0) first else second)
+    return TextMatch(start, number, count, if (previous < 0) last else previous, if (next < 0) first else next)
+}
+
 /** The prefix and suffix untouched by every EditText change since the last capture.
  * Only the middle needs copying from the live Editable, even after IME rewrites.
  * The immutable pieces can be joined off the UI thread without sharing an Editable. */
@@ -161,10 +247,10 @@ fun replacement(before: String, after: String, limit: Int = 12_000): String {
     var tail = 0
     while (tail < old.size - start && tail < new.size - start &&
         old[old.size - 1 - tail] == new[new.size - 1 - tail]) tail++
-    val result = StringBuilder("${start + 1} 行目からの置換\n\n")
+    val result = StringBuilder(tr("Changes from line {0}", start + 1)).append("\n\n")
     for ((mark, lines) in listOf("− " to old.subList(start, old.size - tail), "+ " to new.subList(start, new.size - tail))) {
         for (line in lines) {
-            if (result.length > limit) return result.append("…（以下省略）").toString()
+            if (result.length > limit) return result.append(tr("… (truncated)")).toString()
             result.append(mark).append(line).append('\n')
         }
     }

@@ -12,12 +12,18 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-enum class Panel { CLOSED, NOTES, OUTLINE, COMMANDS, COMMAND_LIST, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP }
-enum class Mode(val title: String) { LIVE("ライブ"), RAW("原文"), READ("閲覧") }
+enum class Panel { CLOSED, NOTES, TABS, BOOKMARKS, TEMPLATES, OUTLINE, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP }
+enum class Mode(private val label: String) {
+    LIVE("Edit"), RAW("Source"), READ("Read");
+    val title get() = tr(label)
+}
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
                     val search: SearchPosition? = null, val blank: Boolean = false)
 
@@ -31,7 +37,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val current = vault
         official.reservePurchase(current, account)
         check(current === vault && panel == Panel.SYNC && official.account?.uuid == account &&
-            official.account?.active == false) { "アカウントと契約状態を確認してください。" }
+            official.account?.active == false) { tr("Check your account and subscription.") }
     }
     fun signIn(open: (Uri) -> Unit) {
         cancelOAuth()
@@ -49,17 +55,32 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         reviewConnection("official", "Vault $slot")
     }
     fun deleteAccount(uuid: String) = transition {
-        check(syncing?.isActive != true) { "同期完了後に操作してください" }
+        check(syncing?.isActive != true) { tr("Wait for sync to finish.") }
         official.delete(vault, uuid)
         if (provider == "official") disconnect()
     }
     private val prefs = app.getSharedPreferences("desk", 0)
+    val preferences = EditorPreferences(prefs)
     private val folders = Folders(app)
     private val serial = Mutex()
     private val parser = Mutex()
     private val folderLock = Mutex()
     private val queued = mutableSetOf<String>()
     private val stack = mutableStateListOf<Position>()
+    private val tabPositions = mutableMapOf<String, Position>()
+    val tabs = mutableStateListOf<String>()
+    var folderPaths by mutableStateOf<List<String>>(emptyList())
+        private set
+    var bookmarks by mutableStateOf<List<String>>(emptyList())
+        private set
+    var templates by mutableStateOf<List<String>>(emptyList())
+        private set
+    var collapsedFolders by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var findOpen by mutableStateOf(false)
+    var replaceOpen by mutableStateOf(false)
+    var findRevision by mutableLongStateOf(0)
+        private set
     private var idle: Job? = null
     private var captureJob: Job? = null
     private var analysis: Job? = null
@@ -74,16 +95,26 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var syncAgain = false
     private val edit = EditBuffer()
     val revision get() = edit.revision
+    val textReady get() = !edit.pending && !edit.composing
     private var parsedRevision = -1L
     val annotationsReady get() = parsedRevision == revision
-    private var vault = Bridge(app, prefs.getString("vault", null) ?: "メモ")
+    private var vault = Bridge(app, prefs.getString("vault", null) ?: run {
+        val initial = if (File(app.filesDir, "vaults/メモ").isDirectory) "メモ" else tr("Notes")
+        prefs.edit().putString("vault", initial).apply()
+        initial
+    })
     private var key = PairKey(app, vault.name)
 
     var vaultName by mutableStateOf(vault.name)
     var vaults by mutableStateOf(listOf(vault.name))
     var panel by mutableStateOf(Panel.CLOSED)
-    var mode by mutableStateOf(Mode.LIVE)
-    var status by mutableStateOf("準備中")
+    var focusSearch by mutableStateOf(false)
+    fun showNotes(search: Boolean) {
+        focusSearch = search
+        panel = Panel.NOTES
+    }
+    var mode by mutableStateOf(preferences.view)
+    var status by mutableStateOf("Loading")
     var linked by mutableStateOf(key.has())
     var external by mutableStateOf(folders.linked(vault.name))
     var provider by mutableStateOf(prefs.getString("provider." + vault.name, "").orEmpty())
@@ -100,7 +131,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var waiting: Authorization? = null
     var deviceCode by mutableStateOf("")
     var visit by mutableStateOf("")
-    var connection by mutableStateOf(if (external) "OS フォルダ" else if (linked) "接続を確認中" else "端末のみ")
+    var connection by mutableStateOf(if (external) "Device folder" else if (linked) "Checking connection" else "On this device")
     var problem by mutableStateOf("")
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
     var ready by mutableStateOf(false)
@@ -128,6 +159,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var scanningFolder by mutableStateOf(false)
     var folderIssues by mutableStateOf(emptyList<FolderIssue>())
     var choices by mutableStateOf<List<String>>(emptyList())
+    var missingLink by mutableStateOf<String?>(null)
+        private set
     private var choiceHeading: String? = null
     var backlinks by mutableStateOf<List<String>>(emptyList())
     var records by mutableStateOf<List<JSONObject>>(emptyList())
@@ -195,20 +228,21 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         task {
             val saved = try { if (path.isEmpty()) null else read(path) }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { problem = "直前のノートを開けません。端末の新規メモを開きました。"; null }
+            catch (_: Exception) { problem = tr("Couldn’t reopen the last note. A new local note is open."); null }
             show(saved ?: untitled(), if (saved != null) previous else null)
             refreshLibrary()
             vaults = io(::available)
         }
     }
 
-    private fun untitled() = Note(
-        LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss-SSS")) + ".md", "", ""
-    )
+    private fun untitled(parent: String = ""): Note {
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss-SSS"))
+        return Note(childPath(parent, "$stamp.md"), "", "")
+    }
     private fun task(action: suspend () -> Unit) = viewModelScope.launch {
         try { action() }
         catch (cancel: CancellationException) { throw cancel }
-        catch (e: Exception) { problem = e.message ?: "操作を完了できませんでした" }
+        catch (e: Exception) { problem = e.forDisplay() }
     }
     private suspend fun <T> io(work: suspend (Bridge) -> T): T {
         val selected = vault
@@ -221,6 +255,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun show(value: Note, position: Position? = null, heading: String? = null, keepPanel: Boolean = false) {
         idle?.cancel()
         captureJob?.cancel()
+        if (value.path != note.path) {
+            findOpen = false
+            mode = if (value.version.isEmpty() && preferences.view == Mode.READ) Mode.LIVE else preferences.view
+        }
         edit.load(value.text)
         note = value
         cursor = position?.offset?.coerceIn(0, source.length) ?: 0
@@ -229,10 +267,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         dirty = false
         display++
         ready = true
-        status = if (note.version.isEmpty()) "新規メモ" else "端末に保存済み"
+        status = if (note.version.isEmpty()) "New note" else "Saved"
         if (!keepPanel) closePanel()
         matching = emptyList()
         choices = emptyList()
+        missingLink = null
         structure = Structure(emptyList(), emptyList(), emptyList())
         persist()
         analyze(heading)
@@ -241,6 +280,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun persist() {
         if (note.version.isEmpty()) return
+        if (note.path !in tabs) tabs.add(note.path)
         prefs.edit().putString("vault", vaultName).putString("$vaultName.path", note.path)
             .putInt("$vaultName.cursor", cursorEnd.coerceAtMost(cursor)).putInt("$vaultName.end", cursorEnd.coerceAtLeast(cursor))
             .putInt("$vaultName.scroll", scroll).apply()
@@ -248,7 +288,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun changed(start: Int, removed: Int, inserted: Int, length: Int) {
         edit.changed(start, removed, inserted, length)
         dirty = true
-        status = "編集中"
+        status = "Editing"
         idle?.cancel()
         captureJob?.cancel()
         analysis?.cancel()
@@ -270,6 +310,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun captured(rev: Long, text: String, composing: Boolean) {
         if (!edit.accept(rev, text, composing)) return
+        if (findOpen && !composing) findRevision = rev
         if (!composing) analyze()
         idle?.cancel()
         idle = task {
@@ -301,7 +342,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val base = note
         val text = source
         val rev = revision
-        status = "保存中"
+        status = "Saving"
         try {
             val saved = io { it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note() }
             if (base.path != note.path) return
@@ -309,7 +350,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             persist()
             if (edit.captured(rev)) {
                 dirty = false
-                status = "端末に保存済み"
+                status = "Saved"
                 if (linked) sync()
                 if (external) reconcile(saved.path)
             }
@@ -320,7 +361,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
             refresh()
         } catch (error: Exception) {
-            status = "要確認・下書きを確認"
+            status = "Review draft"
             throw error
         }
     }
@@ -331,7 +372,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             try {
                 serial.withLock {
                     save()
-                    check(!dirty) { "入力の確定後に再試行してください" }
+                    check(!dirty) { tr("Finish typing before trying again.") }
+                    if (note.version.isNotEmpty()) tabPositions[note.path] = current
                     action()
                 }
             } finally { busy = false }
@@ -339,14 +381,36 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null) = transition {
         val from = current.copy(search = origin)
-        val destination = if (path == null) untitled() else read(path)
+        val parent = if (preferences.sameFolder) note.path.substringBeforeLast('/', "") else ""
+        val destination = if (path == null) untitled(parent) else read(path)
         val term = origin?.query?.trim().orEmpty()
-        val selected = if (term.isEmpty()) null else withContext(Dispatchers.Default) {
+        val selected = if (term.isEmpty()) path?.let { tabPositions[it] }?.takeIf { heading == null } else withContext(Dispatchers.Default) {
             val offset = destination.text.indexOf(term, ignoreCase = true)
             if (offset < 0) null else Position(destination.path, offset, 0, offset + term.length)
         }
         if (note.version.isNotEmpty() || origin != null) stack.add(from)
         show(destination, selected, heading)
+    }
+    fun nextTab(step: Int) {
+        if (tabs.isEmpty()) return
+        val at = tabs.indexOf(note.path)
+        val next = if (at < 0) tabs.last() else tabs[(at + step).mod(tabs.size)]
+        if (next != note.path) go(next)
+    }
+    private fun forgetTab(path: String) {
+        tabs.remove(path)
+        tabPositions.remove(path)
+    }
+    fun closeTab(path: String = note.path) = transition {
+        val at = tabs.indexOf(path)
+        if (path != note.path) { forgetTab(path); return@transition }
+        val candidates = tabs.drop(at + 1) + tabs.take(at.coerceAtLeast(0)).asReversed()
+        val next = io { db -> candidates.firstOrNull { db.vault.resolve(it).exists() } }
+        val destination = next?.let { read(it) } ?: untitled()
+        for (missing in candidates.takeWhile { it != next }) forgetTab(missing)
+        forgetTab(path)
+        if (next == null) prefs.edit().remove("$vaultName.path").apply()
+        show(destination, next?.let { tabPositions[it] })
     }
     fun closePanel() {
         if (panel == Panel.APP && sourceDirty) {
@@ -354,6 +418,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             return
         }
         closeSource()
+        missingLink = null
+        templates = emptyList()
         commandList = null
         reviewItems = emptyList()
         reviewSelected = emptySet()
@@ -370,9 +436,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             while (canGoBack) {
                 val last = stack.last()
                 if (last.blank || io { it.vault.resolve(last.path).exists() }) break
+                forgetTab(last.path)
                 stack.removeAt(stack.lastIndex)
             }
-            check(canGoBack) { "前に開いていたノートは削除されています。" }
+            check(canGoBack) { tr("The previous note was deleted.") }
             val position = stack.last()
             val previous = if (position.blank) Note(position.path, "", "") else read(position.path)
             stack.removeAt(stack.lastIndex)
@@ -436,9 +503,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 var build = index
                 do {
                     val generation = inventoryRevision
-                    val names = io { db -> db.list("list").strings().map { Hit(it) } }
+                    val (names, dirs, saved) = io { db ->
+                        Triple(db.list("list").strings().map { Hit(it) }, db.list("folders").strings(),
+                            db.list("bookmarks").strings())
+                    }
                     if (generation == inventoryRevision) {
                         files = names
+                        folderPaths = dirs
+                        bookmarks = saved
+                        collapsedFolders = collapsedFolders.intersect(dirs.toSet())
                         search(query)
                     }
                     if (build) io { it.run("index") }
@@ -497,7 +570,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 hits = result.items
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (activeSearch === pending) searchError = error.message ?: "検索に失敗しました。"
+                if (activeSearch === pending) searchError = error.forDisplay("Search failed.")
             } finally {
                 if (activeSearch === pending) {
                     activeSearch = null
@@ -508,10 +581,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun followHeading(title: String, remember: Boolean = true) {
         val heading = structure.outline.firstOrNull { it.first.equals(title, true) }
-        if (heading != null && annotationsReady) jump(heading.second, remember) else problem = "見出しが見つかりません"
+        if (heading != null && annotationsReady) jump(heading.second, remember) else problem = tr("Heading not found.")
     }
     fun chooseLink(path: String) = go(path, heading = choiceHeading)
+    fun settleMissingLink(create: Boolean) {
+        val path = missingLink ?: return
+        missingLink = null
+        if (create) createNote(path)
+    }
     fun resolve(target: String) = task {
+        val origin = panel
         val heading = target.substringAfter('#', "").takeIf { it.isNotEmpty() }
         if (target.startsWith("#")) {
             followHeading(heading.orEmpty())
@@ -525,7 +604,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val files = io { sourceTargets(target, from, it.sources()) }
             if (generation != display) return@task
             when (files.size) {
-                0 -> problem = "該当するファイルはありません"
+                0 -> problem = tr("File not found.")
                 1 -> showSource(files.first())
                 else -> { sources = files; panel = Panel.SOURCES }
             }
@@ -538,7 +617,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         choiceHeading = heading
         choices = found
         when (choices.size) {
-            0 -> problem = "該当するノートはありません"
+            0 -> {
+                val path = io { it.obj("newLinkPath", "target" to target).opt("path") as? String }
+                if (generation != display || panel != origin) return@task
+                if (path.isNullOrBlank()) problem = tr("Note not found.") else missingLink = path
+            }
             1 -> chooseLink(choices.first())
             else -> panel = Panel.OUTLINE
         }
@@ -580,7 +663,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         sourceEntry = entry
         page = opened?.getOrNull()
-        pageError = opened?.exceptionOrNull()?.message.orEmpty()
+        pageError = opened?.exceptionOrNull()?.forDisplay("Couldn’t display this page.").orEmpty()
         sourceFile = file
         sourceState = null
         sourceDirty = false
@@ -652,7 +735,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sourceNotice = ""
         if (opened != null) {
             page = opened.getOrNull()
-            pageError = opened.exceptionOrNull()?.message.orEmpty()
+            pageError = opened.exceptionOrNull()?.forDisplay("Couldn’t display this page.").orEmpty()
         }
         then()
     }
@@ -674,11 +757,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         if (opened != null) {
             page = opened.getOrNull()
-            pageError = opened.exceptionOrNull()?.message.orEmpty()
-            if (shown != null) sourceNotice = "ファイルが変更されたため、読み込み直しました。"
+            pageError = opened.exceptionOrNull()?.forDisplay("Couldn’t display this page.").orEmpty()
+            if (shown != null) sourceNotice = tr("Reloaded after an external change.")
         }
         if (latest.version != file.version) {
-            if (sourceDirty) sourceNotice = "このファイルは外部で変更されました。保存するときに両方の内容を確認できます。"
+            if (sourceDirty) sourceNotice = tr("This file changed outside the app. Review both versions when you save.")
             else {
                 sourceFile = latest
                 sourceState = null
@@ -705,18 +788,116 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sourceNotice = ""
         if (shown != null) viewModelScope.launch(Dispatchers.IO) { runCatching { shown.vault.closePage(shown) } }
     }
-    fun rename(path: String) = transition {
-        check(!external) { "外部フォルダでは保存元で改名し、新たに取り込んでください。" }
-        check(note.version.isNotEmpty()) { "最初の行を入力してから変更してください" }
-        val base = note
-        val to = if (path.endsWith(".md", true)) path else "$path.md"
-        val renamed = io { it.obj("rename", "path" to base.path, "version" to base.version, "to" to to, "suggestLinks" to true) }
-        stack.replaceAll {
-            val search = it.search?.run { if (anchor == base.path) copy(anchor = to) else this }
-            it.copy(path = if (it.path == base.path) to else it.path, search = search)
-        }
-        show(renamed.note(), current)
+    fun toggleFolder(path: String) {
+        collapsedFolders = if (path in collapsedFolders) collapsedFolders - path else collapsedFolders + path
+    }
+    fun collapseAll(collapse: Boolean) {
+        collapsedFolders = if (collapse) folderPaths.toSet() else emptySet()
+    }
+    private fun reveal(path: String) {
+        collapsedFolders = collapsedFolders.filterNot { path.startsWith("$it/") }.toSet()
+        search("")
+    }
+    fun createFolder(path: String) = transition {
+        check(!external)
+        io { it.run("createFolder", "path" to path) }
+        reveal(path)
         refreshLibrary(index = false)
+    }
+    fun deleteFolder(path: String) = transition {
+        check(!external)
+        io { it.run("deleteFolder", "path" to path) }
+        if (note.version.isEmpty() && note.path.startsWith("$path/")) show(untitled(), keepPanel = true)
+        refreshLibrary(index = false)
+    }
+    fun bookmarkAction(path: String) = if (path in bookmarks) tr("Remove bookmark") else tr("Add bookmark")
+    fun toggleBookmark(path: String) = task {
+        val owner = vault
+        serial.withLock {
+            if (vault !== owner) return@withLock
+            val enabled = path !in bookmarks
+            bookmarks = io { it.list("setBookmark", "path" to path, "enabled" to enabled).strings() }
+            inventoryRevision++
+            if (panel == Panel.COMMANDS) closePanel()
+        }
+    }
+    fun openDailyNote() = transition {
+        val today = LocalDate.now().toString()
+        val daily = io { it.obj("dailyNote", "date" to today).note() }
+        if (daily.path == note.path && daily.version == note.version) closePanel()
+        else openCreated(daily, editBlank = daily.text.isEmpty())
+    }
+    fun showTemplates() = transition {
+        val generation = display
+        val paths = io { it.list("templateList").strings() }
+        if (generation == display && panel == Panel.COMMANDS && mode != Mode.READ) {
+            templates = paths
+            panel = Panel.TEMPLATES
+        }
+    }
+    fun insertTemplate(path: String, insert: (String) -> Boolean) = transition {
+        val generation = display
+        val rev = revision
+        val title = Entry(note.path).title
+        val now = LocalDateTime.now()
+        val rendered = io { it.obj("templateText", "path" to path, "title" to title,
+            "date" to now.toLocalDate().toString(),
+            "time" to now.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))).getString("text") }
+        if (generation != display || rev != revision || panel != Panel.TEMPLATES || mode == Mode.READ) return@transition
+        if (rendered.isEmpty() || insert(rendered)) closePanel()
+    }
+    fun createNote(path: String, duplicate: String? = null) = transition {
+        val to = notePath(path)
+        val saved = io { db ->
+            if (duplicate == null) db.obj("save", "path" to to, "version" to "", "text" to "").note()
+            else {
+                val version = db.obj("read", "path" to duplicate).getString("version")
+                db.obj("duplicate", "path" to duplicate, "version" to version, "to" to to).note()
+            }
+        }
+        openCreated(saved, editBlank = duplicate == null)
+    }
+    private fun openCreated(saved: Note, editBlank: Boolean) {
+        if (note.version.isNotEmpty() && saved.path != note.path) stack.add(current)
+        show(saved, tabPositions[saved.path])
+        if (editBlank && mode == Mode.READ) mode = Mode.LIVE
+        reveal(saved.path)
+        refreshLibrary(index = false)
+        if (linked) sync()
+    }
+    fun rename(path: String, from: String = note.path, folder: Boolean = false) = transition {
+        check(!external) { tr("Rename the file in the original folder, then import it again.") }
+        val to = if (folder) path else notePath(path)
+        if (to == from) return@transition
+        val base = if (folder) null else if (from == note.path) note else read(from)
+        val renamed = io { db ->
+            when {
+                base == null -> db.obj("moveFolder", "path" to from, "to" to to)
+                base.version.isEmpty() -> db.obj("save", "path" to to, "version" to "", "text" to base.text)
+                else -> db.obj("rename", "path" to from, "version" to base.version, "to" to to, "suggestLinks" to true)
+            }
+        }
+        fun moved(old: String) = movedPath(old, from, to, folder)
+        stack.replaceAll {
+            val search = it.search?.run { copy(anchor = anchor?.let(::moved)) }
+            it.copy(path = moved(it.path), search = search)
+        }
+        for ((i, old) in tabs.toList().withIndex()) {
+            val new = moved(old)
+            if (new != old) {
+                tabs[i] = new
+                tabPositions.remove(old)?.let { tabPositions[new] = it.copy(path = new) }
+            }
+        }
+        if (folder) collapsedFolders = collapsedFolders.map(::moved).toSet()
+        val active = moved(note.path)
+        if (active != note.path) {
+            val page = if (folder) note.copy(path = active) else renamed.note()
+            show(page, current, keepPanel = panel == Panel.NOTES)
+        } else if (panel == Panel.COMMANDS) closePanel()
+        reveal(to)
+        refreshLibrary(index = false)
+        if (linked) sync()
         // Links in other notes change only after each proposal is approved.
         val suggested = renamed.optJSONArray("proposals")?.objects()?.map(::Proposal).orEmpty()
         val skipped = renamed.optJSONArray("skipped")?.length() ?: 0
@@ -728,17 +909,23 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             reviewDone = emptySet()
             panel = Panel.REVIEW
         }
-        if (skipped > 0) problem = "更新できない参照元が $skipped 件あります。リンクを確認してください。"
+        if (skipped > 0) problem = tr("Links couldn’t be updated in {0} files.", skipped)
     }
-    fun trash() = transition {
-        check(!external) { "外部フォルダの削除は保存元で行ってください。" }
-        val base = note
+    fun trash(path: String = note.path) = transition {
+        check(!external) { tr("Delete the file in the original folder.") }
+        val base = if (note.path == path) note else read(path)
         if (base.version.isNotEmpty()) io { it.run("delete", "path" to base.path, "version" to base.version) }
-        closeDeleted()
+        if (note.path == path) closeDeleted(keepPanel = panel == Panel.NOTES)
+        else {
+            forgetTab(path)
+            stack.removeAll { it.path == path }
+        }
         refreshLibrary(index = false)
+        if (linked) sync()
     }
     private fun closeDeleted(keepPanel: Boolean = false) {
         prefs.edit().remove("$vaultName.path").apply()
+        forgetTab(note.path)
         stack.removeAll { it.path == note.path }
         show(untitled(), keepPanel = keepPanel)
     }
@@ -800,7 +987,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
      * expected version of every note, so a failed item stays checked and the others proceed. */
     fun processReview(action: String) = transition {
         check(panel == Panel.REVIEW && (action == "undo") == reviewHistory &&
-            action in setOf("approve", "reject", "undo")) { "提案を選び直してください。" }
+            action in setOf("approve", "reject", "undo")) { tr("Select the changes again.") }
         val history = reviewHistory
         val items = reviewItems
         var selected = reviewSelected
@@ -818,15 +1005,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     if (action == "undo" && item.id == lastApproved) lastApproved = null
                 }
                 status = status + (item.id to when (action) {
-                    "approve" -> "承認済み"
-                    "reject" -> "却下済み"
-                    else -> "取り消し済み"
+                    "approve" -> tr("Approved")
+                    "reject" -> tr("Rejected")
+                    else -> tr("Undone")
                 })
                 selected = selected - item.id
                 done = done + item.id
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) {
-                status = status + (item.id to "保留　" + (error.message ?: "処理できませんでした"))
+                status = status + (item.id to tr("Pending · {0}", error.forDisplay("Couldn’t apply the change.")))
             }
         }
         // show() closes the sheet. Keep the results visible after reloading the open note.
@@ -855,7 +1042,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     suspend fun missingNotes() = io { it.list("missingNotes").strings() }
     suspend fun missingNote(path: String) = io { it.obj("missingNote", "path" to path).note() }
     fun restoreMissing(preview: Note) = transition {
-        check(!external) { "外部フォルダでは新規メモとして復元してください。" }
+        check(!external) { tr("Restore as a new note in external folders.") }
         val saved = io { it.obj("restoreMissing", "path" to preview.path, "version" to preview.version).note() }
         show(saved)
         refreshLibrary(index = false)
@@ -916,18 +1103,20 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     it.getString("version") == current.version && it.getString("text") == text }
                     .forEach { db.run("discard", "id" to it.getString("id")) }
             }
-            if (edit.captured(generation)) show(saved) else problem = "別名で保存しました　" + saved.path
+            if (edit.captured(generation)) show(saved) else problem = tr("Saved as {0}", saved.path)
             refreshLibrary(index = false)
         }
     }
 
     fun openVault(name: String, create: Boolean = false) = transition {
-        check(name.matches(Regex("[\\p{L}\\p{N}_ -]{1,64}")) && name.isNotBlank())
-        if (create) check(name !in vaults) { "同名の Vault があります" }
+        check(name.matches(Regex("[\\p{L}\\p{N}_ -]{1,64}")) && name.isNotBlank()) {
+            tr("Use up to 64 letters, numbers, spaces, hyphens or underscores.")
+        }
+        if (create) check(name !in vaults) { tr("A vault with this name already exists.") }
         switch(Bridge(app, name))
     }
     private fun switch(next: Bridge, first: String? = null) {
-        check(!folderLock.isLocked) { "フォルダ保存を待ってください" }
+        check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         syncing?.cancel()
         syncAgain = false
         syncing = null
@@ -952,9 +1141,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         destination = prefs.getString("target." + next.name, "").orEmpty()
         linked = key.has()
         external = folders.linked(next.name)
-        connection = if (external) "OS フォルダ" else if (linked) "接続を確認中" else "端末のみ"
+        connection = if (external) "Device folder" else if (linked) "Checking connection" else "On this device"
         prefs.edit().putString("vault", vaultName).apply()
         stack.clear()
+        tabs.clear()
+        tabPositions.clear()
+        folderPaths = emptyList()
+        bookmarks = emptyList()
+        collapsedFolders = emptySet()
         query = ""
         hits = emptyList()
         searchPage = SearchPage.first
@@ -970,18 +1164,18 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun copyIn(uri: Uri? = folders.last(), live: Boolean = false) = transition {
         val next = io {
-            val target = Bridge(app, "取込-" + UUID.randomUUID().toString().take(8))
+            val target = Bridge(app, tr("Import-") + UUID.randomUUID().toString().take(8))
             target to folders.copyIn(checkNotNull(uri), target, live)
         }
         hasTree = true
         switch(next.first, next.second)
     }
     fun detachTree() = transition {
-        check(!folderLock.isLocked) { "フォルダへの保存を待ってください" }
+        check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         io { folders.detach(it.name) }
         external = false
         folderIssues = emptyList()
-        connection = "端末のみ"
+        connection = "On this device"
     }
     fun stopScan() { scanning?.cancel() }
     private suspend fun editing(path: String) = withContext(Dispatchers.Main.immediate) { path == note.path && dirty }
@@ -994,17 +1188,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 folderLock.withLock {
                     if (selected !== vault || !external) return@withLock
                     problem = ""
-                    connection = "照合中"
+                    connection = "Comparing files"
                     folderIssues = withContext(Dispatchers.IO) {
                         if (uri != null) folders.reconnect(selected.name, uri)
                         folders.scan(selected, ::editing)
                     }
-                    connection = if (folderIssues.isEmpty()) "フォルダと照合済み" else "要確認"
+                    connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs review"
                 }
-            } catch (cancel: CancellationException) { connection = "照合を中断"; throw cancel }
+            } catch (cancel: CancellationException) { connection = "Comparison stopped"; throw cancel }
             catch (e: Exception) {
-                connection = "要確認"
-                problem = if (e is SecurityException) "同じフォルダを選び直してください。" else e.message ?: "保存先を確認してください。"
+                connection = "Needs review"
+                problem = if (e is SecurityException) tr("Select the same folder again.") else e.forDisplay("Check the destination.")
             } finally {
                 if (selected === vault) {
                     scanningFolder = false
@@ -1023,10 +1217,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(external && !scanningFolder)
         val copy = folderLock.withLock { checkNotNull(io { folders.reconcile(it, path, keepBoth = true) }) }
         folderIssues = folderIssues.filterNot { it.path == path }
-        connection = if (folderIssues.isEmpty()) "端末に両版を保存" else "要確認"
+        connection = if (folderIssues.isEmpty()) "Both versions saved locally" else "Needs review"
         if (path == note.path) show(read(path), current)
         refreshLibrary(index = false)
-        problem = "端末の版は $copy に保存しました。別名のコピーを送信するには全体を照合してください。"
+        problem = tr("Local copy saved as {0}. Compare the entire folder to upload it.", copy)
     }
     private fun reconcile(path: String) {
         if (!external || path.isBlank()) return
@@ -1036,21 +1230,21 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         task {
             folderLock.withLock {
                 if (!queued.remove(id) || vault !== root || !external) return@withLock
-                connection = "照合中"
+                connection = "Comparing files"
                 try {
                     io { folders.reconcile(it, path, skip = ::editing) }
                     folderIssues = folderIssues.filterNot { it.path == path }
-                    connection = if (folderIssues.isEmpty()) "フォルダに保存済み" else "要確認"
+                    connection = if (folderIssues.isEmpty()) "Saved to folder" else "Needs review"
                     if (path == note.path && !dirty) {
                         refreshCurrent(path)
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    connection = "要確認"
+                    connection = "Needs review"
                     val reason = if (error is FolderSizeException) error.message else null
                     folderIssues = folderIssues.filterNot { it.path == path } + FolderIssue(path, error is FolderConflict, reason)
-                    if (error is SecurityException) error("端末の版を保持しました。同期画面で同じフォルダを選び直してください。")
+                    if (error is SecurityException) error(tr("Local copy kept. Select the same folder again in Sync."))
                     throw error
                 }
             }
@@ -1058,7 +1252,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun export(uri: Uri) = transition {
         io { folders.export(uri, it) }
-        problem = "フォルダを書き出しました"
+        problem = tr("Folder exported")
     }
     suspend fun inviteOrigin(invite: String) = io {
         try { it.obj("inspectInvite", "invite" to invite).getString("origin") }
@@ -1078,11 +1272,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun unlink(expectedPending: Int) = transition {
         check(linked && panel == Panel.SYNC)
-        check(syncing?.isActive != true) { "同期完了後に解除できます" }
+        check(syncing?.isActive != true) { tr("Wait for sync to finish before disconnecting.") }
         val count = io { it.obj("status").getInt("pending") }
         if (count != expectedPending) {
             syncRevision++
-            error("未送信の件数が変わりました。もう一度確認してください。")
+            error(tr("The number of pending files changed. Check again."))
         }
         disconnect()
     }
@@ -1094,7 +1288,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         linkGeneration++
         syncGate = SyncGate.CHECKING
         linked = false
-        connection = "端末のみ"
+        connection = "On this device"
     }
     private fun rememberProvider(name: String, target: String) {
         provider = name
@@ -1107,7 +1301,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         syncGate = SyncGate.REVIEW
         linked = true
         problem = ""
-        connection = "同期の承認待ち"
+        connection = "Awaiting sync approval"
         if (panel == Panel.SYNC) panel = Panel.SYNC_REVIEW
     }
     fun openSyncReview() = transition {
@@ -1131,7 +1325,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun approveSync(preview: SyncPreview) = transition {
         check(linked && panel == Panel.SYNC_REVIEW && syncGate == SyncGate.REVIEW &&
-            preview.generation == linkGeneration) { "接続先を確認してください。" }
+            preview.generation == linkGeneration) { tr("Check the connection details.") }
         io { it.run("approveSync", "token" to preview.token) }
         syncGate = SyncGate.READY
         problem = ""
@@ -1168,7 +1362,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val auth = waiting ?: return
         if (linked || busy || callback.isBlank() != auth.userCode.isNotEmpty()) return
         if (auth.earliestMillis > android.os.SystemClock.elapsedRealtime()) {
-            problem = "認証を終えてから数秒後に再試行してください"
+            problem = tr("Try again a few seconds after signing in.")
             return
         }
         transition {
@@ -1182,7 +1376,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
     private suspend fun renew() {
-        check(provider.isNotBlank()) { "端末の登録を確認してください" }
+        check(provider.isNotBlank()) { tr("Check device registration.") }
         val store = key
         if (provider == "official") official.renew(vault, store)
         else io {
@@ -1209,7 +1403,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 backoff = 2000L
                 delay(300)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Unauthorized) { if (selected === vault && canTransfer) connection = "要確認・再接続"; return }
+            catch (_: Unauthorized) { if (selected === vault && canTransfer) connection = "Reconnect"; return }
             catch (_: Exception) {
                 delay(backoff)
                 backoff = minOf(60000, backoff * 2)
@@ -1218,8 +1412,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun applySyncGate(gate: SyncGate): Boolean {
         syncGate = gate
-        check(gate != SyncGate.CHECKING) { "接続状態を確認してください。" }
-        if (gate == SyncGate.REVIEW) connection = "同期の承認待ち"
+        check(gate != SyncGate.CHECKING) { tr("Check your connection.") }
+        if (gate == SyncGate.REVIEW) connection = "Awaiting sync approval"
         return canTransfer
     }
     private suspend fun reloadCurrent(resolving: Boolean = false) {
@@ -1233,7 +1427,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (note !== base || !edit.captured(rev) || edit.composing || dirty || (busy && !resolving)) return
         if (fresh == null) {
             closeDeleted(keepPanel = true)
-            status = "削除されました。「削除・移動前のノートを復元」から確認できます。"
+            status = "Note deleted"
         } else if (fresh.version != base.version) {
             show(fresh, current, keepPanel = true)
         }
@@ -1253,20 +1447,20 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (syncGate == SyncGate.CHECKING) {
                     if (!applySyncGate(io { SyncGate.from(it.obj("status")) })) return@task
                 }
-                connection = "同期中"
+                connection = "Syncing"
                 val state = authenticated { db, secret -> db.obj("sync", "credentials" to secret) }
                 if (!applySyncGate(SyncGate.from(state))) return@task
                 connection = when {
-                    state.getInt("conflicts") > 0 -> "要確認"
-                    state.getInt("drafts") > 0 -> "下書きを確認"
-                    state.getInt("pending") > 0 -> "送信待ち"
-                    else -> "同期済み"
+                    state.getInt("conflicts") > 0 -> "Needs review"
+                    state.getInt("drafts") > 0 -> "Review draft"
+                    state.getInt("pending") > 0 -> "Pending upload"
+                    else -> "Synced"
                 }
                 if (state.optInt("received") > 0) refreshLibrary(index = false)
                 reloadCurrent()
             } catch (e: Exception) {
                 if (e !is CancellationException && selected === vault) {
-                    connection = if (canTransfer) "送信待ち・再試行" else "接続を要確認"
+                    connection = if (canTransfer) "Upload pending · Retry" else "Check connection"
                 }
                 throw e
             } finally {

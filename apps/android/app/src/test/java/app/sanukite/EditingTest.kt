@@ -117,10 +117,34 @@ class EditingTest {
     @Test fun proposalDiffShowsOnlyTheReplacedLines() {
         val before = "# 題\n[[旧名]] を参照\n末尾\n"
         val after = "# 題\n[[新名]] を参照\n末尾\n"
-        assertEquals("2 行目からの置換\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(before, after))
-        assertEquals("1 行目からの置換\n\n+ 追加\n", replacement("同じ", "追加\n同じ"))
-        assertEquals("2 行目からの置換\n\n− 削除\n", replacement("同じ\n削除\n", "同じ\n"))
+        assertEquals("Changes from line 2\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(before, after))
+        assertEquals("Changes from line 1\n\n+ 追加\n", replacement("同じ", "追加\n同じ"))
+        assertEquals("Changes from line 2\n\n− 削除\n", replacement("同じ\n削除\n", "同じ\n"))
         val long = replacement("a\n".repeat(5_000), "b\n".repeat(5_000), limit = 200)
-        assertTrue(long.endsWith("…（以下省略）") && long.length < 260)
+        assertTrue(long.endsWith("… (truncated)") && long.length < 260)
+    }
+
+    @Test fun listMarkersKeepIndentationResetTasksAndStopOnEmptyLines() {
+        assertEquals("  - [ ] ", listContinuation("  - [x] 予約"))
+        assertEquals("10) ", listContinuation("9) 記録"))
+        assertEquals("", listContinuation("  * [ ] "))
+        assertNull(listContinuation("not a list"))
+        assertEquals("> 朝\n> 昼\n", formatLines("朝\n昼\n", LineStyle.QUOTE))
+        assertEquals("朝\n昼", formatLines("> 朝\n> 昼", LineStyle.QUOTE))
+        assertEquals("1. 朝\n2. 昼", formatLines("- 朝\n- 昼", LineStyle.NUMBER))
+        assertEquals("  - [ ] 朝", formatLines("  1. 朝", LineStyle.TASK))
+        assertEquals("朝\n昼", formatLines("\t朝\n    昼", LineStyle.OUTDENT))
+    }
+
+    @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {
+        val body = "aAaAあAa"
+        assertEquals(TextMatch(2, 2, 3, 0, 5), findText(body, "aa", 1, false))
+        assertEquals(TextMatch(0, 1, 3, 5, 2), findText(body, "aa", 6, false))
+        assertNull(findText(body, "aa", 0, true))
+        assertEquals(TextMatch(4, 1, 1, 4, 4), findText(body, "あ", 0, true))
+    }
+
+    @Test fun substitutedNamesAreNotInterpretedAsPlaceholders() {
+        assertEquals("Close {1}.md", tr("Close {0}", "{1}.md"))
     }
 }

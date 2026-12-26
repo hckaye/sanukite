@@ -9,10 +9,10 @@ import java.util.UUID
 
 enum class FolderChange { SAME, PULL, PUSH, MISSING, CONFLICT }
 data class FolderIssue(val path: String, val conflict: Boolean, val reason: String? = null)
-class FolderConflict : Exception("端末と外部の両方に変更があります。同期画面で両方を保持できます。")
+class FolderConflict : Exception(tr("Both files changed. Choose Keep both in Sync to save both copies."))
 const val MAX_FOLDER_FILE = 50L * 1024 * 1024
 const val MAX_PICKED_ATTACHMENT = 20L * 1024 * 1024
-class FolderSizeException(limit: Long) : Exception("ファイルの上限は " + limit / (1024 * 1024) + " MiB です。")
+class FolderSizeException(limit: Long) : Exception(tr("File size limit: {0} MiB", limit / (1024 * 1024)))
 
 fun managedPath(path: String, attachmentTypes: Set<String>): Boolean {
     val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
@@ -22,7 +22,7 @@ fun managedPath(path: String, attachmentTypes: Set<String>): Boolean {
 fun conflictCopyName(path: String): String {
     val parent = path.substringBeforeLast('/', "")
     return (if (parent.isEmpty()) "" else "$parent/") +
-        "端末の版-" + UUID.randomUUID().toString().take(12) + "." + path.substringAfterLast('.')
+        tr("Local copy-") + UUID.randomUUID().toString().take(12) + "." + path.substringAfterLast('.')
 }
 
 // SAF sizes may be unknown, or change between the listing and the read.
@@ -41,7 +41,7 @@ fun transferDigest(input: InputStream, length: Long, output: OutputStream? = nul
         digest.update(buffer, 0, n)
         output?.write(buffer, 0, n)
     }
-    check(length < 0 || count == length) { "読み込み中に保存先が変更されました。" }
+    check(length < 0 || count == length) { tr("Destination changed while reading.") }
     return BigInteger(1, digest.digest()).toString(16).padStart(64, '0')
 }
 
@@ -50,10 +50,10 @@ fun transferDigest(input: InputStream, length: Long, output: OutputStream? = nul
 fun stageAttachment(vault: File, input: InputStream, length: Long, expected: String?, limit: Long,
                     commit: (String, String) -> Unit): String {
     val staged = File(vault, ".sanukite-" + UUID.randomUUID() + ".new")
-    check(staged.createNewFile()) { "添付の一時保存ができませんでした。" }
+    check(staged.createNewFile()) { tr("Couldn’t cache the attachment.") }
     try {
         val hash = staged.outputStream().use { transferDigest(input, length, it, limit) }
-        check(expected == null || hash == expected) { "読み込み中に添付が変更されました。もう一度照合してください。" }
+        check(expected == null || hash == expected) { tr("Attachment changed while reading. Compare again.") }
         commit(staged.name, hash)
         return hash
     } finally { staged.delete() }

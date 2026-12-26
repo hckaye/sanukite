@@ -25,7 +25,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -36,13 +35,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
@@ -56,14 +57,33 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         editor = NativeEditor(this, desk)
         setContent {
-            val dark = isSystemInDarkTheme()
+            val dark = when (desk.preferences.theme) {
+                "light" -> false
+                "dark" -> true
+                else -> isSystemInDarkTheme()
+            }
+            SideEffect {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = !dark
+                bars.isAppearanceLightNavigationBars = !dark
+            }
             val colors = if (dark) darkColorScheme(
                 primary = Color(0xFFA5DFCD), onPrimary = Color(0xFF123530),
+                primaryContainer = Color(0xFF185343), onPrimaryContainer = Color(0xFFC3F3E3),
+                secondaryContainer = Color(0xFF324C45), onSecondaryContainer = Color(0xFFD0E9E1),
                 surface = Color(0xFF171D1B), surfaceContainer = Color(0xFF212C29),
+                surfaceContainerLow = Color(0xFF1B2421), surfaceContainerHigh = Color(0xFF26322F),
+                surfaceContainerHighest = Color(0xFF303D39), onSurfaceVariant = Color(0xFFBACAC2),
+                outline = Color(0xFF899B93), outlineVariant = Color(0xFF3E4C46),
                 background = Color(0xFF171D1B), onSurface = Color(0xFFE7F1E9)
             ) else lightColorScheme(
                 primary = Color(0xFF176451), onPrimary = Color.White,
+                primaryContainer = Color(0xFFBAEADB), onPrimaryContainer = Color(0xFF123B30),
+                secondaryContainer = Color(0xFFD0E9E1), onSecondaryContainer = Color(0xFF182D27),
                 surface = Color(0xFFFCFDF9), surfaceContainer = Color(0xFFEFF4EF),
+                surfaceContainerLow = Color(0xFFF6F9F5), surfaceContainerHigh = Color(0xFFEBF2ED),
+                surfaceContainerHighest = Color(0xFFE1ECE5), onSurfaceVariant = Color(0xFF414D47),
+                outline = Color(0xFF6C7B74), outlineVariant = Color(0xFFC0CCC4),
                 background = Color(0xFFFCFDF9), onSurface = Color(0xFF202D29)
             )
             MaterialTheme(colorScheme = colors) {
@@ -101,42 +121,111 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
     override fun onDestroy() { store.close(); super.onDestroy() }
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (desk.panel != Panel.APP && (event.isCtrlPressed || event.isMetaPressed)) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.CLOSED && desk.ready && !desk.busy &&
+            (event.isCtrlPressed || event.isMetaPressed)) {
             editor.snapshot()
             if (editor.composing) return true
-            when (keyCode) {
+            when (event.keyCode) {
                 KeyEvent.KEYCODE_N -> desk.go()
-                KeyEvent.KEYCODE_O -> desk.panel = Panel.NOTES
+                KeyEvent.KEYCODE_O -> desk.showNotes(search = true)
                 KeyEvent.KEYCODE_P -> desk.panel = Panel.COMMANDS
                 KeyEvent.KEYCODE_S -> desk.checkpoint(false)
-                else -> return super.onKeyDown(keyCode, event)
+                KeyEvent.KEYCODE_TAB -> desk.nextTab(if (event.isShiftPressed) -1 else 1)
+                KeyEvent.KEYCODE_PAGE_UP -> desk.nextTab(-1)
+                KeyEvent.KEYCODE_PAGE_DOWN -> desk.nextTab(1)
+                KeyEvent.KEYCODE_W -> desk.closeTab()
+                KeyEvent.KEYCODE_E -> desk.mode = if (desk.mode == Mode.READ) Mode.LIVE else Mode.READ
+                KeyEvent.KEYCODE_COMMA -> desk.panel = Panel.SETTINGS
+                KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_H -> {
+                    if (event.keyCode == KeyEvent.KEYCODE_F && event.isShiftPressed) {
+                        desk.showNotes(search = true)
+                    } else {
+                        desk.findOpen = true
+                        desk.replaceOpen = event.keyCode == KeyEvent.KEYCODE_H && desk.mode != Mode.READ
+                    }
+                }
+                KeyEvent.KEYCODE_B, KeyEvent.KEYCODE_I, KeyEvent.KEYCODE_K -> {
+                    if (!editor.hasFocus()) return super.dispatchKeyEvent(event)
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_B -> editor.wrap("**")
+                        KeyEvent.KEYCODE_I -> editor.wrap("*")
+                        else -> editor.wikiLink()
+                    }
+                }
+                else -> return super.dispatchKeyEvent(event)
             }
             return true
         }
-        return super.onKeyDown(keyCode, event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
+            desk.panel == Panel.CLOSED && desk.findOpen) {
+            desk.findOpen = false
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 }
 
-@Composable private fun Action(label: String, image: ImageVector, run: () -> Unit) =
+@Composable internal fun Action(label: String, image: ImageVector, run: () -> Unit) =
     IconButton(onClick = run) { Icon(image, label) }
+
+private enum class EditorTool(val label: String, val glyph: String, val edit: NativeEditor.() -> Unit) {
+    UNDO("Undo", "↶", { onTextContextMenuItem(android.R.id.undo) }),
+    REDO("Redo", "↷", { onTextContextMenuItem(android.R.id.redo) }),
+    LINK("Link", "[[ ]]", { wikiLink() }),
+    TASK("Task", "☐", { format(LineStyle.TASK) }),
+    INDENT("Indent", "→", { format(LineStyle.INDENT) }),
+    OUTDENT("Outdent", "←", { format(LineStyle.OUTDENT) }),
+    HEADING("Heading", "H", { format(LineStyle.HEADING) }),
+    BOLD("Bold", "B", { wrap("**") }),
+    ITALIC("Italic", "I", { wrap("*") }),
+    STRIKE("Strikethrough", "S", { wrap("~~") }),
+    CODE("Code", "</>", { wrap("`") }),
+    BULLET("Bullets", "• ≡", { format(LineStyle.BULLET) }),
+    NUMBER("Numbered list", "1.", { format(LineStyle.NUMBER) }),
+    QUOTE("Quote", "❝", { format(LineStyle.QUOTE) })
+}
+
+@Composable
+private fun EditorToolbar(editor: NativeEditor) {
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        for (tool in EditorTool.entries) {
+            IconButton(onClick = { tool.edit(editor) },
+                modifier = Modifier.semantics { contentDescription = tr(tool.label) }) {
+                Text(tool.glyph, maxLines = 1,
+                    fontWeight = if (tool == EditorTool.BOLD || tool == EditorTool.HEADING) FontWeight.Bold else FontWeight.Medium,
+                    fontStyle = if (tool == EditorTool.ITALIC) FontStyle.Italic else FontStyle.Normal,
+                    textDecoration = if (tool == EditorTool.STRIKE) TextDecoration.LineThrough else null,
+                    fontSize = when (tool) {
+                        EditorTool.UNDO, EditorTool.REDO, EditorTool.TASK, EditorTool.QUOTE -> 24.sp
+                        EditorTool.LINK, EditorTool.CODE, EditorTool.BULLET -> 15.sp
+                        else -> 18.sp
+                    })
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val color = MaterialTheme.colorScheme
+    val face = editorTypeface(d.preferences.font)
     val list = rememberLazyListState()
     var sidebar by rememberSaveable { mutableStateOf(true) }
+    var renaming by remember(d.note.path, d.vaultName) { mutableStateOf(false) }
     fun checked(run: () -> Unit) {
         editor.snapshot()
         when {
-            editor.composing -> d.problem = "日本語入力を確定してください"
+            editor.composing -> d.problem = tr("Finish typing first.")
             d.busy -> Unit
             else -> run()
         }
     }
     fun panel(p: Panel) = checked { d.panel = p }
-    BackHandler(d.panel != Panel.CLOSED || d.canGoBack) { checked { d.back() } }
+    BackHandler(d.panel != Panel.CLOSED || d.findOpen || d.canGoBack) {
+        checked { if (d.panel == Panel.CLOSED && d.findOpen) d.findOpen = false else d.back() }
+    }
     val attachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) d.attach(uri) { editor.replace(it) }
     }
@@ -153,30 +242,43 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Row(Modifier.fillMaxSize()) {
                 if (wide && sidebar) {
                     Column(Modifier.width(300.dp).fillMaxHeight().background(color.surfaceContainer).padding(14.dp)) {
-                        TextButton(onClick = { panel(Panel.VAULT) }) {
-                            Text(d.vaultName + "  ▾", fontWeight = FontWeight.Bold)
-                        }
                         Notes(d, rememberLazyListState(), false) { path, from -> checked { d.go(path, from) } }
                     }
                 }
                 Column(Modifier.weight(1f)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Action("Vault 管理", Icons.Default.Menu) {
-                            if (wide) sidebar = !sidebar else panel(Panel.VAULT)
+                        Action(if (wide) tr("Toggle sidebar") else tr("Files"), Icons.Default.Menu) {
+                            if (wide) sidebar = !sidebar else checked { d.showNotes(search = false) }
                         }
-                        Column(Modifier.weight(1f).clickable { panel(Panel.COMMANDS) }) {
-                            Text(d.note.path.removeSuffix(".md").ifEmpty { "Sanukite" },
+                        Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
+                            checked { renaming = true }
+                        }) {
+                            val blank = d.note.version.isEmpty() && !d.dirty
+                            Text(if (blank) tr("New note") else d.note.path.substringAfterLast('/').dropLast(3),
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(d.status, style = MaterialTheme.typography.labelSmall, color = color.primary)
+                            if (!blank) Text(tr(d.status), style = MaterialTheme.typography.labelSmall,
+                                color = color.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        TextButton(onClick = { panel(Panel.SYNC) }) {
-                            Text(d.connection, style = MaterialTheme.typography.labelMedium)
+                        if (d.linked || d.external) TextButton(onClick = { panel(Panel.SYNC) }) {
+                            Text(tr(d.connection), style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
                         }
-                        Action("コマンド", Icons.Default.MoreVert) { panel(Panel.COMMANDS) }
+                        if (!wide && d.tabs.isNotEmpty()) {
+                            IconButton({ panel(Panel.TABS) }) {
+                                Box(Modifier.border(1.5.dp, color.onSurfaceVariant, RoundedCornerShape(6.dp))
+                                    .sizeIn(minWidth = 24.dp, minHeight = 24.dp).padding(horizontal = 4.dp)
+                                    .semantics { contentDescription = tr("Tabs") }, contentAlignment = Alignment.Center) {
+                                    Text(d.tabs.size.toString(), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        Action(tr("Commands"), Icons.Default.MoreVert) { panel(Panel.COMMANDS) }
                     }
+                    if (wide && d.tabs.size > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
+                    if (d.findOpen) FindBar(d, editor)
                     AndroidView(factory = { editor }, modifier = Modifier.fillMaxWidth().weight(1f)) {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb())
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face)
                     }
                 }
             }
@@ -185,7 +287,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Surface(color = color.errorContainer) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(d.problem, Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Action("閉じる", Icons.Default.Close) { d.problem = "" }
+                    Action(tr("Close"), Icons.Default.Close) { d.problem = "" }
                 }
             }
         }
@@ -193,7 +295,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         val keys = LocalConfiguration.current.let {
             it.keyboard == Configuration.KEYBOARD_QWERTY && it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
         }
-        if (d.matching.isNotEmpty() && d.mode != Mode.READ && d.panel == Panel.CLOSED &&
+        if (d.matching.isNotEmpty() && d.mode != Mode.READ && !d.findOpen && d.panel == Panel.CLOSED &&
             (WindowInsets.isImeVisible || keys)) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 d.matching.forEach { candidate ->
@@ -207,27 +309,28 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                if (WindowInsets.isImeVisible) {
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton({ editor.replace("[[", 0) }) { Text("[[ リンク") }
-                        TextButton({ editor.replace("- [ ] ") }) { Text("☐ タスク") }
-                        TextButton({ editor.replace("    ") }) { Text("字下げ") }
-                        TextButton({ editor.onTextContextMenuItem(android.R.id.undo) }) { Text("元に戻す") }
-                        TextButton({ editor.replace("# ") }) { Text("見出し") }
-                    }
-                } else {
-                    Action("戻る", Icons.AutoMirrored.Filled.ArrowBack) {
+                if (WindowInsets.isImeVisible && !d.findOpen && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
+                    EditorToolbar(editor)
+                } else if (!WindowInsets.isImeVisible) {
+                    Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack) {
                         checked { if (d.canGoBack) d.back() else d.panel = Panel.NOTES }
                     }
-                    Action("検索", Icons.Default.Search) { panel(Panel.NOTES) }
+                    Action(tr("Search"), Icons.Default.Search) { checked { d.showNotes(search = true) } }
                     FilledIconButton(onClick = { checked { d.go() } }, modifier = Modifier.padding(4.dp)) {
-                        Icon(Icons.Default.Add, "新規メモ")
+                        Icon(Icons.Default.Add, tr("New note"))
                     }
-                    Action("見出しとリンク", Icons.AutoMirrored.Filled.List) { panel(Panel.OUTLINE) }
-                    Action("Vault と設定", Icons.Default.Settings) { panel(Panel.VAULT) }
+                    Action(tr("Outline and links"), Icons.AutoMirrored.Filled.List) { panel(Panel.OUTLINE) }
+                    Action(tr("Settings"), Icons.Default.Settings) { panel(Panel.SETTINGS) }
                 }
             }
         }
+    }
+    if (renaming) FileDialog(d, Entry(d.note.path), FileAction.RENAME) { renaming = false }
+    d.missingLink?.let { path ->
+        AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
+            title = { Text(tr("Create “{0}”?", path)) },
+            confirmButton = { TextButton({ d.settleMissingLink(true) }, enabled = !d.busy) { Text(tr("Create")) } },
+            dismissButton = { TextButton({ d.settleMissingLink(false) }) { Text(tr("Cancel")) } })
     }
     if (d.panel == Panel.APP) HtmlApp(d)
     else if (d.panel != Panel.CLOSED) {
@@ -236,6 +339,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             containerColor = color.surface) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp)) {
                 if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
+                else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
+                else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
                 else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
                 else if (d.panel == Panel.MISSING) MissingNotes(d)
                 else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
@@ -246,29 +351,30 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (d.panel) {
                         Panel.OUTLINE -> {
-                            Header("見出し")
+                            Header(tr("Outline"))
                             for ((title, start) in d.structure.outline) Item(title) { d.jump(start) }
                             if (d.choices.isNotEmpty()) {
-                                Header("リンク先を選択")
+                                Header(tr("Choose link destination"))
                                 d.choices.forEach { Item(it) { d.chooseLink(it) } }
                             }
-                            Header("リンク")
+                            Header(tr("Links"))
                             d.structure.links.forEach { Item(it) { d.resolve(it) } }
-                            Header("被リンク  " + d.backlinks.size)
+                            Header(tr("Backlinks ({0})", d.backlinks.size))
                             d.backlinks.forEach { Item(it) { d.go(it) } }
                         }
                         Panel.VAULT -> Vault(d, store)
+                        Panel.SETTINGS -> Settings(d, store, face)
                         Panel.SYNC -> Sync(d, store)
                         Panel.COMMANDS -> Commands(d, editor) { attachment.launch(arrayOf("*/*")) }
                         Panel.AD -> Ads(store)
                         Panel.PREVIEW -> {
                             Header(BundledCommand.MARKDOWN_LIST.title)
                             val p = d.proposal
-                            Compare("変更前", p?.getString("before").orEmpty())
-                            Compare("変更後", p?.getString("after").orEmpty())
+                            Compare(tr("Before"), p?.getString("before").orEmpty())
+                            Compare(tr("After"), p?.getString("after").orEmpty())
                             Row {
-                                Button({ d.review(true) }) { Text("変更を採用") }
-                                TextButton({ d.review(false) }) { Text("却下") }
+                                Button({ d.review(true) }) { Text(tr("Apply changes")) }
+                                TextButton({ d.review(false) }) { Text(tr("Reject")) }
                             }
                         }
                         Panel.RECOVERY, Panel.CONFLICT -> Versions(d)
@@ -284,120 +390,86 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     }
 }
 
-@Composable private fun Header(title: String) {
+@Composable internal fun Header(title: String) {
     Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(vertical = 8.dp))
 }
-@Composable private fun Item(title: String, subtitle: String? = null, run: () -> Unit) {
+@Composable internal fun Item(title: String, subtitle: String? = null, run: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = run).padding(vertical = 13.dp)) {
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
         if (!subtitle.isNullOrBlank()) Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
-@Composable private fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, SearchPosition) -> Unit) {
-    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(sheet) { if (sheet) focus.requestFocus() }
-    OutlinedTextField(value = d.query, onValueChange = d::search, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus),
-        shape = RoundedCornerShape(16.dp), placeholder = { Text("ノート・別名・本文を検索") },
-        leadingIcon = { Icon(Icons.Default.Search, "検索") },
-        trailingIcon = { IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, "一覧を更新") } })
-    val query = d.query
-    val page = d.searchPage
-    val hits = d.hits
-    val next = d.nextPage
-    if (d.indexing || d.searchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (query.isNotBlank()) {
-        val error = d.searchError
-        if (error != null) {
-            Text(error, color = MaterialTheme.colorScheme.error)
-            TextButton({ d.search(query) }) { Text("再試行") }
-        }
-        if (page.previous != null || next != null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ page.previous?.let(d::turnPage) }, enabled = page.previous != null) { Text("前へ") }
-                Text(if (d.searchLoading && hits.isEmpty()) "検索中…" else page.range(hits.size),
-                    Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
-                TextButton({ next?.let(d::turnPage) }, enabled = next != null) { Text("次へ") }
-            }
-        } else if (!d.searchLoading && !d.indexing && error == null) {
-            Text(if (hits.isEmpty()) "一致するノートはありません" else page.range(hits.size),
-                modifier = Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
-        }
-    }
-    var previous by remember { mutableStateOf(query to page) }
-    LaunchedEffect(query, page, d.restoreList, hits.isNotEmpty()) {
-        if (hits.isEmpty()) return@LaunchedEffect
-        val restore = d.restoreList
-        if (restore?.sheet == sheet && query == restore.query && page === restore.page) {
-            list.scrollToItem(restore.restoredIndex(hits), restore.offset)
-            if (d.restoreList === restore) d.restoreList = null
-        } else if (previous.first != query || previous.second !== page) list.scrollToItem(0)
-        previous = query to page
-    }
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
-        items(hits, key = { it.path }) { hit ->
-            val selected = d.note.path == hit.path
-            val tint = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .1f) else Color.Transparent
-            Box(Modifier.background(tint, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp)) {
-                Item(hit.path.removeSuffix(".md"), hit.snippet) {
-                    val top = list.firstVisibleItemIndex
-                    if (d.query == query && d.searchPage === page) {
-                        open(hit.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
-                            hits.getOrNull(top)?.path))
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable private fun Commands(d: Desk, editor: NativeEditor, attach: () -> Unit) {
-    var name by remember { mutableStateOf(d.note.path.removeSuffix(".md")) }
-    var confirm by remember { mutableStateOf(false) }
-    Header("ノートの操作")
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Mode.entries.forEach { mode ->
-            FilterChip(selected = d.mode == mode, onClick = { d.mode = mode; d.panel = Panel.CLOSED }, label = { Text(mode.title) })
+    var query by rememberSaveable { mutableStateOf("") }
+    var action by remember { mutableStateOf<FileAction?>(null) }
+    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text(tr("Search commands")) }, leadingIcon = { Icon(Icons.Default.Search, null) })
+    if (query.isBlank()) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            Mode.entries.forEachIndexed { i, mode ->
+                SegmentedButton(selected = d.mode == mode, shape = SegmentedButtonDefaults.itemShape(i, Mode.entries.size),
+                    onClick = { d.mode = mode; d.closePanel() }) { Text(mode.title) }
+            }
         }
     }
-    Text("ライブではタスクの [ ] をタップして完了を切り替え、閲覧ではノートへのリンクや添付をタップして開けます。",
-        style = MaterialTheme.typography.bodySmall)
-    OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("ファイル名") })
-    TextButton({ d.rename(name) }) { Text("名前を変更") }
-    Item("添付を挿入") { d.panel = Panel.CLOSED; attach() }
+    @Composable fun command(label: String, enabled: Boolean = true, run: () -> Unit) {
+        if (!label.contains(query.trim(), ignoreCase = true)) return
+        Text(label, Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = run).padding(vertical = 13.dp),
+            color = if (enabled) LocalContentColor.current else LocalContentColor.current.copy(alpha = .38f))
+    }
+    command(if (d.mode == Mode.READ) tr("Find") else tr("Find and replace")) {
+        d.replaceOpen = false
+        d.findOpen = true
+        d.closePanel()
+    }
+    if (!d.external) command(tr("Rename")) { action = FileAction.RENAME }
+    if (!d.external && d.note.version.isNotEmpty()) command(tr("Move to")) { action = FileAction.MOVE }
+    if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
+    if (d.mode != Mode.READ) command(tr("Insert attachment")) { d.closePanel(); attach() }
+    if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
+    command(tr("Open today’s note")) { d.openDailyNote() }
+    if (d.note.version.isNotEmpty()) command(d.bookmarkAction(d.note.path)) { d.toggleBookmark(d.note.path) }
+    command(tr("Bookmarks")) { d.panel = Panel.BOOKMARKS }
+    if (d.note.version.isNotEmpty()) command(tr("Close tab")) { d.closeTab() }
     val (start, end) = remember(d.display) { minOf(d.cursor, d.cursorEnd) to maxOf(d.cursor, d.cursorEnd) }
     val selected = start in 0 until end && end <= d.source.length
-    Text("同梱コマンド", style = MaterialTheme.typography.titleMedium)
-    Text(if (selected) "選択範囲だけを同梱の JavaScript に渡します。本文の変更は承認後に反映されます。"
-        else "本文を選択してからコマンドを開いてください。", style = MaterialTheme.typography.bodySmall)
-    for (command in BundledCommand.entries) {
-        val canRun = selected && !editor.composing && !d.dirty && !d.busy &&
-            (d.mode != Mode.READ || command == BundledCommand.TASK_LIST)
-        TextButton({
-            if (!editor.composing && !d.dirty) d.command(command, start, end)
-        }, enabled = canRun) { Text(command.title) }
+    if (query.isNotBlank() || selected) {
+        if (d.mode != Mode.READ) for (tool in EditorTool.entries) {
+            command(tr(tool.label)) { d.closePanel(); tool.edit(editor) }
+        }
+        if (query.isNotBlank()) for (mode in Mode.entries) {
+            command(mode.title) { d.mode = mode; d.closePanel() }
+        }
     }
-    if (d.lastApproved != null) Item("直前の提案を取り消す") { d.undoCommand() }
-    Item("提案と変更を確認", "確認待ちの提案をまとめて承認・却下します。") { d.openReview(false) }
-    Item("承認の取り消し", "承認済みの提案を新しい順に表示します。") { d.openReview(true) }
-    Item("下書きと版の履歴") { d.recoveries() }
-    Item("削除・移動前のノートを復元") { d.panel = Panel.MISSING }
-    if (d.hasSyncHistory) Item("Sanukite Sync の履歴") { d.panel = Panel.SYNC_HISTORY }
-    if (d.dirty) Item("編集内容を別名で保存") { d.copyRecovery(d.source) }
-    TextButton({ if (confirm) d.trash() else confirm = true }) {
-        Text(if (confirm) "このノートを本当に削除する" else "削除", color = MaterialTheme.colorScheme.error)
+    if (selected) for (item in BundledCommand.entries) {
+        val canRun = !editor.composing && !d.dirty && !d.busy && (d.mode != Mode.READ || item == BundledCommand.TASK_LIST)
+        command(item.title, canRun) { d.command(item, start, end) }
     }
+    if (query.isBlank()) HorizontalDivider()
+    if (d.lastApproved != null) command(tr("Undo last change")) { d.undoCommand() }
+    command(tr("Pending changes")) { d.openReview(false) }
+    command(tr("Approval history")) { d.openReview(true) }
+    command(tr("Drafts and history")) { d.recoveries() }
+    command(tr("Restore deleted notes")) { d.panel = Panel.MISSING }
+    if (d.hasSyncHistory) command(tr("Sync history")) { d.panel = Panel.SYNC_HISTORY }
+    if (d.dirty) command(tr("Save a copy")) { d.copyRecovery(d.source) }
+    command(tr("Settings")) { d.panel = Panel.SETTINGS }
+    if (!d.external && d.note.version.isNotEmpty() && tr("Delete").contains(query.trim(), ignoreCase = true)) {
+        TextButton({ action = FileAction.DELETE }) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+    }
+    action?.let { FileDialog(d, Entry(d.note.path), it) { action = null } }
 }
 
 @Composable private fun ColumnScope.CommandListPanel(d: Desk) {
     val result = d.commandList ?: return
     Header(BundledCommand.TASK_LIST.title)
-    Text(result.source + "　" + result.items.size + " 件", style = MaterialTheme.typography.bodySmall,
+    Text(result.source + " · " + result.items.size, style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (result.items.isEmpty()) item {
-            Text("選択範囲に未完了のタスクはありません。", Modifier.padding(vertical = 20.dp))
+            Text(tr("No open tasks in selection"), Modifier.padding(vertical = 20.dp))
         }
         items(result.items) { row ->
             SelectionContainer {
@@ -410,7 +482,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             HorizontalDivider()
         }
     }
-    TextButton(d::closePanel, Modifier.align(Alignment.End)) { Text("閉じる") }
+    TextButton(d::closePanel, Modifier.align(Alignment.End)) { Text(tr("Close")) }
 }
 
 @Composable private fun Vault(d: Desk, store: PlayStore) {
@@ -419,18 +491,37 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     }
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.copyIn(it) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.export(it) }
-    var name by remember { mutableStateOf("") }
-    Header("Vault 管理")
-    d.vaults.forEach { Item(it, if (it == d.vaultName) "現在の Vault" else null) { d.openVault(it) } }
-    OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("新しい Vault の名前") })
-    Button({ d.openVault(name, true) }, enabled = name.isNotBlank()) { Text("端末に作成") }
-    Item("外部フォルダを開く", "作業用コピーを保持し、編集したノートを書き戻します。保存先の同期は OS が担当します。") { live.launch(null) }
-    Item("フォルダを取り込む", "端末にコピーします。元のフォルダは更新しません。") { choose.launch(null) }
-    if (d.hasTree) Item("前回のフォルダを別の Vault に取り込む") { d.copyIn() }
-    Item("Vault を書き出す", "選んだ場所に新規フォルダを作成") { export.launch(null) }
-    Item("HTML アプリとソース", "Vault 内の HTML を表示し、HTML・CSS・JavaScript・JSON のソースを編集します。") { d.listSources() }
-    Item("同期", d.connection) { d.panel = Panel.SYNC }
-    Item("設定　広告", if (store.removed) "削除済み" else "購入・復元") { d.panel = Panel.AD }
+    var creating by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(tr("Vaults"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleLarge)
+        Action(tr("New vault"), Icons.Default.Add) { creating = true }
+    }
+    d.vaults.forEach { name ->
+        Row(Modifier.fillMaxWidth().clickable { if (name == d.vaultName) d.closePanel() else d.openVault(name) }
+            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(name, Modifier.weight(1f))
+            if (name == d.vaultName) Icon(Icons.Default.Check, tr("Current vault"))
+        }
+    }
+    if (creating) {
+        var name by rememberSaveable { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { creating = false }, title = { Text(tr("New vault")) },
+            text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text(tr("Name")) }) },
+            confirmButton = { TextButton({
+                d.openVault(name.trim(), true)
+                creating = false
+            }, enabled = name.isNotBlank() && !d.busy) { Text(tr("Create")) } },
+            dismissButton = { TextButton({ creating = false }) { Text(tr("Cancel")) } })
+    }
+    HorizontalDivider()
+    Item(tr("Open folder")) { live.launch(null) }
+    Item(tr("Import a copy")) { choose.launch(null) }
+    if (d.hasTree) Item(tr("Import last folder again")) { d.copyIn() }
+    Item(tr("Export vault")) { export.launch(null) }
+    Item(tr("HTML apps and sources")) { d.listSources() }
+    Item(tr("Sync"), tr(d.connection)) { d.panel = Panel.SYNC }
+    Item(tr("Settings")) { d.panel = Panel.SETTINGS }
     if (store.confirmed && !store.removed && d.official.canShowSponsor) Sponsor()
 }
 @Composable private fun Sponsor() {
@@ -439,63 +530,59 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     if (BuildConfig.SPONSOR.isBlank() || contact.isBlank()) return
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
         Column(Modifier.padding(16.dp)) {
-            Text("広告　" + BuildConfig.SPONSOR, fontWeight = FontWeight.Bold)
-            Text("無料版の共通スポンサー枠です。利用情報は使いません。")
+            Text(tr("Ad · {0}", BuildConfig.SPONSOR), fontWeight = FontWeight.Bold)
             TextButton({
                 val report = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$contact"))
                 runCatching { context.startActivity(report) }
-            }) { Text("広告を報告　$contact") }
+            }) { Text(tr("Report ad · {0}", contact)) }
         }
     }
 }
 @Composable private fun Ads(store: PlayStore) {
-    Header("設定　広告")
-    Text("広告削除は同じ Google Play アカウントで復元できる買い切りです。iOS には引き継がれません。")
-    if (store.removed) Text("購入済み")
-    else if (!store.enabled) Text("このビルドでは販売していません。")
-    else Button({ store.purchase() }, enabled = store.confirmed && store.price.isNotBlank()) {
-        Text("広告を削除　" + store.price)
+    Header(tr("Ads"))
+    Text(tr("One-time purchase. Restore with the same Google Play account. Does not transfer to iOS."))
+    if (store.removed) Text(tr("Purchased"))
+    else if (store.enabled) Button({ store.purchase() }, enabled = store.confirmed && store.price.isNotBlank()) {
+        Text(tr("Remove ads · {0}", store.price))
     }
-    if (store.enabled) TextButton({ store.restore() }) { Text("購入を復元") }
+    if (store.enabled) TextButton({ store.restore() }) { Text(tr("Restore purchases")) }
     Text(store.message)
 }
 @Composable private fun Sync(d: Desk, store: PlayStore) {
     var invite by remember { mutableStateOf("") }
     var pin by remember(invite) { mutableStateOf("") }
     val context = LocalContext.current
-    Header("同期先")
-    Text(d.vaultName + "　" + d.connection)
+    Header(tr("Sync location"))
+    Text(d.vaultName + " · " + tr(d.connection))
     if (d.external) {
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)
         }
-        if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
-        Text("端末のコピーはオフラインでも編集できます。全体の照合で Markdown と対応する添付（各 50 MiB まで）を両方向に反映し、未送信分も再試行します。見つからない原本は削除・再作成しません。")
         if (d.scanningFolder) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton({ d.stopScan() }) { Text("照合を中断") }
+            TextButton({ d.stopScan() }) { Text(tr("Stop comparison")) }
         } else {
-            Button({ d.scanFolder() }) { Text("フォルダ全体を照合") }
-            TextButton({ d.sync() }) { Text("現在のノートを再照合") }
-            TextButton({ reconnect.launch(null) }) { Text("同じフォルダを選び直して再接続") }
+            Button({ d.scanFolder() }) { Text(tr("Compare entire folder")) }
+            TextButton({ d.sync() }) { Text(tr("Compare current note")) }
+            TextButton({ reconnect.launch(null) }) { Text(tr("Reconnect folder")) }
         }
         if (d.folderIssues.isNotEmpty()) {
             var page by remember(d.folderIssues) { mutableIntStateOf(0) }
             val pageSize = 20
-            Header("要確認　${d.folderIssues.size} 件")
+            Header(tr("Needs review ({0})", d.folderIssues.size))
             if (d.folderIssues.size > pageSize) Row {
-                TextButton({ page-- }, enabled = page > 0) { Text("前へ") }
-                TextButton({ page++ }, enabled = (page + 1) * pageSize < d.folderIssues.size) { Text("次へ") }
+                TextButton({ page-- }, enabled = page > 0) { Text(tr("Previous")) }
+                TextButton({ page++ }, enabled = (page + 1) * pageSize < d.folderIssues.size) { Text(tr("Next")) }
             }
             d.folderIssues.drop(page * pageSize).take(pageSize).forEach { issue ->
                 Text(issue.path, fontWeight = FontWeight.Medium)
                 if (issue.conflict) {
-                    Text("端末版を別名で残し、元の名前で外部版を取り込みます。")
-                    TextButton({ d.keepBoth(issue.path) }, enabled = !d.scanningFolder && !d.busy) { Text("両方を保持") }
-                } else Text(issue.reason ?: "保存先や編集状態を確認してもう一度照合してください。")
+                    Text(tr("The local copy will be renamed. The external file will keep its name."))
+                    TextButton({ d.keepBoth(issue.path) }, enabled = !d.scanningFolder && !d.busy) { Text(tr("Keep both")) }
+                } else Text(issue.reason ?: tr("Check the destination and finish editing before comparing again."))
             }
         }
-        TextButton({ d.detachTree() }) { Text("端末のコピーを残して接続解除") }
+        TextButton({ d.detachTree() }) { Text(tr("Disconnect and keep local copy")) }
         return
     }
     if (d.linked) SyncSummary(d)
@@ -507,38 +594,35 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         LaunchedEffect(invite) {
             if (invite.isNotBlank()) origin = d.inviteOrigin(invite)
         }
-        Text("接続後に保存先と同期する内容を確認できます。同期後はサーバー管理者が本文と添付を閲覧できる場合があります。")
+        Text(tr("Server administrators may be able to read synced notes and attachments."))
         Button(onClick = {
             GmsBarcodeScanning.getClient(context).startScan().addOnSuccessListener {
                 invite = it.rawValue.orEmpty()
                 pin = ""
-            }.addOnFailureListener { d.problem = "招待文字列を貼り付けてください" }
-        }) { Text("招待 QR を読み取る") }
-        OutlinedTextField(invite, { invite = it }, label = { Text("招待文字列") }, singleLine = true,
+            }.addOnFailureListener { d.problem = tr("Couldn’t scan the code. Paste the invitation.") }
+        }) { Text(tr("Scan QR code")) }
+        OutlinedTextField(invite, { invite = it }, label = { Text(tr("Invitation code")) }, singleLine = true,
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
         origin?.let {
-            if (it.isEmpty()) Text("招待文字列を確認してください。", color = MaterialTheme.colorScheme.error)
-            else Text("接続先  $it")
+            if (it.isEmpty()) Text(tr("Check the invitation code."), color = MaterialTheme.colorScheme.error)
+            else Text(tr("Server: {0}", it))
         }
         val valid = !origin.isNullOrEmpty()
-        OutlinedTextField(pin, { if (it.length <= 12) pin = it }, enabled = valid, label = { Text("PIN（設定された招待のみ）") },
+        OutlinedTextField(pin, { if (it.length <= 12) pin = it }, enabled = valid, label = { Text(tr("PIN (if required)")) },
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
             singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-        Button({ d.pair(invite, pin); invite = ""; pin = "" }, enabled = valid && !d.busy) { Text("接続して内容を確認") }
+        Button({ d.pair(invite, pin); invite = ""; pin = "" }, enabled = valid && !d.busy) { Text(tr("Connect and review")) }
     }
 }
 @Composable private fun ColumnScope.ProposalReview(d: Desk) {
     val history = d.reviewHistory
     val proposals = d.reviewItems
     var open by remember(proposals) { mutableStateOf<String?>(null) }
-    Header(if (history) "承認の取り消し" else "提案と変更")
-    Text(if (history) "承認済みの提案を新しい順に最大 50 件表示します。後から編集した版は保護されます。"
-        else "ノート名を押して差分を確認し、処理する提案にチェックを入れてください。",
-        style = MaterialTheme.typography.bodySmall)
+    Header(if (history) tr("Undo approvals") else tr("Proposed changes"))
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (proposals.isEmpty()) item {
-            Text(if (history) "取り消せる承認はありません。" else "確認待ちの提案はありません。",
+            Text(if (history) tr("No approvals to undo") else tr("No pending changes"),
                 Modifier.padding(vertical = 20.dp))
         }
         items(proposals, key = { it.id }) { item ->
@@ -546,12 +630,12 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = item.id in d.reviewSelected, enabled = !done && !d.busy,
                     onCheckedChange = { d.selectProposal(item.id, it) },
-                    modifier = Modifier.semantics { contentDescription = "${item.path} を選択" })
+                    modifier = Modifier.semantics { contentDescription = tr("Select {0}", item.path) })
                 Column(Modifier.weight(1f).clickable { open = if (open == item.id) null else item.id }
                     .padding(vertical = 10.dp)) {
                     Text(item.path.removeSuffix(".md"), fontWeight = FontWeight.Medium, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
-                    Text(item.source + "　" + (d.reviewStatus[item.id] ?: if (history) "承認済み" else "確認待ち"),
+                    Text(item.source + "　" + (d.reviewStatus[item.id] ?: if (history) tr("Approved") else tr("Pending")),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -569,11 +653,11 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         val chosen = d.reviewSelected.isNotEmpty() && !d.busy
         Button({ d.processReview(if (history) "undo" else "approve") }, enabled = chosen) {
-            Text(if (history) "選択分を取り消す" else "選択分を承認")
+            Text(if (history) tr("Undo selected") else tr("Approve selected"))
         }
-        if (!history) TextButton({ d.processReview("reject") }, enabled = chosen) { Text("選択分を却下") }
-        TextButton({ d.selectAllProposals() }, enabled = proposals.isNotEmpty() && !d.busy) { Text("すべて選択／解除") }
-        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) "提案に戻る" else "承認履歴") }
+        if (!history) TextButton({ d.processReview("reject") }, enabled = chosen) { Text(tr("Reject selected")) }
+        TextButton({ d.selectAllProposals() }, enabled = proposals.isNotEmpty() && !d.busy) { Text(tr("Select or clear all")) }
+        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to changes") else tr("Approval history")) }
     }
 }
 
@@ -588,7 +672,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         val pixels = remember(picture) { picture.asImageBitmap() }
         Image(pixels, item.path, Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
     } else if (item.type in PREVIEW_IMAGES || item.type == "svg") {
-        Text("この画像はアプリ内で表示できません。別のアプリで開いてください。")
+        Text(tr("Can’t display this image. Open it in another app."))
     }
     Button({
         // The viewer receives read access to this single file, never to the Vault.
@@ -598,8 +682,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.isSuccess
-        if (!opened) d.problem = "この形式を開けるアプリがありません。"
-    }) { Text("別のアプリで開く") }
+        if (!opened) d.problem = tr("No app can open this file type.")
+    }) { Text(tr("Open in another app")) }
 }
 
 @Composable private fun Compare(title: String, text: String) {
@@ -609,29 +693,29 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
 }
 @Composable private fun Versions(d: Desk) {
     val conflict = d.panel == Panel.CONFLICT
-    Header(if (conflict) "同期の競合" else "下書きと版の履歴")
-    if (!conflict && d.hasSyncHistory) Item("Sanukite Sync の履歴") { d.panel = Panel.SYNC_HISTORY }
-    if (d.records.isEmpty()) Text("該当する版はありません")
+    Header(if (conflict) tr("Sync conflicts") else tr("Drafts and versions"))
+    if (!conflict && d.hasSyncHistory) Item(tr("Sanukite Sync history")) { d.panel = Panel.SYNC_HISTORY }
+    if (d.records.isEmpty()) Text(tr("No versions"))
     for (record in d.records) {
         val id = record.getString("id")
         Text(record.optString("path", d.note.path))
         if (conflict) {
-            fun version(key: String) = if (record.isNull(key)) "（削除）" else record.getString(key)
-            Compare("この端末", version("local"))
-            Compare("リモート", version("remote"))
+            fun version(key: String) = if (record.isNull(key)) tr("(deleted)") else record.getString(key)
+            Compare(tr("This device"), version("local"))
+            Compare(tr("Remote"), version("remote"))
             val choices = record.getJSONArray("choices").let { items ->
                 List(items.length()) { items.getString(it) }
             }
             var merged by remember(id) { mutableStateOf(if (record.isNull("local")) version("remote") else version("local")) }
             var saving by remember(id) { mutableStateOf<String?>(null) }
-            if ("manual" in choices) OutlinedTextField(merged, { merged = it }, label = { Text("手動統合") })
+            if ("manual" in choices) OutlinedTextField(merged, { merged = it }, label = { Text(tr("Manual merge")) })
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 for (choice in choices) {
                     val title = when (choice) {
-                        "both" -> "両方を保持"
-                        "local" -> "端末"
-                        "remote" -> "リモート"
-                        else -> "統合"
+                        "both" -> tr("Keep both")
+                        "local" -> tr("Local")
+                        "remote" -> tr("Remote")
+                        else -> tr("Merge")
                     }
                     TextButton({
                         if (choice == "both") d.resolveConflict(id, choice, merged) else saving = choice
@@ -640,21 +724,21 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             }
             saving?.let { choice ->
                 val title = when (choice) {
-                    "local" -> "端末の版を採用しますか？"
-                    "remote" -> "リモートの版を採用しますか？"
-                    else -> "統合した内容を保存しますか？"
+                    "local" -> tr("Use the local version?")
+                    "remote" -> tr("Use the remote version?")
+                    else -> tr("Save the merged version?")
                 }
                 AlertDialog(onDismissRequest = { saving = null }, title = { Text(title) },
                     text = { Text(if (choice != "manual" && record.isNull(choice))
-                        "このファイルを削除します。" else "両方の版を選んだ内容で置き換えます。") },
-                    dismissButton = { TextButton({ saving = null }) { Text("キャンセル") } },
-                    confirmButton = { TextButton({ saving = null; d.resolveConflict(id, choice, merged) }) { Text("適用") } })
+                        tr("This will delete the file.") else tr("This will replace both versions.")) },
+                    dismissButton = { TextButton({ saving = null }) { Text(tr("Cancel")) } },
+                    confirmButton = { TextButton({ saving = null; d.resolveConflict(id, choice, merged) }) { Text(tr("Apply")) } })
             }
         } else {
             val text = record.getString("text")
-            Compare("保存内容", text)
+            Compare(tr("Saved text"), text)
             // Only a draft carries its path. A restored draft is discarded, history is kept.
-            TextButton({ d.copyRecovery(text, id.takeIf { record.has("path") }) }) { Text("新規メモとして復元") }
+            TextButton({ d.copyRecovery(text, id.takeIf { record.has("path") }) }) { Text(tr("Restore as a new note")) }
         }
     }
 }

@@ -7,10 +7,53 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
+import uniffi.sanukite.call
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class LocalTest {
+    @Test fun androidMessagesAreAvailableWithoutOpeningAVault() {
+        fun messages(language: String): JSONObject {
+            val request = JSONObject().put("op", "messages").put("platform", "android").put("language", language)
+            return JSONObject(call(request.toString())).getJSONObject("data")
+        }
+        val japanese = messages("ja")
+        assertEquals("設定", japanese.getString("Settings"))
+        assertEquals("新規ノート", japanese.getString("New note"))
+        assertEquals("本文のフォント", japanese.getString("Text font"))
+        assertEquals("「{0}」を削除しますか？", japanese.getString("Delete “{0}”?"))
+        assertEquals(0, messages("en").length())
+    }
+
+    @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "daily-" + UUID.randomUUID())
+        fun today() = db.obj("dailyNote", "date" to "2026-12-26").note()
+        val blank = today()
+        assertEquals("2026-12-26.md", blank.path)
+        assertEquals("", blank.text)
+        val template = "Templates/日誌.md"
+        db.obj("save", "path" to template, "version" to "", "text" to "# {{title}}\n{{date}} {{time}}")
+        assertEquals(listOf(template), db.list("templateList").strings())
+        val body = db.obj("templateText", "path" to template, "title" to Entry(blank.path).title,
+            "date" to "2026-12-26", "time" to "09:30").getString("text")
+        assertEquals("# 2026-12-26\n2026-12-26 09:30", body)
+        db.obj("save", "path" to blank.path, "version" to blank.version, "text" to body)
+        assertEquals(body, today().text)
+    }
+
+    @Test fun onlyLocalMarkdownNamesCanStartANoteFromALink() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "links-" + UUID.randomUUID())
+        fun path(target: String) = db.obj("newLinkPath", "target" to target).opt("path") as? String
+        assertEquals("仕事/会議.md", path("仕事/会議"))
+        assertEquals("会議.md", path("会議.md"))
+        for (unsafe in listOf("../secret", "https://example.org", "資料.pdf", "#見出し")) {
+            assertEquals(unsafe, null, path(unsafe))
+        }
+    }
+
     @Test fun pagedSearchReturnsShortJapaneseNameAliasAndBodyOnce() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "test-" + UUID.randomUUID())
@@ -177,7 +220,8 @@ class LocalTest {
         assertEquals("[[旧名]] を参照\n", text("参照A.md"))
         assertEquals(suggested.map { it.id }.toSet(), db.proposals(false).map { it.id }.toSet())
         val first = suggested.first { it.path == "参照A.md" }
-        assertEquals("1 行目からの置換\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(first.before, first.after))
+        assertEquals(tr("Changes from line {0}", 1) + "\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n",
+            replacement(first.before, first.after))
         assertEquals("[[新名]] を参照\n", db.obj("approve", "id" to first.id).note().text)
         db.run("reject", "id" to suggested.first { it.path == "参照B.md" }.id)
         assertTrue(db.proposals(false).isEmpty())

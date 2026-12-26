@@ -44,43 +44,40 @@ class Authorization private constructor(val pending: String, val provider: Strin
 @Composable
 fun Providers(d: Desk) {
     val context = LocalContext.current
-    val config = remember { Authorization.settings(context) }
-    var source by remember { mutableStateOf("dropbox") }
-    var folder by remember { mutableStateOf(d.vaultName) }
+    val services = remember {
+        val config = Authorization.settings(context)
+        providerLabels.filterKeys { !config.optJSONObject(it)?.optString("client_id").isNullOrBlank() }
+    }
+    if (services.isEmpty() && d.visit.isBlank()) return
+    var source by remember { mutableStateOf(services.keys.firstOrNull().orEmpty()) }
+    var folder by remember(source) { mutableStateOf(if (source == "dropbox" || source == "onedrive") d.vaultName else "") }
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            .onFailure { d.problem = "ブラウザを利用できません" }
+            .onFailure { d.problem = tr("Browser unavailable.") }
     }
-    Text("外部サービス", style = MaterialTheme.typography.titleMedium)
+    Text(tr("External services"), style = MaterialTheme.typography.titleMedium)
     if (d.visit.isNotBlank()) {
         if (d.deviceCode.isNotBlank()) {
-            SelectionContainer { Text("GitHub の確認コード　" + d.deviceCode) }
-            Button({ open(d.visit) }) { Text("GitHub を開く") }
-            Button({ d.completeOAuth("") }) { Text("許可を確認") }
-        } else Button({ open(d.visit) }) { Text("認証画面を開き直す") }
-        TextButton({ d.cancelOAuth() }, enabled = !d.busy) { Text("キャンセル") }
+            SelectionContainer { Text(tr("GitHub verification code: {0}", d.deviceCode)) }
+            Button({ open(d.visit) }) { Text(tr("Open GitHub")) }
+            Button({ d.completeOAuth("") }) { Text(tr("Check authorization")) }
+        } else Button({ open(d.visit) }) { Text(tr("Reopen sign-in page")) }
+        TextButton({ d.cancelOAuth() }, enabled = !d.busy) { Text(tr("Cancel")) }
         return
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        providerLabels.forEach { (id, title) ->
-            FilterChip(source == id, {
-                source = id
-                folder = if (id in listOf("dropbox", "onedrive")) d.vaultName else ""
-            }, { Text(title) })
+        services.forEach { (id, title) ->
+            FilterChip(source == id, { source = id }, { Text(title) })
         }
     }
-    if (config.optJSONObject(source)?.optString("client_id").isNullOrBlank()) {
-        Text("このビルドではアプリ登録が未設定です。Sanukite Server またはフォルダの取り込みを利用できます。")
-    } else {
-        val hint = when (source) {
-            "github" -> "非公開リポジトリ owner/repo"
-            "google", "box" -> "許可したフォルダの ID"
-            else -> "アプリ内のフォルダ名"
-        }
-        OutlinedTextField(folder, { folder = it }, label = { Text(hint) })
-        Text("接続後に同期する内容を確認できます。同期すると本文と添付が提供元に送られ、GitHub では変更履歴にも残ります。")
-        Button({ d.beginOAuth(source, folder, ::open) }, enabled = folder.isNotBlank() && !d.busy) {
-            Text(providerLabels[source] + " に接続")
-        }
+    val hint = when (source) {
+        "github" -> tr("Private repository (owner/repo)")
+        "google", "box" -> tr("Authorized folder ID")
+        else -> tr("App folder name")
+    }
+    OutlinedTextField(folder, { folder = it }, label = { Text(hint) })
+    Text(tr("Sync sends notes and attachments to the provider. GitHub retains them in version history."))
+    Button({ d.beginOAuth(source, folder, ::open) }, enabled = folder.isNotBlank() && !d.busy) {
+        Text(tr("Connect to {0}", services[source]))
     }
 }

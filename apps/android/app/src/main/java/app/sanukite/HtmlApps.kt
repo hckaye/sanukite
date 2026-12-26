@@ -52,20 +52,20 @@ fun HtmlApp(d: Desk) {
     Surface(Modifier.fillMaxSize(), color = color.surface) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = d::closePanel) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "閉じる") }
+                IconButton(onClick = d::closePanel) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Close")) }
                 Column(Modifier.weight(1f)) {
                     Text(if (source) file.path else entry.orEmpty(), fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(when {
-                        source && d.sourceDirty -> "未保存"
-                        source -> "ソース"
-                        page == null -> "表示できません"
-                        page.scripts -> "スクリプトを止めて表示しています"
-                        else -> "静的なページ"
+                        source && d.sourceDirty -> tr("Unsaved")
+                        source -> tr("Source")
+                        page == null -> tr("Preview unavailable")
+                        page.scripts -> tr("JavaScript disabled")
+                        else -> tr("Preview")
                     }, style = MaterialTheme.typography.labelSmall, color = color.primary)
                 }
-                if (source) TextButton({ d.saveSource(typed()) }, enabled = d.sourceDirty) { Text("保存") }
-                if (entry != null) TextButton({ d.showPage(source) }) { Text(if (source) "表示" else "ソース") }
+                if (source) TextButton({ d.saveSource(typed()) }, enabled = d.sourceDirty) { Text(tr("Save")) }
+                if (entry != null) TextButton({ d.showPage(source) }) { Text(if (source) tr("Preview") else tr("Source")) }
             }
             val files = page?.files.orEmpty()
             if (source && files.size > 1) {
@@ -85,7 +85,7 @@ fun HtmlApp(d: Desk) {
                         Text(message, Modifier.weight(1f), maxLines = 4, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall)
                         IconButton({ if (failure) d.problem = "" else d.sourceNotice = "" }) {
-                            Icon(Icons.Default.Close, "閉じる")
+                            Icon(Icons.Default.Close, tr("Close"))
                         }
                     }
                 }
@@ -110,15 +110,13 @@ fun HtmlApp(d: Desk) {
                     }
                     page != null -> key(page.session) { PageView(d, page) }
                     else -> Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(d.pageError.ifEmpty { "このページを表示できません。" })
-                        Button({ d.showPage(false) }) { Text("ソースを開く") }
+                        Text(d.pageError.ifEmpty { tr("Couldn’t display this page.") })
+                        Button({ d.showPage(false) }) { Text(tr("Open source")) }
                     }
                 }
             }
-            if (!source && page != null) {
-                val skipped = if (page.skipped > 0) "　読み込まない参照 ${page.skipped} 件" else ""
-                Text((if (page.scripts) "この版の Sanukite は、モバイルではページの JavaScript を実行しません。ネットワークにも接続しません。"
-                    else "ネットワークには接続しません。") + skipped,
+            if (!source && page != null && page.skipped > 0) {
+                Text(tr("Skipped resources: {0}", page.skipped),
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
             }
@@ -126,13 +124,13 @@ fun HtmlApp(d: Desk) {
     }
     if (d.sourceLeaving != null) {
         AlertDialog(onDismissRequest = { d.settleSource(null, "") },
-            title = { Text("ソースの変更") },
-            text = { Text("「${file.path}」に保存していない変更があります。") },
-            confirmButton = { TextButton({ d.settleSource(true, typed()) }) { Text("保存") } },
+            title = { Text(tr("Unsaved changes")) },
+            text = { Text(tr("Save changes to “{0}”?", file.path)) },
+            confirmButton = { TextButton({ d.settleSource(true, typed()) }) { Text(tr("Save")) } },
             dismissButton = {
                 Row {
-                    TextButton({ d.settleSource(null, "") }) { Text("キャンセル") }
-                    TextButton({ d.settleSource(false, "") }) { Text("破棄") }
+                    TextButton({ d.settleSource(null, "") }) { Text(tr("Cancel")) }
+                    TextButton({ d.settleSource(false, "") }) { Text(tr("Discard")) }
                 }
             })
     }
@@ -141,11 +139,9 @@ fun HtmlApp(d: Desk) {
 /** HTML, CSS, JavaScript and JSON files of the Vault, or the files a link may mean. */
 @Composable
 fun Sources(d: Desk, item: @Composable (String, () -> Unit) -> Unit) {
-    Text("HTML アプリとソース", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+    Text(tr("HTML apps and sources"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(vertical = 8.dp))
-    Text("HTML はスクリプトを止めて表示します。CSS、JavaScript、JSON はソースを開きます。",
-        style = MaterialTheme.typography.bodySmall)
-    if (d.sources.isEmpty()) Text("この Vault に HTML、CSS、JavaScript、JSON のファイルはありません。")
+    if (d.sources.isEmpty()) Text(tr("No source files"))
     d.sources.forEach { path -> item(path) { d.openSource(path) } }
 }
 
@@ -155,7 +151,7 @@ private fun PageView(d: Desk, page: HtmlPage) {
     // A device can be without a WebView package, for example while the system updates it.
     val view = remember { runCatching { staticPage(context, d, page) }.getOrNull() }
     if (view == null) {
-        LaunchedEffect(Unit) { d.pageFailed(page, "この端末では WebView を使えないため、ページを表示できません。") }
+        LaunchedEffect(Unit) { d.pageFailed(page, tr("WebView is unavailable on this device.")) }
         return
     }
     AndroidView(factory = { view }, modifier = Modifier.fillMaxSize(), onRelease = {
@@ -191,7 +187,7 @@ private fun staticPage(context: Context, d: Desk, page: HtmlPage) = WebView(cont
         // A link leads to another file of this page or nowhere.
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = !local(page, request.url)
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            d.pageFailed(page, "ページの描画が止まりました。")
+            d.pageFailed(page, tr("Page stopped responding."))
             return true
         }
     }
@@ -233,7 +229,7 @@ private fun sourceEditor(context: Context, d: Desk, text: String) = EditText(con
     isVerticalScrollBarEnabled = true
     val pad = (16 * resources.displayMetrics.density).toInt()
     setPadding(pad, pad, pad, pad * 4)
-    speakAs("ソース")
+    speakAs("Source")
     setText(text)
     // Unsaved text, selection and undo history of the view this one replaces.
     d.sourceState?.let { runCatching { onRestoreInstanceState(it) } }

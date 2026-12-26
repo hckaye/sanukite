@@ -32,16 +32,15 @@ fun ColumnScope.MissingNotes(d: Desk) {
             val target = path
             if (target == null) names = d.missingNotes() else preview = d.missingNote(target)
         } catch (cancel: CancellationException) { throw cancel }
-        catch (e: Exception) { d.problem = e.message ?: "読み込めませんでした。" }
+        catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Text("削除・移動前のノート", style = MaterialTheme.typography.titleLarge)
-    Text("この端末に残る版から復元できます。移動先のファイルは残ります。")
+    Text(tr("Deleted and moved notes"), style = MaterialTheme.typography.titleLarge)
     if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (path == null) {
-        if (names.isEmpty() && d.problem.isEmpty()) Text("復元できるノートはありません。")
+        if (names.isEmpty() && d.problem.isEmpty()) Text(tr("No notes to restore"))
         LazyColumn(Modifier.weight(1f)) {
             items(names, key = { it }) { name ->
                 TextButton({ path = name }, Modifier.fillMaxWidth()) { Text(name) }
@@ -50,13 +49,13 @@ fun ColumnScope.MissingNotes(d: Desk) {
     } else {
         if (note != null) {
             Text(note.path, style = MaterialTheme.typography.titleMedium)
-            if (!d.external) Button({ d.restoreMissing(note) }) { Text("元の場所に復元") }
-            TextButton({ d.copyRecovery(note.text) }) { Text("新規メモとして復元") }
+            if (!d.external) Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
+            TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
         }
-        TextButton({ path = null }) { Text("一覧に戻る") }
+        TextButton({ path = null }) { Text(tr("Back to list")) }
         if (note != null) LazyColumn(Modifier.weight(1f)) {
-            item { SelectionContainer { Text(note.text.take(4096).ifEmpty { "（空のノート）" }) } }
-            if (note.text.length > 4096) item { Text("プレビューは冒頭のみです。") }
+            item { SelectionContainer { Text(note.text.take(4096).ifEmpty { tr("(empty note)") }) } }
+            if (note.text.length > 4096) item { Text(tr("Preview truncated")) }
         }
     }
 }
@@ -70,7 +69,9 @@ fun SyncHistory(d: Desk) {
         d.vaultName == vault && d.note.path == path && d.display == generation
     if (!selected()) return
 
-    val dates = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM) }
+    val dates = remember(Messages.language) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, Messages.locale)
+    }
     val list = rememberLazyListState()
     var entries by remember { mutableStateOf(emptyList<SyncVersion>()) }
     var more by remember { mutableStateOf(true) }
@@ -99,50 +100,49 @@ fun SyncHistory(d: Desk) {
         request = null
     }
 
-    Text("Sanukite Sync の履歴", style = MaterialTheme.typography.titleLarge)
+    Text(tr("Sanukite Sync history"), style = MaterialTheme.typography.titleLarge)
     Text(path, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
     val version = preview
     val retry = failed
     when {
         request != null -> {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton({ d.panel = Panel.CLOSED }) { Text("キャンセル") }
+            TextButton({ d.panel = Panel.CLOSED }) { Text(tr("Cancel")) }
         }
         retry != null -> {
-            Text("履歴を取得できません。接続とログイン状態を確認してください。")
+            Text(tr("Can’t load history. Check your connection and sign-in."))
             Row {
-                Button({ request = retry }) { Text("再試行") }
-                TextButton({ failed = null }) { Text("一覧に戻る") }
+                Button({ request = retry }) { Text(tr("Retry")) }
+                TextButton({ failed = null }) { Text(tr("Back to list")) }
             }
         }
         version != null -> {
             val text = body
             Text(dates.format(Date(version.created)), style = MaterialTheme.typography.titleMedium)
-            if (text == null) Text("この版でノートが削除されました。以前の版を選んでください。")
+            if (text == null) Text(tr("Note deleted. Choose an earlier version."))
             else {
-                Text("元のノートを残して、この版の全文を保存します。")
-                Button({ if (selected()) d.copyRecovery(text) }, enabled = !d.busy) { Text("新規メモとして復元") }
+                Button({ if (selected()) d.copyRecovery(text) }, enabled = !d.busy) { Text(tr("Restore as a new note")) }
             }
-            TextButton({ preview = null; body = null }) { Text("一覧に戻る") }
+            TextButton({ preview = null; body = null }) { Text(tr("Back to list")) }
             if (text != null) LazyColumn {
-                item { SelectionContainer { Text(text.take(4096).ifEmpty { "（空のノート）" }) } }
-                if (text.length > 4096) item { Text("プレビューは冒頭のみです。") }
+                item { SelectionContainer { Text(text.take(4096).ifEmpty { tr("(empty note)") }) } }
+                if (text.length > 4096) item { Text(tr("Preview truncated")) }
             }
         }
         else -> {
-            if (entries.isEmpty() && !more) Text("同期された版はありません。")
+            if (entries.isEmpty() && !more) Text(tr("No synced versions"))
             LazyColumn(state = list) {
                 items(entries, key = { it.seq }) { row ->
                     val size = Formatter.formatShortFileSize(LocalContext.current, row.size)
                     TextButton({ request = Request(version = row) }, Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
                             Text(dates.format(Date(row.created)))
-                            Text("版 ${row.seq}　暗号化後 $size", style = MaterialTheme.typography.bodySmall)
+                            Text(tr("Version {0} · {1} encrypted", row.seq, size), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
                 if (more) item {
-                    TextButton({ request = Request(before = entries.lastOrNull()?.seq ?: 0) }) { Text("以前の版を読み込む") }
+                    TextButton({ request = Request(before = entries.lastOrNull()?.seq ?: 0) }) { Text(tr("Load earlier versions")) }
                 }
             }
         }

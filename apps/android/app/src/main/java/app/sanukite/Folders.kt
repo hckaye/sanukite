@@ -18,7 +18,7 @@ class Folders(private val context: Context) {
 
     private fun selected(uri: Uri): DocumentFile {
         val folder = checkNotNull(DocumentFile.fromTreeUri(context, uri))
-        check(folder.isDirectory && folder.canRead()) { "フォルダを開き直してください" }
+        check(folder.isDirectory && folder.canRead()) { tr("Reopen the folder.") }
         return folder
     }
     fun remember(uri: Uri) {
@@ -39,14 +39,14 @@ class Folders(private val context: Context) {
     private fun flags(doc: DocumentFile): Int {
         val column = DocumentsContract.Document.COLUMN_FLAGS
         return checkNotNull(resolver.query(doc.uri, arrayOf(column), null, null, null)).use {
-            check(it.moveToFirst()) { "保存先に再接続してください" }
+            check(it.moveToFirst()) { tr("Reconnect to the destination.") }
             it.getInt(0)
         }
     }
     private fun connect(uri: Uri) {
         val tree = selected(uri)
         check(flags(tree) and Document.FLAG_DIR_SUPPORTS_CREATE != 0) {
-            "書き込み非対応です。フォルダの取り込みを選んでください。"
+            tr("Read-only folder. Import a copy instead.")
         }
         resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     }
@@ -54,7 +54,7 @@ class Folders(private val context: Context) {
         val previous = Uri.parse(checkNotNull(trees.getString("folder/$name", null)))
         check(previous.authority == uri.authority &&
             DocumentsContract.getTreeDocumentId(previous) == DocumentsContract.getTreeDocumentId(uri)) {
-            "同じ保存先を選び直してください。別のフォルダは Vault 管理から開けます。"
+            tr("Select the same folder. To open a different folder, go to Vaults.")
         }
         connect(uri)
         check(trees.edit().putString("folder/$name", uri.toString()).commit())
@@ -65,7 +65,7 @@ class Folders(private val context: Context) {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(folder))
         checkNotNull(resolver.query(uri, columns, null, null, null)).use { cursor ->
             check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
-                !cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)) { "保存先を読み込み中です。後でもう一度お試しください。" }
+                !cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)) { tr("The destination is still loading. Try again later.") }
             while (cursor.moveToNext()) visit(cursor)
         }
     }
@@ -75,7 +75,7 @@ class Folders(private val context: Context) {
         children(folder, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME)) { cursor ->
             val candidate = checkNotNull(cursor.getString(1))
             if (candidate.equals(name, ignoreCase = true)) {
-                check(found == null && name == candidate) { "同名の項目を整理してください。" }
+                check(found == null && name == candidate) { tr("Multiple items have the same name.") }
                 found = DocumentsContract.buildDocumentUriUsingTree(folder, cursor.getString(0))
             }
         }
@@ -90,14 +90,14 @@ class Folders(private val context: Context) {
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
         fun visit(id: String, parent: String, depth: Int) {
-            check(depth <= 64 && seen.add(id)) { "フォルダの階層を確認してください" }
+            check(depth <= 64 && seen.add(id)) { tr("Check the folder structure.") }
             val directories = mutableListOf<Pair<String, String>>()
             val names = mutableSetOf<String>()
             children(DocumentsContract.buildDocumentUriUsingTree(tree, id), columns) { cursor ->
                 val name = checkNotNull(cursor.getString(1))
                 if (name.startsWith('.')) return@children
                 check(name.isNotBlank() && name.none { it == '/' || it == '\\' || it == '\u0000' })
-                check(names.add(name.lowercase())) { "同名ファイルを整理してください。" }
+                check(names.add(name.lowercase())) { tr("Multiple files have the same name.") }
                 val child = checkNotNull(cursor.getString(0))
                 val directory = checkNotNull(cursor.getString(2)) == Document.MIME_TYPE_DIR
                 val path = parent + name
@@ -115,7 +115,7 @@ class Folders(private val context: Context) {
         val versions = baseline(bridge.name).edit()
         check(bridge.vault.listFiles()?.isEmpty() == true)
         val files = inventory(uri)
-        check(live || files.isNotEmpty()) { "ファイルが見つかりません。権限や接続を確認してください。" }
+        check(live || files.isNotEmpty()) { tr("File not found. Check permissions and connection.") }
         for (file in files) {
             val dest = File(bridge.vault, file.path)
             check(dest.canonicalFile == dest.absoluteFile && !dest.exists())
@@ -155,7 +155,7 @@ class Folders(private val context: Context) {
             bytes = ByteArray(length.toInt())
             java.io.DataInputStream(checkNotNull(resolver.openInputStream(uri))).use {
                 it.readFully(bytes)
-                check(it.read() == -1) { "読み込み中に保存先が変更されました。" }
+                check(it.read() == -1) { tr("Destination changed while reading.") }
             }
             hash = transferDigest(bytes.inputStream(), length)
         } else {
@@ -163,7 +163,7 @@ class Folders(private val context: Context) {
             hash = checkNotNull(resolver.openInputStream(uri)).use { transferDigest(it, length, out) }
             bytes = out.toByteArray()
         }
-        check(hash == expected) { "読み込み中に保存先が変更されました。" }
+        check(hash == expected) { tr("Destination changed while reading.") }
         return bytes.decodeToString(throwOnInvalidSequence = true)
             .removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
     }
@@ -174,7 +174,7 @@ class Folders(private val context: Context) {
         val doc = document(uri)
         val name = checkNotNull(doc.name)
         check(name.isNotBlank() && !name.contains('/') && !name.contains('\\'))
-        val path = "添付/$name"
+        val path = tr("Attachments") + "/" + name
         checkNotNull(resolver.openInputStream(uri)).use {
             bridge.saveAttachment(path, "", it, doc.length().takeIf { n -> n > 0 } ?: -1,
                 expected = null, limit = MAX_PICKED_ATTACHMENT)
@@ -199,7 +199,7 @@ class Folders(private val context: Context) {
         val remote = inventory(tree).filter { !it.directory && managedPath(it.path, types) }.associateBy { it.path }
         val paths = bridge.list("list", "includeAttachments" to true).strings().toMutableSet()
         paths += remote.keys
-        check(paths.map { it.lowercase() }.toSet().size == paths.size) { "大文字・小文字だけが異なるファイル名を確認してください。" }
+        check(paths.map { it.lowercase() }.toSet().size == paths.size) { tr("File names differ only by case.") }
         val versions = baseline(bridge.name)
         val issues = mutableListOf<FolderIssue>()
         for (path in paths) {
@@ -217,7 +217,7 @@ class Folders(private val context: Context) {
                         if (here == there && last != "$here|$there") remember(bridge, path, checkNotNull(here), checkNotNull(there))
                     }
                     change == FolderChange.CONFLICT -> issues += FolderIssue(path, true)
-                    change == FolderChange.MISSING -> issues += FolderIssue(path, false, "前回のファイルが見つかりません。両側の状態を確認してください。")
+                    change == FolderChange.MISSING -> issues += FolderIssue(path, false, tr("Previous file missing. Check both locations."))
                     path.endsWith(".md", true) && skip(path) -> issues += FolderIssue(path, false)
                     change == FolderChange.PULL -> {
                         checkNotNull(entry)
@@ -250,7 +250,7 @@ class Folders(private val context: Context) {
             check(part.isNotEmpty() && !part.startsWith('.'))
             val found = child(folder, part)
             folder = found ?: if (last == null) checkNotNull(DocumentsContract.createDocument(resolver, folder, Document.MIME_TYPE_DIR, part))
-                else error("保存先のフォルダが見つかりません")
+                else error(tr("Destination folder not found."))
             check(document(folder).let { it.isDirectory && it.name == part })
         }
         val existing = child(folder, name)?.let(::document)
@@ -262,26 +262,26 @@ class Folders(private val context: Context) {
                 checkNotNull(remoteHash))
         }
         if (keepBoth) {
-            check(change == FolderChange.CONFLICT) { "状態が変わりました。もう一度照合してください。" }
+            check(change == FolderChange.CONFLICT) { tr("Files changed. Compare again.") }
             val copy = conflictCopyName(path)
             if (path.endsWith(".md", true)) {
                 val current = bridge.obj("read", "path" to path).note()
-                check(current.version == localHash) { "編集中のため、もう一度照合してください。" }
+                check(current.version == localHash) { tr("Edits in progress. Compare again when finished.") }
                 bridge.obj("save", "path" to copy, "version" to "", "text" to current.text)
             } else original.inputStream().use {
                 bridge.saveAttachment(copy, "", it, original.length(), localHash)
             }
             try { receive() }
             catch (error: Exception) {
-                throw IllegalStateException("端末版は $copy に保存しました。外部版を再照合してください。", error)
+                throw IllegalStateException(tr("Local copy saved as {0}. Compare the external file again.", copy), error)
             }
             return copy
         }
         when (change) {
             FolderChange.SAME -> if (localHash == remoteHash && last != "$localHash|$localHash") remember(bridge, path, localHash, localHash)
-            FolderChange.MISSING -> error("保存先のファイルを確認できません。端末の版を保持しました。")
+            FolderChange.MISSING -> error(tr("Couldn’t verify the destination file. Local copy kept."))
             FolderChange.PULL -> {
-                check(!skip(path)) { "入力中のため外部版の取り込みを保留しました。" }
+                check(!skip(path)) { tr("Import paused while editing.") }
                 receive()
             }
             FolderChange.PUSH -> {
@@ -296,7 +296,7 @@ class Folders(private val context: Context) {
     private fun publish(folder: Uri, old: DocumentFile?, name: String,
                         source: File, expected: String, previous: String?) {
         val rename = DocumentsContract.Document.FLAG_SUPPORTS_RENAME
-        val warning = "この保存先は安全な置換に対応していません。端末のコピーを利用してください。"
+        val warning = tr("This location doesn’t support safe replacement. Use a local copy.")
         check(old == null || flags(old) and rename != 0) { warning }
         val temp = ".sanukite-" + UUID.randomUUID().toString()
         var staged = document(checkNotNull(DocumentsContract.createDocument(resolver, folder, "application/octet-stream", "$temp.new")))
@@ -306,18 +306,18 @@ class Folders(private val context: Context) {
             check(staged.name == "$temp.new" && flags(staged) and rename != 0) { warning }
             checkNotNull(resolver.openOutputStream(staged.uri, "w")).use { output ->
                 val sent = source.inputStream().use { transferDigest(it, source.length(), output) }
-                check(sent == expected) { "送信中に端末版が変更されました。" }
+                check(sent == expected) { tr("Local file changed during upload.") }
             }
             check(digest(staged) == expected)
             if (old != null) {
-                check(digest(old) == previous) { "保存先が変更されました" }
+                check(digest(old) == previous) { tr("Destination changed.") }
                 backup = document(checkNotNull(DocumentsContract.renameDocument(resolver, old.uri, "$temp.old")) { warning })
-                check(backup.name == "$temp.old" && digest(backup) == previous) { "保存先が変更されました" }
+                check(backup.name == "$temp.old" && digest(backup) == previous) { tr("Destination changed.") }
             }
             check(child(folder, name) == null)
             staged = document(checkNotNull(DocumentsContract.renameDocument(resolver, staged.uri, name)) { warning })
             committed = true
-            check(staged.name == name && digest(staged) == expected) { "保存したファイルを確認してください" }
+            check(staged.name == name && digest(staged) == expected) { tr("Check the saved file.") }
             if (backup != null && digest(backup) == previous) {
                 // Only remove our verified backup after the new file was read back.
                 if (backup.delete()) backup = null
@@ -330,7 +330,7 @@ class Folders(private val context: Context) {
 
     fun export(uri: Uri, bridge: Bridge) {
         val tree = selected(uri)
-        check(tree.canWrite()) { "保存権限がありません" }
+        check(tree.canWrite()) { tr("No write permission.") }
         val folder = checkNotNull(tree.createDirectory("Sanukite-" + UUID.randomUUID().toString().take(8)))
         fun copy(dir: File, into: DocumentFile) {
             for (file in checkNotNull(dir.listFiles())) {
@@ -342,7 +342,7 @@ class Folders(private val context: Context) {
                     val count = checkNotNull(resolver.openOutputStream(target.uri, "w")).use { output ->
                         file.inputStream().use { it.copyTo(output) }
                     }
-                    check(count == file.length() && target.name == file.name) { "保存先がファイル名や内容を変更しました" }
+                    check(count == file.length() && target.name == file.name) { tr("The destination changed the file name or contents.") }
                 }
             }
         }

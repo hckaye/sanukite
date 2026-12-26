@@ -16,19 +16,20 @@ import org.json.JSONObject
 import uniffi.sanukite.call
 
 data class Note(val path: String, val text: String, val version: String)
-enum class BundledCommand(val id: String, val title: String) {
-    MARKDOWN_LIST("markdownList", "中黒の箇条書き → Markdown"),
-    TASK_LIST("taskList", "選択した未完了タスクの一覧")
+enum class BundledCommand(val id: String, private val label: String) {
+    MARKDOWN_LIST("markdownList", "Convert bullets to Markdown"),
+    TASK_LIST("taskList", "List open tasks");
+    val title get() = tr(label)
 }
 
 class CommandList(data: JSONObject) {
     val source = data.getString("source")
     class Item(val title: String, val description: String?)
     val items = data.getJSONArray("items").also {
-        check(it.length() <= 100) { "一覧は 100 件までです。" }
+        check(it.length() <= 100) { tr("Up to 100 items") }
     }.objects().map { Item(it.getString("title"), it.opt("description") as? String) }
 }
-class Unauthorized : Exception("認証情報を確認してください")
+class Unauthorized : Exception(tr("Check your credentials."))
 data class Hit(val path: String, val snippet: String = "")
 /** A link candidate ranked by the core. [insert] replaces the text typed after "[[". */
 data class Candidate(val insert: String, val label: String, val detail: String)
@@ -81,17 +82,18 @@ class Bridge(context: Context, val name: String) {
 
     fun run(op: String, vararg input: Pair<String, Any>): Any {
         val request = JSONObject().put("op", op).put("stateDir", state.path).put("root", vault.path)
+            .put("language", Messages.language)
         input.forEach { (key, value) -> request.put(key, value) }
         val res = JSONObject(call(request.toString()))
         if (res.optString("code") == "unauthorized") throw Unauthorized()
-        check(res.optBoolean("ok")) { res.optString("error", "操作を完了できませんでした") }
+        check(res.optBoolean("ok")) { res.optString("error", tr("Couldn’t complete the operation.")) }
         return res.get("data")
     }
     fun obj(op: String, vararg input: Pair<String, Any>) = run(op, *input) as JSONObject
     fun list(op: String, vararg input: Pair<String, Any>) = run(op, *input) as JSONArray
 
     fun command(note: Note, command: BundledCommand, start: Int, end: Int): JSONObject {
-        check(start in 0 until end && end <= note.text.length) { "本文を選択してください" }
+        check(start in 0 until end && end <= note.text.length) { tr("Select text first.") }
         return obj("command", "path" to note.path, "version" to note.version, "command" to command.id,
             "start" to utf8Index(note.text, start), "end" to utf8Index(note.text, end))
     }

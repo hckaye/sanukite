@@ -101,7 +101,7 @@ class Official(private val context: Context) {
             val info = withContext(Dispatchers.IO) {
                 val cached = JSONObject(accountKey.read())
                 val fresh = request(core, cached.getString("token"), reference) ?: run {
-                    check(cached.optString("refresh").isNotEmpty()) { "再ログインしてください" }
+                    check(cached.optString("refresh").isNotEmpty()) { tr("Sign in again.") }
                     val session = core.obj("oidcRefresh", "refresh" to cached.getString("refresh"))
                     val current = checkNotNull(request(core, session.getString("token"), reference))
                     check(current.uuid == cached.getString("account"))
@@ -117,7 +117,7 @@ class Official(private val context: Context) {
     }
     private fun credential(core: Bridge, slot: String, key: String, account: String, initial: Boolean = false): String {
         val session = JSONObject(accountKey.read())
-        check(session.getString("account") == account) { "別のアカウントです" }
+        check(session.getString("account") == account) { tr("Different account.") }
         val fields = mutableListOf<Pair<String, Any>>("endpoint" to endpoint, "token" to session.getString("token"),
             "vault" to slot, "key" to key)
         if (initial) fields += "review" to true
@@ -144,14 +144,14 @@ class Official(private val context: Context) {
     }
     suspend fun reservePurchase(core: Bridge, expected: String) {
         val owner = verify(core)
-        check(!owner.active && owner.uuid == expected) { "契約状態が変わりました。もう一度確認してください。" }
+        check(!owner.active && owner.uuid == expected) { tr("Subscription changed. Check again.") }
         withContext(Dispatchers.IO) {
             val session = JSONObject(accountKey.read())
-            check(session.getString("account") == expected) { "ログインし直してください。" }
+            check(session.getString("account") == expected) { tr("Sign in again.") }
             val reservation = core.obj("officialPreflight", "endpoint" to endpoint,
                 "token" to session.getString("token"), "source" to "play")
             check(reservation.getString("account") == expected && reservation.getString("source") == "play" &&
-                reservation.getLong("reservedUntil") > System.currentTimeMillis()) { "購入枠を確認できません。再試行してください。" }
+                reservation.getLong("reservedUntil") > System.currentTimeMillis()) { tr("Can’t verify purchase eligibility. Try again.") }
         }
     }
     fun clearVault(name: String) = vaultKey(name).clear()
@@ -187,31 +187,32 @@ class Official(private val context: Context) {
             d.deviceSignIn { step ->
                 val bytes = android.util.Base64.decode(step.getString("qr"), android.util.Base64.DEFAULT)
                 image = checkNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
-                val expires = java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM)
+                val expires = java.text.DateFormat.getTimeInstance(java.text.DateFormat.MEDIUM, Messages.locale)
                     .format(java.util.Date(step.getLong("expires") * 1000L))
-                instructions = "別の端末で読み取り、URL とコードを確認して承認してください。\n" +
-                    step.getString("url") + "\n" + step.getString("user_code") + "　有効期限 " + expires
+                instructions = tr("Scan with another device. Check the URL and code before approving.") + "\n" +
+                    step.getString("url") + "\n" + step.getString("user_code") + "\n" + tr("Expires at {0}", expires)
             }
             close()
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) {
             failed = true
             image = null
-            instructions = "ログインできませんでした。もう一度お試しください。"
+            instructions = tr("Sign-in failed. Try again.")
         }
     }
-    AlertDialog(onDismissRequest = cancel, title = { Text("QR ログイン") }, text = {
+    AlertDialog(onDismissRequest = cancel, title = { Text(tr("Sign in with QR code")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             val bitmap = image
-            if (bitmap != null) androidx.compose.foundation.Image(bitmap, "ログイン用 QR", Modifier.fillMaxWidth().aspectRatio(1f))
+            if (bitmap != null) androidx.compose.foundation.Image(bitmap, tr("Sign-in QR code"), Modifier.fillMaxWidth().aspectRatio(1f))
             else if (!failed) LinearProgressIndicator()
             SelectionContainer { Text(instructions) }
         }
-    }, confirmButton = { TextButton(onClick = cancel) { Text(if (failed) "閉じる" else "キャンセル") } })
+    }, confirmButton = { TextButton(onClick = cancel) { Text(if (failed) tr("Close") else tr("Cancel")) } })
 }
 
 @Composable fun OfficialPlan(d: Desk, store: PlayStore) {
     val cloud = d.official
+    if (!cloud.enabled) return
     val context = LocalContext.current
     val account = cloud.account
     var key by remember { mutableStateOf("") }
@@ -222,63 +223,60 @@ class Official(private val context: Context) {
     var slot by remember { mutableStateOf("1") }
     val scope = rememberCoroutineScope()
     Text("Sanukite Sync", style = MaterialTheme.typography.titleMedium)
-    if (!cloud.enabled) {
-        Text("公式同期はこのビルドでは販売していません。")
-        return
-    }
     if (store.preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (account == null && !store.preparing) {
-        Button({ d.signIn { context.startActivity(Intent(Intent.ACTION_VIEW, it)) } }) { Text("公式アカウントでログイン") }
+        Button({ d.signIn { context.startActivity(Intent(Intent.ACTION_VIEW, it)) } }) { Text(tr("Sign in to Sanukite")) }
         if (cloud.deviceEnabled) {
-            OutlinedButton({ deviceLogin = true }) { Text("別の端末で QR ログイン") }
+            OutlinedButton({ deviceLogin = true }) { Text(tr("Sign in on another device")) }
             if (deviceLogin) DeviceLogin(d) { deviceLogin = false }
         }
-        if (cloud.hasSession()) TextButton({ d.checkOfficial() }) { Text("契約を再確認") }
+        if (cloud.hasSession()) TextButton({ d.checkOfficial() }) { Text(tr("Check subscription")) }
     } else if (account?.active == true) {
-        Text("契約中　" + account.used / 1_000_000 + " MB / 5 GB")
-        Text("次の契約期限　" + java.util.Date(account.expires))
+        Text(tr("Active · {0} MB / 5 GB", account.used / 1_000_000))
+        val date = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, Messages.locale)
+        Text(tr("Subscription ends {0}", date.format(java.util.Date(account.expires))))
         if (account.source == "play") {
             TextButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/account/subscriptions"))) }) {
-                Text("Google Play で契約を管理")
+                Text(tr("Manage on Google Play"))
             }
         }
         if (!d.linked) {
             Row { for (n in listOf("1", "2", "3")) {
-                FilterChip(slot == n, { slot = n }, { Text("Vault $n") })
+                FilterChip(slot == n, { slot = n }, { Text(tr("Vault {0}", n)) })
             } }
-            Text("既存の Vault では同じ復旧キーが必要です。端末とキーを失うと運営側も復号できません。")
+            Text(tr("Use the same recovery key for an existing vault. If you lose the key and your device, we can’t recover the data."))
             OutlinedTextField(key, { key = it.trim(); confirmed = false },
-                label = { Text("復旧キー") }, visualTransformation = PasswordVisualTransformation())
+                label = { Text(tr("Recovery key")) }, visualTransformation = PasswordVisualTransformation())
             TextButton({ scope.launch {
                 runCatching { d.newKey() }.onSuccess { key = it; reveal = true; confirmed = false }
-                    .onFailure { d.problem = "キーを作成できません" }
-            } }) { Text("新しい Vault 用に生成") }
+                    .onFailure { d.problem = tr("Couldn’t create the key.") }
+            } }) { Text(tr("Create key for a new vault")) }
             if (reveal) SelectionContainer { Text(key) }
             Row(Modifier.heightIn(min = 48.dp).toggleable(confirmed, role = Role.Checkbox) { confirmed = it },
                 verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(confirmed, null, Modifier.padding(end = 12.dp))
-                Text("復旧キーを別の安全な場所に控えました")
+                Text(tr("I saved the recovery key in a separate, secure location"))
             }
             Button({ d.linkOfficial(slot, key); key = ""; reveal = false }, enabled = key.isNotEmpty() && confirmed && !d.busy) {
-                Text("暗号化して同期内容を確認")
+                Text(tr("Encrypt and review sync"))
             }
         }
     } else if (account != null) {
-        Text(cloud.seller + "　3 Vault 合計 5 GB、履歴最長 30 日、広告非表示。")
-        Text("自動更新。Google Play で解約できます。満了後 30 日で本番データを削除し、その後 30 日以内にバックアップが失効します。")
+        Text(tr("{0} · 5 GB across 3 vaults, up to 30 days of history, no ads.", cloud.seller))
+        Text(tr("Renews automatically. Cancel on Google Play. Live data is deleted 30 days after expiry. Backups expire within the following 30 days."))
         store.plans.forEach { plan ->
             Button({ scope.launch { store.subscribe(plan) } }, enabled = !store.preparing) { Text(plan.label) }
         }
     }
-    if (cloud.hasSession()) TextButton({ store.restorePlans() }) { Text("契約を復元") }
+    if (cloud.hasSession()) TextButton({ store.restorePlans() }) { Text(tr("Restore subscription")) }
     if (account != null && !store.preparing) {
-        if (!d.linked) TextButton({ cloud.signOut() }) { Text("ログアウト") }
-        TextButton({ delete = true }) { Text("公式アカウントの削除", color = MaterialTheme.colorScheme.error) }
+        if (!d.linked) TextButton({ cloud.signOut() }) { Text(tr("Sign out")) }
+        TextButton({ delete = true }) { Text(tr("Delete Sanukite account"), color = MaterialTheme.colorScheme.error) }
         if (delete) AlertDialog(onDismissRequest = { delete = false },
-            title = { Text("公式アカウントと全 Vault のクラウドデータを削除しますか？") },
-            text = { Text("元に戻せません。端末のノートは残ります。ストアの自動更新は別途解約してください。") },
-            confirmButton = { TextButton({ delete = false; d.deleteAccount(account.uuid) }) { Text("完全に削除") } },
-            dismissButton = { TextButton({ delete = false }) { Text("キャンセル") } })
+            title = { Text(tr("Delete your account and cloud data for all vaults?")) },
+            text = { Text(tr("This can’t be undone. Local notes will remain. Cancel auto-renewal separately in the store.")) },
+            confirmButton = { TextButton({ delete = false; d.deleteAccount(account.uuid) }) { Text(tr("Delete permanently")) } },
+            dismissButton = { TextButton({ delete = false }) { Text(tr("Cancel")) } })
     }
     Text(cloud.message)
 }

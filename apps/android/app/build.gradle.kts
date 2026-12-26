@@ -16,8 +16,8 @@ android {
         manifestPlaceholders["appLabel"] = if (preview) "Sanukite Preview" else "Sanukite"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = if (preview) 2 else 1
+        versionName = if (preview) "0.1.0-preview.2" else "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += supportedAbis }
         val verifyUrl = providers.gradleProperty("sanukiteBillingVerifier").orNull.orEmpty()

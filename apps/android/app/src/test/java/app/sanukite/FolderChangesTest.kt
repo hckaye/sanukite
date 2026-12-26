@@ -36,7 +36,7 @@ class FolderChangesTest {
         assertFalse(managedPath("資料.pdf.tmp", types))
         assertFalse(managedPath("拡張.js", types))
         val copy = conflictCopyName("仕事/版.2.PDF")
-        assertTrue(copy.startsWith("仕事/端末の版-") && copy.endsWith(".PDF"))
+        assertTrue(copy.startsWith("仕事/Local copy-") && copy.endsWith(".PDF"))
     }
     @Test fun binaryRoundTripVerifiesTheDigestAndDeletesStagingFile() {
         val vault = Files.createTempDirectory("sanukite-saf").toFile()

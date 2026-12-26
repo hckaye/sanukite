@@ -1,0 +1,399 @@
+package app.sanukite
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.view.KeyEvent
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal enum class FileAction(val label: String) {
+    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move to"), DELETE("Delete")
+}
+
+@Composable
+internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> Unit) {
+    val creating = action == FileAction.NOTE || action == FileAction.FOLDER
+    val parent = if (creating) entry.path else entry.parent
+    if (action == FileAction.DELETE) {
+        AlertDialog(onDismissRequest = close, title = { Text(tr("Delete “{0}”?", entry.name)) },
+            text = {
+                Text(if (entry.folder) tr("Only empty folders can be deleted.")
+                    else if (d.linked) tr("This note will also be deleted on synced devices.") else entry.path)
+            },
+            confirmButton = {
+                TextButton({
+                    if (entry.folder) d.deleteFolder(entry.path) else d.trash(entry.path)
+                    close()
+                }, enabled = !d.busy) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+            }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+        return
+    }
+    if (action == FileAction.MOVE) {
+        var query by remember { mutableStateOf("") }
+        val root = tr("Vault root")
+        val choices = remember(d.folderPaths, entry, query, root) {
+            (listOf("") + d.folderPaths).filter { folder ->
+                folder != parent && (!entry.folder || folder != entry.path && !folder.startsWith(entry.path + "/")) &&
+                    folder.ifEmpty { root }.contains(query.trim(), ignoreCase = true)
+            }
+        }
+        AlertDialog(onDismissRequest = close, title = { Text(tr("Move “{0}”", entry.name)) }, text = {
+            Column {
+                OutlinedTextField(query, { query = it }, singleLine = true, label = { Text(tr("Search folders")) })
+                if (choices.isEmpty()) Text(tr("No folders"), Modifier.padding(vertical = 16.dp))
+                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    items(choices, key = { it }) { folder ->
+                        Item(folder.ifEmpty { root }) {
+                            d.rename(childPath(folder, entry.name), entry.path, entry.folder)
+                            close()
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+        return
+    }
+    var input by rememberSaveable(entry.path, action, stateSaver = TextFieldValue.Saver) {
+        val initial = when {
+            creating || entry.path == d.note.path && d.note.version.isEmpty() -> ""
+            action == FileAction.DUPLICATE -> tr("{0} copy", entry.title)
+            else -> entry.title
+        }
+        mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length)))
+    }
+    val field = remember { FocusRequester() }
+    LaunchedEffect(Unit) { field.requestFocus() }
+    val name = input.text.trim()
+    val valid = name.isNotEmpty() && name !in listOf(".", "..") && '/' !in name && '\\' !in name &&
+        !d.busy && (action != FileAction.RENAME || name != entry.title)
+    fun submit() {
+        if (!valid) return
+        val path = childPath(parent, name)
+        when (action) {
+            FileAction.NOTE -> d.createNote(path)
+            FileAction.FOLDER -> d.createFolder(path)
+            FileAction.DUPLICATE -> d.createNote(path, entry.path)
+            FileAction.RENAME -> d.rename(path, entry.path, entry.folder)
+            else -> return
+        }
+        close()
+    }
+    AlertDialog(onDismissRequest = close, title = { Text(tr(action.label)) }, text = {
+        Column {
+            if (parent.isNotEmpty()) Text(parent, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(field),
+                label = { Text(tr("Name")) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }))
+        }
+    }, confirmButton = { TextButton(onClick = ::submit, enabled = valid) {
+        Text(if (creating) tr("Create") else tr(action.label))
+    } }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+}
+
+@Composable
+private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit, close: () -> Unit,
+                     request: (FileAction) -> Unit) {
+    val context = LocalContext.current
+    fun copy(value: String) {
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(entry.name, value))
+        close()
+    }
+    @Composable fun action(which: FileAction) {
+        DropdownMenuItem(text = {
+            val color = if (which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
+            Text(tr(which.label), color = color)
+        }, onClick = { close(); request(which) })
+    }
+    DropdownMenu(expanded, onDismissRequest = close) {
+        if (entry.folder) {
+            action(FileAction.NOTE)
+            if (!d.external) action(FileAction.FOLDER)
+        } else {
+            DropdownMenuItem(text = { Text(tr("Open")) }, onClick = { close(); open() })
+            DropdownMenuItem(text = { Text(d.bookmarkAction(entry.path)) },
+                onClick = { close(); d.toggleBookmark(entry.path) })
+            action(FileAction.DUPLICATE)
+            DropdownMenuItem(text = { Text(tr("Copy link")) },
+                onClick = { copy("[[./" + entry.path.dropLast(3) + "]]") })
+        }
+        DropdownMenuItem(text = { Text(tr("Copy path")) }, onClick = { copy(entry.path) })
+        if (!d.external) {
+            HorizontalDivider()
+            action(FileAction.RENAME)
+            action(FileAction.MOVE)
+            action(FileAction.DELETE)
+        }
+    }
+}
+
+@Composable
+private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, open: () -> Unit, request: (FileAction) -> Unit) {
+    val color = MaterialTheme.colorScheme
+    val selected = !entry.folder && d.note.path == entry.path
+    val collapsed = entry.path in d.collapsedFolders
+    val depth = if (searching) 0 else entry.path.count { it == '/' }.coerceAtMost(5)
+    var menu by remember(entry.path) { mutableStateOf(false) }
+    val label = tr("Options for {0}", entry.name)
+    val state = if (collapsed) tr("Collapsed") else tr("Expanded")
+    val click = if (entry.folder) ({ d.toggleFolder(entry.path) }) else open
+    Row(Modifier.fillMaxWidth()
+        .background(if (selected) color.primary.copy(alpha = .11f) else Color.Transparent, MaterialTheme.shapes.small)
+        .heightIn(min = 48.dp).padding(start = (depth * 14).dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).heightIn(min = 48.dp)
+            .onPreviewKeyEvent {
+                val event = it.nativeKeyEvent
+                if (event.action == KeyEvent.ACTION_DOWN && (event.keyCode == KeyEvent.KEYCODE_MENU ||
+                        event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_F10)) {
+                    menu = true
+                    true
+                } else false
+            }
+            .pointerInput(entry.path) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                            event.changes.forEach { it.consume() }
+                            menu = true
+                        }
+                    }
+                }
+            }
+            .combinedClickable(onClick = click, onLongClickLabel = label, onLongClick = { menu = true })
+            .semantics {
+                this.selected = selected
+                if (entry.folder) stateDescription = state
+            }, verticalAlignment = Alignment.CenterVertically) {
+            if (entry.folder) Icon(if (collapsed) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Default.KeyboardArrowDown,
+                null, Modifier.size(22.dp), tint = color.primary)
+            else Icon(painterResource(R.drawable.note), null, Modifier.size(22.dp).padding(2.dp),
+                tint = if (selected) color.primary else color.onSurfaceVariant)
+            Column(Modifier.weight(1f).padding(start = 7.dp, top = 8.dp, bottom = 8.dp)) {
+                Text(entry.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = if (selected) color.primary else color.onSurface,
+                    fontWeight = if (entry.folder || selected) FontWeight.SemiBold else FontWeight.Normal)
+                if (searching && entry.parent.isNotEmpty()) Text(entry.parent, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = color.primary)
+                if (entry.snippet.isNotBlank()) Text(entry.snippet, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
+            }
+        }
+        Box {
+            IconButton(onClick = { menu = true }) {
+                Icon(Icons.Default.MoreVert, label, Modifier.size(20.dp), tint = color.onSurfaceVariant)
+            }
+            if (menu) FileMenu(d, entry, true, open, { menu = false }, request)
+        }
+    }
+}
+
+@Composable
+internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, SearchPosition) -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(sheet) {
+        if (sheet && d.focusSearch) {
+            focus.requestFocus()
+            d.focusSearch = false
+        }
+    }
+    var request by remember(d.vaultName) { mutableStateOf<Pair<Entry, FileAction>?>(null) }
+    val root = Entry("", folder = true)
+    var reverse by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
+            Text(d.vaultName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+            Icon(Icons.Default.ArrowDropDown, tr("Vaults"))
+        }
+        Action(tr("New note"), Icons.Default.Edit) { request = root to FileAction.NOTE }
+        if (!d.external) IconButton({ request = root to FileAction.FOLDER }) {
+            Icon(painterResource(R.drawable.new_folder), tr("New folder"))
+        }
+        var expanded by remember { mutableStateOf(false) }
+        Box {
+            Action(tr("File options"), Icons.Default.MoreVert) { expanded = true }
+            DropdownMenu(expanded, { expanded = false }) {
+                DropdownMenuItem(text = { Text(tr("Open today’s note")) },
+                    onClick = { expanded = false; d.openDailyNote() })
+                DropdownMenuItem(text = { Text(tr("Bookmarks")) },
+                    onClick = { expanded = false; d.panel = Panel.BOOKMARKS })
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text(if (reverse) tr("Sort A to Z") else tr("Sort Z to A")) },
+                    onClick = { expanded = false; reverse = !reverse })
+                val collapse = d.collapsedFolders.isEmpty()
+                DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
+                    onClick = { expanded = false; d.collapseAll(collapse) })
+                DropdownMenuItem(text = { Text(tr("Refresh")) }, onClick = { expanded = false; d.refreshLibrary() })
+                DropdownMenuItem(text = { Text(tr("HTML apps and sources")) }, onClick = { expanded = false; d.listSources() })
+            }
+        }
+    }
+    val query = d.query
+    val page = d.searchPage
+    val hits = d.hits
+    val next = d.nextPage
+    val searching = query.isNotBlank()
+    OutlinedTextField(value = query, onValueChange = d::search, singleLine = true,
+        modifier = Modifier.fillMaxWidth().focusRequester(focus), shape = MaterialTheme.shapes.medium,
+        label = { Text(tr("Search notes")) }, leadingIcon = { Icon(Icons.Default.Search, null) },
+        trailingIcon = {
+            if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
+            else IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
+        })
+    if (d.indexing || d.searchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (searching) {
+        val error = d.searchError
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+            TextButton({ d.search(query) }) { Text(tr("Retry")) }
+        } else if (page.previous != null || next != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ page.previous?.let(d::turnPage) }, enabled = page.previous != null) { Text(tr("Previous")) }
+                Text(if (d.searchLoading && hits.isEmpty()) tr("Searching…") else page.range(hits.size),
+                    Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                TextButton({ next?.let(d::turnPage) }, enabled = next != null) { Text(tr("Next")) }
+            }
+        } else if (!d.searchLoading && !d.indexing && hits.isEmpty()) {
+            Text(tr("No matches"), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    if (sheet && d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+    val folders = d.folderPaths
+    val collapsed = d.collapsedFolders
+    val rows = if (searching) remember(hits) { hits.map { Entry(it.path, snippet = it.snippet) } }
+    else key(hits, folders, reverse) {
+        val library by produceState<Library?>(null) {
+            value = withContext(Dispatchers.Default) { Library(hits, folders, reverse) }
+        }
+        val visible by produceState<List<Entry>>(emptyList(), library, collapsed) {
+            val current = library ?: return@produceState
+            value = withContext(Dispatchers.Default) { current.visible(collapsed) }
+        }
+        visible
+    }
+    var previous by remember { mutableStateOf(query to page) }
+    LaunchedEffect(query, page, d.restoreList, rows) {
+        if (rows.isEmpty()) return@LaunchedEffect
+        val restore = d.restoreList
+        if (restore?.sheet == sheet && query == restore.query && page === restore.page) {
+            val anchor = rows.indexOfFirst { it.path == restore.anchor }
+            list.scrollToItem(if (anchor >= 0) anchor else restore.top.coerceIn(rows.indices), restore.offset)
+            if (d.restoreList === restore) d.restoreList = null
+        } else if (previous.first != query || previous.second !== page) list.scrollToItem(0)
+        previous = query to page
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list) {
+        items(rows, key = { it.path }) { row ->
+            EntryRow(d, row, searching, open = {
+                val top = list.firstVisibleItemIndex
+                if (d.query == query && d.searchPage === page) {
+                    open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
+                        rows.getOrNull(top)?.path))
+                }
+            }, request = { request = row to it })
+        }
+    }
+    request?.let { (entry, action) -> FileDialog(d, entry, action) { request = null } }
+}
+
+@Composable
+internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
+    val template = d.panel == Panel.TEMPLATES
+    val paths = if (template) d.templates else d.bookmarks
+    var query by rememberSaveable(d.panel) { mutableStateOf("") }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (template) tr("Insert template") else tr("Bookmarks"), Modifier.weight(1f),
+            style = MaterialTheme.typography.titleLarge)
+        Action(tr("Close"), Icons.Default.Close, d::closePanel)
+    }
+    if (paths.size > 1) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text(tr("Search notes")) }, leadingIcon = { Icon(Icons.Default.Search, null) })
+    val rows = remember(paths, query) {
+        if (paths.size <= 1 || query.isBlank()) paths else paths.filter { it.contains(query.trim(), ignoreCase = true) }
+    }
+    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+    if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else if (rows.isEmpty()) Text(when {
+        paths.isNotEmpty() -> tr("No matches")
+        template -> tr("No templates")
+        else -> tr("No bookmarks")
+    })
+    LazyColumn(Modifier.weight(1f)) {
+        items(rows, key = { it }) { path ->
+            val entry = Entry(path)
+            Item(entry.title, entry.parent) {
+                if (!template) d.go(path)
+                else d.insertTemplate(path) { text ->
+                    if (!editor.isAttachedToWindow || editor.composing) false
+                    else { editor.replace(text); true }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Tabs(d: Desk, vertical: Boolean) {
+    val tabs = d.tabs.toList()
+    val state = rememberLazyListState()
+    LaunchedEffect(tabs, d.note.path) {
+        val at = tabs.indexOf(d.note.path)
+        if (at >= 0 && state.layoutInfo.visibleItemsInfo.none { it.index == at }) state.scrollToItem(at)
+    }
+    val content: LazyListScope.() -> Unit = {
+        items(tabs, key = { it }) { path ->
+            val active = d.note.path == path
+            val color = MaterialTheme.colorScheme
+            Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp))
+                .background(if (active) color.primary.copy(alpha = .12f) else Color.Transparent, MaterialTheme.shapes.small),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f, fill = vertical).clickable {
+                    if (active) d.closePanel() else d.go(path)
+                }.semantics { selected = active }.padding(start = 12.dp, top = 12.dp, bottom = 12.dp)) {
+                    Text(path.substringAfterLast('/').dropLast(3), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (active) color.primary else color.onSurface, fontWeight = FontWeight.Medium)
+                    if (vertical && '/' in path) Text(path.substringBeforeLast('/'),
+                        style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
+                }
+                IconButton(onClick = { d.closeTab(path) }) {
+                    Icon(Icons.Default.Close, tr("Close {0}", path), Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+    if (vertical) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Tabs"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Action(tr("New note"), Icons.Default.Add) { d.go() }
+        }
+        LazyColumn(state = state, content = content)
+    } else LazyRow(state = state, content = content)
+}

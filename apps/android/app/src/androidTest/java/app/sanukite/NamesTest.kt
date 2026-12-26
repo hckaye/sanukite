@@ -2,6 +2,7 @@ package app.sanukite
 
 import android.os.Build
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -113,25 +114,46 @@ class NamesTest {
             onMain { desk.go("$name/一覧.md") }
             until("the note") { onMain { desk.note.path == "$name/一覧.md" && desk.structure.links.isNotEmpty() } }
 
-            look("window", "Vault 管理", "コマンド", "Markdown 本文", "戻る", "検索", "新規メモ", "見出しとリンク", "Vault と設定")
-            panel(Panel.NOTES, "ノート・別名・本文を検索", "一覧を更新")
+            val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 800
+            look("window", tr(if (wide) "Toggle sidebar" else "Files"), tr("Commands"), tr("Markdown body"),
+                tr("Back"), tr("Search"), tr("New note"), tr("Outline and links"), tr("Settings"))
+            onMain { desk.refreshLibrary() }
+            until("the new folder") { onMain { !desk.indexing && name in desk.folderPaths } }
+            panel(Panel.NOTES, tr("Search notes"), tr("Refresh"), tr("New folder"), tr("File options"))
+            onMain { desk.search("次の例") }
+            val press = AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK
+            fun openMenu(node: AccessibilityNodeInfo): Boolean =
+                (!node.isEditable && node.isClickable && press in node.actionList &&
+                    name in words(node) && "次の例" in words(node) && node.performAction(press.id)) ||
+                    children(node).any(::openMenu)
+            until("long-press on a note") {
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                automation.rootInActiveWindow?.let(::openMenu) == true
+            }
+            look("NOTE MENU", tr("Open"), tr("Add bookmark"), tr("Duplicate"), tr("Copy path"), tr("Rename"),
+                tr("Move to"), tr("Delete"))
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            onMain { desk.search("") }
+            panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧.md"))
+            panel(Panel.SETTINGS, tr("Language"), tr("Text font"), tr("Font size"), tr("Continue lists"))
             panel(Panel.OUTLINE, "見出しの例", "次の例")
-            panel(Panel.COMMANDS, "ファイル名", "名前を変更", "添付を挿入")
+            panel(Panel.COMMANDS, tr("Search commands"), tr("Rename"), tr("Insert attachment"),
+                tr("Insert template"), tr("Open today’s note"), tr("Bookmarks"))
             // Other tests leave Vaults behind.
             onMain { desk.vaults = listOf(desk.vaultName) }
-            panel(Panel.VAULT, "新しい Vault の名前", "端末に作成", "HTML アプリとソース")
-            panel(Panel.SYNC, "Dropbox", "Box", "招待 QR を読み取る", "招待文字列", "PIN")
+            panel(Panel.VAULT, tr("New vault"), tr("Import a copy"), tr("HTML apps and sources"))
+            panel(Panel.SYNC, tr("Scan QR code"), tr("Invitation code"), tr("PIN (if required)"))
 
             // A command runs only from the panel that offers it.
             val text = onMain { desk.source }
             onMain { desk.panel = Panel.COMMANDS; desk.command(BundledCommand.MARKDOWN_LIST, text.indexOf('・'), text.length) }
             until("the proposal") { onMain { desk.panel == Panel.PREVIEW && desk.proposal != null } }
-            look("PREVIEW", "変更を採用", "却下")
+            look("PREVIEW", tr("Apply changes"), tr("Reject"))
             onMain { desk.closePanel() }
             until("the end of the command") { onMain { !desk.busy } }
             onMain { desk.openReview(false) }
             until("the list of proposals") { onMain { desk.panel == Panel.REVIEW && desk.reviewItems.isNotEmpty() } }
-            look("REVIEW", "$name/一覧.md を選択", "選択分を承認", "すべて選択")
+            look("REVIEW", tr("Select {0}", "$name/一覧.md"), tr("Approve selected"), tr("Select or clear all"))
             until("the checked proposals") { onMain { !desk.busy } }
             onMain { desk.selectAllProposals(); desk.processReview("reject") }
             until("the rejection") { onMain { !desk.busy } }
@@ -145,9 +167,9 @@ class NamesTest {
             onMain { desk.openSource("$name/index.html") }
             until("the page") { onMain { desk.page != null } }
             // The title of the page is the name of the view, and its controls reach the reader too.
-            look("APP", "閉じる", "ソース", "ページの題名", "押す")
+            look("APP", tr("Close"), tr("Source"), "ページの題名", "押す")
             onMain { desk.showPage(false) }
-            look("source", "ソース", "表示", "style.css")
+            look("source", tr("Source"), tr("Preview"), "style.css")
             onMain { desk.closePanel(); desk.trash() }
             until("the deletion") { onMain { !desk.busy && !desk.note.path.startsWith(name) } }
         }

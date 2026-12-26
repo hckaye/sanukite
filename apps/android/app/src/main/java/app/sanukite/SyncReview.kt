@@ -35,9 +35,11 @@ fun destinationLabel(provider: String, target: String): String {
     val service = when (provider) {
         "" -> "Sanukite Server"
         "official" -> "Sanukite Sync"
-        else -> providerLabels[provider] ?: "外部サービス"
+        else -> providerLabels[provider] ?: tr("External services")
     }
-    return if (target.isBlank()) service else "$service　$target"
+    if (target.isBlank()) return service
+    val label = if (provider == "official") tr("Vault {0}", target.removePrefix("Vault ")) else target
+    return "$service · $label"
 }
 
 // The one-use token only lives in the active review sheet. Never put it in saved state.
@@ -50,10 +52,10 @@ class SyncPreview(data: JSONObject, val generation: Int) {
     val overlap = data.getInt("overlap")
     val samples = data.getJSONArray("samples").strings()
     val action = when (data.getString("action")) {
-        "create" -> "空の保存先に、この端末の内容を送ります。"
-        "open" -> "保存先の内容をこの端末に取り込みます。"
-        "merge" -> "端末と保存先のファイルを照合し、双方の内容を統合します。"
-        else -> error("同期方法を確認できません。")
+        "create" -> tr("Upload this device’s files to the empty destination.")
+        "open" -> tr("Download files from the destination to this device.")
+        "merge" -> tr("Merge files on this device and the destination.")
+        else -> error(tr("Couldn’t determine how to sync."))
     }
 }
 
@@ -67,17 +69,17 @@ class SyncDetails(data: JSONObject) {
         val path = data.getString("path")
         val bytes = data.getLong("bytes")
         val operation = when (data.getString("operation")) {
-            "create" -> "追加"
-            "update" -> "更新"
-            "delete" -> "削除"
-            "download" -> "受信"
-            else -> "変更"
+            "create" -> tr("Add")
+            "update" -> tr("Update")
+            "delete" -> tr("Delete")
+            "download" -> tr("Download")
+            else -> tr("Change")
         }
         val reason = when (data.getString("reason")) {
-            "pending" -> "送信待ち"
-            "conflict" -> "競合"
-            "draft" -> "下書きの確認待ち"
-            else -> "要確認"
+            "pending" -> tr("Pending upload")
+            "conflict" -> tr("Conflict")
+            "draft" -> tr("Draft pending review")
+            else -> tr("Needs review")
         }
     }
 }
@@ -85,7 +87,7 @@ class SyncDetails(data: JSONObject) {
 @Composable private fun Volume(label: String, count: Int, bytes: Long) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Text("$count 件　" + Formatter.formatShortFileSize(LocalContext.current, bytes),
+        Text(tr("{0} · {1}", count, Formatter.formatShortFileSize(LocalContext.current, bytes)),
             style = MaterialTheme.typography.titleSmall)
     }
 }
@@ -102,7 +104,7 @@ class SyncDetails(data: JSONObject) {
         catch (_: Exception) { failed = true }
     }
     Column(Modifier.fillMaxSize().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("同期する内容を確認", style = MaterialTheme.typography.titleLarge)
+        Text(tr("Review sync"), style = MaterialTheme.typography.titleLarge)
         val result = preview
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -111,35 +113,35 @@ class SyncDetails(data: JSONObject) {
                 Text(result.action)
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Volume("端末　" + d.vaultName, result.localCount, result.localBytes)
-                        Volume("保存先", result.remoteCount, result.remoteBytes)
-                        if (d.provider == "official") Text("保存先は暗号化後の容量で、削除記録を含みます。",
+                        Volume(tr("Device · {0}", d.vaultName), result.localCount, result.localBytes)
+                        Volume(tr("Destination"), result.remoteCount, result.remoteBytes)
+                        if (d.provider == "official") Text(tr("Includes encrypted data and deletion records."),
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Text("同名のファイル　" + result.overlap + " 件", style = MaterialTheme.typography.titleSmall)
-                Text("同じパスで内容が異なるものは上書きせず、競合として保留します。")
+                if (result.overlap > 0) {
+                    Text(tr("Matching names ({0})", result.overlap), style = MaterialTheme.typography.titleSmall)
+                    Text(tr("Files with the same path but different contents will be kept as conflicts."))
+                }
                 result.samples.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                if (result.overlap > result.samples.size) Text("ほか " + (result.overlap - result.samples.size) + " 件")
+                if (result.overlap > result.samples.size) Text(tr("{0} more", result.overlap - result.samples.size))
             } else if (failed) {
-                Text("一覧を取得できません。接続と認証を確認してから再試行してください。", color = MaterialTheme.colorScheme.error)
+                Text(tr("Couldn’t load files. Check your connection and sign-in."), color = MaterialTheme.colorScheme.error)
             } else {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("件数と容量を確認中…")
+                Text(tr("Checking files…"))
             }
-            Text("開始するまで変更は反映されません。閉じても同期画面から再開できます。",
-                style = MaterialTheme.typography.bodySmall)
             if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
             if (failed || result != null) TextButton({
                 d.problem = ""
                 preview = null
                 attempt++
-            }, enabled = !d.busy) { Text("内容を再取得") }
+            }, enabled = !d.busy) { Text(tr("Refresh")) }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton({ d.panel = Panel.SYNC }, enabled = !d.busy) { Text("後で確認") }
-            Button({ result?.let(d::approveSync) }, enabled = result != null && !d.busy) { Text("同期を開始") }
+            TextButton({ d.panel = Panel.SYNC }, enabled = !d.busy) { Text(tr("Later")) }
+            Button({ result?.let(d::approveSync) }, enabled = result != null && !d.busy) { Text(tr("Start sync")) }
         }
     }
 }
@@ -160,24 +162,24 @@ class SyncDetails(data: JSONObject) {
     val state = details
     val available = !d.busy && !d.syncRunning
     if (d.syncGate == SyncGate.REVIEW || state?.gate == SyncGate.REVIEW) {
-        Text("初回同期の承認待ちです。開始するまで送受信しません。")
-        Button({ d.openSyncReview() }, enabled = available) { Text("同期する内容を確認") }
+        Text(tr("No files will be transferred until you approve."))
+        Button({ d.openSyncReview() }, enabled = available) { Text(tr("Review sync")) }
     } else {
         Button({ d.problem = ""; d.sync() }, enabled = available) {
-            Text(if (d.syncGate == SyncGate.READY) "今すぐ同期" else "接続状態を確認")
+            Text(if (d.syncGate == SyncGate.READY) tr("Sync now") else tr("Check connection"))
         }
     }
     if (d.syncRunning || (state == null && !failed)) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (failed) Text("同期状態を確認できません。", color = MaterialTheme.colorScheme.error)
+    if (failed) Text(tr("Can’t check sync status."), color = MaterialTheme.colorScheme.error)
     if (state != null) {
-        Text("未送信 " + state.pending + " 件　競合 " + state.conflicts + " 件")
+        Text(tr("Pending: {0} · Conflicts: {1}", state.pending, state.conflicts))
         if (state.total > 0) {
             TextButton({ expanded = !expanded }) {
-                Text(if (expanded) "内訳を閉じる" else "同期を待っているファイル　" + state.total + " 件")
+                Text(if (expanded) tr("Hide details") else tr("Files awaiting sync ({0})", state.total))
             }
             if (expanded) {
                 val context = LocalContext.current
-                if (state.total > state.items.size) Text("先頭 " + state.items.size + " 件を表示")
+                if (state.total > state.items.size) Text(tr("Showing the first {0}", state.items.size))
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
                     items(state.items) { item ->
                         Column(Modifier.padding(vertical = 8.dp)) {
@@ -190,25 +192,25 @@ class SyncDetails(data: JSONObject) {
                 }
             }
         }
-        if (state.conflicts > 0) Button({ d.conflicts() }, enabled = available) { Text("競合を確認") }
+        if (state.conflicts > 0) Button({ d.conflicts() }, enabled = available) { Text(tr("Review conflicts")) }
     }
-    TextButton({ refresh++ }, enabled = available) { Text("一覧を更新") }
-    if (d.provider.isNotEmpty()) TextButton({ d.refreshOAuth() }, enabled = available) { Text("認証を更新") }
-    TextButton({ disconnect = true }, enabled = available && state != null) { Text("接続を解除") }
+    TextButton({ refresh++ }, enabled = available) { Text(tr("Refresh")) }
+    if (d.provider.isNotEmpty()) TextButton({ d.refreshOAuth() }, enabled = available) { Text(tr("Refresh sign-in")) }
+    TextButton({ disconnect = true }, enabled = available && state != null) { Text(tr("Disconnect")) }
     if (disconnect && state != null) AlertDialog(onDismissRequest = { disconnect = false },
-        title = { Text("同期の接続を解除しますか？") },
+        title = { Text(tr("Disconnect sync?")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(d.syncTarget)
-                Text("未送信 " + state.pending + " 件。端末と保存先のファイルは残ります。")
+                Text(tr("Pending uploads: {0}. Files will remain on this device and at the destination.", state.pending))
                 Text(when (d.provider) {
-                    "official" -> "契約は継続します。自動更新は購入元で別途停止してください。満了後 30 日で本番データを削除します。"
-                    "" -> "端末の登録を失効させるには、サーバー側でも操作が必要です。"
-                    else -> "サービス側のアクセス許可は提供元の設定で取り消せます。"
+                    "official" -> tr("Your subscription continues. Cancel auto-renewal with the store. Cloud data is deleted 30 days after expiry.")
+                    "" -> tr("To revoke device access, remove this device on the server too.")
+                    else -> tr("You can revoke access in the provider’s settings.")
                 })
             }
         },
-        confirmButton = { TextButton({ disconnect = false; d.unlink(state.pending) }, enabled = available) { Text("接続解除") } },
-        dismissButton = { TextButton({ disconnect = false }) { Text("キャンセル") } })
+        confirmButton = { TextButton({ disconnect = false; d.unlink(state.pending) }, enabled = available) { Text(tr("Disconnect")) } },
+        dismissButton = { TextButton({ disconnect = false }) { Text(tr("Cancel")) } })
     HorizontalDivider()
 }

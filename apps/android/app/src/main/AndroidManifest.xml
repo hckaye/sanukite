@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="${appLabel}" android:icon="@drawable/mark"
+        android:name=".SanukiteApplication" android:localeConfig="@xml/locales"
         android:theme="@style/AppTheme" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
         <!-- The web view that draws HTML files of a Vault sends no usage statistics or crash reports. -->

@@ -26,7 +26,7 @@ Android の 2 つのアプリは内部のノートと設定を別々に保存し
 
 ## 配布ファイルの作成
 
-同じソースを使い、PowerShell 7.4 以降でリポジトリのルートから実行します。以下はバージョン `0.1.0-preview.1` の例です。
+同じソースを使い、PowerShell 7.4 以降でリポジトリのルートから実行します。以下はバージョン `0.1.0-preview.2` の例です。
 
 ### Windows と Linux
 
@@ -40,7 +40,7 @@ pwsh -NoProfile -File scripts/linux-cross.ps1
 ./scripts/package-linux.ps1
 pwsh -NoProfile -File scripts/linux-cross.ps1 -Release
 ./scripts/package-linux.ps1
-./scripts/package-deb.ps1 -Version '0.1.0~preview.1'
+./scripts/package-deb.ps1 -Version '0.1.0~preview.2'
 ```
 
 ### Android
@@ -80,11 +80,11 @@ gh run download $run -n Sanukite-Apple -D dist/apple
 
 ### GitHub に掲載するファイル
 
-`./scripts/stage-release.ps1 -Version 0.1.0-preview.1` を実行すると、5 OS のビルドと `SHA256SUMS` が `dist/v0.1.0-preview.1` にそろいます。必要なファイルが欠けている場合や、同じ名前の出力先がある場合は処理を止めます。作成元のコミットと署名の種類を確認し、このディレクトリ内のファイルだけを GitHub のプレリリースに添付します。
+`./scripts/stage-release.ps1 -Version 0.1.0-preview.2` を実行すると、5 OS のビルドと `SHA256SUMS` が `dist/v0.1.0-preview.2` にそろいます。必要なファイルが欠けている場合や、同じ名前の出力先がある場合は処理を止めます。作成元のコミットと署名の種類を確認し、このディレクトリ内のファイルだけを GitHub のプレリリースに添付します。
 
 配布時の注意点を `tmp/notes.md` に書き、次のように下書きを作ります。GitHub でファイル名とダイジェストを照合してから公開します。
 
 ```powershell
-$files = (Get-ChildItem -LiteralPath dist/v0.1.0-preview.1 -File).FullName
-gh release create v0.1.0-preview.1 --target (git rev-parse HEAD) --draft --prerelease --notes-file tmp/notes.md @files
+$files = (Get-ChildItem -LiteralPath dist/v0.1.0-preview.2 -File).FullName
+gh release create v0.1.0-preview.2 --target (git rev-parse HEAD) --draft --prerelease --notes-file tmp/notes.md @files
 ```

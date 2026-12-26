@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 use walkdir::WalkDir;
+mod folders;
 
 pub struct Vault {
     pub root: PathBuf,
@@ -193,6 +194,9 @@ impl Vault {
     // Follows a relative path below the root and refuses links on the way. The caller
     // decides which file types it accepts.
     pub(crate) fn walk(&self, path: &str, creating: bool) -> Result<PathBuf> {
+        self.walk_as(path, creating, false)
+    }
+    fn walk_as(&self, path: &str, creating: bool, directory: bool) -> Result<PathBuf> {
         ensure!(
             path.split('/').all(safe_component),
             crate::t("Invalid path.")
@@ -213,7 +217,7 @@ impl Vault {
                 Ok(m) => {
                     check_entry(&m)?;
                     ensure!(
-                        m.is_dir() == pieces.peek().is_some(),
+                        m.is_dir() == (directory || pieces.peek().is_some()),
                         crate::t("File type mismatch.")
                     )
                 }
@@ -232,6 +236,13 @@ impl Vault {
     }
     pub(crate) fn inventory(&self, notes_only: bool) -> Result<Vec<(String, String)>> {
         Ok(self.inventory_with_size(notes_only)?.0)
+    }
+    fn relative_path(&self, path: &Path) -> Result<String> {
+        Ok(path
+            .strip_prefix(&self.root)?
+            .to_str()
+            .context(t("File name is not Unicode."))?
+            .replace(std::path::MAIN_SEPARATOR, "/"))
     }
     pub(crate) fn inventory_with_size(
         &self,
@@ -256,12 +267,7 @@ impl Vault {
             if !e.file_type().is_file() {
                 continue;
             }
-            let path = e
-                .path()
-                .strip_prefix(&self.root)?
-                .to_str()
-                .context(crate::t("File name is not Unicode."))?
-                .replace(std::path::MAIN_SEPARATOR, "/");
+            let path = self.relative_path(e.path())?;
             if !allowed(&path) || (notes_only && !note_path(&path)) {
                 continue;
             }
@@ -444,7 +450,21 @@ impl Vault {
             crate::t("The note contains invalid characters.")
         );
         let _guard = self.lock()?;
-        self.draft(path, version, text)?;
+        if version.is_empty() && text.is_empty() {
+            // Creating a file from the tree must not replace an unsaved draft
+            // or leave an empty draft behind when the name is already taken.
+            ensure!(note_path(path), t("Select a Markdown file."));
+            ensure!(
+                !self.has_unresolved_changes(path)?,
+                t("Check drafts or sync conflicts first.")
+            );
+            ensure!(
+                self.bytes(path)?.is_none(),
+                t("That name is already in use.")
+            );
+        } else {
+            self.draft(path, version, text)?;
+        }
         let old = self.bytes(path)?;
         let data = original_style(text, old.as_deref().unwrap_or_default());
         self.commit(path, version, Some(&data), true)?;
@@ -519,34 +539,54 @@ impl Vault {
         if let Some(parent) = p.parent() {
             File::open(parent)?.sync_all()?;
         }
-        self.finish(path)?;
+        self.finish(Some(path))?;
         // Search is disposable. A failed index update must not invalidate a durable save.
         let _ = self.update_index(path, data);
         Ok(())
     }
-    fn finish(&self, path: &str) -> Result<()> {
+    // A directory rename stages all of its old and new file paths together.
+    // A null path finishes that group in a single transaction.
+    fn finish(&self, path: Option<&str>) -> Result<()> {
         let tx = writing(&self.db)?;
-        tx.execute("INSERT OR IGNORE INTO history SELECT id,path,version,old FROM staged WHERE path=? AND old IS NOT NULL",[path])?;
-        tx.execute("INSERT OR REPLACE INTO outbox SELECT path,id,body FROM staged WHERE path=? AND queued=1",[path])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO history SELECT id,path,version,old FROM staged
+            WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND old IS NOT NULL",
+            [path],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO outbox SELECT path,id,body FROM staged
+            WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND queued<>0",
+            [path],
+        )?;
         tx.execute("DELETE FROM drafts WHERE path=?1 AND version=(SELECT version FROM staged WHERE path=?1 AND queued=1)",[path])?;
-        tx.execute("DELETE FROM staged WHERE path=?", [path])?;
+        tx.execute(
+            "DELETE FROM staged WHERE path=?1 OR (?1 IS NULL AND queued=2)",
+            [path],
+        )?;
         tx.commit()?;
         Ok(())
     }
     fn recover(&self) -> Result<()> {
-        let mut q = self.db.prepare("SELECT path,id,version,body FROM staged")?;
+        let mut q = self
+            .db
+            .prepare("SELECT path,id,version,queued FROM staged")?;
         let rows = q
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, Option<Vec<u8>>>(3)?,
+                    r.get::<_, i64>(3)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(q);
-        for (path, change, version, body) in rows {
+        for (path, change, version, queued) in rows {
+            let body =
+                self.db
+                    .query_row("SELECT body FROM staged WHERE id=?", [&change], |row| {
+                        row.get::<_, Option<Vec<u8>>>(0)
+                    })?;
             // A save that ended between writing and renaming left its file beside the target.
             if let Ok(target) = self.walk(&path, false)
                 && let Some(parent) = target.parent()
@@ -554,9 +594,10 @@ impl Vault {
                 let _ = fs::remove_file(parent.join(partial(&change)));
             }
             if self.bytes(&path)? == body {
-                self.finish(&path)?;
+                self.finish(Some(&path))?;
             } else {
-                if note_path(&path)
+                if queued != 2
+                    && note_path(&path)
                     && let Some(b) = body
                 {
                     self.draft(&path, &version, &text_of(&b)?)?;
@@ -571,6 +612,7 @@ impl Vault {
         let version = || field(r, "version");
         match op {
             "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
+            "folders" | "createFolder" | "deleteFolder" | "moveFolder" => self.folder_op(op, r),
             "read" => self.note(p()?),
             "readCurrent" => {
                 let _guard = self.lock()?;
@@ -611,13 +653,14 @@ impl Vault {
                 self.commit(p()?, version()?, None, true)?;
                 Ok(Value::Null)
             }
-            "rename" => {
+            "rename" | "duplicate" => {
                 let to = field(r, "to")?;
                 ensure!(
                     note_path(to) && note_path(p()?),
                     crate::t("Select a Markdown file.")
                 );
-                let preview = if r["suggestLinks"] == true {
+                let suggest = op == "rename" && r["suggestLinks"] == true;
+                let preview = if suggest {
                     self.index_ops("renamePreview", r)?
                 } else {
                     json!([])
@@ -630,29 +673,19 @@ impl Vault {
                     hash(&data) == version()?,
                     crate::t("The original file changed.")
                 );
+                ensure!(
+                    !self.has_unresolved_changes(to)?
+                        && (op == "duplicate" || !self.has_unresolved_changes(p()?)?),
+                    t("Check drafts or sync conflicts first.")
+                );
                 self.commit(to, "", Some(&data), true)?;
+                if op == "duplicate" {
+                    return self.note(to);
+                }
                 self.commit(p()?, version()?, None, true)?;
                 let mut renamed = self.note(to)?;
-                if r["suggestLinks"] == true {
-                    let mut proposals = vec![];
-                    let mut skipped = vec![];
-                    for entry in preview
-                        .as_array()
-                        .context(crate::t("Cannot check links."))?
-                    {
-                        let path = field(entry, "path")?;
-                        match self.propose(
-                            path,
-                            field(entry, "version")?,
-                            field(entry, "after")?,
-                            crate::t("Update links"),
-                        ) {
-                            Ok(item) => proposals.push(item),
-                            Err(_) => skipped.push(path),
-                        }
-                    }
-                    renamed["proposals"] = Value::Array(proposals);
-                    renamed["skipped"] = json!(skipped);
+                if suggest {
+                    self.suggest_links(&mut renamed, preview)?;
                 }
                 Ok(renamed)
             }

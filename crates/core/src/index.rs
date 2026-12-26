@@ -243,25 +243,40 @@ impl Vault {
             !self.locate(to, true)?.try_exists()?,
             crate::t("That name is already in use.")
         );
+        self.link_preview(
+            &HashMap::from([(path.to_owned(), to.to_owned())]),
+            Some(path),
+        )
+    }
+    pub(crate) fn link_preview(
+        &self,
+        moves: &HashMap<String, String>,
+        single: Option<&str>,
+    ) -> Result<Value> {
+        if moves.is_empty() {
+            return Ok(json!([]));
+        }
         let scanned = self.index_all()?;
         ensure!(
             scanned["skipped"] == json!([]),
             crate::t("Some notes could not be read.")
         );
         let db = self.index_db()?;
-        let old = target_key(path);
-        let title = old.rsplit('/').next().unwrap_or("");
         let mut result = vec![];
-        if to.contains(['#', '[', ']', '|']) || path.contains(['#', '[', ']', '|']) {
-            return Ok(json!(result));
-        }
-        let mut sources = self.inbound(&db, path)?;
-        let moved = path.rsplit_once('/').map(|p| p.0) != to.rsplit_once('/').map(|p| p.0);
-        if moved {
+        let sources = if let Some(path) = single {
+            let mut sources = self.inbound(&db, path)?;
             sources.insert(path.to_owned());
-        }
+            sources
+        } else {
+            // Build one proposal per source, even when it links to several moved files.
+            db.prepare("SELECT DISTINCT path FROM links")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<BTreeSet<_>>>()?
+        };
         for source in sources {
-            let destination = if source == path { to } else { &source };
+            let destination = moves.get(&source).unwrap_or(&source);
+            let moved =
+                source.rsplit_once('/').map(|p| p.0) != destination.rsplit_once('/').map(|p| p.0);
             let bytes = self
                 .bytes(&source)?
                 .context(crate::t("Reload the linking note."))?;
@@ -280,13 +295,39 @@ impl Vault {
                     continue;
                 }
                 let raw = &before[range.clone()];
+                let targets = self.resolve(&db, &link.target)?;
+                let target = link.target.split(['#', '|']).next().unwrap_or("");
+                let exact = target.strip_prefix("./").unwrap_or(target);
+                let path = match targets.as_slice() {
+                    [path] => path.as_str(),
+                    [] if moves.contains_key(exact) || moved => exact,
+                    _ => continue,
+                };
+                let to = moves.get(path).map(String::as_str).unwrap_or(path);
+                if to.contains(['#', '[', ']', '|']) || path.contains(['#', '[', ']', '|']) {
+                    continue;
+                }
                 let next = if link.wiki {
+                    if to == path {
+                        continue;
+                    }
                     let original = raw.trim();
+                    if !note_path(path) {
+                        let Some(new) = original
+                            .strip_suffix(path)
+                            .map(|prefix| format!("{prefix}{to}"))
+                        else {
+                            continue;
+                        };
+                        end = range.start;
+                        after.replace_range(range, &raw.replacen(original, &new, 1));
+                        continue;
+                    }
+                    let old = target_key(path);
+                    let title = old.rsplit('/').next().unwrap_or("");
                     let k = target_key(original);
                     // A frontmatter alias continues to work; only literal names move.
-                    if (k != old && k != title && k != format!("./{old}"))
-                        || self.resolve(&db, &link.target)? != [path]
-                    {
+                    if (k != old && k != title && k != format!("./{old}")) || targets.is_empty() {
                         continue;
                     }
                     let mut new = if original.starts_with("./") {
@@ -298,9 +339,9 @@ impl Vault {
                         new.push_str(&to[to.len() - 3..]);
                     }
                     raw.replacen(original, &new, 1)
-                } else if self.resolve(&db, &link.target)? == [path] {
+                } else if path != to {
                     markdown::relative_url(destination, to)
-                } else if source == path && moved {
+                } else if moved {
                     // Markdown paths are relative to the file containing the link.
                     // Only propose a new path to a file known to exist inside this Vault.
                     let Some(target) = link.target.strip_prefix("./") else {
@@ -324,6 +365,25 @@ impl Vault {
             }
         }
         Ok(Value::Array(result))
+    }
+    pub(crate) fn suggest_links(&self, result: &mut Value, preview: Value) -> Result<()> {
+        let mut proposals = vec![];
+        let mut skipped = vec![];
+        for entry in preview.as_array().context(t("Cannot check links."))? {
+            let path = field(entry, "path")?;
+            match self.propose(
+                path,
+                field(entry, "version")?,
+                field(entry, "after")?,
+                t("Update links"),
+            ) {
+                Ok(item) => proposals.push(item),
+                Err(_) => skipped.push(path),
+            }
+        }
+        result["proposals"] = Value::Array(proposals);
+        result["skipped"] = json!(skipped);
+        Ok(())
     }
     // Candidates for the text typed after "[[". Every client inserts the same strings:
     // a note by its path, an alias as "path|alias" and a heading as "path#heading".

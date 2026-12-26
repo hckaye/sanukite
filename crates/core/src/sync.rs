@@ -37,7 +37,7 @@ fn merge(path: &str, base: &Body, local: &Body, remote: &Body) -> Option<Body> {
 }
 
 impl Vault {
-    fn sync_lock(&self) -> Result<File> {
+    pub(crate) fn sync_lock(&self) -> Result<File> {
         let f = File::options()
             .read(true)
             .write(true)

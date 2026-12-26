@@ -36,6 +36,57 @@ impl Device {
 }
 
 #[test]
+fn folder_move_keeps_files_and_combines_link_edits_for_review() {
+    let d = Device::new();
+    let folders = || d.call(json!({"op":"folders"}));
+    d.call(json!({"op":"createFolder","path":"資料/空"}));
+    d.call(json!({"op":"createFolder","path":"保管"}));
+    assert_eq!(folders(), json!(["保管", "資料", "資料/空"]));
+    assert!(execute(&d.req(json!({"op":"deleteFolder","path":"資料"}))).is_err());
+    d.call(json!({"op":"deleteFolder","path":"資料/空"}));
+    assert!(execute(&d.req(json!({"op":"createFolder","path":"../外"}))).is_err());
+    let page = "\u{feff}[戻る](../記録.md)\r\n[[資料/地図]]\r\n";
+    fs::write(d.root.join("資料/旅.md"), page).unwrap();
+    fs::write(d.root.join("資料/地図.md"), "地図").unwrap();
+    fs::write(d.root.join("資料/海.png"), [1, 2, 3]).unwrap();
+    fs::write(d.root.join("資料/index.html"), "<b>test</b>").unwrap();
+    let initial = "[[資料/旅]] [地図](資料/地図.md) ![[資料/海.png]]";
+    d.save(initial, &json!(""));
+    assert!(execute(&d.req(json!({"op":"save","path":"記録.md","version":"","text":""}))).is_err());
+    assert_eq!(d.call(json!({"op":"drafts"})), json!([]));
+    for to in ["保管", "資料/中", "../外"] {
+        assert!(execute(&d.req(json!({"op":"moveFolder","path":"資料","to":to}))).is_err());
+    }
+    let result = d.call(json!({"op":"moveFolder","path":"資料","to":"保管/昔"}));
+    assert_eq!(folders(), json!(["保管", "保管/昔"]));
+    assert_eq!(d.read()["text"], initial);
+    assert_eq!(
+        fs::read_to_string(d.root.join("保管/昔/旅.md")).unwrap(),
+        page
+    );
+    assert!(d.root.join("保管/昔/index.html").is_file());
+    assert_eq!(result["skipped"], json!([]));
+    let changes = result["proposals"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{result}");
+    for item in changes {
+        d.call(json!({"op":"approve","id":item["id"]}));
+    }
+    assert_eq!(
+        d.read()["text"],
+        "[[保管/昔/旅]] [地図](保管/昔/地図.md) ![[保管/昔/海.png]]"
+    );
+    let moved = "保管/昔/旅.md";
+    let updated = d.call(json!({"op":"read","path":moved}));
+    assert_eq!(updated["text"], "[戻る](../../記録.md)\n[[保管/昔/地図]]\n");
+    let copy = json!({"op":"duplicate","path":moved,"to":"別紙.md","version":updated["version"]});
+    assert_eq!(d.call(copy.clone())["version"], updated["version"]);
+    assert!(execute(&d.req(copy)).is_err());
+    d.call(json!({"op":"draft","path":moved,"version":updated["version"],"text":"未確定"}));
+    assert!(execute(&d.req(json!({"op":"moveFolder","path":"保管","to":"新規"}))).is_err());
+    assert!(d.root.join(moved).is_file());
+}
+
+#[test]
 fn restore_missing_notes_preserves_bytes_and_requires_the_previewed_version() {
     let d = Device::new();
     let path = "記録.md";

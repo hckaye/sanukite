@@ -564,7 +564,7 @@ impl Ui {
                     self.section(&self.outline, title, move |ui| {
                         let pos = ui.display.borrow().headings.get(i).map(|h| h.1);
                         if let Some(pos) = pos {
-                            ui.jump(pos);
+                            ui.outline_jump(pos);
                         }
                     });
                 }

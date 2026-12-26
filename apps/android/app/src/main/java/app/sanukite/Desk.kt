@@ -383,8 +383,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun jump(offset: Int) {
+    fun jump(offset: Int, remember: Boolean = true) {
         if (!annotationsReady || edit.composing) return
+        if (remember && offset != cursor && (note.version.isNotEmpty() || dirty))
+            stack.add(current.copy(blank = false))
         cursor = offset.coerceIn(0, source.length)
         cursorEnd = cursor
         scroll = 0
@@ -407,7 +409,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             parsedRevision = rev
             structure = parsed
             if (heading != null) {
-                followHeading(heading)
+                followHeading(heading, remember = false)
                 return@task
             }
             val typed = linkQuery(text, offset) ?: return@task
@@ -504,13 +506,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    private fun followHeading(title: String) {
+    private fun followHeading(title: String, remember: Boolean = true) {
         val heading = structure.outline.firstOrNull { it.first.equals(title, true) }
-        if (heading != null && annotationsReady) jump(heading.second) else problem = "見出しが見つかりません"
+        if (heading != null && annotationsReady) jump(heading.second, remember) else problem = "見出しが見つかりません"
     }
     fun chooseLink(path: String) = go(path, heading = choiceHeading)
     fun resolve(target: String) = task {
-        val heading = target.substringAfter('#', "").takeIf { it.isNotEmpty() }?.let { Uri.decode(it) }
+        val heading = target.substringAfter('#', "").takeIf { it.isNotEmpty() }
         if (target.startsWith("#")) {
             followHeading(heading.orEmpty())
             return@task

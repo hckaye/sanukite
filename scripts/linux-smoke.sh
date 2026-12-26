@@ -670,7 +670,7 @@ echo 'Listing notes that another program adds, one of them in a new folder'
 for name in early middle; do printf '# Record\n' > "links/$name.md"; done
 mkdir links/later
 sleep 3
-printf '# Record\n' > links/later/late.md
+printf '[jump](#Far%%20heading)\nFar heading\n# Far heading\n' > links/later/late.md
 sleep 3
 for name in early middle late; do
     xdotool key ctrl+o
@@ -680,6 +680,17 @@ for name in early middle late; do
     await focused "$name.md"
     sleep 1
 done
+echo 'Opening the heading rather than a mention of it, then returning to the link'
+xdotool key ctrl+Home Right ctrl+Return
+sleep 1
+xdotool type --delay 60 mark
+xdotool key ctrl+s
+await grep -Fxq 'mark# Far heading' links/later/late.md
+xdotool key alt+Left
+sleep 1
+xdotool type --delay 60 back
+xdotool key ctrl+s
+await grep -Fxq '[backjump](#Far%20heading)' links/later/late.md
 echo 'Passing over a note that another program deleted, on the way back and when a tab closes'
 rm links/middle.md
 sleep 2

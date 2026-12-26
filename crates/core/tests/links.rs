@@ -30,9 +30,14 @@ fn resolve_aliases_and_rewrite_only_known_links() {
     let preview = request(
         json!({"op":"renamePreview","path":"folder/Old Name.md","to":"archive/New Name.md"}),
     );
-    assert_eq!(preview.as_array().unwrap().len(), 1);
+    assert_eq!(preview.as_array().unwrap().len(), 2);
+    assert_eq!(preview[0]["path"], "archive/New Name.md");
     assert_eq!(
         preview[0]["after"],
+        document.replace("[[Old Name]]", "[[New Name]]")
+    );
+    assert_eq!(
+        preview[1]["after"],
         "[[New Name#見出し|別名]] と [[会議]]\n![[archive/New Name.md]]\n[説明](../archive/New%20Name.md#題 \"保持\")\n`[[Old Name]]`\n\n    [[Old Name]]\n"
     );
     assert_eq!(
@@ -40,6 +45,61 @@ fn resolve_aliases_and_rewrite_only_known_links() {
         note
     );
     assert!(!root.join("archive").exists());
+}
+
+#[test]
+fn moving_a_note_proposes_relative_links_and_keeps_ambiguous_titles_precise() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("vault");
+    fs::create_dir_all(root.join("旅")).unwrap();
+    fs::create_dir_all(root.join("仕事")).unwrap();
+    fs::write(root.join("仕事/日記.md"), "").unwrap();
+    fs::write(root.join("旅/写真 1.png"), b"image").unwrap();
+    fs::write(root.join("旅/宿.md"), "宿").unwrap();
+    let body = "---\naliases: [香川]\n---\n# 旅\n[[旅/記録]] [宿](宿.md#詳細) ![写真](写真%201.png \"朝\")\n[外部](https://example.org/) \x60[宿](宿.md)\x60";
+    fs::write(root.join("旅/記録.md"), body).unwrap();
+    fs::write(root.join("目次.md"), "[[記録#旅|移動]]").unwrap();
+    let call = |mut request: serde_json::Value| {
+        request["root"] = json!(root);
+        request["stateDir"] = json!(temp.path().join("private"));
+        execute(&request).unwrap()
+    };
+    let version = call(json!({"op":"read","path":"旅/記録.md"}))["version"].clone();
+    let moved = call(
+        json!({"op":"rename","path":"旅/記録.md","version":version,"to":"日記.md","suggestLinks":true}),
+    );
+    assert_eq!(moved["text"], body);
+    assert_eq!(moved["proposals"].as_array().unwrap().len(), 2);
+    for proposal in moved["proposals"].as_array().unwrap() {
+        call(json!({"op":"approve","id":proposal["id"]}));
+    }
+    let revised = body
+        .replace("旅/記録", "./日記")
+        .replace("(宿.md#", "(旅/宿.md#")
+        .replace("(写真%20", "(旅/写真%20");
+    assert_eq!(fs::read_to_string(root.join("日記.md")).unwrap(), revised);
+    assert_eq!(
+        fs::read_to_string(root.join("目次.md")).unwrap(),
+        "[[./日記#旅|移動]]"
+    );
+    for (query, expected) in [
+        ("日記", "./日記"),
+        ("香川", "./日記|香川"),
+        ("香川#旅", "./日記#旅"),
+    ] {
+        let offered = call(json!({"op":"linkCandidates","query":query}));
+        assert!(
+            offered
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["insert"] == expected)
+        );
+        assert_eq!(
+            call(json!({"op":"resolve","target":expected})),
+            json!(["日記.md"])
+        );
+    }
 }
 
 #[test]

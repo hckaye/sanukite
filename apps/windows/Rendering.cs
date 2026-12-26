@@ -168,7 +168,12 @@ public sealed partial class Workspace
             {
                 LinkButton(Outline, heading.Title, () =>
                 {
-                    if (tick == serial) Jump(heading.Start);
+                    if (tick == serial && !composing)
+                    {
+                        if (Here.Caret != heading.Start) RememberBack();
+                        BackButton.IsEnabled = back.Count > 0;
+                        Jump(heading.Start);
+                    }
                     return Task.CompletedTask;
                 }, (heading.Level - 1) * 10);
             }

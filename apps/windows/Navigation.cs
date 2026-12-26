@@ -275,6 +275,7 @@ public sealed partial class Workspace
             var parsed = await vault.Parse(current.Text, current.Path);
             var found = parsed.Headings.FirstOrDefault(h => h.Title.Equals(heading, StringComparison.OrdinalIgnoreCase));
             if (found != null) Jump(found.Start);
+            else Message("見出しが見つかりません。");
         }
         RevealNotes();
         if (!IsSmoke) prefs.Persist();

@@ -185,6 +185,28 @@ impl Vault {
             .collect::<rusqlite::Result<Vec<String>>>()?;
         Ok(names)
     }
+    // A short title is safe only while a link to it selects exactly this note.
+    // At the root, "./" distinguishes a precise path from a title or alias.
+    fn wiki_name(
+        &self,
+        db: &Connection,
+        path: &str,
+        original: &str,
+        short: bool,
+    ) -> Result<String> {
+        let stem = &path[..path.len() - 3];
+        if !short && stem.contains('/') {
+            return Ok(stem.into());
+        }
+        let title = stem.rsplit('/').next().unwrap_or(stem);
+        if self.resolve(db, title)?.iter().all(|p| p == original) {
+            Ok(title.into())
+        } else if stem.contains('/') {
+            Ok(stem.into())
+        } else {
+            Ok(format!("./{stem}"))
+        }
+    }
     fn inbound(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
         let stem = target_key(path);
         let title = stem.rsplit('/').next().unwrap_or("");
@@ -227,10 +249,13 @@ impl Vault {
         if to.contains(['#', '[', ']', '|']) || path.contains(['#', '[', ']', '|']) {
             return Ok(json!(result));
         }
-        for source in self.inbound(&db, path)? {
-            if source == path {
-                continue;
-            }
+        let mut sources = self.inbound(&db, path)?;
+        let moved = path.rsplit_once('/').map(|p| p.0) != to.rsplit_once('/').map(|p| p.0);
+        if moved {
+            sources.insert(path.to_owned());
+        }
+        for source in sources {
+            let destination = if source == path { to } else { &source };
             let bytes = self
                 .bytes(&source)?
                 .context("参照元を再読み込みしてください")?;
@@ -245,7 +270,7 @@ impl Vault {
                 let Some(range) = link.destination else {
                     continue;
                 };
-                if range.end > end || self.resolve(&db, &link.target)? != [path] {
+                if range.end > end {
                     continue;
                 }
                 let raw = &before[range.clone()];
@@ -253,40 +278,42 @@ impl Vault {
                     let original = raw.trim();
                     let k = target_key(original);
                     // A frontmatter alias continues to work; only literal names move.
-                    if k != old && k != title && k != format!("./{old}") {
-                        continue;
-                    }
-                    let new = if original.contains('/') {
-                        to
-                    } else {
-                        to.rsplit('/').next().unwrap_or(to)
-                    };
-                    let mut new = if original.to_ascii_lowercase().ends_with(".md") {
-                        new
-                    } else {
-                        &new[..new.len() - 3]
-                    }
-                    .to_owned();
-                    if original.starts_with("./") {
-                        new.insert_str(0, "./")
-                    }
-                    if self
-                        .resolve(&db, &new)?
-                        .iter()
-                        .any(|candidate| candidate != path)
+                    if (k != old && k != title && k != format!("./{old}"))
+                        || self.resolve(&db, &link.target)? != [path]
                     {
                         continue;
                     }
+                    let mut new = if original.starts_with("./") {
+                        format!("./{}", &to[..to.len() - 3])
+                    } else {
+                        self.wiki_name(&db, to, path, !original.contains('/'))?
+                    };
+                    if original.to_ascii_lowercase().ends_with(".md") {
+                        new.push_str(&to[to.len() - 3..]);
+                    }
                     raw.replacen(original, &new, 1)
+                } else if self.resolve(&db, &link.target)? == [path] {
+                    markdown::relative_url(destination, to)
+                } else if source == path && moved {
+                    // Markdown paths are relative to the file containing the link.
+                    // Only propose a new path to a file known to exist inside this Vault.
+                    let Some(target) = link.target.strip_prefix("./") else {
+                        continue;
+                    };
+                    let target = target.split('#').next().unwrap_or("");
+                    if !self.walk(target, false).is_ok_and(|file| file.is_file()) {
+                        continue;
+                    }
+                    markdown::relative_url(destination, target)
                 } else {
-                    markdown::relative_url(&source, to)
+                    continue;
                 };
                 end = range.start;
                 after.replace_range(range, &next);
             }
             if before != after {
                 result.push(
-                    json!({"path":source,"version":hash(&bytes),"before":before,"after":after}),
+                    json!({"path":destination,"version":hash(&bytes),"before":before,"after":after}),
                 );
             }
         }
@@ -326,8 +353,8 @@ impl Vault {
                 let Ok(text) = text_of(&bytes) else {
                     continue;
                 };
-                let stem = &path[..path.len() - 3];
-                headings_of(&text, stem, stem, &needle, limit, &mut out);
+                let name = self.wiki_name(db, path, path, false)?;
+                headings_of(&text, &name, &name, &needle, limit, &mut out);
             }
             return Ok(Value::Array(out));
         }
@@ -343,10 +370,11 @@ impl Vault {
             let path: String = row.get(0)?;
             let stem = &path[..path.len() - 3];
             let (folder, name) = stem.rsplit_once('/').unwrap_or(("", stem));
+            let insert = self.wiki_name(db, &path, &path, false)?;
             ranked.push((
                 row.get(1)?,
                 0,
-                json!({"insert":stem,"label":name,"detail":folder,"kind":"note"}),
+                json!({"insert":insert,"label":name,"detail":folder,"kind":"note"}),
             ));
         }
         let mut names = db.prepare_cached(
@@ -358,7 +386,7 @@ impl Vault {
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
             let alias: String = row.get(1)?;
-            let stem = &path[..path.len() - 3];
+            let stem = self.wiki_name(db, &path, &path, false)?;
             ranked.push((
                 row.get(2)?,
                 1,

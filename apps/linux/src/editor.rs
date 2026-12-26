@@ -240,40 +240,71 @@ impl Ui {
             self.call("proposalTarget", json!({"path":path})).await?,
         )?)
     }
-    pub async fn navigate(&self, path: &str, query: &str) -> Result<()> {
-        let previous = {
-            let here = self.page.borrow();
-            ((!here.version.is_empty() && here.path != path) || !query.is_empty()).then(|| {
-                ReturnPoint {
-                    path: here.path.clone(),
-                    blank: here.version.is_empty(),
-                    caret: self.text.cursor_position(),
-                    scroll: self.scroll_position().value(),
-                    query: self.query.text().to_string(),
-                    position: self.pager.position.borrow().clone(),
-                    list_scroll: self.pager.scroller.vadjustment().value(),
-                    result: if query.is_empty() {
-                        self.selected_path()
-                    } else {
-                        Some(path.to_owned())
-                    },
-                }
-            })
-        };
+    fn remember_location(&self, result: Option<String>) {
+        let here = self.page.borrow();
+        self.previous.borrow_mut().push(ReturnPoint {
+            path: here.path.clone(),
+            blank: here.version.is_empty() && !self.dirty.get(),
+            caret: self.text.cursor_position(),
+            scroll: self.scroll_position().value(),
+            query: self.query.text().to_string(),
+            position: self.pager.position.borrow().clone(),
+            list_scroll: self.pager.scroller.vadjustment().value(),
+            result: result.or_else(|| self.selected_path()),
+        });
+    }
+    pub fn outline_jump(&self, pos: i32) {
+        if self.text.cursor_position() != pos {
+            self.remember_location(None);
+            self.jump(pos);
+        }
+    }
+    pub async fn navigate(&self, path: &str, query: &str, heading: Option<&str>) -> Result<()> {
         let page = self.read(path).await?;
-        if let Some(previous) = previous {
-            self.previous.borrow_mut().push(previous);
+        let (page, pos) = if let Some(heading) = heading {
+            let key = sanukite::markdown::key(heading);
+            gio::spawn_blocking(move || {
+                let doc = sanukite::markdown::parse_at(&page.text, Some(&page.path));
+                let pos = doc
+                    .headings
+                    .iter()
+                    .find(|h| sanukite::markdown::key(&h.title) == key)
+                    .map(|h| page.text[..h.start].chars().count() as i32);
+                (page, pos)
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("見出しを読み取れません"))?
+        } else {
+            (page, Some(0))
+        };
+        let same = *self.page.borrow() == page;
+        if (!same && !self.page.borrow().version.is_empty())
+            || !query.is_empty()
+            || heading.is_some()
+        {
+            self.remember_location((!query.is_empty()).then(|| path.to_owned()));
         }
         self.return_result.take();
-        let pos = if !query.is_empty() {
-            page.text
-                .find(query)
-                .map(|i| page.text[..i].chars().count() as i32)
-                .unwrap_or_default()
+        if same {
+            if let Some(pos) = pos {
+                self.jump(pos);
+            }
         } else {
-            0
-        };
-        self.load(page, pos);
+            self.load(page, pos.unwrap_or_default());
+        }
+        if pos.is_none() {
+            self.report("見出しが見つかりません");
+        }
+        if !query.trim().is_empty()
+            && let Some((start, end)) = self.text.start_iter().forward_search(
+                query.trim(),
+                gtk::TextSearchFlags::CASE_INSENSITIVE,
+                None,
+            )
+        {
+            self.jump(start.offset());
+            self.text.select_range(&start, &end);
+        }
         self.remember()
     }
     fn scroll_position(&self) -> gtk::Adjustment {
@@ -331,7 +362,11 @@ impl Ui {
         self.query.set_text(&point.query);
         self.reset_results(point.position);
         self.return_result.replace(point.result);
-        self.load(page, point.caret);
+        if *self.page.borrow() == page {
+            self.jump(point.caret);
+        } else {
+            self.load(page, point.caret);
+        }
         self.restore_scroll(point.scroll);
         if !point.query.is_empty() {
             self.rail.set_visible(true);

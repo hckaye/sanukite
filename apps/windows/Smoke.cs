@@ -81,6 +81,12 @@ public sealed partial class Workspace
             await Open(note.Path, query: "資料");
             await ReturnToPrevious();
             Check(Editor.TextDocument.CanUndo() && Source() == sample, "Back inside the same note preserves Undo");
+            Editor.TextDocument.Selection.SetRange(7, 7);
+            var headingLink = await vault.Parse("[会議](#会議%20🌸)", note.Path);
+            await Follow(headingLink.Links.Single().Target);
+            Check(Here.Caret == 0 && BackButton.IsEnabled, "A percent-encoded fragment opens this heading");
+            await ReturnToPrevious();
+            Check(Here.Caret == 7 && Editor.TextDocument.CanUndo(), "Back from a heading restores the insertion point");
             await vault.Save(new Note("次回.md", "# 次回", ""));
             await Refresh();
             Check(files.Length == 2, "List");

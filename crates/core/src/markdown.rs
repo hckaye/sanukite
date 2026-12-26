@@ -1,4 +1,4 @@
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
+use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde::Serialize;
@@ -125,8 +125,10 @@ fn directory(path: &str) -> Vec<&str> {
 // Prefix exact Markdown paths with ./ so root notes remain distinct from short wiki titles.
 fn local_target(origin: &str, raw: &str) -> Option<String> {
     let (path, suffix) = raw.split_at(raw.find('#').unwrap_or(raw.len()));
+    // URI fragments are percent-encoded, whereas the text in [[...]] is literal.
+    let suffix = percent_decode_str(suffix).decode_utf8().ok()?;
     if path.is_empty() {
-        return Some(raw.into());
+        return Some(suffix.into_owned());
     }
     if path.contains('?') {
         return None;
@@ -150,18 +152,7 @@ fn local_target(origin: &str, raw: &str) -> Option<String> {
 }
 
 pub fn relative_url(source: &str, destination: &str) -> String {
-    const UNSAFE: &AsciiSet = &CONTROLS
-        .add(b' ')
-        .add(b'%')
-        .add(b'#')
-        .add(b'<')
-        .add(b'>')
-        .add(b'(')
-        .add(b')')
-        .add(b'?')
-        .add(b'"')
-        .add(b'\\')
-        .add(b'&');
+    use std::fmt::Write;
     let source = directory(source);
     let destination: Vec<_> = destination.split('/').collect();
     let common = source
@@ -169,11 +160,16 @@ pub fn relative_url(source: &str, destination: &str) -> String {
         .zip(&destination[..destination.len() - 1])
         .take_while(|(a, b)| a == b)
         .count();
-    format!(
-        "{}{}",
-        "../".repeat(source.len() - common),
-        utf8_percent_encode(&destination[common..].join("/"), UNSAFE)
-    )
+    let mut url = "../".repeat(source.len() - common);
+    for c in destination[common..].join("/").chars() {
+        // Leave readable file names intact while protecting Markdown delimiters.
+        if c.is_ascii_control() || " %#<>()?\"\\&".contains(c) {
+            write!(url, "%{:02X}", c as u32).unwrap();
+        } else {
+            url.push(c);
+        }
+    }
+    url
 }
 
 fn parser(text: &str) -> Parser<'_> {

@@ -483,8 +483,11 @@ private struct VaultSnapshot {
             }
         }
     }
-    func jump(_ offset: Int) {
+    func jump(_ offset: Int, remember: Bool = true) {
         guard annotationsReady, !composing else { return }
+        if remember && offset != selection.location && (!note.version.isEmpty || dirty) {
+            stack.append(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
+        }
         selection = NSRange(location: min(offset, source.utf16.count), length: 0)
         scroll = 0
         document += 1
@@ -605,7 +608,7 @@ private struct VaultSnapshot {
                 parsedRevision = rev
                 structure = parsed
                 paint += 1
-                if let heading { followHeading(heading); return }
+                if let heading { followHeading(heading, remember: false); return }
                 if selection.location == caret {
                     matchingCaret = caret
                     if matching != options { matching = options }
@@ -716,18 +719,15 @@ private struct VaultSnapshot {
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
     }
-    private func followHeading(_ title: String) {
+    private func followHeading(_ title: String, remember: Bool = true) {
         if annotationsReady, let heading = structure.headings.first(where: {
             $0.title.caseInsensitiveCompare(title) == .orderedSame
-        }) { jump(heading.start) }
+        }) { jump(heading.start, remember: remember) }
         else { problem = "見出しが見つかりません" }
     }
     func chooseLink(_ path: String) { go(path, heading: choiceHeading) }
     func resolve(_ link: String) {
-        let heading = link.firstIndex(of: "#").map { index -> String in
-            let fragment = String(link[link.index(after: index)...])
-            return fragment.removingPercentEncoding ?? fragment
-        }
+        let heading = link.firstIndex(of: "#").map { String(link[link.index(after: $0)...]) }
         if link.hasPrefix("#") {
             followHeading(heading ?? "")
             return

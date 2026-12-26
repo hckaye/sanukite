@@ -221,11 +221,18 @@ impl Ui {
             self.open_sheet(path);
             return;
         }
-        self.transition(move |ui| async move { ui.navigate(&path, &query).await });
+        self.transition(move |ui| async move { ui.navigate(&path, &query, None).await });
     }
     pub async fn follow(&self, target: String) -> Result<()> {
-        let paths: Vec<String> =
-            serde_json::from_value(self.call("resolve", json!({"target":target})).await?)?;
+        let origin = self.generation.get();
+        let paths: Vec<String> = if target.starts_with('#') {
+            vec![self.page.borrow().path.clone()]
+        } else {
+            serde_json::from_value(self.call("resolve", json!({"target":target})).await?)?
+        };
+        if self.generation.get() != origin {
+            return Ok(());
+        }
         let path = match paths.len() {
             // A link to a PDF, audio, video or image file opens in the OS viewer.
             0 if !matches!(kind_of(&target).as_str(), "" | "md") => {
@@ -241,11 +248,16 @@ impl Ui {
             1 => Some(0),
             _ => self.pick("リンク先", paths.clone()).await,
         };
-        if let Some(i) = path {
-            self.go(
-                paths[i].clone(),
-                target.split('#').nth(1).unwrap_or("").to_owned(),
-            );
+        if let Some(i) = path
+            && self.generation.get() == origin
+        {
+            self.transition(move |ui| async move {
+                let heading = target
+                    .split_once('#')
+                    .map(|(_, h)| h)
+                    .filter(|h| !h.is_empty());
+                ui.navigate(&paths[i], "", heading).await
+            });
         }
         Ok(())
     }

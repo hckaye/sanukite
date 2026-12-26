@@ -24,7 +24,7 @@ impl Agent {
             "codex" => Ok(Self::Codex),
             "claude" => Ok(Self::Claude),
             "gemini" => Ok(Self::Gemini),
-            _ => bail!("AI を選択してください"),
+            _ => bail!(crate::t("Select an AI service.")),
         }
     }
     fn name(self) -> &'static str {
@@ -271,7 +271,7 @@ fn start(root: PathBuf, r: &Value) -> Result<Request> {
     let mut prompt = field(r, "prompt")?.to_owned();
     ensure!(
         !prompt.trim().is_empty() && prompt.len() <= 1024 * 1024 && !prompt.contains('\0'),
-        "依頼文を確認してください"
+        crate::t("Enter a message.")
     );
     if r["app"] == true {
         // The rules of HTML apps and the form of an answer whose files can be reviewed.
@@ -281,18 +281,15 @@ fn start(root: PathBuf, r: &Value) -> Result<Request> {
     if let Some(s) = session {
         let table = SESSIONS
             .lock()
-            .map_err(|_| anyhow::anyhow!("会話が利用できません"))?;
+            .map_err(|_| anyhow::anyhow!(crate::t("Conversation unavailable.")))?;
         ensure!(
             table.get(s).is_some_and(|(a, p)| *a == agent && *p == root),
-            "この Vault と AI で開始した会話を選んでください"
+            crate::t("Choose a conversation for this vault and service.")
         );
     }
-    let mut command = agent.executable(&root).with_context(|| {
-        format!(
-            "{} CLI が見つかりません。インストールしてログイン後、再起動してください",
-            agent.name()
-        )
-    })?;
+    let mut command = agent
+        .executable(&root)
+        .with_context(|| crate::tr!("{0} CLI not found. Install it and sign in.", agent.name()))?;
     agent.configure(&mut command, session);
     command
         .current_dir(dunce::simplified(&root))
@@ -302,11 +299,19 @@ fn start(root: PathBuf, r: &Value) -> Result<Request> {
     let mut builder = command.group();
     #[cfg(windows)]
     builder.creation_flags(0x08000000).kill_on_drop(true);
-    let mut child = builder
-        .spawn()
-        .context("AI を起動できません。CLI の設定を確認してください")?;
-    let mut input = child.inner().stdin.take().context("入力を開けません")?;
-    let output = child.inner().stdout.take().context("出力を開けません")?;
+    let mut child = builder.spawn().context(crate::t(
+        "Cannot start the AI service. Check the CLI settings.",
+    ))?;
+    let mut input = child
+        .inner()
+        .stdin
+        .take()
+        .context(crate::t("Cannot open input."))?;
+    let output = child
+        .inner()
+        .stdout
+        .take()
+        .context(crate::t("Cannot open output."))?;
     thread::spawn(move || {
         let _ = input.write_all(prompt.as_bytes());
     });
@@ -350,16 +355,24 @@ pub fn dispatch(v: Vault, op: &str, r: &Value) -> Result<Value> {
     }
     let mut live = LIVE
         .lock()
-        .map_err(|_| anyhow::anyhow!("AI を利用できません"))?;
+        .map_err(|_| anyhow::anyhow!(crate::t("AI service unavailable.")))?;
     if op == "agentStart" {
-        ensure!(live.len() < 12, "終了した会話を閉じてください");
+        ensure!(
+            live.len() < 12,
+            crate::t("Close the finished conversation.")
+        );
         let id = id();
         live.insert(id.clone(), start(v.root, r)?);
         return Ok(json!({"id":id}));
     }
     let key = field(r, "id")?;
-    let task = live.get_mut(key).context("依頼は終了しています")?;
-    ensure!(task.root == v.root, "別の Vault の依頼です");
+    let task = live
+        .get_mut(key)
+        .context(crate::t("This request has ended."))?;
+    ensure!(
+        task.root == v.root,
+        crate::t("This request belongs to another vault.")
+    );
     if op == "agentStop" {
         live.remove(key);
         return Ok(Value::Null);
@@ -368,20 +381,20 @@ pub fn dispatch(v: Vault, op: &str, r: &Value) -> Result<Value> {
     let out = task
         .response
         .lock()
-        .map_err(|_| anyhow::anyhow!("回答を取得できません"))?;
+        .map_err(|_| anyhow::anyhow!(crate::t("Cannot retrieve the response.")))?;
     let closed = out.done && status.is_some();
     let success =
         closed && status.is_some_and(|s| s.success()) && !out.failed && !out.text.trim().is_empty();
     if success && !out.session.is_empty() {
         SESSIONS
             .lock()
-            .map_err(|_| anyhow::anyhow!("会話が利用できません"))?
+            .map_err(|_| anyhow::anyhow!(crate::t("Conversation unavailable.")))?
             .insert(out.session.clone(), (task.agent, task.root.clone()));
     }
     match op {
         "agentRead" => {
             let text = if closed && !success && out.text.is_empty() {
-                "回答を取得できません。CLI のバージョン、ログインと利用枠を確認してください。"
+                crate::t("No response. Check the CLI version, sign-in and quota.")
             } else {
                 &out.text
             };
@@ -396,25 +409,32 @@ pub fn dispatch(v: Vault, op: &str, r: &Value) -> Result<Value> {
             )
         }
         "agentPropose" => {
-            ensure!(success, "回答の完了を待ってください");
+            ensure!(success, crate::t("Wait for the response to finish."));
             if r["files"] == true {
                 let files = offered(&out.text);
-                ensure!(!files.is_empty(), "回答にファイルがありません");
+                ensure!(
+                    !files.is_empty(),
+                    crate::t("The response contains no files.")
+                );
                 return v.propose_sources(&files, task.agent.name());
             }
             let path = field(r, "path")?;
             let note = v.note(path)?;
             let mut after = field(&note, "text")?.to_owned();
-            let start = r["start"].as_u64().context("開始位置がありません")? as usize;
-            let end = r["end"].as_u64().context("終了位置がありません")? as usize;
+            let start = r["start"]
+                .as_u64()
+                .context(crate::t("Missing start position."))? as usize;
+            let end = r["end"]
+                .as_u64()
+                .context(crate::t("Missing end position."))? as usize;
             ensure!(
                 after.get(start..end).is_some(),
-                "選択範囲を確認してください"
+                crate::t("Invalid selection.")
             );
             after.replace_range(start..end, &out.text);
             v.propose(path, field(r, "version")?, &after, task.agent.name())
         }
-        _ => bail!("未対応の AI 操作です"),
+        _ => bail!(crate::t("Unsupported AI action.")),
     }
 }
 

@@ -49,7 +49,7 @@ impl Vault {
             self.db
                 .execute("UPDATE sync_review SET token=NULL,inventory=NULL", [])?
                 == 1,
-            "同期先は確認済みか未接続です"
+            crate::t("Already approved or disconnected.")
         );
         let mut sizes = HashMap::new();
         let mut encrypted = None;
@@ -57,9 +57,9 @@ impl Vault {
             let snapshot = providers::Client::connect(raw)?.snapshot()?;
             self.require_binding(&format!("{EXTERNAL}{}", snapshot.id))?;
             for item in snapshot.entries {
-                let size = item
-                    .size
-                    .context("同期先から容量を取得できません。ファイルの種類を確認してください")?;
+                let size = item.size.context(crate::t(
+                    "Cannot get the remote file size. Check the file type.",
+                ))?;
                 sizes.insert(item.path, size);
             }
         } else if credentials.starts_with(cloud::PREFIX) {
@@ -89,7 +89,7 @@ impl Vault {
         let remote_bytes = sizes
             .values()
             .try_fold(0u64, |sum, n| sum.checked_add(*n))
-            .context("同期先の容量を集計できません")?;
+            .context(crate::t("Cannot calculate remote storage usage."))?;
         let (files, local_bytes) = self.inventory_with_size(false)?;
         let mut overlap = 0;
         let mut samples = vec![];
@@ -136,7 +136,7 @@ impl Vault {
             AND vault=(SELECT vault FROM sync_meta)",
                 params![token, inventory]
             )? == 1,
-            "確認内容が変わりました。同期する内容をもう一度確認してください"
+            crate::t("Files changed. Review sync again.")
         );
         Ok(Value::Null)
     }

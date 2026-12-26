@@ -8,6 +8,8 @@ use std::{
 mod apps;
 mod cloud;
 mod commands;
+pub mod i18n;
+use i18n::t;
 mod index;
 mod isolate;
 mod login;
@@ -33,15 +35,20 @@ uniffi::setup_scaffolding!();
 fn field<'a>(r: &'a Value, key: &str) -> Result<&'a str> {
     r[key]
         .as_str()
-        .with_context(|| format!("入力がありません。{key}"))
+        .with_context(|| crate::tr!("Missing field: {0}", key))
 }
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
 pub fn execute(r: &Value) -> Result<Value> {
+    i18n::with_language(r, || dispatch(r).map_err(i18n::localize))
+}
+
+fn dispatch(r: &Value) -> Result<Value> {
     let op = field(r, "op")?;
     match op {
+        "messages" => return i18n::messages(r),
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),
         "inspectInvite" => {
             let invite = sanukite_transport::Invite::parse(field(r, "invite")?)?;
@@ -115,7 +122,7 @@ pub fn call(request: String) -> String {
             }
             reply
         }
-        Err(_) => json!({"ok":false,"error":"処理が中断されました。下書きを確認してください"}),
+        Err(_) => json!({"ok":false,"error":crate::t("Operation interrupted. Check your drafts.")}),
     }
     .to_string()
 }

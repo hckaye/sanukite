@@ -33,7 +33,7 @@ fn bubblewrap() -> std::process::Command {
 pub fn sandbox_fault() -> Option<&'static str> {
     use std::process::Stdio;
     if !std::path::Path::new(BWRAP).exists() {
-        return Some("/usr/bin/bwrap が見つかりません。bubblewrap を入れてください。");
+        return Some(crate::t("Install bubblewrap. /usr/bin/bwrap is missing."));
     }
     let starts = bubblewrap()
         .args([BWRAP, "--version"])
@@ -44,9 +44,9 @@ pub fn sandbox_fault() -> Option<&'static str> {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
-    (!starts).then_some(
-        "bubblewrap がサンドボックスを開始できません。Ubuntu 24.04 では、linux.md の手順で AppArmor のプロファイルを入れると開始できます。",
-    )
+    (!starts).then_some(crate::t(
+        "Cannot start bubblewrap. Check the AppArmor profile.",
+    ))
 }
 
 pub fn run(source: &str, command: &str, selection: &str) -> Result<String> {
@@ -70,12 +70,15 @@ fn start(source: &str, command: &str, selection: &str, quiet: bool) -> Result<St
     use std::{io::Write, time::Duration};
     ensure!(
         std::env::var_os("SANUKITE_SAFE_MODE").is_none(),
-        "セーフモード中です"
+        crate::t("Safe mode is on.")
     );
-    ensure!(selection.len() <= 1_048_576, "選択範囲が大きすぎます");
+    ensure!(
+        selection.len() <= 1_048_576,
+        crate::t("Selection too large.")
+    );
     let worker = std::env::current_exe()?
         .with_file_name(format!("sanukite-plugin{}", std::env::consts::EXE_SUFFIX));
-    ensure!(worker.is_file(), "プラグイン用の実行ファイルがありません");
+    ensure!(worker.is_file(), crate::t("Plugin host not found."));
     let input = serde_json::to_vec(&(source, command, selection))?;
     let timeout = Duration::from_secs(3);
     #[cfg(windows)]
@@ -103,13 +106,16 @@ fn start(source: &str, command: &str, selection: &str, quiet: bool) -> Result<St
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut pipe = child.stdin.take().context("プラグインを起動できません")?;
+        let mut pipe = child
+            .stdin
+            .take()
+            .context(crate::t("Cannot start the plugin."))?;
         let sender = std::thread::spawn(move || pipe.write_all(&input));
         let result = child.wait_with_output()?;
         sender
             .join()
-            .map_err(|_| anyhow::anyhow!("プラグインが中断されました"))??;
-        ensure!(result.status.success(), "プラグインが失敗しました");
+            .map_err(|_| anyhow::anyhow!(crate::t("Plugin interrupted.")))??;
+        ensure!(result.status.success(), crate::t("Plugin failed."));
         result.stdout
     };
     #[cfg(unix)]
@@ -122,7 +128,7 @@ fn start(source: &str, command: &str, selection: &str, quiet: bool) -> Result<St
         let mut cmd = {
             ensure!(
                 std::path::Path::new(BWRAP).exists(),
-                "/usr/bin/bwrap が見つかりません。bubblewrap を入れてください。"
+                crate::t("Install bubblewrap. /usr/bin/bwrap is missing.")
             );
             let mut cmd = bubblewrap();
             cmd.arg("--ro-bind")
@@ -166,23 +172,27 @@ fn start(source: &str, command: &str, selection: &str, quiet: bool) -> Result<St
                 if let Some(fault) = sandbox_fault() {
                     bail!(fault);
                 }
-                ensure!(quiet, "隔離したプロセスが失敗しました（{s}）");
-                bail!("プラグインが失敗しました")
+                ensure!(quiet, crate::tr!("Isolated process failed ({0}).", s));
+                bail!(crate::t("Plugin failed."))
             }
             None => {
                 child.kill()?;
                 child.wait()?;
-                bail!("プラグインがタイムアウトしました")
+                bail!(crate::t("Plugin timed out."))
             }
         }
-        sender.join().map_err(|_| anyhow::anyhow!("送信エラー"))??;
-        result.join().map_err(|_| anyhow::anyhow!("受信エラー"))??
+        sender
+            .join()
+            .map_err(|_| anyhow::anyhow!(crate::t("Send error")))??;
+        result
+            .join()
+            .map_err(|_| anyhow::anyhow!(crate::t("Receive error")))??
     };
-    ensure!(output.len() <= 2_097_152, "出力が大きすぎます");
+    ensure!(output.len() <= 2_097_152, crate::t("Output too large."));
     Ok(String::from_utf8(output)?)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn start(_: &str, _: &str, _: &str, _: bool) -> Result<String> {
-    bail!("外部プラグインはこの端末では無効です")
+    bail!(crate::t("External plugins are disabled on this device."))
 }

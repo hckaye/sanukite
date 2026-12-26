@@ -283,7 +283,7 @@ impl Vault {
     fn snapshot(&self, entry: &str) -> Result<Snapshot> {
         ensure!(
             matches!(extension(entry).as_str(), "html" | "htm") && source_path(entry),
-            "HTML ファイルを選択してください"
+            crate::t("Select an HTML file.")
         );
         let base = entry
             .rsplit_once('/')
@@ -306,19 +306,19 @@ impl Vault {
                 MAX_PICTURE
             };
             let Some(bytes) = self.app_file(&format!("{base}{item}"), limit)? else {
-                ensure!(item != start, "HTML ファイルがありません");
+                ensure!(item != start, crate::t("HTML file not found."));
                 missing.push(item);
                 continue;
             };
             total += bytes.len();
             ensure!(
                 files.len() < MAX_FILES && total <= MAX_TOTAL,
-                "アプリのファイルが多すぎるか、大きすぎます"
+                crate::t("The app exceeds the file count or size limit.")
             );
             if matches!(kind.as_str(), "html" | "htm" | "css" | "js" | "mjs") {
                 let text = std::str::from_utf8(&bytes)
                     .ok()
-                    .with_context(|| format!("UTF-8 で保存してください。{item}"))?;
+                    .with_context(|| crate::tr!("Save {0} as UTF-8.", item))?;
                 for (found, page) in references(&kind, text) {
                     match resolve(if page { &start } else { &item }, &found) {
                         Some(Ok(target)) => queue.push(target),
@@ -399,19 +399,19 @@ impl Vault {
     pub(crate) fn app_allows(&self, source: &str) -> Result<()> {
         let (entry, identity) = source
             .rsplit_once('/')
-            .context("提案の形式を確認してください")?;
+            .context(crate::t("Invalid proposal format."))?;
         ensure!(
             self.granted(entry, identity)? && self.snapshot(entry)?.identity == identity,
-            "アプリの許可が失効したか、コードが変更されました"
+            crate::t("The permission expired or the code changed.")
         );
         Ok(())
     }
 
     fn source(&self, path: &str) -> Result<Value> {
-        ensure!(source_path(path), "ソースファイルを選択してください");
+        ensure!(source_path(path), crate::t("Select a source file."));
         let data = self
             .app_file(path, MAX_SOURCE)?
-            .context("ファイルがありません")?;
+            .context(crate::t("File not found."))?;
         Ok(json!({"path":path,"text":text_of(&data)?,"version":hash(&data)}))
     }
 
@@ -424,15 +424,15 @@ impl Vault {
     fn write_source(&self, path: &str, version: &str, text: Option<&str>) -> Result<Value> {
         ensure!(
             source_path(path) && text.is_none_or(|text| !text.contains('\0')),
-            "ソースファイルを選択してください"
+            crate::t("Select a source file.")
         );
         let old = self.app_file(path, MAX_SOURCE)?;
         ensure!(
             rev(old.as_deref()) == version,
-            "他の変更があります。両方の内容を確認してください"
+            crate::t("The file changed. Compare the two versions.")
         );
         let Some(text) = text else {
-            let previous = old.context("ファイルがありません")?;
+            let previous = old.context(crate::t("File not found."))?;
             let target = self.walk(path, false)?;
             // The removed text stays available under the history of this path.
             self.db.execute(
@@ -443,14 +443,18 @@ impl Vault {
             return Ok(json!({"path":path,"version":"","text":""}));
         };
         let data = original_style(text, old.as_deref().unwrap_or_default());
-        ensure!(data.len() <= MAX_SOURCE, "ファイルが大きすぎます");
+        ensure!(data.len() <= MAX_SOURCE, crate::t("File too large."));
         if old.as_deref() != Some(data.as_slice()) {
             let target = self.walk(path, old.is_none())?;
-            let parent = target.parent().context("保存先がありません")?;
+            let parent = target
+                .parent()
+                .context(crate::t("Destination not found."))?;
             std::fs::create_dir_all(parent)?;
             // The name comes from the name of the target. The caller holds the Vault lock, so
             // a file of this name is what an earlier save left when it ended before the rename.
-            let name = target.file_name().context("保存先がありません")?;
+            let name = target
+                .file_name()
+                .context(crate::t("Destination not found."))?;
             let partial = format!(".sanukite-{}.tmp", hash(name.as_encoded_bytes()));
             let _ = std::fs::remove_file(parent.join(&partial));
             let mut file = tempfile::Builder::new()
@@ -465,7 +469,7 @@ impl Vault {
             file.as_file().sync_all()?;
             ensure!(
                 self.app_file(path, MAX_SOURCE)? == old,
-                "保存前に変更されました"
+                crate::t("The file changed before it could be saved.")
             );
             match &old {
                 Some(previous) => {
@@ -506,15 +510,15 @@ impl Vault {
     ) -> Result<Value> {
         ensure!(
             source_path(path) && after.len() <= MAX_SOURCE && !after.contains('\0'),
-            "変更案の形式を確認してください"
+            crate::t("Invalid proposal format.")
         );
         let current = self.proposal_target(path)?;
         ensure!(
             current["version"] == version,
-            "元のファイルが変更されました"
+            crate::t("The original file changed.")
         );
         let before = field(&current, "text")?;
-        ensure!(before != after, "変更はありません");
+        ensure!(before != after, crate::t("No changes."));
         let id = id();
         self.db.execute(
             "INSERT INTO proposals(id,path,source,version,original,replacement) VALUES(?,?,?,?,?,?)",
@@ -530,20 +534,20 @@ impl Vault {
     pub fn propose_sources(&self, files: &[(String, String)], source: &str) -> Result<Value> {
         ensure!(
             !files.is_empty() && files.len() <= MAX_FILES,
-            "回答に含まれるファイルの数を確認してください"
+            crate::t("Check the number of files in the response.")
         );
         let mut rows = vec![];
         for (path, after) in files {
             ensure!(
                 source_path(path) && after.len() <= MAX_SOURCE && !after.contains('\0'),
-                "保存できないファイルが含まれています。{path}"
+                crate::tr!("Cannot save {0}.", path)
             );
             let current = self.proposal_target(path)?;
             if current["text"] != after.as_str() {
                 rows.push(json!({"id":id(),"path":path,"source":source,"version":current["version"],"before":current["text"],"after":after}));
             }
         }
-        ensure!(!rows.is_empty(), "変更はありません");
+        ensure!(!rows.is_empty(), crate::t("No changes."));
         let tx = writing(&self.db)?;
         for row in &rows {
             tx.execute(
@@ -576,7 +580,7 @@ impl Vault {
         let base = applied.unwrap_or(version);
         ensure!(
             rev(self.app_file(path, MAX_SOURCE)?.as_deref()) == base,
-            "ファイルが変更されています。差分を再確認してください"
+            crate::t("The file changed. Review the changes again.")
         );
         let text = match (undo, version.is_empty()) {
             (false, _) => Some(after),
@@ -604,7 +608,7 @@ impl Vault {
             if source_path(&path) {
                 found.push(path);
             }
-            ensure!(found.len() <= 5000, "ソースファイルが多すぎます");
+            ensure!(found.len() <= 5000, crate::t("Too many source files."));
         }
         found.sort();
         Ok(json!(found))
@@ -627,7 +631,7 @@ impl Vault {
             let found = map
                 .get(key)
                 .filter(|s| s.root == root)
-                .context("アプリを開き直してください")?;
+                .context(crate::t("Reopen the app."))?;
             Ok((
                 key.to_owned(),
                 found.entry.clone(),
@@ -702,11 +706,11 @@ impl Vault {
                 Ok(json!({"current":same,"granted":granted && same}))
             }
             "appGrant" => {
-                ensure!(SCRIPTS, "この環境ではスクリプトを実行できません");
+                ensure!(SCRIPTS, crate::t("Scripts cannot run here."));
                 let (key, entry, identity, _) = session()?;
                 ensure!(
                     current(&entry, &identity),
-                    "アプリのコードが変更されました。開き直して確認してください"
+                    crate::t("The app changed. Reopen it to review the code.")
                 );
                 self.grants()?;
                 self.db.execute(
@@ -735,31 +739,37 @@ impl Vault {
             "appPick" => {
                 let (key, _, _, granted) = session()?;
                 let path = field(r, "path")?;
-                ensure!(granted, "スクリプトの実行を許可してください");
+                ensure!(granted, crate::t("Allow scripts to run."));
                 self.note(path)?;
                 let reference = id();
                 let mut map = sessions();
-                let found = map.get_mut(&key).context("アプリを開き直してください")?;
-                ensure!(found.notes.len() < MAX_NOTES, "選択したノートが多すぎます");
+                let found = map.get_mut(&key).context(crate::t("Reopen the app."))?;
+                ensure!(
+                    found.notes.len() < MAX_NOTES,
+                    crate::t("Too many notes selected.")
+                );
                 found.notes.insert(reference.clone(), path.to_owned());
                 let name = path.rsplit('/').next().unwrap_or(path);
                 Ok(json!({"id":reference,"name":name.strip_suffix(".md").unwrap_or(name)}))
             }
             "appMessage" => {
                 let (key, entry, identity, granted) = session()?;
-                ensure!(granted, "スクリプトの実行を許可してください");
+                ensure!(granted, crate::t("Allow scripts to run."));
                 if !current(&entry, &identity) {
                     withdraw(&key);
                     self.expire(&entry, None)?;
-                    bail!("アプリのコードが変更されました。開き直して確認してください");
+                    bail!(crate::t("The app changed. Reopen it to review the code."));
                 }
                 let message = &r["message"];
                 let call = field(message, "call")?;
-                ensure!(matches!(call, "readNote" | "proposeEdit"), "不明な操作です");
+                ensure!(
+                    matches!(call, "readNote" | "proposeEdit"),
+                    crate::t("Unknown action.")
+                );
                 let note = sessions()
                     .get(&key)
                     .and_then(|s| s.notes.get(field(message, "id").ok()?).cloned())
-                    .context("ノートを選び直してください")?;
+                    .context(crate::t("Select the note again."))?;
                 match call {
                     "readNote" => {
                         let page = self.note(&note)?;
@@ -769,7 +779,7 @@ impl Vault {
                         let source = format!("app/{entry}/{identity}");
                         ensure!(
                             self.pending(&source)? < MAX_PENDING,
-                            "確認待ちの提案が多すぎます。先に確認してください"
+                            crate::t("Review pending changes before adding more.")
                         );
                         let item = self.propose(
                             &note,
@@ -782,7 +792,7 @@ impl Vault {
                     _ => unreachable!(),
                 }
             }
-            _ => bail!("不明な操作です"),
+            _ => bail!(crate::t("Unknown action.")),
         }
     }
 }
@@ -795,16 +805,16 @@ pub fn asset(r: &Value) -> Result<Value> {
     let name = percent_encoding::percent_decode_str(requested.trim_start_matches('/'))
         .decode_utf8()
         .ok()
-        .context("アプリの一覧にないファイルです")?;
+        .context(crate::t("This file is not part of the app."))?;
     let map = sessions();
     let found = map
         .get(field(r, "session")?)
         .filter(|s| s.root == root)
-        .context("アプリを開き直してください")?;
+        .context(crate::t("Reopen the app."))?;
     let file = found
         .files
         .get(name.as_ref())
-        .context("アプリの一覧にないファイルです")?;
+        .context(crate::t("This file is not part of the app."))?;
     // A host that paused a granted app asks for the static policy again.
     let scripts = found.granted && r["static"] != true;
     Ok(json!({

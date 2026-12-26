@@ -35,7 +35,8 @@ impl Remote for Client {
 
 fn random<const N: usize>() -> Result<[u8; N]> {
     let mut random = [0; N];
-    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("OS の乱数が利用できません"))?;
+    getrandom::fill(&mut random)
+        .map_err(|_| anyhow::anyhow!(crate::t("System random numbers unavailable.")))?;
     Ok(random)
 }
 pub fn new_key() -> Result<Value> {
@@ -66,7 +67,7 @@ struct Revision {
 
 fn history_page(reader: impl Read, file: &str, before: i64) -> Result<Vec<Revision>> {
     let page: Vec<Revision> = serde_json::from_reader(reader.take(128 * 1024))?;
-    ensure!(page.len() <= 64, "履歴の件数が不正です");
+    ensure!(page.len() <= 64, crate::t("Invalid history count."));
     let mut bound = before;
     for revision in &page {
         let m = &revision.meta;
@@ -77,7 +78,7 @@ fn history_page(reader: impl Read, file: &str, before: i64) -> Result<Vec<Revisi
                 && (bound == 0 || m.seq < bound)
                 && (40..=MAX + 8192).contains(&m.size)
                 && revision.created > 0,
-            "履歴の対象、順序またはサイズが不正です"
+            crate::t("Invalid file, order or size in history.")
         );
         bound = m.seq;
     }
@@ -98,8 +99,8 @@ impl Keys {
     fn derive(encoded: &str, account: &str, vault: &str) -> Result<Self> {
         let secret = URL_SAFE_NO_PAD
             .decode(encoded.trim())
-            .context("復旧キーの形式を確認してください")?;
-        ensure!(secret.len() == 32, "復旧キーの長さを確認してください");
+            .context(crate::t("Invalid recovery key format."))?;
+        ensure!(secret.len() == 32, crate::t("Invalid recovery key length."));
         let salt = format!("Sanukite/Sync/1/{account}/{vault}");
         let kdf = hkdf::Hkdf::<Sha256>::new(Some(salt.as_bytes()), &secret);
         let mut key = [0; 32];
@@ -123,7 +124,7 @@ impl Keys {
     fn protect(&self, path: &str, id: &str, base: i64, body: Option<&[u8]>) -> Result<Vec<u8>> {
         ensure!(
             body.is_none_or(|b| b.len() <= MAX),
-            "公式同期の上限は 1 ファイル 50 MB です"
+            crate::t("Sanukite Sync supports files up to 50 MB.")
         );
         let nonce = random::<24>()?;
         let aad = format!("{}:{id}:{base}", self.file_id(path));
@@ -137,14 +138,14 @@ impl Keys {
                     aad: aad.as_bytes(),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("暗号化に失敗しました"))?;
+            .map_err(|_| anyhow::anyhow!(crate::t("Encryption failed.")))?;
         sealed.splice(0..0, nonce);
         Ok(sealed)
     }
     fn open(&self, meta: Metadata, bytes: &[u8]) -> Result<Change> {
         ensure!(
             bytes.len() == meta.size && bytes.len() >= 40 && meta.seq > meta.base,
-            "暗号化データが不完全です"
+            crate::t("Incomplete encrypted data.")
         );
         let (nonce, ciphertext) = bytes.split_at(24);
         let aad = format!("{}:{}:{}", meta.file, meta.id, meta.base);
@@ -157,11 +158,11 @@ impl Keys {
                     aad: aad.as_bytes(),
                 },
             )
-            .map_err(|_| anyhow::anyhow!("復号できません。復旧キーを確認してください"))?;
+            .map_err(|_| anyhow::anyhow!(crate::t("Cannot decrypt. Check the recovery key.")))?;
         let file: FileData = rmp_serde::from_slice(&plain)?;
         ensure!(
             self.file_id(&file.path) == meta.file,
-            "暗号化データの対象が異なります"
+            crate::t("The encrypted data belongs to another file.")
         );
         Ok(Change {
             seq: meta.seq,
@@ -186,15 +187,17 @@ fn send_with_context(request: RequestBuilder, purchase: bool) -> Result<Response
     match res.status().as_u16() {
         200..=299 => Ok(res),
         401 | 403 => Err(Error::Unauthorized.into()),
-        402 => bail!("契約状態を確認してください。端末で編集を続けられます"),
-        409 if purchase => bail!("契約済みか、先の購入が処理中です。契約状態を更新してください"),
+        402 => bail!(crate::t("Check your subscription.")),
+        409 if purchase => bail!(crate::t(
+            "A subscription is active or a purchase is pending."
+        )),
         429 if purchase => {
-            bail!("現在は新規契約の受付枠がいっぱいです。時間をおいてお試しください")
+            bail!(crate::t("No subscription slots available."))
         }
-        503 if purchase => bail!("現在、新規契約の受付を停止しています。端末で編集を続けられます"),
+        503 if purchase => bail!(crate::t("New subscriptions are paused.")),
         409 => Err(Error::Conflict(0).into()),
-        413 => bail!("容量またはファイルの上限を超えています"),
-        429 => bail!("サービス側で同期を保留中です。端末への保存は続けられます"),
+        413 => bail!(crate::t("Storage or file limit exceeded.")),
+        429 => bail!(crate::t("The service has paused sync.")),
         code => Err(Error::Http(code).into()),
     }
 }
@@ -208,7 +211,7 @@ impl Official {
                 let source = field(r, "source")?;
                 ensure!(
                     matches!(source, "apple" | "play"),
-                    "ストアを確認してください"
+                    crate::t("Check the store.")
                 );
                 http.post(format!("{endpoint}/preflight"))
                     .json(&json!({"source":source}))
@@ -223,7 +226,7 @@ impl Official {
             "officialDelete" => http
                 .delete(format!("{endpoint}/account"))
                 .header("x-confirm-deletion", field(r, "account")?),
-            _ => bail!("未対応の操作です"),
+            _ => bail!(crate::t("Unsupported action.")),
         };
         let result: Value = send_with_context(
             req.bearer_auth(field(r, "token")?),
@@ -235,7 +238,7 @@ impl Official {
                 result["source"] == r["source"]
                     && uuid::Uuid::parse_str(field(&result, "account")?).is_ok()
                     && result["reservedUntil"].as_u64().is_some_and(|ms| ms > 0),
-                "購入の受付を確認できません。契約状態を更新してください"
+                crate::t("Could not verify the purchase. Refresh your subscription.")
             );
         }
         if matches!(op, "officialCheckout" | "officialManage") {
@@ -245,7 +248,7 @@ impl Official {
                     url.origin().ascii_serialization().as_str(),
                     "https://checkout.stripe.com" | "https://billing.stripe.com"
                 ),
-                "決済画面の URL が無効です"
+                crate::t("Invalid payment URL.")
             );
         }
         Ok(result)
@@ -254,7 +257,7 @@ impl Official {
         let url = Url::parse(endpoint)?;
         ensure!(
             url.scheme() == "https" && url.origin().ascii_serialization() == endpoint,
-            "公式同期には HTTPS オリジンを指定してください"
+            crate::t("Sanukite Sync requires an HTTPS origin.")
         );
         Ok(Http::builder()
             .https_only(true)
@@ -280,16 +283,20 @@ impl Official {
         };
         let credentials = format!("{PREFIX}{}", serde_json::to_string(&cred)?);
         let client = Self::from_credentials(&credentials)?;
-        send(client.request("changes?after=0")).context("契約と復旧キーを確認してください")?;
+        send(client.request("changes?after=0"))
+            .context(crate::t("Check the subscription and recovery key."))?;
         Ok((client, credentials))
     }
     pub fn from_credentials(encoded: &str) -> Result<Self> {
-        let c: Credentials =
-            serde_json::from_str(encoded.strip_prefix(PREFIX).context("認可が必要です")?)?;
+        let c: Credentials = serde_json::from_str(
+            encoded
+                .strip_prefix(PREFIX)
+                .context(crate::t("Authorization required."))?,
+        )?;
         ensure!(
             matches!(c.vault.as_str(), "1" | "2" | "3")
                 && uuid::Uuid::parse_str(&c.account).is_ok(),
-            "Vault 指定が不正です"
+            crate::t("Invalid vault.")
         );
         let http = Self::http(&c.endpoint)?;
         let keys = Keys::derive(&c.key, &c.account, &c.vault)?;
@@ -316,12 +323,12 @@ impl Official {
         let page: Vec<Metadata> = serde_json::from_reader(
             send(self.request(&format!("changes?after={after}")))?.take(128 * 1024),
         )?;
-        ensure!(page.len() <= 64, "同期先の件数が不正です");
+        ensure!(page.len() <= 64, crate::t("Invalid remote file count."));
         let mut last = after;
         for entry in &page {
             ensure!(
                 entry.seq > last && entry.size <= MAX + 8192,
-                "版の順序またはサイズが不正です"
+                crate::t("Invalid version order or size.")
             );
             last = entry.seq;
         }
@@ -355,25 +362,25 @@ impl Official {
         let path = field(r, "path")?;
         ensure!(
             vault::note_path(path) && path.split('/').all(sanukite_transport::safe_component),
-            "Markdown を選んでください"
+            crate::t("Select a Markdown file.")
         );
         let seq = if op == "officialRevision" {
             Some(
                 r["seq"]
                     .as_i64()
                     .filter(|n| *n > 0)
-                    .context("版を指定してください")?,
+                    .context(crate::t("Select a version."))?,
             )
         } else {
             None
         };
         let before = match seq {
-            Some(n) => n.checked_add(1).context("版が不正です")?,
+            Some(n) => n.checked_add(1).context(crate::t("Invalid version."))?,
             None if r["before"].is_null() => 0,
             None => r["before"]
                 .as_i64()
                 .filter(|n| *n >= 0)
-                .context("履歴の開始位置が不正です")?,
+                .context(crate::t("Invalid history offset."))?,
         };
         let file = self.keys.file_id(path);
         let res = send(self.request(&format!("history?file={file}&before={before}")))?;
@@ -383,9 +390,12 @@ impl Official {
                 .into_iter()
                 .next()
                 .filter(|v| v.meta.seq == n)
-                .context("指定の版は履歴にありません")?;
+                .context(crate::t("Version not found in history."))?;
             let change = self.download(entry.meta)?;
-            ensure!(change.path == path, "復号したノートが異なります");
+            ensure!(
+                change.path == path,
+                crate::t("The decrypted note does not match.")
+            );
             let text = change.data.as_deref().map(vault::text_of).transpose()?;
             return Ok(json!({"text":text}));
         }
@@ -426,7 +436,7 @@ impl Remote for Official {
         reply["seq"]
             .as_i64()
             .filter(|n| *n > base)
-            .context("同期先から版が返りませんでした")
+            .context(crate::t("Missing version from the sync service."))
     }
 }
 #[cfg(test)]

@@ -44,7 +44,7 @@ impl Vault {
             .create(true)
             .truncate(false)
             .open(self.state.join("sync.lock"))?;
-        f.try_lock().context("同期を実行中です")?;
+        f.try_lock().context(crate::t("Sync in progress."))?;
         Ok(f)
     }
     fn require_binding(&self, vault: &str) -> Result<()> {
@@ -52,7 +52,7 @@ impl Vault {
             self.db
                 .prepare("SELECT 1 FROM sync_meta WHERE vault=?")?
                 .exists([vault])?,
-            "同期先が変わりました。接続を確認してください"
+            crate::t("The sync location changed. Check the connection.")
         );
         Ok(())
     }
@@ -64,7 +64,7 @@ impl Vault {
         if let Some(current) = current {
             ensure!(
                 vault == current,
-                "別の同期先に接続されています。先に接続を解除してください"
+                crate::t("Disconnect the current sync service first.")
             );
             // Explicit re-pairing also invalidates an old approval or abandoned preview.
             // Refreshing existing credentials without a new setup must not change this gate.
@@ -128,9 +128,7 @@ impl Vault {
             let _lock = self.lock()?;
             let tx = writing(&self.db)?;
             for (path, stamp) in chunk {
-                let data = self
-                    .bytes(path)?
-                    .context("ファイルへのアクセスを確認してください")?;
+                let data = self.bytes(path)?.context(crate::t("Check file access."))?;
                 let unchanged=tx.query_row("SELECT EXISTS(SELECT 1 FROM outbox WHERE path=?1 AND body IS ?2)
                     OR (NOT EXISTS(SELECT 1 FROM outbox WHERE path=?1) AND EXISTS(SELECT 1 FROM shadow WHERE path=?1 AND body IS ?2))",params![path,data],|r|r.get::<_,bool>(0))?;
                 if !unchanged {
@@ -155,7 +153,7 @@ impl Vault {
         }
         for path in known {
             if !self.db.prepare("SELECT 1 FROM outbox WHERE path=? AND body IS NULL UNION SELECT 1 FROM conflicts WHERE path=?1")?.exists([&path])? {
-                bail!("未確認のファイルがあります。再接続または復旧してください。{path}");
+                bail!(crate::tr!("Cannot find {0}. Reconnect or restore it.", path));
             }
         }
         Ok(())
@@ -490,19 +488,21 @@ impl Vault {
                 "UPDATE conflicts SET id=?,local=? WHERE id=?",
                 params![next, current, entry],
             )?;
-            bail!("編集中に変更されました。最新の差分を確認してください");
+            bail!(crate::t(
+                "The file changed while you were editing. Review the changes."
+            ));
         }
         ensure!(
             !self
                 .db
                 .prepare("SELECT 1 FROM drafts WHERE path=?")?
                 .exists([&path])?,
-            "先に下書きを確認してください"
+            crate::t("Review the draft first.")
         );
         let choice = field(r, "choice")?;
         ensure!(
             conflict_choices(entry, &path).contains(&choice),
-            "この版は上書きや手動統合ができません。「両方を保持」で別名保存してください"
+            crate::t("This file cannot be overwritten or merged. Choose Keep both.")
         );
         let body = match choice {
             "remote" => remote.clone(),
@@ -517,7 +517,12 @@ impl Vault {
                     && let Some((prefix, ext)) = path.rsplit_once('.')
                 {
                     self.commit(
-                        &format!("{prefix} (端末版 {}).{ext}", &entry[entry.len() - 8..]),
+                        &crate::tr!(
+                            "{0} (local {1}).{2}",
+                            prefix,
+                            &entry[entry.len() - 8..],
+                            ext
+                        ),
                         "",
                         Some(bytes),
                         true,
@@ -525,7 +530,7 @@ impl Vault {
                 }
                 remote.clone().or(local.clone())
             }
-            _ => bail!("解決方法を選択してください"),
+            _ => bail!(crate::t("Select a resolution.")),
         };
         self.commit(&path, &rev(local.as_deref()), body.as_deref(), false)?;
         let tx = writing(&self.db)?;
@@ -558,7 +563,7 @@ impl Vault {
             "watch" => {
                 ensure!(
                     self.status()?["review"] != true,
-                    "先に同期する内容を確認してください"
+                    crate::t("Review the files before syncing.")
                 );
                 let client = Client::connect(field(r, "credentials")?)?;
                 let cursor = self.db.query_row(
@@ -595,16 +600,19 @@ impl Vault {
                 };
                 ensure!(
                     file.is_absolute(),
-                    "同期の設定ファイルは絶対パスで指定してください"
+                    crate::t("Use an absolute path for sync settings.")
                 );
                 let path = file.canonicalize()?;
                 ensure!(
                     !path.starts_with(&self.root) && path.is_file(),
-                    "同期の設定ファイルは Vault の外に保管してください"
+                    crate::t("Store sync settings outside the vault.")
                 );
                 let mut bytes = Vec::new();
                 File::open(path)?.take(65537).read_to_end(&mut bytes)?;
-                ensure!(bytes.len() <= 65536, "同期の設定ファイルが大きすぎます");
+                ensure!(
+                    bytes.len() <= 65536,
+                    crate::t("Sync settings file too large.")
+                );
                 let data = serde_json::from_slice(
                     bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes),
                 )?;
@@ -627,7 +635,7 @@ impl Vault {
             "refresh" => {
                 let credentials = field(r, "credentials")?
                     .strip_prefix(EXTERNAL)
-                    .context("外部同期の認可が必要です")?;
+                    .context(crate::t("Authorize the sync service first."))?;
                 Ok(json!({"credentials":format!("{EXTERNAL}{}",providers::refresh(credentials)?)}))
             }
             "pair" => {
@@ -639,7 +647,7 @@ impl Vault {
                         .db
                         .prepare("SELECT 1 FROM sync_meta WHERE vault<>?")?
                         .exists([parsed.vault_id()])?,
-                    "先に接続を解除してください"
+                    crate::t("Disconnect first.")
                 );
                 let client = Client::pair_with_pin(
                     invite,
@@ -655,7 +663,7 @@ impl Vault {
                 let _sync = self.sync_lock()?;
                 ensure!(
                     !self.db.prepare("SELECT 1 FROM conflicts")?.exists([])?,
-                    "先に競合を解決してください"
+                    crate::t("Resolve conflicts first.")
                 );
                 self.db.execute_batch("BEGIN IMMEDIATE; DELETE FROM sync_review; DELETE FROM sync_meta; DELETE FROM shadow; DROP TABLE IF EXISTS provider_state; DROP TABLE IF EXISTS scanned; DELETE FROM outbox WHERE body IS NULL; COMMIT;")?;
                 Ok(Value::Null)
@@ -663,7 +671,10 @@ impl Vault {
             "sync" => {
                 let _sync = self.sync_lock()?;
                 let mut status = self.status()?;
-                ensure!(status["linked"] == true, "同期先が未接続です");
+                ensure!(
+                    status["linked"] == true,
+                    crate::t("No sync service connected.")
+                );
                 if status["review"] == true {
                     status["sent"] = json!(0);
                     status["received"] = json!(0);
@@ -690,7 +701,7 @@ impl Vault {
                             {
                                 return text;
                             }
-                            format!("添付ファイル ({} bytes)", data.len())
+                            crate::tr!("Attachment ({0} bytes)", data.len())
                         })
                     };
                     Ok(
@@ -701,7 +712,7 @@ impl Vault {
                 Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
             }
             "resolveConflict" => self.resolve_conflict(r),
-            _ => bail!("未対応の同期操作です"),
+            _ => bail!(crate::t("Unsupported sync action.")),
         }
     }
 }

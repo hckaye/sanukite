@@ -6,7 +6,7 @@ pub(super) fn begin(settings: &Value) -> Result<Value> {
     let mut login = sanukite_providers::device_begin(settings)?;
     let value = login["qr_url"].take();
     login["qr"] = json!(picture(
-        value.as_str().context("ログイン先を確認してください")?
+        value.as_str().context(crate::t("Check the sign-in URL."))?
     )?);
     Ok(login)
 }

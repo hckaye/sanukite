@@ -46,7 +46,7 @@ fn package(directory: &Path) -> Result<Package> {
             metadata.is_file()
                 && metadata.len() <= limit
                 && path.canonicalize()?.parent() == Some(directory),
-            "プラグインファイルを確認してください"
+            crate::t("Check the plugin files.")
         );
         Ok(fs::read_to_string(path)?)
     };
@@ -55,7 +55,7 @@ fn package(directory: &Path) -> Result<Package> {
     let metadata: Manifest = toml::from_str(&manifest)?;
     ensure!(
         metadata.api_version == 1 && !metadata.commands.is_empty() && !metadata.version.is_empty(),
-        "API v1 が必要です"
+        crate::t("API v1 required.")
     );
     ensure!(
         !metadata.id.is_empty()
@@ -64,20 +64,20 @@ fn package(directory: &Path) -> Result<Package> {
                 .id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b)),
-        "プラグイン ID を確認してください"
+        crate::t("Invalid plugin ID.")
     );
     ensure!(
         metadata
             .commands
             .iter()
             .all(|c| identifier(&c.id) && !c.title.trim().is_empty()),
-        "不正なコマンド名です"
+        crate::t("Invalid command name.")
     );
     let mut permissions = metadata.permissions.clone();
     permissions.sort();
     ensure!(
         permissions == ["selection.read"] || permissions == ["selection.propose", "selection.read"],
-        "許可されていない権限です"
+        crate::t("Permission not allowed.")
     );
     let digest = hash(format!("{manifest}\0{source}").as_bytes());
     Ok(Package {
@@ -89,22 +89,28 @@ fn package(directory: &Path) -> Result<Package> {
 
 // Validate in the host even when the isolated worker has checked its own output.
 fn checked_output(raw: &str, can_propose: bool) -> Result<Value> {
-    ensure!(raw.len() <= MAX_OUTPUT, "結果が大きすぎます");
+    ensure!(raw.len() <= MAX_OUTPUT, crate::t("Result too large."));
     let result: Value = serde_json::from_str(raw)?;
     ensure!(
         result.as_object().is_some_and(|obj| obj.len() == 1),
-        "結果の形式を確認してください"
+        crate::t("Invalid result format.")
     );
     if let Some(text) = result["replacement"].as_str() {
-        ensure!(can_propose, "この拡張には変更を提案する権限がありません");
-        ensure!(!text.contains('\0'), "結果に不正な文字があります");
+        ensure!(can_propose, crate::t("This plugin cannot suggest edits."));
+        ensure!(
+            !text.contains('\0'),
+            crate::t("Invalid characters in the result.")
+        );
     } else {
         let items = result["items"]
             .as_array()
-            .context("一覧の形式を確認してください")?;
-        ensure!(items.len() <= 100, "一覧の上限は 100 件です");
+            .context(crate::t("Invalid list format."))?;
+        ensure!(
+            items.len() <= 100,
+            crate::t("Lists can contain up to 100 items.")
+        );
         for item in items {
-            let entry = item.as_object().context("一覧の項目を確認してください")?;
+            let entry = item.as_object().context(crate::t("Invalid list item."))?;
             let title = field(item, "title")?;
             ensure!(
                 !title.trim().is_empty()
@@ -116,7 +122,7 @@ fn checked_output(raw: &str, can_propose: bool) -> Result<Value> {
                     && entry.get("description").is_none_or(|v| v
                         .as_str()
                         .is_some_and(|s| s.len() <= 4096 && !s.contains('\0'))),
-                "一覧のタイトルと説明を確認してください"
+                crate::t("Invalid title or description.")
             );
         }
     }
@@ -129,7 +135,7 @@ pub fn evaluate(source: &str, command: &str, selection: &str) -> Result<Value> {
             && source.len() <= MAX_INPUT
             && !selection.is_empty()
             && selection.len() <= MAX_INPUT,
-        "有効な文字列を選択してください"
+        crate::t("Select valid text.")
     );
     let task_lines = crate::markdown::task_lines(selection);
     let runtime = rquickjs::Runtime::new()?;
@@ -147,7 +153,7 @@ pub fn evaluate(source: &str, command: &str, selection: &str) -> Result<Value> {
             serde_json::to_string(&task_lines)?
         );
         ctx.eval::<String, _>(js)
-            .map_err(|_| anyhow::anyhow!("コマンドが失敗したか、制限時間を超えました"))
+            .map_err(|_| anyhow::anyhow!(crate::t("The command failed or timed out.")))
     })?;
     checked_output(&output, true)
 }
@@ -167,12 +173,15 @@ impl Vault {
     pub fn propose(&self, path: &str, version: &str, after: &str, source: &str) -> Result<Value> {
         ensure!(
             note_path(path) && after.len() <= MAX_OUTPUT && !after.contains('\0'),
-            "変更案の形式を確認してください"
+            crate::t("Invalid proposal format.")
         );
         let current = self.note(path)?;
-        ensure!(current["version"] == version, "元のノートが変更されました");
+        ensure!(
+            current["version"] == version,
+            crate::t("The original note changed.")
+        );
         let before = field(&current, "text")?;
-        ensure!(before != after, "変更はありません");
+        ensure!(before != after, crate::t("No changes."));
         let id = id();
         self.db.execute("INSERT INTO proposals(id,path,source,version,original,replacement) VALUES(?,?,?,?,?,?)",params![id,path,source,version,before,after])?;
         Ok(
@@ -185,20 +194,20 @@ impl Vault {
         let current = self.note(path)?;
         ensure!(
             current["version"] == version,
-            "先にノートを保存してください"
+            crate::t("Save the note first.")
         );
         let text = field(&current, "text")?;
         let offset = |name: &str| -> Result<usize> {
             Ok(r[name]
                 .as_u64()
-                .context("選択範囲がありません")?
+                .context(crate::t("No text selected."))?
                 .try_into()?)
         };
         let start = offset("start")?;
         let end = offset("end")?;
         let selection = text
             .get(start..end)
-            .context("文字の境界を確認してください")?;
+            .context(crate::t("Invalid text boundary."))?;
         let command = field(r, "command")?;
         let (source, result) = if let Some(plugin) = r["plugin"].as_str() {
             let (directory, approved) = self.db.query_row(
@@ -210,7 +219,7 @@ impl Vault {
             ensure!(
                 approved == installed.digest
                     && installed.metadata.commands.iter().any(|c| c.id == command),
-                "コードまたは権限が変更されました。再度確認してください"
+                crate::t("The code or permissions changed. Review them again.")
             );
             let can_propose = installed
                 .metadata
@@ -226,7 +235,7 @@ impl Vault {
             let script = match command {
                 "markdownList" => include_str!("../../../plugins/markdown-list/main.js"),
                 "taskList" => include_str!("../../../plugins/task-list/main.js"),
-                _ => bail!("同梱コマンドがありません"),
+                _ => bail!(crate::t("Built-in command not found.")),
             };
             (
                 format!("Sanukite · {command}"),
@@ -236,13 +245,13 @@ impl Vault {
         if let Some(items) = result.get("items") {
             ensure!(
                 self.note(path)?["version"] == version,
-                "元のノートが変更されました"
+                crate::t("The original note changed.")
             );
             return Ok(json!({"source":source,"items":items}));
         }
         ensure!(
             r["plugin"].is_string() || command == "markdownList",
-            "このコマンドは読み取り専用です"
+            crate::t("This command is read-only.")
         );
         let mut after = text.to_owned();
         after.replace_range(start..end, field(&result, "replacement")?);
@@ -253,8 +262,8 @@ impl Vault {
         let (path,source,version,before,after,applied)=self.db.query_row(
             "SELECT path,source,version,original,replacement,applied FROM proposals WHERE id=? AND (applied IS NOT NULL OR created>=unixepoch()-86400)",[entry],
             |row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,Option<String>>(5)?))
-        ).optional()?.context("提案は期限切れか処理済みです")?;
-        ensure!(undo == applied.is_some(), "すでに処理済みです");
+        ).optional()?.context(crate::t("This suggestion expired or was already handled."))?;
+        ensure!(undo == applied.is_some(), crate::t("Already processed."));
         if !undo
             && let Some((plugin, digest)) = source
                 .strip_prefix("plugin/")
@@ -268,10 +277,10 @@ impl Vault {
                     |r| r.get::<_, String>(0),
                 )
                 .optional()?
-                .context("権限が失効しました")?;
+                .context(crate::t("Permission expired."))?;
             ensure!(
                 package(Path::new(&directory))?.digest == digest,
-                "コードが変更されました"
+                crate::t("The code changed.")
             );
         }
         if !undo && let Some(app) = source.strip_prefix("app/") {
@@ -294,13 +303,15 @@ impl Vault {
         }
         ensure!(
             !self.has_unresolved_changes(&path)?,
-            "未保存の内容か競合を先に確認してください"
+            crate::t("Resolve unsaved changes or conflicts first.")
         );
         let base = applied.as_deref().unwrap_or(&version);
-        let old = self.bytes(&path)?.context("元ファイルがありません")?;
+        let old = self
+            .bytes(&path)?
+            .context(crate::t("Source file not found."))?;
         ensure!(
             hash(&old) == base,
-            "ノートが変更されています。差分を再確認してください"
+            crate::t("The note changed. Review it again.")
         );
         let data = crate::vault::original_style(if undo { &before } else { &after }, &old);
         self.commit(&path, base, Some(&data), true)?;
@@ -320,12 +331,12 @@ impl Vault {
             "install" | "grant" => {
                 ensure!(
                     cfg!(not(any(target_os = "ios", target_os = "android"))),
-                    "この環境では外部コードを導入できません"
+                    crate::t("External plugins are unavailable here.")
                 );
                 let directory = PathBuf::from(field(r, "directory")?).canonicalize()?;
                 ensure!(
                     !directory.starts_with(&self.root),
-                    "Vault 外のディレクトリを選択してください"
+                    crate::t("Select a folder outside the vault.")
                 );
                 let pkg = package(&directory)?;
                 if op == "install" {
@@ -333,14 +344,17 @@ impl Vault {
                     data["hash"] = json!(pkg.digest);
                     return Ok(data);
                 }
-                ensure!(field(r, "hash")? == pkg.digest, "内容が変更されました");
+                ensure!(
+                    field(r, "hash")? == pkg.digest,
+                    crate::t("The content changed.")
+                );
                 self.db.execute(
                     "INSERT OR REPLACE INTO plugins VALUES(?,?,?)",
                     params![
                         pkg.metadata.id,
                         directory
                             .to_str()
-                            .context("Unicode パスを指定してください")?,
+                            .context(crate::t("Specify a Unicode path."))?,
                         pkg.digest
                     ],
                 )?;
@@ -359,7 +373,7 @@ impl Vault {
                     "DELETE FROM proposals WHERE id=? AND applied IS NULL",
                     [field(r, "id")?],
                 )?;
-                ensure!(removed == 1, "すでに処理済みです");
+                ensure!(removed == 1, crate::t("Already processed."));
                 Ok(Value::Null)
             }
             "proposals" | "appliedProposals" => {
@@ -378,7 +392,7 @@ impl Vault {
                 })?;
                 Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
             }
-            _ => bail!("不明な操作です"),
+            _ => bail!(crate::t("Unknown action.")),
         }
     }
 }

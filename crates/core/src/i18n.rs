@@ -1,0 +1,191 @@
+//! English source strings double as message IDs. Only the client for this
+//! platform is bundled. Core errors use the caller's locale, including on
+//! threads shared by multiple windows.
+use crate::{Result, Value, bail};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    fmt::{Display, Write},
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+const CORE: &str = include_str!("../locales/core.json");
+#[cfg(target_os = "linux")]
+const CLIENT: &str = include_str!("../locales/linux.json");
+#[cfg(target_os = "windows")]
+const CLIENT: &str = include_str!("../locales/windows.json");
+#[cfg(target_os = "android")]
+const CLIENT: &str = include_str!("../locales/android.json");
+#[cfg(target_vendor = "apple")]
+const CLIENT: &str = include_str!("../locales/apple.json");
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "android",
+    target_vendor = "apple"
+)))]
+const CLIENT: &str = "{}";
+
+// Calls without a language retain the original command-line behaviour.
+static JAPANESE: AtomicBool = AtomicBool::new(true);
+thread_local! { static REQUEST: Cell<Option<bool>> = const { Cell::new(None) }; }
+
+fn japanese(language: &str) -> bool {
+    language
+        .split(['-', '_', '.'])
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case("ja"))
+}
+
+pub fn set_language(language: &str) {
+    JAPANESE.store(japanese(language), Ordering::Relaxed);
+}
+
+pub(crate) fn with_language<T>(request: &Value, run: impl FnOnce() -> T) -> T {
+    let Some(locale) = request["language"].as_str() else {
+        return run();
+    };
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REQUEST.set(self.0);
+        }
+    }
+    let _restore = Restore(REQUEST.replace(Some(japanese(locale))));
+    run()
+}
+
+fn use_japanese() -> bool {
+    REQUEST
+        .get()
+        .unwrap_or_else(|| JAPANESE.load(Ordering::Relaxed))
+}
+
+pub(crate) fn messages(request: &Value) -> Result<Value> {
+    if !matches!(
+        request["platform"].as_str(),
+        Some("apple" | "android" | "windows" | "linux")
+    ) {
+        bail!("Unknown client platform");
+    }
+    Ok(serde_json::from_str(if use_japanese() {
+        CLIENT
+    } else {
+        "{}"
+    })?)
+}
+
+pub fn t(message: &'static str) -> &'static str {
+    static TRANSLATIONS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
+        #[allow(unused_mut)]
+        let mut strings: HashMap<String, String> =
+            serde_json::from_str(CORE).expect("core messages");
+        #[cfg(target_os = "linux")]
+        strings
+            .extend(serde_json::from_str::<HashMap<String, String>>(CLIENT).expect("GTK messages"));
+        strings
+    });
+    if use_japanese()
+        && let Some(value) = TRANSLATIONS.get(message)
+    {
+        value
+    } else {
+        message
+    }
+}
+
+/// Only scan the format string. Braces typed by the user stay literal.
+pub fn render(message: &'static str, values: &[&dyn Display]) -> String {
+    let mut rest = t(message);
+    let mut result = String::with_capacity(rest.len());
+    while let Some((left, right)) = rest.split_once('{') {
+        result.push_str(left);
+        if let Some((index, suffix)) = right.split_once('}')
+            && let Ok(index) = index.parse::<usize>()
+            && let Some(value) = values.get(index)
+        {
+            let _ = write!(result, "{value}");
+            rest = suffix;
+        } else {
+            result.push('{');
+            rest = right;
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+#[macro_export]
+macro_rules! tr {
+    ($text:literal $(, $arg:expr)* $(,)?) => {
+        $crate::i18n::render($text, &[$(&$arg as &dyn ::std::fmt::Display),*])
+    };
+}
+
+pub(crate) fn localize(error: anyhow::Error) -> anyhow::Error {
+    use sanukite_providers::Error as Provider;
+    use sanukite_transport::Error as Server;
+    let message = if let Some(provider) = error.downcast_ref::<Provider>() {
+        match provider {
+            Provider::Invalid => t("Invalid sync settings or credentials.").to_owned(),
+            Provider::Unauthorized => t("Sign in again.").to_owned(),
+            Provider::Conflict => t("The remote file changed. Refresh the comparison.").to_owned(),
+            Provider::Manual => t("Save a copy to avoid overwriting the remote file.").to_owned(),
+            Provider::Incomplete => t("Incomplete response from the sync service.").to_owned(),
+            Provider::Retry(seconds) => tr!("Try again in {0} seconds.", seconds),
+            Provider::TooLarge => t("Attachment too large.").to_owned(),
+            Provider::Network => t("Cannot reach the sync service.").to_owned(),
+            Provider::Http(code) => tr!("Sync failed (HTTP {0}).", code),
+        }
+    } else if let Some(server) = error.downcast_ref::<Server>() {
+        match server {
+            Server::Invalid => t("Invalid invitation or credentials.").to_owned(),
+            Server::Protocol => t("Invalid response from Sanukite Server.").to_owned(),
+            Server::Unauthorized => {
+                t("The device was revoked or the invitation expired.").to_owned()
+            }
+            Server::Conflict(seq) => tr!("The server has a newer version ({0}).", seq),
+            Server::Http(code) => tr!("Sync failed (HTTP {0}).", code),
+            Server::Connection => {
+                t("Cannot connect to Sanukite Server or verify its certificate.").to_owned()
+            }
+            Server::TooLarge => t("Attachments cannot exceed 50 MiB.").to_owned(),
+        }
+    } else {
+        return error;
+    };
+    error.context(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn messages_do_not_need_a_vault_or_change_other_requests() {
+        let call = |language: &str| {
+            crate::execute(&json!({
+                "op":"messages","platform":"windows","language":language
+            }))
+            .unwrap()
+        };
+        assert_eq!(call("en"), json!({}));
+        assert_eq!(
+            call("ja-JP"),
+            serde_json::from_str::<Value>(CLIENT).unwrap()
+        );
+        let message = |language: &str| {
+            crate::execute(&json!({"language":language}))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(message("en"), "Missing field: op");
+        assert!(message("ja").contains("入力"));
+        assert_eq!(message("fr"), "Missing field: op");
+        assert_eq!(render("{1}{0}", &[&"A", &"{0}"]), "{0}A");
+    }
+}

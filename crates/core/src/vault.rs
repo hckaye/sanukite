@@ -26,21 +26,24 @@ pub fn rev(bytes: Option<&[u8]>) -> String {
 pub use sanukite_transport::note_path;
 use sanukite_transport::{allowed, safe_component};
 fn check_entry(m: &fs::Metadata) -> Result<()> {
-    ensure!(!m.is_symlink(), "リンクは開けません");
+    ensure!(!m.is_symlink(), crate::t("Cannot open symbolic links."));
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         ensure!(
             m.file_attributes() & 0x400 == 0,
-            "再解析ポイントは開けません"
+            crate::t("Cannot open reparse points.")
         );
     }
-    ensure!(m.is_file() || m.is_dir(), "通常ファイルが必要です");
+    ensure!(
+        m.is_file() || m.is_dir(),
+        crate::t("A regular file is required.")
+    );
     Ok(())
 }
 pub fn text_of(bytes: &[u8]) -> Result<String> {
     let s = std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}');
-    ensure!(!s.contains('\0'), "バイナリデータです");
+    ensure!(!s.contains('\0'), crate::t("Binary data."));
     Ok(s.replace("\r\n", "\n").replace('\r', "\n"))
 }
 pub(crate) fn original_style(text: &str, old: &[u8]) -> Vec<u8> {
@@ -97,7 +100,7 @@ fn partial(change: &str) -> String {
 }
 pub fn state_home() -> Result<PathBuf> {
     Ok(ProjectDirs::from("org", "Sanukite", "Sanukite")
-        .context("アプリ領域がありません")?
+        .context(crate::t("App storage unavailable."))?
         .data_local_dir()
         .to_owned())
 }
@@ -139,19 +142,22 @@ impl Vault {
         let path = Path::new(field(r, "root")?);
         ensure!(
             path.is_absolute() && path.is_dir(),
-            "Vault が見つかりません"
+            crate::t("Vault not found.")
         );
         let root = path.canonicalize()?;
         let home = match r.get("stateDir").and_then(Value::as_str) {
             Some(p) => PathBuf::from(p),
             None => state_home()?,
         };
-        ensure!(home.is_absolute(), "保存領域には絶対パスが必要です");
+        ensure!(
+            home.is_absolute(),
+            crate::t("App storage requires an absolute path.")
+        );
         fs::create_dir_all(&home)?;
         let home = home.canonicalize()?;
         ensure!(
             !home.starts_with(&root),
-            "アプリの保存領域を含む Vault は使用できません"
+            crate::t("A vault cannot contain app storage.")
         );
         let state = home
             .join("vaults")
@@ -181,7 +187,7 @@ impl Vault {
         Ok(f)
     }
     pub fn locate(&self, path: &str, creating: bool) -> Result<PathBuf> {
-        ensure!(allowed(path), "許可されていないパスです");
+        ensure!(allowed(path), crate::t("Invalid path."));
         self.walk(path, creating)
     }
     // Follows a relative path below the root and refuses links on the way. The caller
@@ -189,7 +195,7 @@ impl Vault {
     pub(crate) fn walk(&self, path: &str, creating: bool) -> Result<PathBuf> {
         ensure!(
             path.split('/').all(safe_component),
-            "許可されていないパスです"
+            crate::t("Invalid path.")
         );
         let mut p = self.root.clone();
         let mut pieces = path.split('/').peekable();
@@ -198,7 +204,7 @@ impl Vault {
                 for e in fs::read_dir(&p)? {
                     let name = e?.file_name();
                     if name != part && key(&name.to_string_lossy()) == key(part) {
-                        bail!("同名の項目があります")
+                        bail!(crate::t("This name is already in use."))
                     }
                 }
             }
@@ -208,7 +214,7 @@ impl Vault {
                     check_entry(&m)?;
                     ensure!(
                         m.is_dir() == pieces.peek().is_some(),
-                        "パスの種類が一致しません"
+                        crate::t("File type mismatch.")
                     )
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -254,19 +260,24 @@ impl Vault {
                 .path()
                 .strip_prefix(&self.root)?
                 .to_str()
-                .context("Unicode 以外のファイル名")?
+                .context(crate::t("File name is not Unicode."))?
                 .replace(std::path::MAIN_SEPARATOR, "/");
             if !allowed(&path) || (notes_only && !note_path(&path)) {
                 continue;
             }
-            ensure!(names.insert(key(&path)), "同名ファイルがあります。{path}");
+            ensure!(
+                names.insert(key(&path)),
+                crate::tr!("Duplicate file name: {0}", path)
+            );
             ensure!(
                 path.split('/').all(safe_component),
-                "使用できないファイル名があります。{path}"
+                crate::tr!("Invalid file name: {0}", path)
             );
             let m = e.metadata()?;
             check_entry(&m)?;
-            bytes = bytes.checked_add(m.len()).context("容量を集計できません")?;
+            bytes = bytes
+                .checked_add(m.len())
+                .context(crate::t("Cannot calculate storage usage."))?;
             let stamp = format!(
                 "{}:{}",
                 m.modified()?
@@ -296,11 +307,11 @@ impl Vault {
         let metadata = file.metadata()?;
         ensure!(
             metadata.is_file() && metadata.len() <= limit as u64,
-            "ファイルが大きすぎるか、通常ファイルではありません"
+            crate::t("File too large or not a regular file.")
         );
         let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
         file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= limit, "ファイルが大きすぎます");
+        ensure!(bytes.len() <= limit, crate::t("File too large."));
         Ok(Some(bytes))
     }
     // Resolve a link target to an attachment. "./" marks an exact Vault path, as produced
@@ -317,7 +328,7 @@ impl Vault {
         let path = exact.unwrap_or(name);
         ensure!(
             allowed(path) && !note_path(path),
-            "添付ファイルを選択してください"
+            crate::t("Select an attachment.")
         );
         if exact.is_some() || self.locate(path, false)?.is_file() {
             return Ok(path.to_owned());
@@ -328,15 +339,18 @@ impl Vault {
             let name = key(file);
             !note_path(file) && (name == wanted || name.ends_with(&suffix))
         });
-        let first = found.next().context("添付がありません")?;
-        ensure!(found.next().is_none(), "同名の添付が複数あります");
+        let first = found.next().context(crate::t("Attachment not found."))?;
+        ensure!(
+            found.next().is_none(),
+            crate::t("Several attachments have this name.")
+        );
         Ok(first)
     }
     pub fn note(&self, path: &str) -> Result<Value> {
         self.read_note(path, false)
     }
     fn read_note(&self, path: &str, allow_deletion: bool) -> Result<Value> {
-        ensure!(note_path(path), "Markdown を選んでください");
+        ensure!(note_path(path), crate::t("Select a Markdown file."));
         let Some(data) = self.bytes(path)? else {
             // Losing access to a folder must never close the editor as if a peer deleted a note.
             if allow_deletion
@@ -352,7 +366,7 @@ impl Vault {
             {
                 return Ok(Value::Null);
             }
-            bail!("ノートが見つかりません")
+            bail!(crate::t("Note not found."))
         };
         Ok(json!({"path":path,"text":text_of(&data)?,"version":hash(&data)}))
     }
@@ -386,11 +400,11 @@ impl Vault {
         Ok(json!(missing))
     }
     fn missing_note(&self, path: &str, restore: Option<&str>) -> Result<Value> {
-        ensure!(note_path(path), "Markdown を選んでください");
+        ensure!(note_path(path), crate::t("Select a Markdown file."));
         let _lock = self.lock()?;
         ensure!(
             !self.locate(path, false)?.try_exists()?,
-            "元の場所にはすでにノートがあります"
+            crate::t("A note already exists at the original location.")
         );
         // A locally queued deletion has already put the last bytes in history.
         // Otherwise an external removal can leave a newer copy in the sync log.
@@ -402,14 +416,14 @@ impl Vault {
             [path],
             |row| row.get(0),
         )?;
-        let bytes = bytes.context("この端末に復元できる版がありません")?;
+        let bytes = bytes.context(crate::t("No local version available to restore."))?;
         let version = hash(&bytes);
         let text = text_of(&bytes)?;
         if let Some(expected) = restore {
-            ensure!(version == expected, "復元する版をもう一度確認してください");
+            ensure!(version == expected, crate::t("Review the version again."));
             ensure!(
                 !self.has_unresolved_changes(path)?,
-                "下書きまたは同期の競合を先に確認してください"
+                crate::t("Check drafts or sync conflicts first.")
             );
             self.commit(path, "", Some(&bytes), true)?;
         }
@@ -418,14 +432,17 @@ impl Vault {
     pub fn draft(&self, path: &str, version: &str, text: &str) -> Result<()> {
         ensure!(
             note_path(path) && text.len() <= MAX_FILE,
-            "下書きが大きすぎるか形式が違います"
+            crate::t("Draft too large or invalid.")
         );
         self.locate(path, false)?;
         self.db.execute("INSERT INTO drafts VALUES(?,?,?,?) ON CONFLICT(path,version) DO UPDATE SET body=excluded.body",params![id(),path,version,text])?;
         Ok(())
     }
     pub fn save(&self, path: &str, version: &str, text: &str) -> Result<Value> {
-        ensure!(!text.contains('\0'), "本文に無効な文字があります");
+        ensure!(
+            !text.contains('\0'),
+            crate::t("The note contains invalid characters.")
+        );
         let _guard = self.lock()?;
         self.draft(path, version, text)?;
         let old = self.bytes(path)?;
@@ -443,7 +460,7 @@ impl Vault {
     ) -> Result<()> {
         ensure!(
             data.is_none_or(|b| b.len() <= MAX_FILE),
-            "ファイルが大きすぎます"
+            crate::t("File too large.")
         );
         if note_path(path)
             && let Some(b) = data
@@ -453,7 +470,7 @@ impl Vault {
         let old = self.bytes(path)?;
         ensure!(
             rev(old.as_deref()) == version,
-            "他の変更があります。両方の内容を確認してください"
+            crate::t("The file changed. Compare the two versions.")
         );
         if old.as_deref() == data {
             if queue {
@@ -471,7 +488,7 @@ impl Vault {
             params![path, change, version, old, data, queue],
         )?;
         if let Some(bytes) = data {
-            let parent = p.parent().context("保存先がありません")?;
+            let parent = p.parent().context(crate::t("Destination not found."))?;
             fs::create_dir_all(parent)?;
             let mut tmp = tempfile::Builder::new()
                 .prefix(&partial(&change))
@@ -482,14 +499,20 @@ impl Vault {
             }
             tmp.write_all(bytes)?;
             tmp.as_file().sync_all()?;
-            ensure!(self.bytes(path)? == old, "保存前に変更されました");
+            ensure!(
+                self.bytes(path)? == old,
+                crate::t("The file changed before it could be saved.")
+            );
             if old.is_some() {
                 tmp.persist(&p)?;
             } else {
                 tmp.persist_noclobber(&p)?;
             }
         } else {
-            ensure!(self.bytes(path)? == old, "削除前に変更されました");
+            ensure!(
+                self.bytes(path)? == old,
+                crate::t("The file changed before deletion.")
+            );
             fs::remove_file(&p)?;
         }
         #[cfg(unix)]
@@ -584,7 +607,7 @@ impl Vault {
             }
             "delete" => {
                 let _lock = self.lock()?;
-                ensure!(!version()?.is_empty(), "版を指定してください");
+                ensure!(!version()?.is_empty(), crate::t("Select a version."));
                 self.commit(p()?, version()?, None, true)?;
                 Ok(Value::Null)
             }
@@ -592,7 +615,7 @@ impl Vault {
                 let to = field(r, "to")?;
                 ensure!(
                     note_path(to) && note_path(p()?),
-                    "Markdown を選んでください"
+                    crate::t("Select a Markdown file.")
                 );
                 let preview = if r["suggestLinks"] == true {
                     self.index_ops("renamePreview", r)?
@@ -600,22 +623,29 @@ impl Vault {
                     json!([])
                 };
                 let _lock = self.lock()?;
-                let data = self.bytes(p()?)?.context("元ファイルがありません")?;
-                ensure!(hash(&data) == version()?, "元ファイルが変更されました");
+                let data = self
+                    .bytes(p()?)?
+                    .context(crate::t("Source file not found."))?;
+                ensure!(
+                    hash(&data) == version()?,
+                    crate::t("The original file changed.")
+                );
                 self.commit(to, "", Some(&data), true)?;
                 self.commit(p()?, version()?, None, true)?;
                 let mut renamed = self.note(to)?;
                 if r["suggestLinks"] == true {
                     let mut proposals = vec![];
                     let mut skipped = vec![];
-                    for entry in preview.as_array().context("リンクの確認に失敗しました")?
+                    for entry in preview
+                        .as_array()
+                        .context(crate::t("Cannot check links."))?
                     {
                         let path = field(entry, "path")?;
                         match self.propose(
                             path,
                             field(entry, "version")?,
                             field(entry, "after")?,
-                            "リンクの更新",
+                            crate::t("Update links"),
                         ) {
                             Ok(item) => proposals.push(item),
                             Err(_) => skipped.push(path),
@@ -632,12 +662,15 @@ impl Vault {
                 let kind = extension(&path);
                 ensure!(
                     IMAGE_TYPES.contains(&kind.as_str()),
-                    "プレビューに対応していない画像です"
+                    crate::t("Unsupported image format.")
                 );
                 let bytes = self
                     .bounded_read(&path, 5 * 1024 * 1024 - 1)?
-                    .context("画像がありません")?;
-                ensure!(image_content(&kind, &bytes), "画像の形式が異なります");
+                    .context(crate::t("Image not found."))?;
+                ensure!(
+                    image_content(&kind, &bytes),
+                    crate::t("Image format mismatch.")
+                );
                 Ok(
                     json!({"path":path,"type":kind,"base64":base64::engine::general_purpose::STANDARD.encode(bytes)}),
                 )
@@ -647,8 +680,10 @@ impl Vault {
                 let file = self.locate(&path, false)?;
                 let meta = fs::symlink_metadata(&file)?;
                 check_entry(&meta)?;
-                ensure!(meta.is_file(), "添付がありません");
-                let file = file.to_str().context("Unicode 以外のファイル名")?;
+                ensure!(meta.is_file(), crate::t("Attachment not found."));
+                let file = file
+                    .to_str()
+                    .context(crate::t("File name is not Unicode."))?;
                 // Shell APIs and other applications expect a plain drive path on Windows.
                 let file = match file.strip_prefix(r"\\?\") {
                     Some(plain) if !plain.starts_with("UNC\\") => plain,
@@ -660,27 +695,27 @@ impl Vault {
                 let path = p()?;
                 ensure!(
                     allowed(path) && !note_path(path),
-                    "添付ファイルを選択してください"
+                    crate::t("Select an attachment.")
                 );
                 let name = field(r, "staged")?;
                 let token = name
                     .strip_prefix(".sanukite-")
                     .and_then(|s| s.strip_suffix(".new"))
-                    .context("添付の一時ファイル名が無効です")?;
+                    .context(crate::t("Invalid temporary attachment name."))?;
                 ensure!(
                     uuid::Uuid::parse_str(token)?.hyphenated().to_string() == token,
-                    "添付の一時ファイル名が無効です"
+                    crate::t("Invalid temporary attachment name.")
                 );
                 let staged = self.root.join(name);
                 let meta = fs::symlink_metadata(&staged)?;
                 check_entry(&meta)?;
-                ensure!(meta.is_file(), "添付の一時ファイルが見つかりません");
+                ensure!(meta.is_file(), crate::t("Temporary attachment not found."));
                 let bytes = Self::read_file(&staged, MAX_FILE)?
-                    .context("添付の一時ファイルが見つかりません")?;
+                    .context(crate::t("Temporary attachment not found."))?;
                 let digest = hash(&bytes);
                 ensure!(
                     digest == field(r, "expected")?,
-                    "添付の取り込み中に内容が変わりました"
+                    crate::t("Attachment changed during import.")
                 );
                 let _lock = self.lock()?;
                 self.commit(path, version()?, Some(&bytes), true)?;
@@ -689,13 +724,13 @@ impl Vault {
             "attach" => {
                 use base64::Engine;
                 let _lock = self.lock()?;
-                ensure!(!note_path(p()?), "添付ファイルを選択してください");
+                ensure!(!note_path(p()?), crate::t("Select an attachment."));
                 let bytes =
                     base64::engine::general_purpose::STANDARD.decode(field(r, "base64")?)?;
                 self.commit(p()?, "", Some(&bytes), true)?;
                 Ok(json!({"path":p()?}))
             }
-            _ => bail!("未対応の操作です。{op}"),
+            _ => bail!(crate::tr!("Unsupported action: {0}", op)),
         }
     }
 }

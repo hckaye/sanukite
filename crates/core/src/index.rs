@@ -21,8 +21,11 @@ impl ActiveSearch {
         let id = uuid::Uuid::parse_str(field(value, "searchId")?)?;
         let mut active = SEARCHES
             .lock()
-            .map_err(|_| anyhow::anyhow!("検索を開始できません"))?;
-        ensure!(!active.contains_key(&id), "同じ検索が進行中です");
+            .map_err(|_| anyhow::anyhow!(crate::t("Cannot start search.")))?;
+        ensure!(
+            !active.contains_key(&id),
+            crate::t("This search is already in progress.")
+        );
         active.insert(id, db.get_interrupt_handle());
         Ok(Self(id))
     }
@@ -230,17 +233,20 @@ impl Vault {
     pub fn rename_preview(&self, path: &str, to: &str) -> Result<Value> {
         ensure!(
             note_path(path) && note_path(to),
-            "Markdown を選んでください"
+            crate::t("Select a Markdown file.")
         );
-        ensure!(self.locate(path, false)?.is_file(), "元ノートがありません");
+        ensure!(
+            self.locate(path, false)?.is_file(),
+            crate::t("Original note not found.")
+        );
         ensure!(
             !self.locate(to, true)?.try_exists()?,
-            "変更先の名前は使用中です"
+            crate::t("That name is already in use.")
         );
         let scanned = self.index_all()?;
         ensure!(
             scanned["skipped"] == json!([]),
-            "読み込めないノートがあります"
+            crate::t("Some notes could not be read.")
         );
         let db = self.index_db()?;
         let old = target_key(path);
@@ -258,7 +264,7 @@ impl Vault {
             let destination = if source == path { to } else { &source };
             let bytes = self
                 .bytes(&source)?
-                .context("参照元を再読み込みしてください")?;
+                .context(crate::t("Reload the linking note."))?;
             let before = text_of(&bytes)?;
             let mut after = before.clone();
             let mut end = before.len();
@@ -325,7 +331,7 @@ impl Vault {
         let query = field(r, "query")?;
         ensure!(
             query.len() <= 1024 && !query.contains(['\0', '\n', '\r', '[', ']', '|']),
-            "リンク候補を検索できません"
+            crate::t("Cannot find link suggestions.")
         );
         let limit = r["limit"].as_u64().unwrap_or(8).clamp(1, 50) as usize;
         let current = r["path"].as_str().filter(|p| note_path(p));
@@ -429,7 +435,7 @@ impl Vault {
         let query = field(r, "query")?.trim();
         ensure!(
             query.len() <= 4096 && !query.contains('\0'),
-            "検索語が長すぎます"
+            crate::t("Search term too long.")
         );
         let limit = r["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
         // Rank names before limiting the (potentially much larger) body result set.
@@ -449,7 +455,7 @@ impl Vault {
                 serde_json::from_str(cursor)?;
             ensure!(
                 term == query && (0..=4).contains(&level) && row >= 0,
-                "検索結果をもう一度開いてください"
+                crate::t("Reopen the search results.")
             );
             (rank, name, rowid) = (level, path, row);
         }

@@ -216,17 +216,19 @@ public sealed partial class Workspace
     {
         if (PageKey(e)) return;
         if (e.Key == VirtualKey.Escape) { Query.Focus(FocusState.Keyboard); e.Handled = true; }
-        if (FileList.SelectedItem is not Row row || displayedQuery != Query.Text.Trim()) return;
+        var row = RowAt(e.OriginalSource) ?? FileList.SelectedItem as Row;
+        if (row == null || displayedQuery != Query.Text.Trim()) return;
         if (e.Key == VirtualKey.F2 && row.Editable) { e.Handled = true; Guard(() => RenameEntry(row)); }
         if (e.Key == VirtualKey.Delete && row.Editable) { e.Handled = true; Guard(() => DeleteEntry(row)); }
         if (e.Key is VirtualKey.Left or VirtualKey.Right && !IsKeyDown(VirtualKey.Menu))
         {
             e.Handled = true;
             bool right = e.Key == VirtualKey.Right;
+            int index = FileList.Items.IndexOf(row);
             if (row.IsFolder && row.Closed == right) SelectRow(row);
-            else if (right && row.IsFolder && FileList.SelectedIndex + 1 < FileList.Items.Count &&
-                FileList.Items[FileList.SelectedIndex+1] is Row child && child.Depth > row.Depth)
-                FileList.SelectedIndex++;
+            else if (right && row.IsFolder && index >= 0 &&
+                index + 1 < FileList.Items.Count && FileList.Items[index + 1] is Row child && child.Depth > row.Depth)
+                FileList.SelectedIndex = index + 1;
             else if (!right && row.Depth > 0 && FileList.ItemsSource is List<Row> tree)
                 FileList.SelectedIndex = tree.FindIndex(entry => entry.Path == ParentPath(row.Path));
         }
@@ -451,7 +453,7 @@ public sealed partial class Workspace
     }
     private void Rename(object? sender = null, RoutedEventArgs? e = null)
     {
-        if (FileList.FocusState != FocusState.Unfocused && FileList.SelectedItem is Row { Editable: true } row)
+        if (FocusedRow() is { Editable: true } row)
             Guard(() => RenameEntry(row));
         else if (!sheetVisible && current != null)
             Guard(() => RenameEntry(new Row(current.Path, "")));

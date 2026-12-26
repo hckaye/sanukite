@@ -39,12 +39,15 @@ public sealed partial class Workspace
         if (changed) RefreshTree();
     }
 
-    private Row? RowAt(object source)
+    private Row? RowAt(object? source)
     {
         for (var node = source as DependencyObject; node != null && node != FileList; node = VisualTreeHelper.GetParent(node))
-            if (node is ListViewItem { Content: Row row }) return row;
+            if (node is ListViewItem { Content: Row row } item && FileList.IndexFromContainer(item) >= 0) return row;
         return null;
     }
+
+    private Row? FocusedRow() => RowAt(FocusManager.GetFocusedElement(XamlRoot)) ??
+        (FileList.FocusState != FocusState.Unfocused ? FileList.SelectedItem as Row : null);
 
     private void ConfigureExplorer()
     {
@@ -52,7 +55,7 @@ public sealed partial class Workspace
         {
             if (!ready || dialogOpen || composing || sourceComposing) return;
             bool pointer = e.TryGetPosition(FileList, out var point);
-            var row = pointer ? RowAt(e.OriginalSource) : FileList.SelectedItem as Row;
+            var row = RowAt(e.OriginalSource) ?? (pointer ? null : FocusedRow() ?? FileList.SelectedItem as Row);
             e.Handled = true;
             var menu = FileMenu(row);
             if (pointer) menu.ShowAt(FileList, point);

@@ -148,6 +148,23 @@ public sealed partial class Workspace
         bool Has(Row? item, string name) => FileMenu(item).Items.OfType<MenuFlyoutItem>().Any(entry => entry.Text == name);
         check(Has(null, "新規フォルダー") && Has(directory, "新規ノート") && Has(row, "移動…") && Has(row, "複製") && Has(row, "削除…"),
             "Explorer menus distinguish the background, folders and notes");
+        FileList.ScrollIntoView(directory);
+        FileList.UpdateLayout();
+        var folderItem = (ListViewItem)FileList.ContainerFromItem(directory);
+        await Until(() => Task.FromResult(folderItem.IsLoaded && folderItem.ActualWidth > 0), "folder row");
+        folderItem.Focus(FocusState.Keyboard);
+        FrameworkElementAutomationPeer.CreatePeerForElement(folderItem).ShowContextMenu();
+        Microsoft.UI.Xaml.Controls.Primitives.Popup? menu = null;
+        await Until(() =>
+        {
+            menu = VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).FirstOrDefault(p =>
+                p.Child != null && Hear(p.Child).Any(item => item.Name == "エクスプローラーで表示"));
+            return Task.FromResult(menu != null);
+        }, "file tree context menu");
+        var labels = Hear(menu!.Child).Select(item => item.Name).ToList();
+        check(labels.Contains("新規ノート") && labels.Contains("空のフォルダーを削除…") && current?.Path == note.Path,
+            "The requested folder supplies the context menu while a different note stays open");
+        menu.IsOpen = false;
         await Navigate(() => RenameNote(other, "資料/改訂.md"));
         check(current?.Path == note.Path && Source() == note.Text && (await vault.Read("資料/改訂.md")).Text == other.Text,
             "Rename on a different row keeps the current editor");

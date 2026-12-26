@@ -14,7 +14,7 @@ struct InviteScanner: UIViewControllerRepresentable {
         guard !controller.isScanning else { return }
         Task { @MainActor in
             do { try controller.startScanning() }
-            catch { desk.scanner = false; desk.problem = "カメラを確認するか、招待文字列を入力してください" }
+            catch { desk.scanner = false; desk.problem = tr("Camera unavailable. Enter the invitation link instead.") }
         }
     }
     static func dismantleUIViewController(_ controller: DataScannerViewController, coordinator: Coordinator) {

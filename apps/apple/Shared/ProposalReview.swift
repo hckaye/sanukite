@@ -20,16 +20,16 @@ struct ProposalReview: View {
         VStack {
             if single == nil {
                 HStack {
-                    Picker("変更", selection: $history) {
-                        Text("未承認").tag(false)
-                        Text("承認履歴（直近50件）").tag(true)
+                    Picker(tr("Changes"), selection: $history) {
+                        Text(tr("Pending Review")).tag(false)
+                        Text(tr("Approval History (50)")).tag(true)
                     }.pickerStyle(.segmented).labelsHidden()
-                    Button("再読み込み") { reload += 1 }
+                    Button(tr("Reload")) { reload += 1 }
                 }.disabled(locked).padding(.horizontal)
             }
             if loading { ProgressView().frame(maxHeight: .infinity) }
             else if items.isEmpty {
-                ContentUnavailableView(history ? "承認履歴はありません" : "未承認の提案はありません",
+                ContentUnavailableView(history ? tr("No approval history.") : tr("No pending changes."),
                                        systemImage: "checkmark.circle")
             } else {
                 #if os(macOS)
@@ -50,9 +50,9 @@ struct ProposalReview: View {
                 #endif
                 // One dialog for the bar: the buttons exist in two layouts on a narrow screen.
                 actionBar.disabled(locked || selected.isEmpty).padding()
-                    .confirmationDialog("選択した \(selected.count) 件の提案を却下しますか？",
+                    .confirmationDialog(tr("Reject selected changes ({0})?", selected.count),
                                         isPresented: $confirming, titleVisibility: .visible) {
-                        Button("却下", role: .destructive) { apply(.reject) }
+                        Button(tr("Reject"), role: .destructive) { apply(.reject) }
                     }
             }
         }
@@ -65,13 +65,13 @@ struct ProposalReview: View {
     @ViewBuilder private var actionBar: some View {
         #if os(macOS)
         HStack {
-            Text("\(selected.count) 件を選択")
+            Text(tr("{0} selected", selected.count))
             Spacer()
             actions
         }
         #else
         VStack(spacing: 8) {
-            Text("\(selected.count) 件を選択").font(.footnote)
+            Text(tr("{0} selected", selected.count)).font(.footnote)
             // Two labelled buttons do not fit side by side on a narrow iPhone.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) { actions }
@@ -82,11 +82,11 @@ struct ProposalReview: View {
     }
     @ViewBuilder private var actions: some View {
         if history {
-            Button("変更前を別名で保存") { apply(.copy) }
-            Button("選択した変更を取り消す") { apply(.undo) }
+            Button(tr("Save Original As…")) { apply(.copy) }
+            Button(tr("Undo Selected Changes")) { apply(.undo) }
         } else {
-            Button("却下") { confirming = true }
-            Button("選択を承認") { apply(.approve) }.buttonStyle(.borderedProminent)
+            Button(tr("Reject")) { confirming = true }
+            Button(tr("Approve Selected")) { apply(.approve) }.buttonStyle(.borderedProminent)
         }
     }
     private var grouped: some View {
@@ -120,7 +120,7 @@ struct ProposalReview: View {
                     HStack {
                         Text(verbatim: source).lineLimit(2).truncationMode(.middle)
                         Spacer()
-                        Button(ids.isSubset(of: selected) ? "解除" : "全選択") {
+                        Button(ids.isSubset(of: selected) ? tr("Deselect All") : tr("Select All")) {
                             if ids.isSubset(of: selected) { selected.subtract(ids) }
                             else { selected.formUnion(ids) }
                         }.disabled(locked || ids.isEmpty)
@@ -166,18 +166,20 @@ private struct Comparison: View {
     @State private var diff = ""
     @State private var current: Note?
     @State private var tab = 0
-    @State private var message = "現在の版を確認中"
+    @State private var message = tr("Checking version…")
     private var unfinished: Bool { desk.note.path == item.path && desk.hasUnfinishedEdits }
     var body: some View {
         VStack(alignment: .leading) {
             Text(verbatim: item.path).font(.headline).textSelection(.enabled)
-            Text(unfinished ? "編集中です。保存後に再確認してください。" : message).font(.callout)
-            Picker("比較", selection: $tab) {
-                Text("差分").tag(0)
-                Text("変更前").tag(1)
-                Text(history ? "承認後" : "提案").tag(2)
-                Text("現在").tag(3)
-                if unfinished { Text("編集中").tag(4) }
+            if unfinished || !message.isEmpty {
+                Text(unfinished ? tr("Unsaved changes") : message).font(.callout)
+            }
+            Picker(tr("Compare"), selection: $tab) {
+                Text(tr("Diff")).tag(0)
+                Text(tr("Before")).tag(1)
+                Text(history ? tr("Approved Version") : tr("Proposed")).tag(2)
+                Text(tr("Current")).tag(3)
+                if unfinished { Text(tr("Editing")).tag(4) }
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView([.horizontal, .vertical]) {
                 Text(verbatim: bodyText).font(.system(.body, design: .monospaced)).textSelection(.enabled)
@@ -191,11 +193,11 @@ private struct Comparison: View {
             let note = try? await desk.core.get(Note.self, "proposalTarget", ["path": item.path])
             guard !Task.isCancelled else { return }
             current = note
-            guard let note else { message = "元のファイルを読み込めません。"; return }
+            guard let note else { message = tr("Cannot read the original file."); return }
             if history {
-                message = note.text == item.after ? "取り消すと変更前の内容に戻ります。" : "承認後に変更があります。元の版は別名で保存できます。"
+                message = note.text == item.after ? "" : "承認後に変更があります。元の版は別名で保存できます。"
             } else {
-                message = note.version == item.version ? "提案時と同じ版です。" : "更新があります。現在の版と比較してください。"
+                message = note.version == item.version ? "" : "更新があります。現在の版と比較してください。"
             }
         }
     }
@@ -215,7 +217,7 @@ private struct Comparison: View {
         var start = 0, tail = 0
         while start < limit && old[start] == new[start] { start += 1 }
         while tail < limit - start && old[old.count - tail - 1] == new[new.count - tail - 1] { tail += 1 }
-        var lines = ["\(start + 1) 行目からの置換", ""]
+        var lines = [tr("From line {0}", start + 1), ""]
         for line in old[start..<(old.count - tail)] { lines.append("− " + line) }
         for line in new[start..<(new.count - tail)] { lines.append("+ " + line) }
         return lines.joined(separator: "\n")

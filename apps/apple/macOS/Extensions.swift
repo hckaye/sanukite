@@ -8,8 +8,8 @@ private struct Plugin: Identifiable, Codable {
     let commands: [Action]
     var access: String {
         permissions.contains("selection.propose")
-            ? "選択範囲を読み取り、変更を提案できます。本文の変更には毎回確認が必要です。"
-            : "選択範囲の読み取りと一覧表示のみを許可します。"
+            ? tr("Read selected text and propose changes. Each edit requires approval.")
+            : tr("Read selected text and list results only.")
     }
 }
 
@@ -24,11 +24,11 @@ struct Extensions: View {
     private var preference: String { "permissions." + desk.core.root.path }
     private var current: Bool { desk.panel == .commands && desk.panelSession == session }
     var body: some View {
-        Section("変更の提案") {
+        Section(tr("Proposed Changes")) {
             Button(Panel.changes.title) { desk.panel = .changes }
         }
         .onAppear { load() }
-        Section("外部プラグイン") {
+        Section(tr("Community Plugins")) {
             ForEach(plugins) { plugin in
                 Text(verbatim: plugin.id + "  " + plugin.version).font(.headline)
                 Text(plugin.access).font(.footnote).foregroundStyle(.secondary)
@@ -38,9 +38,9 @@ struct Extensions: View {
                     } label: { Text(verbatim: action.title) }
                     .disabled(!desk.canRunCommand)
                 }
-                Button("許可を取り消す") { authorize(plugin, directory: nil) }
+                Button(tr("Revoke Access")) { authorize(plugin, directory: nil) }
             }
-            Button("プラグインフォルダを選択") {
+            Button(tr("Choose Plugin Folder")) {
                 chooseFolder { result in
                     update { core in
                         review = nil
@@ -53,9 +53,9 @@ struct Extensions: View {
             if let review {
                 let plugin = review.plugin
                 Text(verbatim: plugin.id + "  " + plugin.version)
-                Text(verbatim: "権限　" + plugin.permissions.joined(separator: ", "))
+                Text(verbatim: tr("Permissions: ") + plugin.permissions.joined(separator: ", "))
                 Text(plugin.access)
-                Button("この版を許可") { authorize(plugin, directory: review.directory) }
+                Button(tr("Allow This Version")) { authorize(plugin, directory: review.directory) }
             }
         }
         .disabled(working || desk.busy)

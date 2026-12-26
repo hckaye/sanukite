@@ -1,16 +1,42 @@
 import SwiftUI
 import AppKit
 
+private final class NoteTextView: NSTextView {
+    var activate: ((Int, Bool) -> Bool)?
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1, let window, let text = textStorage?.mutableString {
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            let insertion = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+            // An insertion point may be on either side of the glyph. Ignore
+            // clicks past the end of a line, even when the line ends in a link.
+            for index in [insertion, insertion - 1] where index >= 0 && index < text.length {
+                let range = text.rangeOfComposedCharacterSequence(at: index)
+                if firstRect(forCharacterRange: range, actualRange: nil).contains(point),
+                   activate?(range.location, event.modifierFlags.contains(.command)) == true { return }
+            }
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 struct Editor: NSViewRepresentable {
     @ObservedObject var desk: Desk
-    func makeCoordinator() -> Coordinator { Coordinator(desk) }
+    @EnvironmentObject private var preferences: EditorPreferences
+    var preview = false
+    func makeCoordinator() -> Coordinator { Coordinator(desk, preview: preview) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
-        let editor = NSTextView(usingTextLayoutManager: true)
+        let editor = NoteTextView(usingTextLayoutManager: true)
+        editor.activate = { [weak coordinator = context.coordinator] index, command in
+            coordinator?.activate(at: index, command: command) ?? false
+        }
         editor.isRichText = false
-        editor.allowsUndo = true
+        editor.isEditable = !preview
+        editor.allowsUndo = !preview
+        editor.usesFindBar = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.textContainerInset = NSSize(width: 32, height: 26)
@@ -20,16 +46,17 @@ struct Editor: NSViewRepresentable {
         editor.isHorizontallyResizable = false
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.drawsBackground = false
-        editor.setAccessibilityLabel("Markdown 本文")
         editor.delegate = context.coordinator
         scroll.documentView = editor
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.scrolled(_:)),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-        desk.editor?.capture()
         context.coordinator.view = editor
-        if let storage = editor.textStorage { context.coordinator.buffer.observe(storage) }
-        desk.editor = context.coordinator
+        if !preview {
+            desk.editor?.capture()
+            if let storage = editor.textStorage { context.coordinator.buffer.observe(storage) }
+            desk.editor = context.coordinator
+        }
         return scroll
     }
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
@@ -41,8 +68,25 @@ struct Editor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let c = context.coordinator
         guard let view = c.view, !view.hasMarkedText() else { return }
+        view.setAccessibilityLabel(preview ? tr("Preview") : tr("Note Body"))
         c.applying = true
         defer { c.applying = false }
+        if preview {
+            guard !desk.composing, !desk.needsSnapshot else { return }
+            if c.document != desk.document || c.lastPaint != desk.paint || c.typography != preferences.typography {
+                let switched = c.loaded != desk.textGeneration
+                c.document = desk.document
+                c.loaded = desk.textGeneration
+                c.lastPaint = desk.paint
+                c.typography = preferences.typography
+                c.mode = .read
+                let y = switched ? desk.scroll : view.visibleRect.minY
+                if switched || view.string != desk.source { view.string = desk.source }
+                c.decorate()
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
+            }
+            return
+        }
         let fresh = c.document != desk.document
         if fresh {
             c.document = desk.document
@@ -58,7 +102,8 @@ struct Editor: NSViewRepresentable {
             if desk.ready { view.window?.makeFirstResponder(view) }
         }
         if view.isEditable != desk.editable { view.isEditable = desk.editable }
-        if fresh || c.lastPaint != desk.paint || desk.mode != c.mode {
+        if fresh || c.lastPaint != desk.paint || desk.mode != c.mode || c.typography != preferences.typography {
+            c.typography = preferences.typography
             c.lastPaint = desk.paint
             c.mode = desk.mode
             c.decorate()
@@ -66,6 +111,8 @@ struct Editor: NSViewRepresentable {
     }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate, EditorLink {
         let desk: Desk
+        let preview: Bool
+        var typography = NoteTypography()
         weak var view: NSTextView?
         var document = -1
         var loaded = -1
@@ -75,7 +122,7 @@ struct Editor: NSViewRepresentable {
         let buffer = EditorBuffer()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
-        init(_ desk: Desk) { self.desk = desk }
+        init(_ desk: Desk, preview: Bool) { self.desk = desk; self.preview = preview }
         func textDidChange(_ notification: Notification) {
             guard let view, let storage = view.textStorage, !applying, document == desk.document,
                   desk.editor === self else { return }
@@ -94,7 +141,7 @@ struct Editor: NSViewRepresentable {
         }
         @objc func scrolled(_ notification: Notification) {
             guard let view, !applying else { return }
-            desk.scroll = view.visibleRect.minY
+            if !preview { desk.scroll = view.visibleRect.minY }
             guard let storage = view.textStorage, storage.length > Markdown.windowThreshold, scrollTask == nil else { return }
             scrollTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(45))
@@ -129,6 +176,34 @@ struct Editor: NSViewRepresentable {
             view.insertText(value, replacementRange: selection)
         }
         func undo() { view?.undoManager?.undo() }
+        func focus() {
+            if let view { view.window?.makeFirstResponder(view) }
+        }
+        func activate(at index: Int, command: Bool) -> Bool {
+            guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
+                  desk.annotationsReady, !view.hasMarkedText() else { return false }
+            if preview || desk.mode == .read || command {
+                guard let link = desk.structure.links.first(where: { $0.start <= index && index < $0.end })
+                else { return false }
+                desk.resolve(link.target)
+                return true
+            }
+            guard desk.mode == .live, view.isEditable, let storage = view.textStorage,
+                  let (range, value) = desk.structure.taskAt(index, in: storage.mutableString) else { return false }
+            let selection = view.selectedRange()
+            view.insertText(value, replacementRange: range)
+            view.setSelectedRange(selection)
+            capture()
+            return true
+        }
+        func find(replace: Bool) {
+            guard let view, !view.hasMarkedText() else { return }
+            focus()
+            let command = NSMenuItem()
+            let action: NSTextFinder.Action = replace ? .showReplaceInterface : .showFindInterface
+            command.tag = Int(action.rawValue)
+            NSApp.sendAction(NSSelectorFromString("performTextFinderAction:"), to: view, from: command)
+        }
         func decorate(force: Bool = true) {
             guard let view, !view.hasMarkedText(), let storage = view.textStorage, document == desk.document,
                   force || desk.annotationsReady || desk.mode == .source else { return }
@@ -138,31 +213,8 @@ struct Editor: NSViewRepresentable {
                         view.characterIndexForInsertion(at: NSPoint(x: rect.maxX, y: rect.maxY)))
             }
             guard let window = target else { return }
-            let font = NSFont.systemFont(ofSize: 17)
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 6
-            let defaults: [NSAttributedString.Key: Any] = [
-                .font: font, .paragraphStyle: paragraph, .foregroundColor: NSColor.textColor
-            ]
-            storage.beginEditing()
-            storage.setAttributes(defaults, range: window)
-            if desk.mode != .source && desk.annotationsReady {
-                desk.structure.styles(in: window, reading: desk.mode == .read) { kind, range in
-                    switch kind {
-                    case "heading1", "heading2", "heading3", "heading4", "heading5", "heading6", "strong":
-                        let size: CGFloat = kind == "heading1" ? 28 : kind == "strong" ? 17 : 21
-                        storage.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: size), range: range)
-                    case "italic": storage.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask), range: range)
-                    case "code": storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 16, weight: .regular), range: range)
-                    case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
-                    case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
-                    case "link", "task", "tag", "quote": storage.addAttribute(.foregroundColor, value: NSColor.systemTeal, range: range)
-                    default: break
-                    }
-                }
-            }
-            storage.endEditing()
-            view.typingAttributes = defaults
+            let markdown = mode != .source && desk.annotationsReady ? desk.structure : nil
+            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown, reading: mode == .read)
         }
     }
 }

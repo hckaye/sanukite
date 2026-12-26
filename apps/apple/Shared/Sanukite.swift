@@ -7,14 +7,27 @@ import VisionKit
 
 @main
 struct SanukiteApp: App {
+    @StateObject private var preferences = EditorPreferences()
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "notes") {
             Workspace()
+                .environmentObject(preferences)
+                .environment(\.locale, preferences.locale)
+                .preferredColorScheme(preferences.theme.scheme)
                 #if os(macOS)
                 .frame(minWidth: 760, minHeight: 480)
                 #endif
         }
-        .commands { WorkspaceCommands() }
+        .commands { WorkspaceCommands(preferences: preferences) }
+        #if os(macOS)
+        Settings {
+            EditorSettings()
+                .environmentObject(preferences)
+                .environment(\.locale, preferences.locale)
+                .preferredColorScheme(preferences.theme.scheme)
+                .frame(width: 470, height: 490)
+        }
+        #endif
     }
 }
 
@@ -35,45 +48,87 @@ extension FocusedValues {
 // its own Desk, so a command reaches the focused window only. The Desk is passed as
 // a plain value: its frequent updates while typing must not rebuild the menus.
 struct WorkspaceCommands: Commands {
+    @ObservedObject var preferences: EditorPreferences
     @FocusedValue(\.desk) private var desk: Desk?
     @FocusedBinding(\.sidebarVisibility) private var sidebar: NavigationSplitViewVisibility?
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         // ⌘N creates a note, as on the other desktop clients, in place of a new window.
         CommandGroup(replacing: .newItem) {
             Group {
-                Button("新規メモ") { desk?.go() }.keyboardShortcut("n")
-                Button("ノートを開く") { show(.library) }.keyboardShortcut("o")
-                Button("保存") {
+                Button(tr("New Note")) { desk?.go() }.keyboardShortcut("n")
+                if supportsMultipleWindows {
+                    Button(tr("New Window")) { openWindow(id: "notes") }
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                }
+                Button(tr("Open Note")) { show(.library) }.keyboardShortcut("o")
+                Button(tr("Save")) {
                     if desk?.panel == .app { desk?.saveSource() } else { desk?.checkpoint() }
                 }.keyboardShortcut("s")
             }.disabled(desk == nil)
         }
         CommandGroup(before: .sidebar) {
             Group {
-                Button("ライブ") { desk?.switchMode(.live) }.keyboardShortcut("1")
-                Button("原文") { desk?.switchMode(.source) }.keyboardShortcut("2")
-                Button("閲覧") { desk?.switchMode(.read) }.keyboardShortcut("3")
+                Button(tr("Live Preview")) { desk?.switchMode(.live) }.keyboardShortcut("1")
+                Button(tr("Source Mode")) { desk?.switchMode(.source) }.keyboardShortcut("2")
+                Button(tr("Reading View")) { desk?.switchMode(.read) }.keyboardShortcut("3")
             }.disabled(desk == nil)
             // iPadOS has this command and its shortcut in the menu of every split view, and
             // ends an app that adds the shortcut a second time.
             #if os(macOS)
-            Button("サイドバーを切り替え") { toggleSidebar() }
+            Button(tr("Toggle Sidebar")) { toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.control, .command]).disabled(sidebar == nil)
+            Button(tr("Split Preview")) { desk?.togglePreview() }
+                .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(desk == nil)
             #endif
+            Button(tr("Focus Mode")) { desk?.focusMode.toggle() }
+                .keyboardShortcut("f", modifiers: [.command, .shift]).disabled(sidebar == nil)
             Divider()
         }
-        CommandMenu("ノート") {
+        CommandGroup(after: .pasteboard) {
             Group {
-                Button("戻る") { desk?.back() }.keyboardShortcut("[")
-                Button("リンクを挿入") { desk?.insertSnippet("[[") }.keyboardShortcut("k")
-                Button("タスクを挿入") { desk?.insertSnippet("- [ ] ") }
+                Divider()
+                Button(tr("Find in Note")) { desk?.find() }
+                    #if os(macOS)
+                    .keyboardShortcut("f")
+                    #endif
+                Button(tr("Replace")) { desk?.find(replace: true) }
+                    #if os(macOS)
+                    .keyboardShortcut("f", modifiers: [.command, .option])
+                    #endif
+            }.disabled(desk == nil)
+        }
+        #if os(macOS)
+        CommandGroup(replacing: .textFormatting) {
+            Button(tr("Bold")) { desk?.wrap("**") }.keyboardShortcut("b")
+            Button(tr("Italic")) { desk?.wrap("*") }.keyboardShortcut("i")
+            Button(tr("Inline Code")) { desk?.wrap("`") }.keyboardShortcut("e")
+        }
+        #endif
+        CommandMenu(tr("Note")) {
+            Group {
+                Button(tr("New Tab")) { desk?.go() }.keyboardShortcut("t")
+                Button(tr("Close Tab")) {
+                    if let desk { desk.closeTab(desk.note.path) }
+                }.keyboardShortcut("w", modifiers: [.command, .option])
+                Button(tr("Next Tab")) { desk?.cycleTab(1) }
+                    .keyboardShortcut(.tab, modifiers: .control)
+                Button(tr("Previous Tab")) { desk?.cycleTab(-1) }
+                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Divider()
+            }.disabled(desk == nil)
+            Group {
+                Button(tr("Back")) { desk?.back() }.keyboardShortcut("[")
+                Button(tr("Insert Link")) { desk?.insertSnippet("[[") }.keyboardShortcut("k")
+                Button(tr("Insert Task")) { desk?.insertSnippet("- [ ] ") }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
-                Button("コマンド") { show(.commands) }.keyboardShortcut("p")
+                Button(tr("Commands")) { show(.commands) }.keyboardShortcut("p")
                 Button(Panel.changes.title) { show(.changes) }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
-                Button("同期") { desk?.syncNow() }.keyboardShortcut("r")
+                Button(tr("Sync")) { desk?.syncNow() }.keyboardShortcut("r")
             }.disabled(desk == nil)
         }
     }
@@ -83,7 +138,8 @@ struct WorkspaceCommands: Commands {
         desk.present(panel)
     }
     #if os(macOS)
-    private func toggleSidebar() {
+    @MainActor private func toggleSidebar() {
+        desk?.focusMode = false
         let hidden = sidebar == NavigationSplitViewVisibility.detailOnly
         sidebar = hidden ? NavigationSplitViewVisibility.all : NavigationSplitViewVisibility.detailOnly
     }
@@ -93,6 +149,7 @@ struct WorkspaceCommands: Commands {
 struct Workspace: View {
     @StateObject private var desk = Desk()
     @Environment(\.scenePhase) private var phase
+    @EnvironmentObject private var preferences: EditorPreferences
     @State private var side: NavigationSplitViewVisibility = .automatic
     @State private var inspector = false
     #if os(macOS)
@@ -111,13 +168,23 @@ struct Workspace: View {
     }
     // A compact window has no sidebar column to toggle.
     private var sidebar: Binding<NavigationSplitViewVisibility>? { compact ? nil : $side }
+    private var visibleSidebar: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { desk.focusMode ? .detailOnly : side }, set: { value in
+            if !desk.focusMode { side = value }
+        })
+    }
+    private var visibleInspector: Binding<Bool> {
+        Binding(get: { inspector && !desk.focusMode }, set: { value in
+            if !desk.focusMode { inspector = value }
+        })
+    }
 
     var body: some View {
         Group {
             if compact {
                 NavigationStack { paper }
             } else {
-                NavigationSplitView(columnVisibility: $side) {
+                NavigationSplitView(columnVisibility: visibleSidebar) {
                     VStack(alignment: .leading) {
                         Button { desk.present(.vault) } label: {
                             HStack {
@@ -132,7 +199,7 @@ struct Workspace: View {
                     }
                     .navigationSplitViewColumnWidth(min: 210, ideal: 265, max: 420)
                 } detail: {
-                    paper.inspector(isPresented: $inspector) {
+                    paper.inspector(isPresented: visibleInspector) {
                         Outline(desk: desk).inspectorColumnWidth(min: 190, ideal: 250, max: 360)
                     }
                 }
@@ -141,10 +208,17 @@ struct Workspace: View {
         .tint(.teal)
         .focusedSceneValue(\.desk, desk)
         .focusedSceneValue(\.sidebarVisibility, sidebar)
+        .modifier(NewLinkPrompt(desk: desk, inPanel: false))
         // An open panel presents the preview itself. Only the frontmost surface may present.
         .quickLookPreview(Binding(get: { desk.panel == nil ? desk.quickLook : nil },
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
-        .sheet(isPresented: Binding(get: { desk.panel != nil }, set: { if !$0 { desk.panel = nil } })) {
+        .sheet(isPresented: Binding(get: { desk.panel != nil }, set: { if !$0 { desk.panel = nil } }),
+               onDismiss: {
+                   if let replace = desk.pendingFind {
+                       desk.pendingFind = nil
+                       desk.find(replace: replace)
+                   }
+               }) {
             Panels(desk: desk)
                 #if os(iOS)
                 .environmentObject(store)
@@ -163,6 +237,7 @@ struct Workspace: View {
                 desk.checkpoint()
             }
         }
+        .onChange(of: preferences.language) { _, _ in desk.objectWillChange.send() }
         .task { await desk.start() }
         .task(id: phase == .active && desk.ready) {
             guard phase == .active, desk.ready else { return }
@@ -183,27 +258,49 @@ struct Workspace: View {
             HStack(spacing: 8) {
                 Button { desk.present(.vault) } label: {
                     Image(systemName: "square.stack.3d.up").frame(minWidth: 30, minHeight: 38)
-                }.accessibilityLabel("Vault 管理")
+                }.accessibilityLabel(tr("Vaults"))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(desk.note.path.isEmpty ? "Sanukite" : desk.note.path)
+                    Text(desk.note.path.isEmpty ? "Sanukite" :
+                        desk.note.version.isEmpty ? tr("New Note") : desk.note.path)
                         .font(.headline).lineLimit(1).truncationMode(.middle)
-                    Text(desk.status).font(.caption).foregroundStyle(.secondary)
+                    if desk.status != "New Note" {
+                        Text(tr(desk.status)).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
-                Button(desk.connection) { desk.present(.sync) }.font(.footnote)
+                if !compact {
+                    #if os(macOS)
+                    icon("rectangle.split.2x1", tr("Split Preview")) { desk.togglePreview() }
+                    #endif
+                    icon(desk.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                         tr("Focus Mode")) { desk.focusMode.toggle() }
+                }
+                Button(tr(desk.connection)) { desk.present(.sync) }.font(.footnote)
                 Button { desk.present(.commands) } label: {
                     Image(systemName: "ellipsis.circle").frame(minWidth: 36, minHeight: 40)
-                }.accessibilityLabel("コマンドを開く")
+                }.accessibilityLabel(tr("Open Commands"))
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 16)
             .padding(.vertical, 7)
             Divider()
+            if !desk.focusMode && desk.visibleTabs.count > 1 {
+                NoteTabs(desk: desk)
+                Divider()
+            }
             #if os(macOS)
             VSplitView {
-                Editor(desk: desk).frame(minHeight: 180)
+                HSplitView {
+                    Editor(desk: desk).frame(minWidth: 190)
+                    if desk.splitPreview && !desk.focusMode {
+                        Editor(desk: desk, preview: true).frame(minWidth: 190)
+                    }
+                }.frame(minHeight: 180)
                 if assistant == desk.core.root {
                     Assistant(core: desk.core, desk: desk) { assistant = nil }
+                        .frame(height: desk.focusMode ? 0 : nil)
+                        .clipped().accessibilityHidden(desk.focusMode)
+                        .allowsHitTesting(!desk.focusMode)
                 }
             }
             .onChange(of: desk.core.root) { _, _ in assistant = nil }
@@ -223,7 +320,7 @@ struct Workspace: View {
                                     }
                                 }
                             }
-                            .help(item == desk.matching.first ? item.insert + "　Tab で挿入" : item.insert)
+                            .help(item == desk.matching.first ? item.insert + tr(" · Tab") : item.insert)
                         }
                     }.padding(.horizontal)
                 }
@@ -231,26 +328,35 @@ struct Workspace: View {
             if !desk.problem.isEmpty && desk.panel == nil { Notice(desk: desk) }
             Divider()
             HStack {
-                icon("chevron.left", "戻る") { desk.back() }
+                icon("chevron.left", tr("Back")) { desk.back() }
                 Spacer()
-                icon("magnifyingglass", "検索") { desk.present(.library) }
+                icon("magnifyingglass", tr("Search")) { desk.present(.library) }
                 Spacer()
                 Button { desk.go() } label: {
                     Image(systemName: "plus").font(.headline).foregroundStyle(.white)
                         .frame(width: 42, height: 36).background(Color.teal, in: Capsule())
-                }.accessibilityLabel("新規メモ")
+                }.accessibilityLabel(tr("New Note"))
                 Spacer()
-                icon("list.bullet.indent", "見出しとリンク") {
+                icon("list.bullet.indent", tr("Outline and Links")) {
+                    desk.focusMode = false
                     if compact { desk.present(.outline) } else { inspector.toggle() }
                 }
                 Spacer()
                 #if os(macOS)
-                icon("sparkles", "AI に相談") {
+                icon("bubble.left.and.bubble.right", tr("AI Panel")) {
+                    desk.focusMode = false
                     if assistant == nil { assistant = desk.core.root } else { assistant = nil }
                 }
                 Spacer()
                 #endif
-                icon("slider.horizontal.3", "Vault と設定") { desk.present(.vault) }
+                #if os(macOS)
+                SettingsLink {
+                    Image(systemName: "gearshape").frame(minWidth: 40, minHeight: 40)
+                }
+                .accessibilityLabel(tr("Settings")).help(tr("Settings"))
+                #else
+                icon("gearshape", tr("Settings")) { desk.present(.settings) }
+                #endif
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
@@ -260,20 +366,29 @@ struct Workspace: View {
         #if os(iOS)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
-                Button("[[") { desk.editor?.insert("[[", completion: false) }.accessibilityLabel("リンク")
+                Button("[[") { desk.editor?.insert("[[", completion: false) }.accessibilityLabel(tr("Links"))
                 Spacer()
-                Button("タスク") { desk.editor?.insert("- [ ] ", completion: false) }
+                Menu {
+                    Button(tr("Bold")) { desk.wrap("**") }
+                    Button(tr("Italic")) { desk.wrap("*") }
+                    Button(tr("Strikethrough")) { desk.wrap("~~") }
+                    Button(tr("Inline Code")) { desk.wrap("`") }
+                } label: {
+                    Image(systemName: "textformat")
+                }.accessibilityLabel(tr("Format"))
                 Spacer()
-                Button("字下げ") { desk.editor?.insert("    ", completion: false) }
+                Button(tr("Task")) { desk.editor?.insert("- [ ] ", completion: false) }
                 Spacer()
-                Button("元に戻す") { desk.editor?.undo() }
+                Button(tr("Indent")) { desk.editor?.insert("    ", completion: false) }
+                Spacer()
+                Button(tr("Undo")) { desk.editor?.undo() }
             }
         }
         #endif
     }
     private func icon(_ image: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: image).frame(minWidth: 40, minHeight: 40) }
-            .accessibilityLabel(label)
+            .accessibilityLabel(label).help(label)
     }
 }
 
@@ -284,96 +399,49 @@ struct Notice: View {
             Text(desk.problem).font(.callout)
             Spacer()
             if desk.core.selectedFolder && desk.dirty {
-                Button("端末に退避") { desk.saveLocally() }
+                Button(tr("Save a Local Copy")) { desk.saveLocally() }
             }
-            Button("閉じる") { desk.problem = "" }
+            Button(tr("Close")) { desk.problem = "" }
         }.padding().background(Color.orange.opacity(0.12))
     }
 }
-struct Library: View {
-    @ObservedObject var desk: Desk
-    @FocusState private var focused: Bool
-    private var anchor: String? {
-        guard let path = desk.resultAnchor, desk.hits.contains(where: { $0.path == path }) else { return nil }
-        return path
-    }
-    private var rangeLabel: String {
-        if desk.hits.isEmpty { return desk.searching ? "検索中" : "0 件" }
-        let offset = desk.searchPosition.offset
-        return "\(offset + 1)–\(offset + desk.hits.count) 件"
-    }
-    var body: some View {
-        VStack {
-            HStack {
-                TextField("ノート・別名・本文を検索", text: $desk.query).focused($focused)
-                    .textFieldStyle(.roundedBorder)
-                if desk.indexing || desk.searching { ProgressView().controlSize(.small) }
-                else {
-                    Button { desk.refreshLibrary() } label: { Image(systemName: "arrow.clockwise") }
-                        .accessibilityLabel("一覧を更新")
-                }
-            }.padding(.horizontal)
-            ScrollViewReader { proxy in
-                List(desk.hits) { hit in
-                    Button { desk.go(hit.path, fromSearch: true) } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(hit.path).font(.body.weight(.medium)).lineLimit(2)
-                            if !hit.snippet.isEmpty { Text(hit.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(desk.note.path == hit.path ? Color.teal.opacity(0.13) : Color.clear)
-                }
-                .id(desk.searchPosition.offset)
-                .onChange(of: anchor, initial: true) { _, path in
-                    if let path {
-                        proxy.scrollTo(path, anchor: .center)
-                        desk.resultAnchor = nil
-                    }
-                }
-            }
-            if !desk.searchPosition.term.isEmpty {
-                HStack(spacing: 6) {
-                    Button("前へ") { desk.previousPage() }.disabled(desk.searchPosition.pages.isEmpty)
-                    Text(rangeLabel)
-                        .font(.caption.monospacedDigit())
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                        .frame(maxWidth: .infinity)
-                    Button("次へ") { desk.nextPage() }.disabled(!desk.hasNextPage)
-                }
-                .font(.callout)
-                .disabled(desk.searching || desk.busy)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
-            }
-        }
-        .onAppear { if desk.panel == .library { focused = true } }
-    }
-}
-
 struct Outline: View {
     @ObservedObject var desk: Desk
     var body: some View {
         List {
-            Section("見出し") {
+            Section(tr("Outline")) {
                 ForEach(desk.structure.headings, id: \.start) { heading in
                     Button(heading.title) { desk.jump(heading.start) }
                 }
             }
             if !desk.choices.isEmpty {
-                Section("リンク先を選択") {
+                Section(tr("Select Destination")) {
                     ForEach(desk.choices, id: \.self) { path in Button(path) { desk.chooseLink(path) } }
                 }
             }
-            Section("リンク") {
+            Section(tr("Links")) {
                 ForEach(Array(Set(desk.structure.links.map(\.target))).sorted(), id: \.self) { link in
                     Button(link) { desk.resolve(link) }
                 }
             }
-            Section("被リンク　" + String(desk.incoming.count)) {
+            Section(tr("Backlinks · ") + String(desk.incoming.count)) {
                 ForEach(desk.incoming, id: \.self) { path in Button(path) { desk.go(path) } }
             }
+        }
+    }
+}
+
+private struct NewLinkPrompt: ViewModifier {
+    @ObservedObject var desk: Desk
+    let inPanel: Bool
+    func body(content: Content) -> some View {
+        let path = (desk.panel != nil) == inPanel ? desk.missingLink : nil
+        let presented = Binding(get: { path != nil }, set: { shown in
+            if !shown, path == desk.missingLink { desk.missingLink = nil }
+        })
+        content.alert(tr("Create note “{0}”?", path ?? ""), isPresented: presented, presenting: path) { name in
+            Button(tr("Create")) { desk.createLinkedNote(name) }
+            Button(tr("Cancel"), role: .cancel) {}
         }
     }
 }
@@ -383,6 +451,8 @@ enum FileChoice: Equatable { case vault(osSync: Bool), export, attachment, plugi
 
 struct Panels: View {
     @ObservedObject var desk: Desk
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     #if os(iOS)
     @EnvironmentObject private var store: Store
     #endif
@@ -403,11 +473,12 @@ struct Panels: View {
                 if !desk.problem.isEmpty { Notice(desk: desk) }
             }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("閉じる") { desk.closePanel() }.disabled(desk.busy) }
+                ToolbarItem(placement: .confirmationAction) { Button(tr("Close")) { desk.closePanel() }.disabled(desk.busy) }
             }
         }
         .quickLookPreview(Binding(get: { desk.panel != nil ? desk.quickLook : nil },
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
+        .modifier(NewLinkPrompt(desk: desk, inPanel: true))
         // One file panel serves every request of this sheet. When the sheet attached one for
         // the folder of a Vault, one for an attachment and one for the folder of an
         // extension, only the one for the attachment opened.
@@ -435,71 +506,69 @@ struct Panels: View {
     }
     @ViewBuilder private func content(_ panel: Panel) -> some View {
         switch panel {
+        case .settings: EditorSettings(desk: desk)
         case .library: Library(desk: desk)
         case .outline: Outline(desk: desk)
         case .sync: Connection(desk: desk).id(desk.syncID)
         case .vault:
             Form {
-                Section("端末の Vault") {
-                    Button("端末の一時メモを開く") { desk.openScratch() }
+                Section(tr("On This Device")) {
+                    Button(tr("Open Scratchpad")) { desk.openScratch() }
                     ForEach(desk.localVaults, id: \.self) { name in
                         Button(name) { desk.local(name) }
                     }
-                    TextField("新しい Vault 名", text: $name)
-                    Button("作成") { desk.local(name) }.disabled(name.isEmpty || desk.localVaults.contains(name))
+                    TextField(tr("Vault Name"), text: $name)
+                    Button(tr("Create")) { desk.local(name) }.disabled(name.isEmpty || desk.localVaults.contains(name))
                 }
-                Section("保存先") {
+                Section(tr("Location")) {
                     if desk.canReconnect {
-                        Button("前回のフォルダに再接続") { desk.reconnect() }
+                        Button(tr("Reconnect Folder")) { desk.reconnect() }
                     }
                     if desk.core.selectedFolder && desk.dirty {
-                        Button("編集内容を端末の一時メモに保存") { desk.saveLocally() }
+                        Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
                     }
                     #if os(macOS)
-                    Button("同期していないローカルフォルダを開く") { choose(.vault(osSync: false)) }
+                    Button(tr("Open Local Folder")) { choose(.vault(osSync: false)) }
                     #endif
-                    Button("OS 同期フォルダを開く") { choose(.vault(osSync: true)) }
-                    Text("OS 同期フォルダの同期は iCloud Drive など提供元が担当します。").font(.footnote)
-                    Button("別のフォルダに書き出す") { choose(.export) }
-                    Button("HTML アプリとソース") { desk.listSources() }
-                    Button("同期設定") { desk.panel = .sync }
+                    Button(tr("Open Synced Folder")) { choose(.vault(osSync: true)) }
+                    Button(tr("Export Vault")) { choose(.export) }
+                    Button(tr("HTML Apps and Sources")) { desk.listSources() }
+                    Button(tr("Sync Settings")) { desk.panel = .sync }
+                }
+                Section {
+                    if supportsMultipleWindows {
+                        Button(tr("New Window")) { desk.panel = nil; openWindow(id: "notes") }
+                    }
                 }
                 #if os(iOS)
-                Section("設定") { Button("広告の削除と復元") { desk.panel = .ads } }
                 Sponsor(store: store, cloud: desk.cloud)
                 #endif
             }.formStyle(.grouped)
         case .commands:
             Form {
-                Picker("表示", selection: $desk.mode) {
-                    ForEach(Editing.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Picker(tr("View"), selection: $desk.mode) {
+                    ForEach(Editing.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented)
-                #if os(iOS)
-                Text("ライブではタスクの [ ] をタップして完了を切り替え、閲覧ではリンクや埋め込みをタップしてノートや添付を開けます。")
-                    .font(.footnote).foregroundStyle(.secondary)
-                #endif
-                Section("ノート") {
-                    TextField("ファイル名", text: $rename)
-                    Button("名前を変更") { desk.rename(rename) }.disabled(rename.isEmpty)
-                    Button("添付を挿入") { choose(.attachment) }.disabled(desk.mode == .read)
-                    Button("下書きと版の履歴") { desk.history() }
-                    Button("削除・移動前のノートを復元") { desk.panel = .missing }
+                Section(tr("Note")) {
+                    TextField(tr("File Name"), text: $rename)
+                    Button(tr("Rename")) { desk.rename(rename) }.disabled(rename.isEmpty)
+                    Button(tr("Insert Attachment")) { choose(.attachment) }.disabled(desk.mode == .read)
+                    Button(tr("Find in Note")) { desk.pendingFind = false; desk.closePanel() }
+                    Button(tr("Replace")) { desk.pendingFind = true; desk.closePanel() }.disabled(desk.mode == .read)
+                    Button(tr("Drafts and History")) { desk.history() }
+                    Button(tr("Restore Deleted or Moved Notes")) { desk.panel = .missing }
                     if desk.hasSyncHistory { Button(Panel.syncHistory.title) { desk.panel = .syncHistory } }
-                    if desk.dirty { Button("編集内容を別名で保存") { desk.recover(desk.source) } }
+                    if desk.dirty { Button(tr("Save a Copy")) { desk.recover(desk.source) } }
                     if desk.dirty && desk.core.selectedFolder {
-                        Button("編集内容を端末の一時メモに保存") { desk.saveLocally() }
+                        Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
                     }
                 }
-                Section("同梱プラグイン") {
-                    if desk.selection.length == 0 {
-                        Text("本文を選択してからコマンドを開いてください。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Button("選択範囲の未完了タスクを一覧表示") { desk.command(action: "taskList") }
+                Section(tr("Built-in Plugins")) {
+                    Button(tr("List Open Tasks in Selection")) { desk.command(action: "taskList") }
                         .disabled(!desk.canRunCommand)
-                    Button("選択した中黒の箇条書きを Markdown に変換") { desk.command() }
+                    Button(tr("Convert Bullets to Markdown")) { desk.command() }
                         .disabled(!desk.canRunCommand)
-                    if desk.lastApproval != nil { Button("直前の提案を取り消す") { desk.undoApproval() } }
+                    if desk.lastApproval != nil { Button(tr("Undo Last Approval")) { desk.undoApproval() } }
                 }
                 #if os(macOS)
                 Extensions(desk: desk, session: desk.panelSession) { chosen in
@@ -507,23 +576,23 @@ struct Panels: View {
                     choose(.plugin)
                 }.id(desk.panelSession)
                 #else
-                Section("変更の提案") {
+                Section(tr("Proposed Changes")) {
                     Button(Panel.changes.title) { desk.panel = .changes }
                 }
                 #endif
-                Button("ノートを削除", role: .destructive) { confirmDelete = true }
-                    .confirmationDialog("このノートを削除しますか？", isPresented: $confirmDelete) {
-                        Button("削除", role: .destructive) { desk.remove() }
+                Button(tr("Delete Note"), role: .destructive) { confirmDelete = true }
+                    .confirmationDialog(tr("Delete this note?"), isPresented: $confirmDelete) {
+                        Button(tr("Delete"), role: .destructive) { desk.remove() }
                     }
             }.formStyle(.grouped).onAppear { rename = desk.note.path }
         case .commandList:
             if let list = desk.commandList {
                 List {
-                    Section("実行元") {
+                    Section(tr("Source Plugin")) {
                         Text(verbatim: list.source).font(.caption).textSelection(.enabled)
                     }
-                    Section("読み取り専用 · \(list.items.count) 件") {
-                        if list.items.isEmpty { Text("選択範囲に該当する項目はありません。") }
+                    Section(tr("Results ({0})", list.items.count)) {
+                        if list.items.isEmpty { Text(tr("No matches in selection.")) }
                         ForEach(list.items.indices, id: \.self) { index in
                             let item = list.items[index]
                             VStack(alignment: .leading, spacing: 4) {
@@ -548,14 +617,14 @@ struct Panels: View {
         case .preview:
             if let proposal = desk.proposal {
                 List {
-                    Section("提案元") {
+                    Section(tr("Proposed By")) {
                         Text(proposal.source)
                         Text(proposal.path)
                     }
-                    Section("変更前") { Text(proposal.before).textSelection(.enabled) }
-                    Section("変更後") { Text(proposal.after).textSelection(.enabled) }
-                    Button("採用") { desk.review(true) }
-                    Button("却下") { desk.review(false) }
+                    Section(tr("Before")) { Text(proposal.before).textSelection(.enabled) }
+                    Section(tr("After")) { Text(proposal.after).textSelection(.enabled) }
+                    Button(tr("Accept")) { desk.review(true) }
+                    Button(tr("Reject")) { desk.review(false) }
                 }
             }
         #endif
@@ -575,7 +644,7 @@ struct Panels: View {
                         else if let text = record.text {
                             Text(text).textSelection(.enabled)
                             // Only a draft carries its path. The history of a note is kept.
-                            Button("新規メモとして復元") {
+                            Button(tr("Restore as New Note")) {
                                 desk.recover(text, draft: record.path == nil ? nil : record.id)
                             }
                         }
@@ -599,35 +668,35 @@ struct Conflict: View {
     @State private var pending: String?
     private var decision: String {
         switch pending {
-        case "local": return "端末の版を使用しますか？"
-        case "remote": return "同期先の版を使用しますか？"
-        default: return "統合した内容を保存しますか？"
+        case "local": return tr("Keep the local version?")
+        case "remote": return tr("Keep the remote version?")
+        default: return tr("Save the merged version?")
         }
     }
     var body: some View {
-        Text("この端末").font(.headline)
-        Text(record.local ?? "（削除）").textSelection(.enabled)
-        Text("同期先").font(.headline)
-        Text(record.remote ?? "（削除）").textSelection(.enabled)
-        Button("両方を保持") { choose("both") }
+        Text(tr("This Device")).font(.headline)
+        Text(record.local ?? tr("(Deleted)")).textSelection(.enabled)
+        Text(tr("Sync Location")).font(.headline)
+        Text(record.remote ?? tr("(Deleted)")).textSelection(.enabled)
+        Button(tr("Keep Both")) { choose("both") }
             .confirmationDialog(decision, isPresented: Binding(
                 get: { pending != nil }, set: { if !$0 { pending = nil } }
             ), titleVisibility: .visible, presenting: pending) { choice in
-                Button("適用", role: .destructive) { choose(choice) }
-                Button("キャンセル", role: .cancel) {}
+                Button(tr("Apply"), role: .destructive) { choose(choice) }
+                Button(tr("Cancel"), role: .cancel) {}
             } message: { choice in
                 if (choice == "local" && record.local == nil) || (choice == "remote" && record.remote == nil) {
-                    Text("このファイルを削除します。")
-                } else { Text("両方の版を選んだ内容で置き換えます。") }
+                    Text(tr("This file will be deleted."))
+                } else { Text(tr("The selected version will replace both copies.")) }
             }
         if record.choices?.contains("local") == true {
-            Button("端末の版を使用") { pending = "local" }
+            Button(tr("Keep Local")) { pending = "local" }
         }
-        Button("同期先の版を使用") { pending = "remote" }
+        Button(tr("Keep Remote")) { pending = "remote" }
         if record.choices?.contains("manual") == true {
             TextEditor(text: $merged).frame(minHeight: 120).onAppear { merged = record.local ?? record.remote ?? "" }
-                .accessibilityLabel("統合した内容")
-            Button("手動統合して保存") { pending = "manual" }
+                .accessibilityLabel(tr("Merged Text"))
+            Button(tr("Save Merge")) { pending = "manual" }
         }
     }
     private func choose(_ choice: String) { desk.settle(record.id, choice: choice, merged: merged) }
@@ -639,30 +708,28 @@ struct Connection: View {
     @State private var invalidInvite = false
     var body: some View {
         Form {
-            Section(desk.core.name) { Text(desk.connection) }
+            Section(desk.core.name) { Text(tr(desk.connection)) }
             if desk.core.isScratch {
-                Text("一時メモは端末内に保存されます。Vault 管理から元のフォルダに再接続できます。")
+                if desk.canReconnect { Button(tr("Reconnect Folder")) { desk.reconnect() } }
             } else if desk.core.external {
-                Text("同期は OS またはファイル提供元が行います。同時に別の同期先を選ぶことはできません。")
-                Button("原本と一覧を再確認") { desk.sync(); desk.refreshLibrary() }
+                Button(tr("Reload from Folder")) { desk.sync(); desk.refreshLibrary() }
                 if desk.dirty {
-                    Text("外部と端末の両方で変更した場合、端末にコピーを保存してから原本を開き直せます。")
-                    Button("編集内容を端末の一時メモに保存") { desk.saveLocally() }
+                    Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
                 }
             } else if desk.syncPhase == .checking {
-                ProgressView("接続を確認中")
+                ProgressView(tr("Checking connection…"))
             } else if desk.syncPhase == .unavailable {
-                Text("接続状態を確認できないため同期を停止しています。")
-                Button("再確認") { desk.resumeSync() }
+                Text(tr("Cannot verify connection. Sync paused."))
+                Button(tr("Check Again")) { desk.resumeSync() }
             } else if desk.linked {
                 SyncControls(desk: desk, id: desk.syncID)
                 if desk.provider == "official" { OfficialView(desk: desk, cloud: desk.cloud) }
             } else {
                 OfficialView(desk: desk, cloud: desk.cloud)
-                Providers(desk: desk)
+                if !Providers.enabled.isEmpty { Providers(desk: desk) }
                 Section("Sanukite Server") {
-                    Text("承認後にノートと添付を送信します。サーバーの管理者は内容を閲覧できる場合があります。").font(.footnote)
-                    SecureField("招待文字列", text: $desk.invite)
+                    Text(tr("The server administrator may be able to read synced notes and attachments.")).font(.footnote)
+                    SecureField(tr("Invitation Link"), text: $desk.invite)
                         .onChange(of: desk.invite) { _, _ in
                             origin = nil
                             invalidInvite = false
@@ -677,11 +744,11 @@ struct Connection: View {
                             invalidInvite = origin == nil
                         }
                     if let origin {
-                        Text("接続先  \(origin)").textSelection(.enabled)
+                        Text(tr("Server: {0}", origin)).textSelection(.enabled)
                     } else if invalidInvite {
-                        Text("招待文字列を確認してください。").foregroundStyle(.red)
+                        Text(tr("Invalid invitation link.")).foregroundStyle(.red)
                     }
-                    SecureField("PIN（設定された招待のみ）", text: $desk.pairingPin)
+                    SecureField(tr("PIN (if required)"), text: $desk.pairingPin)
                         #if os(iOS)
                         .keyboardType(.numberPad)
                         #endif
@@ -689,11 +756,11 @@ struct Connection: View {
                         .onDisappear { desk.pairingPin = "" }
                     #if os(iOS)
                     if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
-                        Button("招待 QR を読み取る") { desk.scanner = true }
+                        Button(tr("Scan Invitation Code")) { desk.scanner = true }
                             .sheet(isPresented: $desk.scanner) { InviteScanner(desk: desk) }
                     }
                     #endif
-                    Button("接続して内容を確認") { desk.pair() }.disabled(origin == nil || desk.busy)
+                    Button(tr("Connect")) { desk.pair() }.disabled(origin == nil || desk.busy)
                 }
             }
         }.formStyle(.grouped)

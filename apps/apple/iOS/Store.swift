@@ -35,7 +35,7 @@ import StoreKit
         removed = value
         UserDefaults.standard.set(value, forKey: cache)
         confirmed = true
-        message = value ? "広告削除を購入済み" : ""
+        message = value ? tr("Ads removed") : ""
     }
     private func refresh() async {
         generation += 1
@@ -47,18 +47,18 @@ import StoreKit
             product = item
             var entitled = false
             for await event in StoreKit.Transaction.currentEntitlements {
-                if case .unverified = event { throw Failure("購入情報を検証できません") }
+                if case .unverified = event { throw Failure(tr("Cannot verify purchase.")) }
                 if case .verified(let item) = event, item.productID == sku, item.revocationDate == nil { entitled = true }
             }
             guard generation == epoch else { return }
             if pending && !entitled { return }
             if !purchasing { apply(entitled) }
-        } catch { message = "購入情報を確認できません。再度お試しください。" }
+        } catch { message = tr("Cannot verify purchase.") }
     }
     func restore() async {
         confirmed = false
         do { try await AppStore.sync(); await refresh() }
-        catch { message = "復元を完了できませんでした" }
+        catch { message = tr("Restore failed.") }
     }
     func buy() async {
         guard let product, confirmed, !removed, !purchasing else { return }
@@ -73,12 +73,12 @@ import StoreKit
                 guard item.productID == sku, item.revocationDate == nil else { return }
                 apply(true)
                 await item.finish()
-            case .success(.unverified): message = "検証を完了できませんでした"
-            case .pending: pending = true; message = "購入の確定を待っています"
-            case .userCancelled: message = "購入をキャンセルしました"; confirmed = true
+            case .success(.unverified): message = tr("Verification failed.")
+            case .pending: pending = true; message = tr("Purchase pending")
+            case .userCancelled: message = tr("Purchase canceled."); confirmed = true
             @unknown default: break
             }
-        } catch { message = "購入を完了できませんでした" }
+        } catch { message = tr("Purchase failed.") }
     }
     deinit { updates?.cancel() }
 }
@@ -87,14 +87,14 @@ struct Advertising: View {
     @ObservedObject var store: Store
     var body: some View {
         Form {
-            Section("広告の削除") {
-                Text("買い切りで広告を削除します。同じ Apple Account で復元できます。Android には引き継がれません。")
-                if store.removed { Text("購入済み") }
+            Section(tr("Remove Ads")) {
+                Text(tr("One-time purchase. Restore with the same Apple Account. Not valid on Android."))
+                if store.removed { Text(tr("Purchased")) }
                 else if let product = store.product {
-                    Button("広告を削除　" + product.displayPrice) { Task { await store.buy() } }
+                    Button(tr("Remove Ads · ") + product.displayPrice) { Task { await store.buy() } }
                         .disabled(!store.confirmed || store.purchasing)
-                } else { Text("現在ストアで購入できません。") }
-                Button("購入を復元") { Task { await store.restore() } }
+                } else { Text(tr("Purchases unavailable.")) }
+                Button(tr("Restore Purchases")) { Task { await store.restore() } }
                 if !store.message.isEmpty { Text(store.message).foregroundStyle(.secondary) }
             }
         }
@@ -109,10 +109,9 @@ struct Sponsor: View {
            let sponsor = Bundle.main.object(forInfoDictionaryKey: "Sponsor") as? String, !sponsor.isEmpty,
            let contact = Bundle.main.object(forInfoDictionaryKey: "SponsorReport") as? String,
            let url = URL(string: "mailto:" + contact), !contact.isEmpty {
-            Section("広告") {
+            Section(tr("Ads")) {
                 Text(sponsor)
-                Text("無料版の共通スポンサー枠です。利用情報は使いません。").font(.footnote)
-                Link("この広告を報告", destination: url)
+                Link(tr("Report Ad"), destination: url)
             }
         }
     }

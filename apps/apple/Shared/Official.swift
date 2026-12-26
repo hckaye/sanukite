@@ -55,13 +55,13 @@ private actor CloudAccess {
     #if os(iOS)
     func reservePurchase(core: Core, expected: UUID) async throws {
         let session = try read(accountName, as: Session.self)
-        guard session.id == expected else { throw Failure("ログインし直してください") }
+        guard session.id == expected else { throw Failure(tr("Sign in again.")) }
         let ticket = try await core.get(Reservation.self, "officialPreflight", [
             "endpoint": config.endpoint.absoluteString, "token": session.auth.token, "source": "apple"
         ])
         guard ticket.account == expected, ticket.source == "apple",
               Double(ticket.reservedUntil) > Date().timeIntervalSince1970 * 1000
-        else { throw Failure("購入枠を確認できません。再試行してください。") }
+        else { throw Failure(tr("Cannot verify purchase eligibility.")) }
     }
     #endif
     #if os(macOS)
@@ -70,7 +70,7 @@ private actor CloudAccess {
         let session = try read(accountName, as: Session.self)
         var fields = ["endpoint": config.endpoint.absoluteString, "token": session.auth.token]
         if let period {
-            guard !account.active else { throw Failure("すでに契約済みです") }
+            guard !account.active else { throw Failure(tr("Already subscribed.")) }
             fields["period"] = period
         }
         let result = try await core.get(Checkout.self, period == nil ? "officialManage" : "officialCheckout", fields)
@@ -88,10 +88,10 @@ private actor CloudAccess {
     func delete(_ id: UUID, core: Core) async throws {
         let account = try await verify(core: core)
         let saved = try read(accountName, as: Session.self)
-        guard account.account == id, saved.id == id else { throw Failure("削除対象を確認してください") }
+        guard account.account == id, saved.id == id else { throw Failure(tr("Verify the account to delete.")) }
         let result = try await core.get([String: Bool].self, "officialDelete", ["endpoint": config.endpoint.absoluteString,
             "token": saved.auth.token, "account": id.uuidString.lowercased()])
-        guard result["deleting"] == true else { throw Failure("削除を確認できませんでした") }
+        guard result["deleting"] == true else { throw Failure(tr("Deletion could not be verified.")) }
         try signOut()
     }
     private func fetch(_ core: Core, _ token: String, reference: String?) async throws -> Account? {
@@ -112,21 +112,21 @@ private actor CloudAccess {
         try Secret.put(key, String(decoding: JSONEncoder().encode(value), as: UTF8.self))
     }
     private func read<T: Decodable>(_ key: String, as: T.Type) throws -> T {
-        guard let value = try Secret.get(key) else { throw Failure("公式アカウントにログインしてください") }
+        guard let value = try Secret.get(key) else { throw Failure(tr("Sign in to Sanukite Sync.")) }
         return try JSONDecoder().decode(T.self, from: Data(value.utf8))
     }
     func verify(core: Core, login: LoginToken? = nil, reference: String? = nil) async throws -> Account {
-        guard !refreshing else { throw Failure("契約確認中です。後でもう一度お試しください") }
+        guard !refreshing else { throw Failure(tr("Checking subscription…")) }
         refreshing = true
         defer { refreshing = false }
         let cached = try login == nil ? read(accountName, as: Session.self) : nil
-        guard var auth = login ?? cached?.auth else { throw Failure("ログインしてください") }
+        guard var auth = login ?? cached?.auth else { throw Failure(tr("Sign in to continue.")) }
         var response = try await fetch(core, auth.token, reference: reference)
         if response == nil && !auth.refresh.isEmpty {
             auth = try await core.get(LoginToken.self, "oidcRefresh", ["refresh": auth.refresh])
             response = try await fetch(core, auth.token, reference: reference)
         }
-        guard let response, cached == nil || cached?.id == response.account else { throw Failure("再ログインしてください") }
+        guard let response, cached == nil || cached?.id == response.account else { throw Failure(tr("Sign in again.")) }
         try Task.checkCancellation()
         try put(accountName, Session(id: response.account, auth: auth))
         return response
@@ -137,12 +137,12 @@ private actor CloudAccess {
         let secretName = "official-vault-" + core.root.path
         let secret: Recovery
         if let slot, let key {
-            guard account.active else { throw Failure("契約の状態を確認してください") }
+            guard account.active else { throw Failure(tr("Check your subscription.")) }
             secret = Recovery(account: account.account, vault: slot, key: key)
         } else {
             secret = try read(secretName, as: Recovery.self)
         }
-        guard secret.account == session.id else { throw Failure("別のアカウントの Vault です") }
+        guard secret.account == session.id else { throw Failure(tr("This vault belongs to another account.")) }
         var input: [String: Any] = [
             "endpoint": config.endpoint.absoluteString, "token": session.auth.token,
             "vault": secret.vault, "key": secret.key
@@ -193,13 +193,13 @@ private actor CloudAccess {
         #endif
     }
     fileprivate func verify(core: Core, login: LoginToken? = nil, reference: String? = nil) async throws {
-        guard let access else { throw Failure("公式同期は未設定です") }
+        guard let access else { throw Failure(tr("Sanukite Sync is not configured.")) }
         mayAdvertise = false
         account = try await access.verify(core: core, login: login, reference: reference)
         mayAdvertise = account?.active == false
     }
     func renew(core: Core) async throws {
-        guard let access else { throw Failure("公式同期は未設定です") }
+        guard let access else { throw Failure(tr("Sanukite Sync is not configured.")) }
         let account = try await access.connect(core)
         try Task.checkCancellation()
         let path = core.root.path
@@ -223,15 +223,15 @@ private actor CloudAccess {
             let result = try await product.purchase(options: [.appAccountToken(owner)])
             switch result {
             case .success(.verified(let item)): await claim(item, core: core)
-            case .success(.unverified): message = "購入を検証できませんでした"
-            case .pending: message = "購入の確定を待っています"
-            case .userCancelled: message = "キャンセルしました"
+            case .success(.unverified): message = tr("Purchase verification failed.")
+            case .pending: message = tr("Purchase pending")
+            case .userCancelled: message = tr("Canceled")
             @unknown default: break
             }
         } catch is CancellationError { return }
         catch let error as Failure { message = error.localizedDescription }
-        catch is Unauthorized { message = "ログインし直してください。" }
-        catch { message = "契約を確認できません。購入済みの場合は契約を復元してください。" }
+        catch is Unauthorized { message = tr("Sign in again.") }
+        catch { message = tr("Cannot verify subscription. Restore your purchase if already subscribed.") }
     }
     fileprivate func restore(core: Core) async {
         do {
@@ -243,11 +243,11 @@ private actor CloudAccess {
                     await claim(item, core: core)
                 }
             }
-        } catch { message = "ログイン後に購入を復元してください。" }
+        } catch { message = tr("Sign in before restoring purchases.") }
     }
     private func claim(_ item: StoreKit.Transaction, core: Core) async {
         guard let owner = account?.account, item.appAccountToken == owner else {
-            message = "購入した公式アカウントにログインしてください"
+            message = tr("Sign in with the account used for the purchase.")
             return
         }
         do {
@@ -256,7 +256,7 @@ private actor CloudAccess {
                 await item.finish()
                 message = ""
             }
-        } catch { message = "契約を確認できません。後でもう一度復元してください。" }
+        } catch { message = tr("Subscription unavailable. Try restoring it later.") }
     }
     #endif
 }
@@ -279,14 +279,14 @@ private struct DeviceLogin: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Text("QR ログイン").font(.title2)
+            Text(tr("Sign In with QR Code")).font(.title2)
             ScrollView {
                 if let image {
                     image.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 260, maxHeight: 260)
                 } else if !failed { ProgressView() }
                 Text(instructions).multilineTextAlignment(.center).textSelection(.enabled)
             }
-            Button(failed ? "閉じる" : "キャンセル") {
+            Button(failed ? tr("Close") : tr("Cancel")) {
                 request?.cancel()
                 dismiss()
             }
@@ -305,29 +305,29 @@ private struct DeviceLogin: View {
             var step = try await core.get(Step.self, "oidcDeviceBegin", ["settings": fields])
             try Task.checkCancellation()
             guard let data = step.qr, let url = step.url, let code = step.user_code,
-                  let expires = step.expires else { throw Failure("QR を取得できません") }
+                  let expires = step.expires else { throw Failure(tr("Cannot fetch QR code.")) }
             #if os(iOS)
-            guard let bitmap = UIImage(data: data) else { throw Failure("QR を表示できません") }
+            guard let bitmap = UIImage(data: data) else { throw Failure(tr("Cannot display QR code.")) }
             image = Image(uiImage: bitmap)
             #else
-            guard let bitmap = NSImage(data: data) else { throw Failure("QR を表示できません") }
+            guard let bitmap = NSImage(data: data) else { throw Failure(tr("Cannot display QR code.")) }
             image = Image(nsImage: bitmap)
             #endif
             let time = Date(timeIntervalSince1970: expires).formatted(date: .omitted, time: .standard)
-            instructions = "別の端末で読み取り、URL とコードを確認して承認してください。\n\(url)\n\(code)　有効期限 \(time)"
+            instructions = tr("Scan on another device. Check the URL and code before approving.\n{0}\n{1} · Expires {2}", url, code, time)
             while let pending = step.pending, let interval = step.interval {
                 try await Task.sleep(nanoseconds: interval * 1_000_000_000)
                 step = try await core.get(Step.self, "oidcDevicePoll", ["pending": pending])
             }
             try Task.checkCancellation()
-            guard let token = step.token, let refresh = step.refresh else { throw Failure("認証を確認できません") }
+            guard let token = step.token, let refresh = step.refresh else { throw Failure(tr("Sign-in could not be verified.")) }
             try await cloud.verify(core: core, login: LoginToken(token: token, refresh: refresh))
             dismiss()
         } catch {
             if !Task.isCancelled {
                 image = nil
                 failed = true
-                instructions = "ログインできませんでした。もう一度お試しください。"
+                instructions = tr("Sign-in failed.")
             }
         }
     }
@@ -348,28 +348,28 @@ struct OfficialView: View {
     @State private var manage = false
     #endif
     var body: some View {
-        Section("Sanukite Sync") {
-            if let config = cloud.config {
+        if let config = cloud.config {
+            Section("Sanukite Sync") {
                 if let account = cloud.account {
                     if account.active {
-                        Text("契約中　\(account.used / 1_000_000) MB / 5 GB")
+                        Text(tr("Active · {0} MB / 5 GB", account.used / 1_000_000))
                         if let expiry = account.expires {
-                            Text("次の契約期限　" + Date(timeIntervalSince1970: expiry / 1000).formatted())
+                            Text(tr("Expires ") + Date(timeIntervalSince1970: expiry / 1000).formatted())
                         }
                         #if os(iOS)
                         if account.source == "apple" {
-                            Button("契約を管理") { manage = true }
+                            Button(tr("Manage Subscription")) { manage = true }
                                 .manageSubscriptionsSheet(isPresented: $manage)
                         }
                         #else
-                        if account.source == "stripe" { Button("契約を管理") { hostedPage(nil) } }
+                        if account.source == "stripe" { Button(tr("Manage Subscription")) { hostedPage(nil) } }
                         #endif
                         if !desk.linked { keyEntry }
                     } else {
-                        Text("3 Vault 合計 5 GB、履歴最長 30 日、広告非表示。")
+                        Text(tr("3 vaults, 5 GB total, up to 30 days of history, no ads."))
                         #if os(iOS)
                         if let seller = config.seller, !seller.isEmpty {
-                            Text(seller + "　自動更新。App Store で解約できます。満了後 30 日で本番データを削除し、その後 30 日以内にバックアップが失効します。")
+                            Text(seller + tr(" · Renews automatically. Cancel in the App Store. Data is deleted 30 days after expiry. Backups expire within the following 30 days."))
                             ForEach(cloud.products, id: \.id) { product in
                                 Button(product.displayName + "　" + product.displayPrice) {
                                     Task { await cloud.buy(product, desk: desk) }
@@ -379,31 +379,31 @@ struct OfficialView: View {
                         #else
                         if let seller = config.seller, !seller.isEmpty,
                            let month = config.webMonthlyDisplay, let year = config.webAnnualDisplay {
-                            Text(seller + "　自動更新。契約管理から解約できます。満了後 30 日間は受信でき、その後 30 日以内にバックアップが失効します。")
-                            Button("月払い　" + month) { hostedPage("month") }
-                            Button("年払い　" + year) { hostedPage("year") }
-                            Button("支払い完了後に契約を確認") {
+                            Text(seller + tr(" · Renews automatically. Cancel in Manage Subscription. Downloads remain available for 30 days after expiry. Backups expire within the following 30 days."))
+                            Button(tr("Monthly · ") + month) { hostedPage("month") }
+                            Button(tr("Annual · ") + year) { hostedPage("year") }
+                            Button(tr("Check Payment")) {
                                 desk.perform { cloud.account = try await cloud.access?.verifyCheckout(core: desk.core) }
                             }
-                        } else { Text("契約済みのアカウントでログインしてください。") }
+                        } else { Text(tr("Sign in with a subscribed account.")) }
                         #endif
                     }
                     #if os(iOS)
-                    if cloud.preparing { ProgressView("購入枠を確認中") }
-                    Button("契約を復元") { Task { await cloud.restore(core: desk.core) } }
+                    if cloud.preparing { ProgressView(tr("Checking availability…")) }
+                    Button(tr("Restore Subscription")) { Task { await cloud.restore(core: desk.core) } }
                     #endif
                     if !desk.linked {
-                        Button("ログアウト") {
+                        Button(tr("Sign Out")) {
                             desk.perform {
                                 try await cloud.access?.signOut()
                                 cloud.account = nil
                             }
                         }
                     }
-                    Button("公式アカウントを削除", role: .destructive) { delete = true }
-                        .confirmationDialog("全 Vault のクラウドデータと公式アカウントを削除しますか？",
+                    Button(tr("Delete Account"), role: .destructive) { delete = true }
+                        .confirmationDialog(tr("Delete your account and all vaults in the cloud?"),
                                             isPresented: $delete, titleVisibility: .visible) {
-                            Button("完全に削除", role: .destructive) {
+                            Button(tr("Delete Permanently"), role: .destructive) {
                                 let id = desk.syncID, current = desk.core
                                 desk.perform {
                                     try await cloud.access?.delete(account.account, core: current)
@@ -412,19 +412,19 @@ struct OfficialView: View {
                                 }
                             }
                         } message: {
-                            Text("元に戻せません。端末のノートは残ります。ストアの自動更新は別途解約してください。")
+                            Text(tr("This cannot be undone. Local notes will remain. Cancel automatic renewal separately in the store."))
                         }
                 } else {
-                    Button("公式アカウントでログイン") { login(config) }
+                    Button(tr("Sign In")) { login(config) }
                     if config.oidc["device_url"] != nil {
-                        Button("別の端末で QR ログイン") { deviceLogin = true }
+                        Button(tr("Sign In on Another Device")) { deviceLogin = true }
                             .sheet(isPresented: $deviceLogin) {
                                 DeviceLogin(core: desk.core, cloud: cloud, config: config)
                             }
                     }
                 }
                 if !cloud.message.isEmpty { Text(cloud.message) }
-            } else { Text("このビルドでは公式同期を販売していません。").font(.footnote) }
+            }
         }
     }
     #if os(macOS)
@@ -441,7 +441,7 @@ struct OfficialView: View {
             var fields = config.oidc
             fields["redirect_uri"] = "app.sanukite.oauth://callback"
             let request = try await desk.core.get(Challenge.self, "oidcBegin", ["settings": fields])
-            guard request.url.scheme == "https" else { throw Failure("ログイン先が不正です") }
+            guard request.url.scheme == "https" else { throw Failure(tr("Invalid sign-in address.")) }
             let reply = try await browser.authenticate(using: request.url, callbackURLScheme: "app.sanukite.oauth")
             let token = try await desk.core.get(LoginToken.self, "oidcComplete", [
                 "pending": request.pending, "callback": reply.absoluteString
@@ -450,12 +450,12 @@ struct OfficialView: View {
         }
     }
     @ViewBuilder private var keyEntry: some View {
-        Picker("Vault", selection: $slot) {
+        Picker(tr("Vault"), selection: $slot) {
             ForEach(["1", "2", "3"], id: \.self) { Text($0).tag($0) }
         }
-        Text("既存の Vault では同じ復旧キーが必要です。端末とキーを失うと運営側も復号できません。")
-        SecureField("復旧キー", text: $key).onChange(of: key) { _, _ in confirmed = false }
-        Button("新しい Vault 用に生成") {
+        Text(tr("Use the original key for an existing vault. If you lose both your devices and your key, no one can recover your data."))
+        SecureField(tr("Recovery Key"), text: $key).onChange(of: key) { _, _ in confirmed = false }
+        Button(tr("Generate Key for New Vault")) {
             desk.perform {
                 let result = try await desk.core.get(NewKey.self, "officialKey")
                 key = result.key
@@ -463,8 +463,8 @@ struct OfficialView: View {
             }
         }
         if reveal { Text(key).textSelection(.enabled) }
-        Toggle("安全な場所に復旧キーを保存しました", isOn: $confirmed)
-        Button("暗号化する内容を確認") {
+        Toggle(tr("I saved a copy of the recovery key."), isOn: $confirmed)
+        Button(tr("Review Encryption")) {
             guard let access = cloud.access else { return }
             let target = slot, recovery = key
             desk.configureSync(provider: "official", destination: "Vault " + target) { current in

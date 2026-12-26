@@ -47,14 +47,14 @@ SWIFT
 xcrun swiftc -O "$work/windows.swift" -o "$work/windows"
 
 touch "$work/started"
-"$app/Contents/MacOS/Sanukite" > "$work/app.log" 2>&1 &
+SANUKITE_LANGUAGE=ja "$app/Contents/MacOS/Sanukite" > "$work/app.log" 2>&1 &
 pid=$!
 passed=
 cleanup() {
     if [[ -z "$passed" ]]; then
         echo 'Output of the app:'
         tail -n 40 "$work/app.log" || true
-        ls -la "$support" "$support/Vaults" "$support/Vaults/メモ" "$state" 2>&1 || true
+        ls -la "$support" "$support/Vaults" "$support/Vaults/ノート" "$state" 2>&1 || true
         ls -t "$reports" 2>/dev/null | grep -i sanukite | head -n 3 || true
     fi
     if [[ -z "$passed" && -x "$work/ui" ]] && kill -0 "$pid" 2>/dev/null; then
@@ -84,7 +84,7 @@ await "$work/windows" "$pid"
 "$work/windows" "$pid"
 # The app makes a Vault of its own on the first launch and opens it through the Rust core
 # it links, which then keeps a folder of state for that Vault.
-await test -d "$support/Vaults/メモ"
+await test -d "$support/Vaults/ノート"
 opened() { [[ -n "$(find "$state" -mindepth 1 -maxdepth 1 -newer "$work/started" 2>/dev/null)" ]]; }
 await opened
 sleep 10
@@ -104,7 +104,7 @@ on run argv
     end tell
 end run
 OSA
-typed() { grep -rqF 'keys sent by system events' "$support/Vaults/メモ"; }
+typed() { grep -rqF 'keys sent by system events' "$support/Vaults/ノート"; }
 await typed
 
 # The elements of the window, read through the accessibility interface. A request names an
@@ -356,7 +356,7 @@ opened() { [[ "$(ui sheets)" != 0 ]]; }
 # error: the one that ends the connection reported error -25205. What follows decides.
 confirm() { ui press AXButton "$1" 2> /dev/null || :; }
 saved() { grep -rqF -- "$1" "$2"; }
-vault="$support/Vaults/メモ"
+vault="$support/Vaults/ノート"
 # The window reports a problem as a line with a button that dismisses it.
 settled() {
     if ui has AXButton '閉じる' > /dev/null 2>&1; then
@@ -377,7 +377,7 @@ await saved '- [ ] 4 after the menu' "$vault"
 echo 'Changing the view from the menu: the reading view takes no text, the source view does'
 keys menu '閲覧'
 keys type '5 typed in the reading view'
-keys menu '原文'
+keys menu 'ソース編集'
 keys enter
 keys type '6 typed in the source view'
 keys menu '保存'
@@ -386,20 +386,20 @@ if grep -rqF '5 typed in the reading view' "$support/Vaults"; then
     echo 'The reading view took text from the keyboard'
     exit 1
 fi
-keys menu 'ライブ'
+keys menu 'ライブプレビュー'
 settled
 
 echo 'Opening the list of notes from the menu, and closing it'
 keys menu 'ノートを開く'
 await opened
-await ui has AXTextField 'ノート・別名・本文を検索'
+await ui has AXTextField 'ノートを検索'
 ui press AXButton '閉じる' last
 await closed
 
 echo 'Making a second Vault in the Vault panel, writing there, and returning to the first'
-ui press AXButton 'Vault と設定'
-await ui has AXTextField '新しい Vault 名'
-ui focus AXTextField '新しい Vault 名'
+ui press AXButton '保管庫'
+await ui has AXTextField '新しい保管庫の名前'
+ui focus AXTextField '新しい保管庫の名前'
 keys type Second
 await ui press AXButton '作成'
 await test -d "$support/Vaults/Second"
@@ -408,8 +408,8 @@ ui focus AXTextArea 'Markdown 本文'
 keys type '2 in the second vault'
 keys menu '保存'
 await saved '2 in the second vault' "$support/Vaults/Second"
-ui press AXButton 'Vault と設定'
-await ui press AXButton 'メモ'
+ui press AXButton '保管庫'
+await ui press AXButton 'ノート'
 await closed
 ui focus AXTextArea 'Markdown 本文'
 keys enter
@@ -429,15 +429,15 @@ invited() { grep -q '^sanukite://pair' "$1"; }
 await invited "$work/invite"
 kept() { security find-generic-password -s app.sanukite.server > /dev/null 2>&1; }
 if kept; then echo 'The keychain already has credentials of the app'; exit 1; fi
-await ui has AXButton '端末のみ'
+await ui has AXButton 'この端末のみ'
 # The invitation goes through the clipboard, as from a message, and leaves it afterwards.
 grep '^sanukite://pair' "$work/invite" | tr -d '\n' | pbcopy
 keys menu '同期'
-await ui has AXTextField '招待文字列'
-ui focus AXTextField '招待文字列'
+await ui has AXTextField '招待リンク'
+ui focus AXTextField '招待リンク'
 keys paste
 pbcopy < /dev/null
-await ui press AXButton '接続して内容を確認' last
+await ui press AXButton '接続' last
 await ui press AXButton '同期を開始'
 await kept
 listed() { "$server" --data "$work/server" devices | grep -q Apple; }
@@ -473,14 +473,14 @@ echo 'Ending the connection in the sync panel, which removes the credentials fro
 ui press AXButton '同期済み'
 await ui has AXButton '今すぐ同期'
 await ui press AXButton '接続を解除'
-await ui has AXButton '解除する'
-confirm '解除する'
-await ui has AXTextField '招待文字列'
+await ui has AXButton '解除'
+confirm '解除'
+await ui has AXTextField '招待リンク'
 released() { ! kept; }
 await released
 ui press AXButton '閉じる' last
 await closed
-await ui has AXButton '端末のみ'
+await ui has AXButton 'この端末のみ'
 settled
 
 # Each stage that follows runs by itself. One that fails shows the window, and the next one
@@ -506,8 +506,8 @@ attempt() {
 }
 # A new note with the keyboard in its text.
 fresh() {
-    keys menu '新規メモ'
-    await ui has AXStaticText '新規メモ'
+    keys menu '新規ノート'
+    await ui has AXStaticText '新規ノート'
     ui focus AXTextArea 'Markdown 本文'
 }
 bullets() { grep -rqF -- '・香川' "$vault" && ! grep -rqF -- '- 香川' "$vault"; }
@@ -534,7 +534,7 @@ convert() {
     ui focus AXTextArea 'Markdown 本文'
     keys all
     keys menu 'コマンド'
-    await ui press AXButton '選択した中黒の箇条書きを Markdown に変換'
+    await ui press AXButton '中黒の箇条書きを Markdown に変換'
     await ui press AXButton '全選択'
 }
 
@@ -546,7 +546,7 @@ keys menu '保存'
 await saved '- [ ] 9 listed by the command' "$vault"
 keys all
 keys menu 'コマンド'
-await ui press AXButton '選択範囲の未完了タスクを一覧表示'
+await ui press AXButton '選択範囲の未完了タスクを表示'
 await ui has AXStaticText '9 listed by the command'
 await ui press AXButton '閉じる' last
 await closed
@@ -560,24 +560,24 @@ pbcopy < /dev/null
 keys menu '保存'
 await saved '・香川' "$vault"
 convert
-await ui press AXButton '選択を承認'
+await ui press AXButton '選択した変更を承認'
 await ui has AXStaticText '承認済み' within
 await saved '- 香川' "$vault"
 await ui press AXButton '閉じる' last
 await closed
 keys menu 'コマンド'
-await ui press AXButton '直前の提案を取り消す'
+await ui press AXButton '直前の承認を取り消す'
 await bullets
 await closed
 STAGE
 
 attempt 'Taking an approved change back in the history of approvals' <<'STAGE'
 convert
-await ui press AXButton '選択を承認'
+await ui press AXButton '選択した変更を承認'
 await saved '- 香川' "$vault"
 await ui press AXButton '閉じる' last
 await closed
-keys menu '提案と承認履歴'
+keys menu '変更履歴'
 await ui press AXRadioButton '承認履歴（直近50件）'
 await ui press AXButton '全選択'
 await ui press AXButton '選択した変更を取り消す'
@@ -590,7 +590,7 @@ STAGE
 attempt 'Rejecting a proposal' <<'STAGE'
 convert
 await ui press AXButton '却下'
-await ui has AXStaticText '選択した 1 件の提案を却下しますか？'
+await ui has AXStaticText '選択した1件の提案を却下しますか？'
 confirm '却下'
 await ui has AXStaticText '却下済み' within
 await ui press AXButton '閉じる' last
@@ -600,8 +600,8 @@ STAGE
 
 attempt 'Seeing the earlier versions of the note, renaming it and deleting it' <<'STAGE'
 keys menu 'コマンド'
-await ui press AXButton '下書きと版の履歴'
-await ui has AXButton '新規メモとして復元'
+await ui press AXButton '下書きと履歴'
+await ui has AXButton '新しいノートとして復元'
 await ui press AXButton '閉じる' last
 await closed
 old="$(grep -rlF -- '・香川' "$vault" | head -n 1)"
@@ -627,13 +627,13 @@ attempt 'Inserting a link from the menu, completing it with Tab, opening a note 
 fresh
 keys menu 'リンクを挿入'
 keys type 'from the comm'
-await ui has AXButton 'from the command line　Tab で挿入'
+await ui has AXButton 'from the command line　Tab'
 keys tab
 keys menu '保存'
 await saved '[[from the command line]]' "$vault"
 keys menu 'ノートを開く'
 await opened
-ui focus AXTextField 'ノート・別名・本文を検索'
+ui focus AXTextField 'ノートを検索'
 keys type 'written by the command'
 await ui press AXButton 'from the command line.md, written by the command line'
 await closed
@@ -650,10 +650,10 @@ STAGE
 attempt 'Opening an HTML app of the Vault, changing its source, and seeing the change' <<'STAGE'
 mkdir "$vault/Board"
 printf '<!doctype html>\n<title>Board</title>\n<h1>11 drawn by the page</h1>\n' > "$vault/Board/index.html"
-ui press AXButton 'Vault と設定'
+ui press AXButton '保管庫'
 await ui press AXButton 'HTML アプリとソース'
 await ui press AXButton 'Board/index.html'
-await ui has AXStaticText '静的なページ'
+await ui has AXStaticText '静的ページ'
 await ui has AXStaticText '11 drawn by the page'
 ui press AXButton 'ソース'
 await ui has AXTextArea 'ソース'
@@ -670,19 +670,18 @@ await closed
 STAGE
 
 attempt 'Opening the panel that asks an AI tool on a Mac without such a tool' <<'STAGE'
-ui press AXButton 'AI に相談'
-await ui has AXTextField 'この Vault について質問'
-ui press AXCheckBox 'この Vault で選択した AI ツールを使用する'
-ui focus AXTextField 'この Vault について質問'
+ui press AXButton 'AI パネル'
+await ui has AXTextField 'メッセージ'
+ui focus AXTextField 'メッセージ'
 keys type '15 asked without a tool'
-await ui has AXPopUpButton 'Codex  未検出'
+await ui has AXPopUpButton 'Codex（未インストール）'
 ui dump
 if ui press AXButton '送信' > /dev/null 2>&1; then
     echo 'The request can be sent although the tool is not installed'
     exit 1
 fi
 ui press AXButton '閉じる' last
-asked() { ui has AXTextField 'この Vault について質問' > /dev/null 2>&1; }
+asked() { ui has AXTextField 'メッセージ' > /dev/null 2>&1; }
 left() { ! asked; }
 await left
 STAGE
@@ -728,26 +727,49 @@ STAGE
 
 attempt 'Opening a chosen folder as a Vault, writing there, and exporting it to another folder' <<'STAGE'
 mkdir "$work/folder" "$work/exported"
-ui press AXButton 'Vault と設定'
-await ui press AXButton '同期していないローカルフォルダを開く'
+ui press AXButton '保管庫'
+await ui press AXButton 'ローカルフォルダを開く'
 choose "$work/folder"
 # A folder that no note of the app was opened in before opens on the list of its notes.
-await ui has AXTextField 'ノート・別名・本文を検索'
+await ui has AXTextField 'ノートを検索'
 await ui press AXButton '閉じる' last
 await closed
 ui focus AXTextArea 'Markdown 本文'
 keys type '13 in the chosen folder'
 keys menu '保存'
 await saved '13 in the chosen folder' "$work/folder"
-ui press AXButton 'Vault と設定'
-await ui press AXButton '別のフォルダに書き出す'
+ui press AXButton '保管庫'
+await ui press AXButton '保管庫を書き出す'
 choose "$work/exported"
 await saved '13 in the chosen folder' "$work/exported"
-await ui has AXStaticText 'フォルダを書き出しました'
+await ui has AXStaticText 'フォルダを書き出しました。'
 # The line of the message and the panel each have a button that closes, so the panel is left
 # by the Vault that it opens.
-await ui press AXButton 'メモ'
+await ui press AXButton 'ノート'
 await closed
+STAGE
+attempt 'Switching tabs and restoring the split preview after focus mode' <<'STAGE'
+fresh
+keys type '16 first tab'
+keys menu '保存'
+await saved '16 first tab' "$vault"
+fresh
+keys type '17 second tab'
+keys menu '保存'
+await saved '17 second tab' "$vault"
+keys menu '前のタブ'
+await ui has AXTextArea '16 first tab' within
+keys menu '次のタブ'
+await ui has AXTextArea '17 second tab' within
+keys menu 'プレビューを横に表示'
+await ui has AXTextArea 'プレビュー'
+keys menu '集中モード'
+previewHidden() { ! ui has AXTextArea 'プレビュー' > /dev/null 2>&1; }
+await previewHidden
+keys menu '集中モード'
+await ui has AXTextArea 'プレビュー'
+keys menu 'プレビューを横に表示'
+await previewHidden
 STAGE
 if (( failed > 0 )); then echo "$failed stages failed"; exit 1; fi
 settled

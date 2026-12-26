@@ -8,24 +8,23 @@ struct MissingNotes: View {
     @State private var loading = true
     var body: some View {
         List {
-            Text("この端末に残る版から復元できます。移動先のファイルは残ります。")
             if loading {
-                ProgressView("読み込み中")
+                ProgressView(tr("Loading…"))
             } else if let path {
                 Section(path) {
                     if let preview, preview.path == path {
-                        Button("元の場所に復元") { desk.restoreMissing(preview) }
-                        Button("新規メモとして復元") { desk.recover(preview.text) }
+                        Button(tr("Restore to Original Location")) { desk.restoreMissing(preview) }
+                        Button(tr("Restore as New Note")) { desk.recover(preview.text) }
                     }
-                    Button("一覧に戻る") { self.path = nil }
+                    Button(tr("Back to List")) { self.path = nil }
                 }
                 if let preview, preview.path == path {
                     let excerpt = preview.text.prefix(4096)
-                    Text(verbatim: excerpt.isEmpty ? "（空のノート）" : String(excerpt)).textSelection(.enabled)
-                    if excerpt.endIndex != preview.text.endIndex { Text("プレビューは冒頭のみです。").font(.footnote) }
+                    Text(verbatim: excerpt.isEmpty ? tr("(Empty note)") : String(excerpt)).textSelection(.enabled)
+                    if excerpt.endIndex != preview.text.endIndex { Text(tr("Partial preview")).font(.footnote) }
                 }
             } else {
-                if names.isEmpty && desk.problem.isEmpty { Text("復元できるノートはありません。") }
+                if names.isEmpty && desk.problem.isEmpty { Text(tr("No notes to restore.")) }
                 ForEach(names, id: \.self) { name in Button(name) { path = name } }
             }
         }
@@ -84,33 +83,32 @@ struct SyncHistory: View {
         List {
             Section { Text(path).font(.headline) }
             if request != nil {
-                ProgressView("履歴を取得中")
-                Button("キャンセル", role: .cancel) { desk.panel = nil }
+                ProgressView(tr("Loading history…"))
+                Button(tr("Cancel"), role: .cancel) { desk.panel = nil }
             } else if let failed {
-                Text("履歴を取得できません。接続とログイン状態を確認してください。")
-                Button("再試行") { request = failed }
-                Button("一覧に戻る") { self.failed = nil }
+                Text(tr("Cannot load history."))
+                Button(tr("Retry")) { request = failed }
+                Button(tr("Back to List")) { self.failed = nil }
             } else if let preview {
                 Section(preview.date) {
                     if let text {
-                        Text("元のノートを残して、この版の全文を保存します。")
-                        Button("新規メモとして復元") {
+                        Button(tr("Restore as New Note")) {
                             if selected { desk.recover(text) }
                         }.disabled(desk.busy)
                     } else {
-                        Text("この版でノートが削除されました。以前の版を選んでください。")
+                        Text(tr("This revision deleted the note."))
                     }
-                    Button("一覧に戻る") { self.preview = nil; text = nil }
+                    Button(tr("Back to List")) { self.preview = nil; text = nil }
                 }
                 if let text {
                     let excerpt = text.prefix(4096)
-                    Section("プレビュー") {
-                        Text(verbatim: text.isEmpty ? "（空のノート）" : String(excerpt)).textSelection(.enabled)
-                        if excerpt.endIndex != text.endIndex { Text("プレビューは冒頭のみです。").font(.footnote) }
+                    Section(tr("Preview")) {
+                        Text(verbatim: text.isEmpty ? tr("(Empty note)") : String(excerpt)).textSelection(.enabled)
+                        if excerpt.endIndex != text.endIndex { Text(tr("Partial preview")).font(.footnote) }
                     }
                 }
             } else {
-                if entries.isEmpty && !more { Text("同期された版はありません。") }
+                if entries.isEmpty && !more { Text(tr("No synced versions.")) }
                 ForEach(entries, id: \.seq) { row in
                     Button {
                         request = .revision(row)
@@ -118,11 +116,11 @@ struct SyncHistory: View {
                         VStack(alignment: .leading) {
                             Text(row.date)
                             let size = ByteCountFormatter.string(fromByteCount: row.size, countStyle: .file)
-                            Text("版 \(row.seq)　暗号化後 \(size)").font(.caption).foregroundStyle(.secondary)
+                            Text(tr("Version {0} · {1} encrypted", row.seq, size)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
-                if more { Button("以前の版を読み込む") { request = .page(entries.last?.seq ?? 0) } }
+                if more { Button(tr("Load Older Versions")) { request = .page(entries.last?.seq ?? 0) } }
             }
         }
         .task(id: request) { await load() }

@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
     GENERATE_INFOPLIST_FILE: YES
     CODE_SIGN_STYLE: Automatic
     PRODUCT_NAME: Sanukite
@@ -32,8 +32,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Sanukite
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_NSCameraUsageDescription: "Sanukite Server の招待 QR を読み取ります。"
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "選択した Sanukite Server とノートを同期します。"
+        INFOPLIST_KEY_NSCameraUsageDescription: "Scan a Sanukite Server invitation code."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Sync notes with your Sanukite Server."
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
   Sanukite-Mac:
@@ -61,7 +61,7 @@ targets:
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "選択した Sanukite Server とノートを同期します。"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Sync notes with your Sanukite Server."
   SanukiteTests:
     type: bundle.unit-test
     platform: iOS

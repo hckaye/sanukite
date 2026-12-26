@@ -210,14 +210,14 @@ extension Desk {
                 guard self.panel == .app, self.pageEntry == entry, self.page?.session == shown?.session else { return }
                 if !current {
                     await self.reopen(entry, in: vault)
-                    if shown != nil { self.sourceNotice = "ファイルが変更されたため、読み込み直しました。" }
+                    if shown != nil { self.sourceNotice = tr("Reloaded after an external change.") }
                 }
             }
             let latest = try await vault.get(Note.self, "sourceRead", ["path": file.path])
             guard self.panel == .app, self.sourceFile?.path == file.path,
                   self.sourceFile?.version == file.version, latest.version != file.version else { return }
             if self.sourceDirty {
-                self.sourceNotice = "このファイルは外部で変更されました。保存するときに両方の内容を確認できます。"
+                self.sourceNotice = tr("The file was also edited elsewhere.")
             } else { self.load(latest) }
         }
     }
@@ -234,12 +234,10 @@ struct SourceList: View {
     var body: some View {
         List {
             Section {
-                if desk.sources.isEmpty { Text("この Vault に HTML、CSS、JavaScript、JSON のファイルはありません。") }
+                if desk.sources.isEmpty { Text(tr("No HTML apps or source files.")) }
                 ForEach(desk.sources, id: \.self) { path in
                     Button(path) { desk.openSource(path) }
                 }
-            } footer: {
-                Text("HTML はスクリプトを止めて表示します。CSS、JavaScript、JSON はソースを開きます。")
             }
         }
     }
@@ -257,12 +255,12 @@ struct HtmlApp: View {
                     Text(state(source)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if source { Button("保存") { desk.saveSource() }.disabled(!desk.sourceDirty) }
-                if desk.pageEntry != nil { Button(source ? "表示" : "ソース") { desk.showPage(source) } }
+                if source { Button(tr("Save")) { desk.saveSource() }.disabled(!desk.sourceDirty) }
+                if desk.pageEntry != nil { Button(source ? tr("View") : tr("Source")) { desk.showPage(source) } }
             }
             .padding(.horizontal).padding(.vertical, 6)
             if source, let page = desk.page, page.sources.count > 1 {
-                Picker("ファイル", selection: Binding(get: { desk.sourceFile?.path ?? "" },
+                Picker(tr("File"), selection: Binding(get: { desk.sourceFile?.path ?? "" },
                                                     set: { desk.editSource($0) })) {
                     ForEach(page.sources, id: \.self) { path in
                         Text(String(path.dropFirst(page.folder.count))).tag(path)
@@ -288,8 +286,8 @@ struct HtmlApp: View {
                         .id(page.session)
                     } else {
                         VStack(spacing: 12) {
-                            Text(desk.pageError.isEmpty ? "このページを表示できません。" : desk.pageError)
-                            Button("ソースを開く") { desk.showPage(false) }
+                            Text(desk.pageError.isEmpty ? tr("Cannot display this page.") : desk.pageError)
+                            Button(tr("Open Source")) { desk.showPage(false) }
                         }
                         .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -297,23 +295,24 @@ struct HtmlApp: View {
             }
             if !source, let page = desk.page {
                 let skipped = page.missing.count + page.blocked.count
-                Text((page.scripts ? "この版の Sanukite は、この OS ではページの JavaScript を実行しません。" : "")
-                     + "ネットワークには接続しません。" + (skipped > 0 ? "　読み込まない参照 \(skipped) 件" : ""))
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.vertical, 5)
+                if skipped > 0 {
+                    Text(tr("Skipped resources: {0}", skipped))
+                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.vertical, 5)
+                }
             }
         }
         .interactiveDismissDisabled(desk.sourceDirty)
-        .confirmationDialog("「\(desk.sourceFile?.path ?? "")」に保存していない変更があります。",
+        .confirmationDialog(tr("Save changes to “{0}”?", desk.sourceFile?.path ?? ""),
                             isPresented: $desk.sourceLeaving, titleVisibility: .visible) {
-            Button("保存") { desk.settleSource(save: true) }
-            Button("破棄", role: .destructive) { desk.settleSource(save: false) }
-            Button("キャンセル", role: .cancel) { desk.sourceNext = nil }
+            Button(tr("Save")) { desk.settleSource(save: true) }
+            Button(tr("Discard"), role: .destructive) { desk.settleSource(save: false) }
+            Button(tr("Cancel"), role: .cancel) { desk.sourceNext = nil }
         }
     }
     private func state(_ source: Bool) -> String {
-        if source { return desk.sourceDirty ? "未保存" : "ソース" }
-        guard let page = desk.page else { return "表示できません" }
-        return page.scripts ? "スクリプトを止めて表示しています" : "静的なページ"
+        if source { return desk.sourceDirty ? tr("Unsaved") : tr("Source") }
+        guard let page = desk.page else { return tr("Unavailable") }
+        return page.scripts ? tr("Scripts disabled") : tr("Static page")
     }
 }
 
@@ -355,7 +354,7 @@ struct PageView {
             Task { @MainActor in
                 guard let view, !handler.closed else { return }
                 guard let list, let start else {
-                    handler.failed("通信を止める規則を用意できないため、ページを表示しません。")
+                    handler.failed(tr("Page blocked. Network isolation is unavailable."))
                     return
                 }
                 view.configuration.userContentController.add(list)
@@ -426,7 +425,7 @@ struct PageView {
             local(response.response.url) && response.canShowMIMEType ? .allow : .cancel
         }
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            failed("ページの描画が止まりました。")
+            failed(tr("The page stopped responding."))
         }
     }
 }
@@ -455,7 +454,7 @@ struct SourceEditor: UIViewRepresentable {
         view.smartInsertDeleteType = .no
         view.keyboardDismissMode = .interactive
         view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 60, right: 12)
-        view.accessibilityLabel = "ソース"
+        view.accessibilityLabel = tr("Source")
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
@@ -505,7 +504,7 @@ struct SourceEditor: NSViewRepresentable {
         view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         view.textContainerInset = NSSize(width: 10, height: 10)
         view.drawsBackground = false
-        view.setAccessibilityLabel("ソース")
+        view.setAccessibilityLabel(tr("Source"))
         view.delegate = context.coordinator
         context.coordinator.view = view
         return scroll

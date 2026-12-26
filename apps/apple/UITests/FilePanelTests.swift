@@ -14,6 +14,7 @@ final class FilePanelTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        app.launchEnvironment["SANUKITE_LANGUAGE"] = "ja"
     }
 
     func test1ChoosingAFolderAsAVault() {
@@ -31,7 +32,7 @@ final class FilePanelTests: XCTestCase {
     /// The picture lies in a folder that was never a Vault.
     func test2AttachingAPictureOfAnotherFolder() {
         launch()
-        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
         attach("second", from: "Sanukite Pictures")
     }
 
@@ -43,7 +44,7 @@ final class FilePanelTests: XCTestCase {
     /// whether the app inserted the picture.
     func test3AttachingAPictureOfTheVault() {
         launch()
-        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
         openPanel(from: "Sanukite UI")
         var taken = pick("attached", within: 30)
         var taps = 1
@@ -60,12 +61,12 @@ final class FilePanelTests: XCTestCase {
 
     func test4ExportingTheVault() {
         launch()
-        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
-        tap(app.buttons["Vault と設定"], "the button of the Vault and the settings")
-        tap(app.buttons["別のフォルダに書き出す"], "the button that exports the Vault")
+        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
+        tap(app.buttons["保管庫"], "the vault switcher")
+        tap(app.buttons["保管庫を書き出す"], "the button that exports the Vault")
         browse(to: "Sanukite Export")
         tap(element(exactly(["Open", "開く"]), "the button that chooses the folder"), "the button Open")
-        expect(app.staticTexts["フォルダを書き出しました"], "the report of the export")
+        expect(app.staticTexts["フォルダを書き出しました。"], "the report of the export")
         closePanel()
     }
 
@@ -82,19 +83,28 @@ final class FilePanelTests: XCTestCase {
     /// The app does not open that folder in this launch, and no test tapped the picture before.
     func test6AttachingAPictureOfAFormerVault() {
         launch()
-        expect(app.buttons["OS フォルダ"], "the label of a folder of the system")
+        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
         attach("third", from: "Sanukite UI")
+    }
+
+    func test7OpeningTextSettingsAndTheFontList() {
+        launch()
+        tap(app.buttons["設定"], "editor settings")
+        tap(app.buttons["editor.font"], "the text font")
+        expect(app.navigationBars["本文のフォント"], "the font picker")
+        tap(app.buttons["fontList.cancel"], "cancel font selection")
+        closePanel()
     }
 
     private func launch() {
         print("Launched the app at \(utc(Date()))")
         app.launch()
-        expect(app.buttons["Vault と設定"], "the button of the Vault and the settings")
+        expect(app.buttons["保管庫"], "the vault switcher")
     }
     /// Opens a folder in the place of the device as the Vault.
     private func choose(_ folder: String) {
-        tap(app.buttons["Vault と設定"], "the button of the Vault and the settings")
-        tap(app.buttons["OS 同期フォルダを開く"], "the button that opens a folder")
+        tap(app.buttons["保管庫"], "the vault switcher")
+        tap(app.buttons["同期フォルダを開く"], "the button that opens a folder")
         browse(to: folder)
         tap(element(exactly(["Open", "開く"]), "the button that opens the folder"), "the button Open")
     }
@@ -221,6 +231,6 @@ final class FilePanelTests: XCTestCase {
         // The app saves a note 300 ms after its last change. Until then the line can still
         // say that the version before was saved.
         Thread.sleep(forTimeInterval: 1)
-        expect(app.staticTexts["端末に保存済み"], "the line that says the note is saved")
+        expect(app.staticTexts["保存済み"], "the line that says the note is saved")
     }
 }

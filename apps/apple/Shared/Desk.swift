@@ -3,29 +3,39 @@ import SwiftUI
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app, missing
+    case sources, app, missing, settings
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .library: return "ノートを開く"
-        case .vault: return "Vault 管理"
-        case .commands: return "ノートの操作"
-        case .commandList: return "コマンドの結果"
-        case .outline: return "見出しとリンク"
-        case .sync: return "同期"
-        case .conflicts: return "同期の競合"
-        case .preview: return "提案を確認"
-        case .changes: return "提案と承認履歴"
-        case .history: return "下書きと履歴"
-        case .missing: return "削除・移動前のノート"
-        case .syncHistory: return "Sanukite Sync の履歴"
-        case .ads: return "広告"
-        case .sources: return "HTML アプリとソース"
-        case .app: return "HTML アプリ"
+        case .library: return tr("Open Note")
+        case .vault: return tr("Vaults")
+        case .commands: return tr("Note Commands")
+        case .commandList: return tr("Command Results")
+        case .outline: return tr("Outline and Links")
+        case .sync: return tr("Sync")
+        case .conflicts: return tr("Sync Conflicts")
+        case .preview: return tr("Review Changes")
+        case .changes: return tr("Change History")
+        case .history: return tr("Drafts and History")
+        case .missing: return tr("Restore Notes")
+        case .syncHistory: return tr("Sanukite Sync History")
+        case .ads: return tr("Ads")
+        case .sources: return tr("HTML Apps and Sources")
+        case .app: return tr("HTML App")
+        case .settings: return tr("Settings")
         }
     }
 }
-enum Editing: String, CaseIterable { case live = "ライブ", source = "原文", read = "閲覧" }
+enum Editing: String, CaseIterable {
+    case live, source, read
+    var title: String {
+        switch self {
+        case .live: return tr("Live Preview")
+        case .source: return tr("Source Mode")
+        case .read: return tr("Reading View")
+        }
+    }
+}
 struct Position: Codable {
     var path: String
     var index: Int
@@ -49,11 +59,11 @@ struct BackEntry {
     let anchor: String?
     let reopen: Bool
 
-    func renamed(_ before: String, to after: String) -> BackEntry {
+    func moved(using movedPath: (String) -> String) -> BackEntry {
         var place = position
-        if place.path == before { place.path = after }
+        place.path = movedPath(place.path)
         return BackEntry(position: place, blank: blank, search: search,
-                         anchor: anchor == before ? after : anchor, reopen: reopen)
+                         anchor: anchor.map(movedPath), reopen: reopen)
     }
 }
 
@@ -86,18 +96,20 @@ private struct VaultSnapshot {
     func capture()
     func insert(_ value: String, completion: Bool)
     func undo()
+    func focus()
+    func find(replace: Bool)
 }
 
 @MainActor final class Desk: ObservableObject {
     enum SyncPhase { case checking, unavailable, unlinked, missingKey, review, active }
     let cloud = Official()
-    @Published var core = Core(root: Core.local.appendingPathComponent("メモ"), external: false)
+    @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false)
     @Published var localVaults: [String] = []
     @Published var note = Note(path: "", text: "", version: "")
     @Published var dirty = false
     @Published var busy = false
-    @Published var status = "準備中"
-    @Published var connection = "端末のみ"
+    @Published var status = "Loading…"
+    @Published var connection = "On Device"
     @Published var problem = ""
     @Published private(set) var syncPhase = SyncPhase.checking
     @Published private(set) var syncID = UUID()
@@ -113,6 +125,7 @@ private struct VaultSnapshot {
         didSet {
             if oldValue != panel {
                 panelSession = UUID()
+                missingLink = nil
                 if oldValue == .commandList { commandList = nil }
                 if oldValue == .app { endSource() }
                 // A preview belongs to the surface that opened it.
@@ -121,6 +134,13 @@ private struct VaultSnapshot {
         }
     }
     @Published var mode = Editing.live
+    @Published var focusMode = false {
+        didSet { if focusMode && panel == nil && !busy { editor?.focus() } }
+    }
+    @Published var splitPreview = false
+    var pendingFind: Bool?
+    @Published private(set) var tabs: [String] = []
+    private var tabPositions: [String: Position] = [:]
     @Published var document = 0
     private(set) var textGeneration = 0
     @Published var paint = 0
@@ -136,6 +156,7 @@ private struct VaultSnapshot {
     @Published var hits: [Hit] = []
     @Published var incoming: [String] = []
     @Published var choices: [String] = []
+    @Published var missingLink: String?
     private var choiceHeading: String?
     @Published private(set) var matching: [LinkCandidate] = []
     private var matchingCaret = 0
@@ -187,7 +208,9 @@ private struct VaultSnapshot {
     private var searchJob: Task<Void, Never>?
     private var refreshJob: Task<Void, Never>?
     private var listing: Task<Void, Never>?
-    private var files: [Hit] = []
+    private(set) var tree = VaultTree()
+    @Published private(set) var treeRows: [VaultEntry] = []
+    @Published private(set) var collapsed: Set<String> = []
     private var inventoryRevision = 0
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
@@ -216,7 +239,7 @@ private struct VaultSnapshot {
                 let osSync = defaults.object(forKey: "osSync") as? Bool ?? true
                 try await open(automatic: true) { [restore] in try restore(data, osSync) }
             } else {
-                let name = defaults.string(forKey: "vault") ?? "メモ"
+                let name = defaults.string(forKey: "vault") ?? tr("Notes")
                 try await open(automatic: true, selected: false) {
                     Core(root: Core.local.appendingPathComponent(name), external: false)
                 }
@@ -230,7 +253,7 @@ private struct VaultSnapshot {
         startup = nil
         core = .scratch
         syncPhase = .unlinked
-        if announce { problem = "保存先を開けないため端末の一時メモを開きました。Vault 管理から再接続できます。" }
+        if announce { problem = tr("The folder couldn’t be opened. Using the scratchpad.") }
         show(untitled(), keepPanel: panel != nil)
         refreshLibrary()
         loadLocalVaults()
@@ -252,7 +275,7 @@ private struct VaultSnapshot {
     }
     func present(_ item: Panel) {
         editor?.capture()
-        guard !composing else { problem = "日本語入力を確定してください"; return }
+        guard !composing else { problem = tr("Finish text input first."); return }
         // A menu command can arrive over the source of an HTML app: unsaved text is settled first.
         leaveSource { self.panel = item }
     }
@@ -260,12 +283,33 @@ private struct VaultSnapshot {
     // composition, so each one checks the live state of the editor first.
     func switchMode(_ next: Editing) {
         editor?.capture()
-        guard !composing else { problem = "日本語入力を確定してください"; return }
+        guard !composing else { problem = tr("Finish text input first."); return }
         mode = next
+    }
+    func togglePreview() {
+        splitPreview = focusMode || !splitPreview
+        focusMode = false
     }
     func insertSnippet(_ text: String) {
         guard ready, !busy, panel == nil else { return }
         editor?.insert(text, completion: false)
+    }
+    func find(replace: Bool = false) {
+        editor?.capture()
+        guard ready, !busy, !composing, panel == nil else { return }
+        editor?.find(replace: replace && mode != .read)
+    }
+    func wrap(_ delimiter: String) {
+        editor?.capture()
+        guard editable, !composing, panel == nil, let range = Range(selection, in: source),
+              let editor else { return }
+        let before = selection
+        editor.insert(delimiter + String(source[range]) + delimiter, completion: false)
+        editor.capture()
+        let offset = before.location + delimiter.utf16.count
+        guard !needsSnapshot, offset + before.length <= source.utf16.count else { return }
+        selection = NSRange(location: offset, length: before.length)
+        document += 1
     }
     func syncNow() {
         if syncPhase == .active { sync() }
@@ -275,7 +319,7 @@ private struct VaultSnapshot {
     func transition(_ body: @escaping @MainActor () async throws -> Void) {
         editor?.capture()
         guard !busy else { return }
-        guard !composing else { problem = "日本語入力を確定してください"; return }
+        guard !composing else { problem = tr("Finish text input first."); return }
         // The same for a command that opens another note or Vault under the panel.
         if panel == .app, sourceDirty {
             leaveSource { self.transition(body) }
@@ -288,7 +332,8 @@ private struct VaultSnapshot {
         perform {
             defer { self.busy = false }
             try await self.flush()
-            guard !self.dirty else { throw Failure("保存を確認してから移動してください") }
+            guard !self.dirty else { throw Failure(tr("Save your changes before switching notes.")) }
+            self.remember()
             try await body()
         }
     }
@@ -297,7 +342,7 @@ private struct VaultSnapshot {
     }
     private func open(automatic: Bool = false, selected: Bool = true,
                       resolve: @escaping @Sendable () throws -> Core) async throws {
-        guard !syncing else { throw Failure("同期の完了を待ってください") }
+        guard !syncing else { throw Failure(tr("Wait for sync to finish.")) }
         // Files can block inside URL resolution, bookmarking or coordination.
         // Only the stream can deliver a snapshot. Finishing it releases the
         // caller without waiting for an uncooperative OS operation to return.
@@ -307,7 +352,7 @@ private struct VaultSnapshot {
             guard selected else { return }
             do { try await Task.sleep(for: automatic ? .milliseconds(1100) : .seconds(8)) }
             catch { return }
-            completion.finish(throwing: Failure("保存先が応答しません。接続を確認し、もう一度お試しください。"))
+            completion.finish(throwing: Failure(tr("This location isn’t responding.")))
         }
         defer {
             timer.cancel()
@@ -324,14 +369,16 @@ private struct VaultSnapshot {
         var iterator = stream.makeAsyncIterator()
         guard let snapshot = try await iterator.next(), !automatic || !ready else { throw CancellationError() }
         try Task.checkCancellation()
-        guard !syncing else { throw Failure("同期の完了を待ってください") }
+        guard !syncing else { throw Failure(tr("Wait for sync to finish.")) }
         let next = snapshot.core, bookmark = snapshot.bookmark
         let previous = snapshot.note, saved = snapshot.position
         listing?.cancel()
         listing = nil
         searchJob?.cancel()
         refreshJob?.cancel()
-        files = []
+        tree = VaultTree()
+        treeRows = []
+        collapsed = []
         resultAnchor = nil
         closeQuickLook()
         core = next
@@ -344,6 +391,8 @@ private struct VaultSnapshot {
         defaults.set(next.external, forKey: "osSync")
         defaults.set(next.root.lastPathComponent, forKey: "vault")
         stack = []
+        tabs = []
+        tabPositions = [:]
         query = ""
         hits = []
         syncID = UUID()
@@ -351,7 +400,7 @@ private struct VaultSnapshot {
         destination = defaults.string(forKey: "destination." + next.root.path) ?? ""
         syncPhase = next.external || next.isScratch ? .unlinked : .checking
         lastApproval = nil
-        connection = core.external ? "OS フォルダ" : "端末のみ"
+        connection = core.external ? "Synced Folder" : "On Device"
         problem = ""
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
         if previous == nil && !automatic && next.selectedFolder { panel = .library }
@@ -389,20 +438,20 @@ private struct VaultSnapshot {
             self.defaults.set(try JSONEncoder().encode(Position(path: copy.path, index: 0, scroll: 0)),
                               forKey: "position." + target.root.path)
             try await self.open(target)
-            self.problem = "編集内容を端末の一時メモに保存しました。再接続後に原本と比較できます。"
+            self.problem = tr("Saved a copy in the scratchpad.")
         }
     }
     func local(_ name: String) {
         transition {
             guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains(":"),
-                  !name.contains("\\") else { throw Failure("Vault 名を確認してください") }
+                  !name.contains("\\") else { throw Failure(tr("Invalid vault name.")) }
             try await self.open(Core(root: Core.local.appendingPathComponent(name), external: false))
         }
     }
     func export(_ url: URL) {
         transition {
             try await self.core.export(to: url)
-            self.problem = "フォルダを書き出しました"
+            self.problem = tr("Folder exported.")
         }
     }
     private func untitled() -> Note {
@@ -427,19 +476,55 @@ private struct VaultSnapshot {
         composing = false
         matching = []
         choices = []
+        missingLink = nil
         structure = Markdown()
         document += 1
-        status = value.version.isEmpty ? "新規メモ" : "端末に保存済み"
+        status = value.version.isEmpty ? "New Note" : "Saved"
+        reveal(value.path)
         remember()
         analyze(heading: heading)
         refresh()
     }
     private func remember() {
         if !note.version.isEmpty {
+            if !tabs.contains(note.path) { tabs.append(note.path) }
+            tabPositions[note.path] = position
             defaults.set(try? JSONEncoder().encode(position), forKey: "position." + core.root.path)
         }
     }
-    func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil) {
+    var visibleTabs: [String] {
+        note.version.isEmpty && !note.path.isEmpty && !tabs.contains(note.path) ? tabs + [note.path] : tabs
+    }
+    private func forget(_ path: String) {
+        tabs.removeAll { $0 == path }
+        tabPositions.removeValue(forKey: path)
+    }
+    func cycleTab(_ delta: Int) {
+        let paths = visibleTabs
+        guard paths.count > 1, panel == nil, let index = paths.firstIndex(of: note.path) else { return }
+        go(paths[(index + paths.count + delta) % paths.count])
+    }
+    func closeTab(_ path: String) {
+        guard panel == nil, !busy else { return }
+        guard path == note.path else { forget(path); return }
+        transition {
+            let current = self.core
+            let index = self.tabs.firstIndex(of: path) ?? self.tabs.count
+            let candidates = Array(self.tabs.dropFirst(index + 1)) + Array(self.tabs.prefix(index).reversed())
+            for other in candidates {
+                let missing = await Task.detached { current.lacks(other) }.value
+                if missing { self.forget(other); continue }
+                let next = try await current.get(Note.self, "read", ["path": other])
+                self.forget(path)
+                self.show(next, at: self.tabPositions[other])
+                return
+            }
+            self.forget(path)
+            self.defaults.removeObject(forKey: "position." + current.root.path)
+            self.show(self.untitled())
+        }
+    }
+    func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil, replaceTab: Bool = false) {
         let selectedSearch = fromSearch ? searchPosition : nil
         let reopen = panel == .library
         transition {
@@ -458,7 +543,8 @@ private struct VaultSnapshot {
                 }
             }
             if !from.blank || fromSearch { self.stack.append(from) }
-            self.show(destination, at: selected, heading: heading)
+            if replaceTab && !self.tabs.contains(destination.path) { self.forget(from.position.path) }
+            self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading)
         }
     }
     func back() {
@@ -469,9 +555,10 @@ private struct VaultSnapshot {
                 let core = self.core, path = entry.position.path
                 let gone = await Task.detached { core.lacks(path) }.value
                 if !gone { break }
+                self.forget(path)
                 self.stack.removeLast()
             }
-            guard let last = self.stack.last else { throw Failure("前に開いていたノートは削除されています。") }
+            guard let last = self.stack.last else { throw Failure(tr("The previous note was deleted.")) }
             let destination: Note
             if last.blank { destination = Note(path: last.position.path, text: "", version: "") }
             else { destination = try await self.core.get(Note.self, "read", ["path": last.position.path]) }
@@ -499,7 +586,7 @@ private struct VaultSnapshot {
         revision += 1
         if !dirty { dirty = true }
         if !matching.isEmpty { matching = [] }
-        if status != "編集中" { status = "編集中" }
+        if status != "Editing" { status = "Editing" }
     }
     func snapshot(_ text: String, marked: Bool) {
         composing = marked
@@ -552,7 +639,7 @@ private struct VaultSnapshot {
         let current = core
         let created = note.version.isEmpty
         let fields = ["path": note.path, "text": source, "version": note.version]
-        status = "保存中"
+        status = "Saving…"
         do {
             let result = try await current.get(Note.self, "save", fields)
             try Task.checkCancellation()
@@ -560,21 +647,20 @@ private struct VaultSnapshot {
             note = result
             if revision == rev {
                 dirty = false
-                status = "端末に保存済み"
+                status = "Saved"
             }
             remember()
             if created {
                 inventoryRevision += 1
-                if !files.contains(where: { $0.path == result.path }) {
-                    files.insert(Hit(path: result.path, snippet: ""), at: 0)
-                }
+                tree.addNote(result.path)
+                treeRows = tree.rows(collapsed: collapsed)
                 search()
             }
             refresh()
             if linked { sync() }
         } catch {
             guard !Task.isCancelled, current.root == core.root else { throw CancellationError() }
-            status = current.selectedFolder ? "要確認・端末への退避が可能です" : "要確認・下書きを確認"
+            status = current.selectedFolder ? "Unable to save" : "Unsaved draft"
             throw error
         }
     }
@@ -626,6 +712,20 @@ private struct VaultSnapshot {
         complete(first)
         return true
     }
+    func toggleFolder(_ path: String) {
+        if !collapsed.insert(path).inserted { collapsed.remove(path) }
+        treeRows = tree.rows(collapsed: collapsed)
+    }
+    func setFoldersCollapsed(_ value: Bool) {
+        collapsed = value ? Set(tree.folders) : []
+        treeRows = tree.rows(collapsed: collapsed)
+    }
+    private func reveal(_ path: String) {
+        guard !collapsed.isEmpty else { return }
+        let before = collapsed.count
+        collapsed = collapsed.filter { !path.hasPrefix($0 + "/") }
+        if collapsed.count != before { treeRows = tree.rows(collapsed: collapsed) }
+    }
     func refreshLibrary(index: Bool = true) {
         inventoryRevision += 1
         guard listing == nil else { return }
@@ -640,12 +740,19 @@ private struct VaultSnapshot {
                 var build = index
                 while true {
                     let generation = inventoryRevision
-                    let names = try await Task.detached(priority: .utility) {
-                        try await current.get([String].self, "list").map { Hit(path: $0, snippet: "") }
+                    let inventory = try await Task.detached(priority: .utility) {
+                        let folders = try current.decoded([String].self, "folders", [:])
+                        try Task.checkCancellation()
+                        let files = try current.decoded([String].self, "list", ["includeAttachments": true])
+                        try Task.checkCancellation()
+                        let sources = try current.decoded([String].self, "sourceList", [:])
+                        return VaultTree(folders: folders, files: files, sources: sources)
                     }.value
                     try Task.checkCancellation()
                     if generation == inventoryRevision {
-                        files = names
+                        tree = inventory
+                        collapsed.formIntersection(inventory.folders)
+                        treeRows = tree.rows(collapsed: collapsed)
                         search()
                     }
                     if build { try await current.run("index") }
@@ -697,7 +804,10 @@ private struct VaultSnapshot {
         searchJob?.cancel()
         let current = core, position = searchPosition, term = searchPosition.term
         searching = !term.isEmpty
-        if term.isEmpty { hits = files; return }
+        if term.isEmpty {
+            if !hits.isEmpty { hits = [] }
+            return
+        }
         searchJob = Task {
             defer { if !Task.isCancelled { searching = false } }
             do {
@@ -723,42 +833,51 @@ private struct VaultSnapshot {
         if annotationsReady, let heading = structure.headings.first(where: {
             $0.title.caseInsensitiveCompare(title) == .orderedSame
         }) { jump(heading.start, remember: remember) }
-        else { problem = "見出しが見つかりません" }
+        else { problem = tr("Heading not found.") }
     }
     func chooseLink(_ path: String) { go(path, heading: choiceHeading) }
+    func createLinkedNote(_ path: String) {
+        missingLink = nil
+        apply(.newNote((path as NSString).deletingLastPathComponent), to: path)
+    }
     func resolve(_ link: String) {
         let heading = link.firstIndex(of: "#").map { String(link[link.index(after: $0)...]) }
         if link.hasPrefix("#") {
             followHeading(heading ?? "")
             return
         }
-        let generation = document, current = core
+        let generation = document, current = core, session = panelSession
         perform {
             let found = try await current.get([String].self, "resolve", ["target": link])
-            guard self.document == generation else { return }
+            guard self.document == generation, self.panelSession == session else { return }
             if found.isEmpty, Source.types.contains(Markdown.attachmentType(link) ?? "") {
                 // HTML pages and their sources are neither notes nor attachments.
                 let from = self.note.path
                 let all = try await current.get([String].self, "sourceList")
-                guard self.document == generation else { return }
+                guard self.document == generation, self.panelSession == session else { return }
                 let files = Source.targets(link, note: from, all: all)
                 if files.count == 1 { try await self.showSource(files[0], in: current) }
-                else if files.isEmpty { throw Failure("該当するファイルはありません") }
+                else if files.isEmpty { throw Failure(tr("File not found.")) }
                 else { self.sources = files; self.panel = .sources }
                 return
             }
             if found.isEmpty {
-                // A link or an embed that names a PDF, audio, video or image file opens in Quick Look.
-                // Any other unresolved target, such as a title with a dot, is a note that does not exist.
-                guard let kind = Markdown.attachmentType(link) else { throw Failure("該当するノートはありません") }
-                let kinds = try await current.get([String].self, "attachmentTypes")
-                guard self.document == generation else { return }
-                guard kinds.contains(kind) else { throw Failure("該当するノートはありません") }
-                let attachment: AttachmentFile
-                do { attachment = try await current.get(AttachmentFile.self, "attachmentFile", ["path": link]) }
-                catch { throw Failure("「\(link)」を開けません。" + error.localizedDescription) }
-                guard self.document == generation else { return }
-                self.showQuickLook(URL(fileURLWithPath: attachment.file), in: current)
+                if let kind = Markdown.attachmentType(link) {
+                    let kinds = try await current.get([String].self, "attachmentTypes")
+                    guard self.document == generation, self.panelSession == session else { return }
+                    if kinds.contains(kind) {
+                        let attachment: AttachmentFile
+                        do { attachment = try await current.get(AttachmentFile.self, "attachmentFile", ["path": link]) }
+                        catch { throw Failure(tr("Cannot open “{0}”. ", link) + error.localizedDescription) }
+                        guard self.document == generation, self.panelSession == session else { return }
+                        self.showQuickLook(URL(fileURLWithPath: attachment.file), in: current)
+                        return
+                    }
+                }
+                let new = try await current.get(NewLinkPath.self, "newLinkPath", ["target": link])
+                guard self.document == generation, self.panelSession == session else { return }
+                guard let path = new.path else { throw Failure(tr("Note not found.")) }
+                self.missingLink = path
                 return
             }
             self.choiceHeading = heading
@@ -778,34 +897,124 @@ private struct VaultSnapshot {
         quickLookScope?.stopAccessingSecurityScopedResource()
         quickLookScope = nil
     }
-    func rename(_ path: String) {
-        transition {
-            let name = path.lowercased().hasSuffix(".md") ? path : path + ".md"
-            let before = self.note.path
-            let changed = try await self.core.get(Renamed.self, "rename",
-                ["path": before, "version": self.note.version, "to": name, "suggestLinks": true])
-            self.stack = self.stack.map { $0.renamed(before, to: changed.path) }
-            self.show(Note(path: changed.path, text: changed.text, version: changed.version), at: self.position)
-            self.refreshLibrary(index: false)
-            // Links in other notes change only after each proposal is approved.
-            if !changed.proposals.isEmpty { self.panel = .changes }
-            if !changed.skipped.isEmpty {
-                self.problem = "更新できない参照元が \(changed.skipped.count) 件あります。リンクを確認してください。"
+    func openEntry(_ entry: VaultEntry, inNewTab: Bool = false, fromSearch: Bool = false) {
+        switch entry.kind {
+        case .folder: toggleFolder(entry.path)
+        case .note: go(entry.path, fromSearch: fromSearch, replaceTab: !inNewTab)
+        case .source: openSource(entry.path)
+        case .attachment:
+            let current = core
+            perform {
+                let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": entry.path])
+                guard current.root == self.core.root else { return }
+                self.showQuickLook(URL(fileURLWithPath: file.file), in: current)
             }
         }
     }
-    func remove() {
+    private func read(_ path: String) async throws -> Note {
+        if path == note.path { return note }
+        return try await core.get(Note.self, "read", ["path": path])
+    }
+    private func reviewLinks(_ proposals: [Proposal], skipped: [String]) {
+        if !proposals.isEmpty { panel = .changes }
+        if !skipped.isEmpty { problem = tr("Links could not be updated in {0} notes.", skipped.count) }
+    }
+    func rename(_ path: String) {
+        let name = path.lowercased().hasSuffix(".md") ? path : path + ".md"
+        apply(.rename(VaultEntry(path: note.path, kind: .note)), to: name)
+    }
+    func apply(_ action: FileAction, to name: String) {
         transition {
-            try await self.core.run("delete", ["path": self.note.path, "version": self.note.version])
-            self.closeDeleted()
+            switch action {
+            case .newFolder:
+                try await self.core.run("createFolder", ["path": name])
+            case .newNote, .duplicate:
+                let next: Note
+                if let entry = action.entry {
+                    let old = try await self.read(entry.path)
+                    next = try await self.core.get(Note.self, "duplicate",
+                        ["path": old.path, "version": old.version, "to": name])
+                } else {
+                    next = try await self.core.get(Note.self, "save", ["path": name, "version": "", "text": ""])
+                }
+                if !self.note.version.isEmpty {
+                    self.stack.append(BackEntry(position: self.position, blank: false,
+                                                search: nil, anchor: nil, reopen: false))
+                }
+                self.show(next)
+            case .move(let entry), .rename(let entry):
+                if entry.kind == .folder {
+                    let moved = try await self.core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])
+                    self.relocate(entry.path, to: name)
+                    if self.note.path.hasPrefix(entry.path + "/") {
+                        let path = name + String(self.note.path.dropFirst(entry.path.count))
+                        self.show(Note(path: path, text: self.note.text, version: self.note.version), at: self.position)
+                    }
+                    self.reviewLinks(moved.proposals, skipped: moved.skipped)
+                } else {
+                    let old = try await self.read(entry.path)
+                    if old.version.isEmpty {
+                        let created = try await self.core.get(Note.self, "save",
+                            ["path": name, "text": old.text, "version": ""])
+                        self.show(created, at: self.position)
+                    } else {
+                        let moved = try await self.core.get(Renamed.self, "rename",
+                            ["path": old.path, "version": old.version, "to": name, "suggestLinks": true])
+                        self.relocate(old.path, to: moved.path)
+                        if old.path == self.note.path {
+                            self.show(Note(path: moved.path, text: moved.text, version: moved.version), at: self.position)
+                        }
+                        self.reviewLinks(moved.proposals, skipped: moved.skipped)
+                    }
+                }
+            }
+            self.reveal(name)
             self.refreshLibrary(index: false)
+            if self.linked { self.sync() }
+        }
+    }
+    func remove(_ target: VaultEntry? = nil) {
+        let entry = target ?? VaultEntry(path: note.path, kind: .note)
+        transition {
+            if entry.kind == .folder {
+                try await self.core.run("deleteFolder", ["path": entry.path])
+                self.collapsed.remove(entry.path)
+            } else {
+                let old = try await self.read(entry.path)
+                if !old.version.isEmpty {
+                    try await self.core.run("delete", ["path": old.path, "version": old.version])
+                }
+                if entry.path == self.note.path { self.closeDeleted() }
+                else {
+                    self.forget(entry.path)
+                    self.stack.removeAll { $0.position.path == entry.path }
+                }
+            }
+            self.refreshLibrary(index: false)
+            if self.linked { self.sync() }
         }
     }
     private func closeDeleted(keepPanel: Bool = false) {
         let path = note.path
+        forget(path)
         defaults.removeObject(forKey: "position." + core.root.path)
         stack.removeAll { $0.position.path == path }
         show(untitled(), keepPanel: keepPanel)
+    }
+    private func relocate(_ old: String, to next: String) {
+        func move(_ path: String) -> String {
+            if path == old { return next }
+            return path.hasPrefix(old + "/") ? next + String(path.dropFirst(old.count)) : path
+        }
+        stack = stack.map { $0.moved(using: move) }
+        collapsed = Set(collapsed.map(move))
+        tabs = tabs.map(move)
+        var positions: [String: Position] = [:]
+        for var place in tabPositions.values {
+            place.path = move(place.path)
+            positions[place.path] = place
+        }
+        tabPositions = positions
     }
     func attach(_ file: URL) {
         transition {
@@ -815,14 +1024,15 @@ private struct VaultSnapshot {
                 let handle = try FileHandle(forReadingFrom: file)
                 defer { try? handle.close() }
                 guard let bytes = try handle.read(upToCount: 20 * 1024 * 1024 + 1),
-                      bytes.count <= 20 * 1024 * 1024 else { throw Failure("添付の上限は 20 MiB です") }
+                      bytes.count <= 20 * 1024 * 1024 else { throw Failure(tr("Attachments cannot exceed 20 MiB.")) }
                 return bytes.base64EncodedString()
             }.value
             let result = try await self.core.get(Attachment.self, "attach",
-                ["path": "添付/" + file.lastPathComponent, "base64": data])
+                ["path": tr("Attachments/") + file.lastPathComponent, "base64": data])
             // The text takes no insertion while the desk is busy, and nothing is left to wait for.
             self.busy = false
             self.editor?.insert("![[" + result.path + "]]", completion: false)
+            self.refreshLibrary(index: false)
             self.panel = nil
         }
     }
@@ -837,7 +1047,7 @@ private struct VaultSnapshot {
             }
             guard selected() else { return }
             let note = self.note, text = note.text
-            guard let range = Range(region, in: text) else { throw Failure("本文を選択し直してください") }
+            guard let range = Range(region, in: text) else { throw Failure(tr("Select the text again.")) }
             var fields: [String: Any] = [
                 "path": note.path, "version": note.version, "command": action,
                 "start": text[..<range.lowerBound].utf8.count, "end": text[..<range.upperBound].utf8.count
@@ -896,15 +1106,15 @@ private struct VaultSnapshot {
                     switch action {
                     case .reject:
                         try await current.run("reject", ["id": item.id])
-                        message = "却下済み"
+                        message = tr("Rejected")
                     case .copy:
-                        let name = "復元-" + UUID().uuidString + ".md"
+                        let name = tr("Restored-") + UUID().uuidString + ".md"
                         try await current.run("save", ["path": name, "version": "", "text": item.before])
-                        message = "別名で保存済み　" + name
+                        message = tr("Saved as ") + name
                         refresh = true
                     case .approve, .undo:
                         guard protected != item.path, self.note.path != item.path || !self.hasUnfinishedEdits else {
-                            throw Failure("編集中です。保存後に差分を再確認してください。")
+                            throw Failure(tr("Save your changes before reviewing."))
                         }
                         // Rust checks the on-disk version, drafts and sync conflicts under its file lock.
                         let saved = try await current.get(Note.self, action.rawValue, ["id": item.id])
@@ -915,7 +1125,7 @@ private struct VaultSnapshot {
                         if self.note.path == saved.path && !self.hasUnfinishedEdits {
                             self.show(saved, at: self.position, keepPanel: true)
                         }
-                        message = action == .approve ? "承認済み" : "取り消し済み"
+                        message = action == .approve ? tr("Approved") : tr("Undone")
                         refresh = true
                     }
                     progress(item.id, message, true)
@@ -1007,7 +1217,7 @@ private struct VaultSnapshot {
     private func restoreSync() {
         let current = core, id = syncID, name = core.root.path
         syncPhase = .checking
-        connection = "確認中"
+        connection = "Checking…"
         Task {
             do {
                 let known = try await Task.detached { try Secret.get(name) != nil }.value
@@ -1018,7 +1228,7 @@ private struct VaultSnapshot {
                     if status.linked {
                         if !known {
                             syncPhase = .missingKey
-                            connection = "認証情報を確認"
+                            connection = "Sign-in required"
                         } else if status.review {
                             requireReview()
                         } else {
@@ -1029,17 +1239,17 @@ private struct VaultSnapshot {
                     }
                 }
                 syncPhase = .unlinked
-                connection = "端末のみ"
+                connection = "On Device"
             } catch {
                 guard syncID == id else { return }
                 syncPhase = .unavailable
-                connection = "接続を確認"
+                connection = "Connection error"
             }
         }
     }
     private func requireReview() {
         syncPhase = .review
-        connection = "同期を確認"
+        connection = "Review sync"
         syncAgain = false
     }
     func pair() {
@@ -1070,7 +1280,7 @@ private struct VaultSnapshot {
                 self.requireReview()
             } catch {
                 self.syncPhase = .missingKey
-                self.connection = "認証情報を確認"
+                self.connection = "Sign-in required"
                 throw error
             }
         }
@@ -1080,7 +1290,7 @@ private struct VaultSnapshot {
         let status = try await core.get(SyncStatus.self, "syncDetails")
         try Task.checkCancellation()
         guard syncID == id, panel == .sync, linked else { throw CancellationError() }
-        guard status.linked, status.items != nil else { throw Failure("接続を再確認してください") }
+        guard status.linked, status.items != nil else { throw Failure(tr("Check the connection.")) }
         if status.review && syncPhase == .active { requireReview() }
         return status
     }
@@ -1111,10 +1321,10 @@ private struct VaultSnapshot {
         let id = syncID
         transition {
             guard self.syncID == id, self.linked, self.panel == .sync else { return }
-            guard !self.syncing else { throw Failure("同期完了後に再試行してください") }
+            guard !self.syncing else { throw Failure(tr("Try again after sync finishes.")) }
             let name = self.core.root.path
             let secret = try await Task.detached { try Secret.get(name) }.value
-            guard let secret else { throw Failure("再接続してください") }
+            guard let secret else { throw Failure(tr("Reconnect to continue.")) }
             let next = try await self.core.get(Connected.self, "refresh", ["credentials": secret])
             try await Task.detached { try Secret.put(name, next.credentials) }.value
             self.syncID = UUID()
@@ -1125,15 +1335,15 @@ private struct VaultSnapshot {
         let id = syncID
         transition {
             guard self.syncID == id, self.linked else { return }
-            guard !self.syncing else { throw Failure("同期終了後に解除できます") }
+            guard !self.syncing else { throw Failure(tr("Wait for sync to finish before disconnecting.")) }
             if let pending {
                 let status = try await self.syncDetails(id: id)
                 guard status.pending == pending else {
                     self.syncID = UUID()
-                    throw Failure("送信待ちの件数が変わりました。再確認してください。")
+                    throw Failure(tr("Pending changes have been updated. Review them again."))
                 }
             }
-            guard !self.syncing else { throw Failure("同期終了後に解除できます") }
+            guard !self.syncing else { throw Failure(tr("Wait for sync to finish before disconnecting.")) }
             let phase = self.syncPhase
             self.syncPhase = .checking
             do { try await self.core.run("disconnect") }
@@ -1146,7 +1356,7 @@ private struct VaultSnapshot {
             self.destination = ""
             self.defaults.removeObject(forKey: "provider." + name)
             self.defaults.removeObject(forKey: "destination." + name)
-            self.connection = "端末のみ"
+            self.connection = "On Device"
             try await Task.detached {
                 try Secret.put(name, nil)
                 if official { try Secret.put("official-vault-" + name, nil) }
@@ -1175,7 +1385,7 @@ private struct VaultSnapshot {
                 backoff = 2
             } catch is Unauthorized {
                 guard !Task.isCancelled, canWatch, syncID == id else { return }
-                connection = "要確認・再接続"
+                connection = "Disconnected"
                 return
             }
             catch {
@@ -1195,7 +1405,7 @@ private struct VaultSnapshot {
         try check()
         let saved = try await Task.detached { try Secret.get(current.root.path) }.value
         try check()
-        guard let saved else { throw Failure("再接続してください") }
+        guard let saved else { throw Failure(tr("Reconnect to continue.")) }
         var input = fields
         input["credentials"] = saved
         do {
@@ -1226,7 +1436,7 @@ private struct VaultSnapshot {
             if latest.version != note.version { show(latest, at: position, keepPanel: true) }
         } else {
             closeDeleted(keepPanel: true)
-            status = "削除されました。「削除・移動前のノートを復元」から確認できます。"
+            status = "Note deleted"
         }
     }
     func sync() {
@@ -1239,7 +1449,7 @@ private struct VaultSnapshot {
                 guard self.core.root == current.root, self.note.path == selected.path,
                       updated.version != self.note.version, !self.composing else { return }
                 if self.dirty {
-                    self.status = "要確認・外部に別の版があります"
+                    self.status = "Modified elsewhere"
                 } else if self.revision == rev && !self.busy && self.note.version == selected.version {
                     self.show(updated, at: self.position, keepPanel: self.panel != nil)
                 }
@@ -1250,7 +1460,7 @@ private struct VaultSnapshot {
         if syncing { syncAgain = true; return }
         let current = core
         syncing = true
-        connection = "同期中"
+        connection = "Syncing…"
         perform {
             defer {
                 self.syncing = false
@@ -1259,14 +1469,14 @@ private struct VaultSnapshot {
             do {
                 let result = try await self.authenticated(SyncResult.self, "sync", current)
                 if result.review { self.requireReview(); return }
-                if result.conflicts > 0 { self.connection = "要確認" }
-                else if result.drafts > 0 { self.connection = "下書きを確認" }
-                else { self.connection = result.pending > 0 ? "送信待ち" : "同期済み" }
+                if result.conflicts > 0 { self.connection = "Needs review" }
+                else if result.drafts > 0 { self.connection = "Review drafts" }
+                else { self.connection = result.pending > 0 ? "Pending" : "Synced" }
                 if result.received > 0 { self.refreshLibrary(index: false) }
             } catch is CancellationError {
                 return
             } catch {
-                self.connection = "送信待ち・再試行"
+                self.connection = "Retrying sync"
                 throw error
             }
             try await self.reloadCurrent()

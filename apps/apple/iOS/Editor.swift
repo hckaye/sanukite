@@ -3,6 +3,8 @@ import UIKit
 
 struct Editor: UIViewRepresentable {
     @ObservedObject var desk: Desk
+    @EnvironmentObject private var preferences: EditorPreferences
+    @Environment(\.dynamicTypeSize) private var dynamicType
     func makeCoordinator() -> Coordinator { Coordinator(desk) }
     func makeUIView(context: Context) -> UITextView {
         let editor = UITextView(usingTextLayoutManager: true)
@@ -11,9 +13,9 @@ struct Editor: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         editor.addGestureRecognizer(tap)
-        editor.font = UIFont.preferredFont(forTextStyle: .body)
+        editor.font = preferences.typography.font
         editor.adjustsFontForContentSizeCategory = true
-        editor.accessibilityLabel = "Markdown 本文"
+        editor.isFindInteractionEnabled = true
         editor.backgroundColor = .clear
         editor.keyboardDismissMode = .interactive
         editor.smartQuotesType = .no
@@ -33,6 +35,7 @@ struct Editor: UIViewRepresentable {
     func updateUIView(_ editor: UITextView, context: Context) {
         let coordinator = context.coordinator
         guard editor.markedTextRange == nil else { return }
+        editor.accessibilityLabel = tr("Note Body")
         coordinator.applying = true
         defer { coordinator.applying = false }
         let fresh = coordinator.document != desk.document
@@ -41,6 +44,7 @@ struct Editor: UIViewRepresentable {
             if coordinator.loaded != desk.textGeneration {
                 coordinator.loaded = desk.textGeneration
                 editor.text = desk.source
+                editor.undoManager?.removeAllActions()
                 coordinator.buffer.reset(length: editor.textStorage.length)
             }
             let selected = desk.selection
@@ -50,7 +54,10 @@ struct Editor: UIViewRepresentable {
             else { editor.scrollRangeToVisible(selected) }
         }
         if editor.isEditable != desk.editable { editor.isEditable = desk.editable }
-        if fresh || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint {
+        if fresh || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint ||
+            coordinator.typography != preferences.typography || coordinator.dynamicType != dynamicType {
+            coordinator.typography = preferences.typography
+            coordinator.dynamicType = dynamicType
             coordinator.mode = desk.mode
             coordinator.lastPaint = desk.paint
             coordinator.decorate()
@@ -63,6 +70,8 @@ struct Editor: UIViewRepresentable {
         var loaded = -1
         var lastPaint = -1
         var mode: Editing?
+        var typography = NoteTypography()
+        var dynamicType: DynamicTypeSize?
         var applying = false
         let buffer = EditorBuffer()
         var painted = Markdown.PaintWindow()
@@ -81,10 +90,9 @@ struct Editor: UIViewRepresentable {
             let point = tap.location(in: view)
             guard let character = view.characterRange(at: point), view.firstRect(for: character).contains(point) else { return }
             let index = view.offset(from: view.beginningOfDocument, to: character.start)
-            if desk.mode == .read {
-                if let link = desk.structure.links.first(where: { $0.start <= index && index < $0.end }) {
-                    desk.resolve(link.target)
-                }
+            if desk.mode != .source,
+               let link = desk.structure.links.first(where: { $0.start <= index && index < $0.end }) {
+                desk.resolve(link.target)
             } else if desk.mode == .live, view.isEditable,
                       let (range, value) = desk.structure.taskAt(index, in: view.textStorage.mutableString) {
                 let selection = view.selectedRange
@@ -143,6 +151,12 @@ struct Editor: UIViewRepresentable {
             view.insertText(value)
         }
         func undo() { view?.undoManager?.undo() }
+        func focus() { view?.becomeFirstResponder() }
+        func find(replace: Bool) {
+            guard let view, view.markedTextRange == nil else { return }
+            focus()
+            view.findInteraction?.presentFindNavigator(showingReplace: replace)
+        }
         func decorate(force: Bool = true) {
             guard let view, view.markedTextRange == nil, document == desk.document,
                   force || desk.annotationsReady || desk.mode == .source else { return }
@@ -156,29 +170,8 @@ struct Editor: UIViewRepresentable {
                 return (offset(CGPoint(x: rect.minX, y: rect.minY)), offset(CGPoint(x: rect.maxX, y: rect.maxY)))
             }
             guard let window = target else { return }
-            let font = UIFont.preferredFont(forTextStyle: .body)
-            let defaults: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.label]
-            storage.beginEditing()
-            storage.setAttributes(defaults, range: window)
-            if desk.mode != .source && desk.annotationsReady {
-                desk.structure.styles(in: window, reading: desk.mode == .read) { kind, range in
-                    switch kind {
-                    case "heading1", "heading2", "heading3", "heading4", "heading5", "heading6":
-                        let style: UIFont.TextStyle = kind == "heading1" ? .title1 : .title3
-                        storage.addAttribute(.font, value: UIFont.preferredFont(forTextStyle: style), range: range)
-                    case "strong": storage.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: font.pointSize), range: range)
-                    case "italic": storage.addAttribute(.font, value: UIFont.italicSystemFont(ofSize: font.pointSize), range: range)
-                    case "code": storage.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular), range: range)
-                    case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
-                    case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
-                    case "link", "tag", "quote", "task":
-                        storage.addAttribute(.foregroundColor, value: UIColor.systemTeal, range: range)
-                    default: break
-                    }
-                }
-            }
-            storage.endEditing()
-            view.typingAttributes = defaults
+            let markdown = mode != .source && desk.annotationsReady ? desk.structure : nil
+            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown, reading: mode == .read)
         }
     }
 }

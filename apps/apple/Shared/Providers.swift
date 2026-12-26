@@ -12,7 +12,7 @@ struct Providers: View {
     @ObservedObject var desk: Desk
     @Environment(\.webAuthenticationSession) private var browser
     @Environment(\.openURL) private var openURL
-    @State private var selected = "dropbox"
+    @State private var selected = Providers.enabled.first ?? ""
     @State private var folder = ""
     @State private var login: Login?
     @State private var enabledAt = Date.distantPast
@@ -26,26 +26,27 @@ struct Providers: View {
         else { return [:] }
         return settings
     }()
+    static let enabled = services.keys.filter { !(clients[$0]?["client_id"] ?? "").isEmpty }.sorted()
     private var hint: String {
         switch selected {
-        case "github": return "非公開リポジトリ owner/repo"
-        case "google", "box": return "許可したフォルダ ID"
-        default: return "アプリ内フォルダ名"
+        case "github": return tr("Private repository (owner/repo)")
+        case "google", "box": return tr("Folder ID")
+        default: return tr("App Folder")
         }
     }
     var body: some View {
-        Section("外部サービス") {
+        Section(tr("External Services")) {
             if let login, let code = login.user_code {
-                Text("GitHub の確認コード　" + code).textSelection(.enabled)
-                Button("GitHub を開く") { openURL(login.url) }
-                Button("許可を確認") {
-                    if enabledAt > Date() { desk.problem = "数秒待ってから確認してください"; return }
+                Text(tr("GitHub code: ") + code).textSelection(.enabled)
+                Button(tr("Open GitHub")) { openURL(login.url) }
+                Button(tr("Check Authorization")) {
+                    if enabledAt > Date() { desk.problem = tr("Wait a few seconds before checking again."); return }
                     complete(login, callback: "")
                 }
-                Button("取消") { self.login = nil }
+                Button(tr("Cancel")) { self.login = nil }
             } else {
-                Picker("同期先", selection: $selected) {
-                    ForEach(Self.services.keys.sorted(), id: \.self) { key in
+                Picker(tr("Sync Location"), selection: $selected) {
+                    ForEach(Self.enabled, id: \.self) { key in
                         Text(Self.services[key] ?? key).tag(key)
                     }
                 }
@@ -54,16 +55,13 @@ struct Providers: View {
                 }
                 if let config = Self.clients[selected], !(config["client_id"] ?? "").isEmpty {
                     TextField(hint, text: $folder)
-                    Text("本文・添付は提供元に送信され、GitHub では履歴に残ります。").font(.footnote)
-                    Button("接続して内容を確認") { begin(config) }.disabled(folder.isEmpty)
-                } else {
-                    Text("このビルドではアプリ登録が未設定です。OS フォルダまたは Sanukite Server を利用できます。")
-                        .font(.footnote)
+                    Text(tr("Notes and attachments are sent to the provider. GitHub retains their history.")).font(.footnote)
+                    Button(tr("Connect")) { begin(config) }.disabled(folder.isEmpty)
                 }
             }
         }
         .disabled(working || desk.busy)
-        .onAppear { if folder.isEmpty { folder = desk.core.name } }
+        .onAppear { if folder.isEmpty && ["dropbox", "onedrive"].contains(selected) { folder = desk.core.name } }
     }
     private func begin(_ settings: [String: String]) {
         working = true

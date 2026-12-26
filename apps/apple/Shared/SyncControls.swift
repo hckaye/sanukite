@@ -6,8 +6,8 @@ private func sizeLabel(_ bytes: Int64) -> String {
 
 private extension SyncStatus.Item {
     var summary: String {
-        let action = ["create": "新規", "update": "更新", "delete": "削除", "download": "受信"]
-        let state = ["pending": "送信待ち", "conflict": "競合", "draft": "下書きがあるため保留"]
+        let action = ["create": tr("New"), "update": tr("Update"), "delete": tr("Delete"), "download": tr("Download")]
+        let state = ["pending": tr("Pending"), "conflict": tr("Conflict"), "draft": tr("Draft")]
         return [state[reason] ?? reason, action[operation] ?? operation, sizeLabel(bytes)].joined(separator: " · ")
     }
 }
@@ -25,32 +25,36 @@ struct SyncControls: View {
         if desk.provider == "official" { return "Sanukite Sync" }
         return Providers.services[desk.provider] ?? desk.provider
     }
+    private var location: String {
+        guard desk.provider == "official", desk.destination.hasPrefix("Vault ") else { return desk.destination }
+        return tr("Vault {0}", String(desk.destination.dropFirst("Vault ".count)))
+    }
     private var blocked: Bool { desk.busy || desk.syncing }
     var body: some View {
-        Section("保存先") {
+        Section(tr("Location")) {
             Text(service).font(.headline)
             if !desk.destination.isEmpty {
-                Text(verbatim: desk.destination).font(.subheadline).textSelection(.enabled)
+                Text(verbatim: location).font(.subheadline).textSelection(.enabled)
             }
         }
         if desk.syncPhase == .review {
             FirstSync(desk: desk, id: id)
         } else if desk.syncPhase == .missingKey {
-            Text("この端末の認証情報が見つかりません。接続を解除して設定し直してください。")
+            Text(tr("Credentials missing. Disconnect and reconnect this device."))
         }
-        Section("同期の状況") {
+        Section(tr("Sync Status")) {
             if desk.syncPhase == .active {
-                Button("今すぐ同期") { desk.sync() }.disabled(blocked)
+                Button(tr("Sync Now")) { desk.sync() }.disabled(blocked)
             }
-            if loading { ProgressView("状況を確認中") }
+            if loading { ProgressView(tr("Checking status…")) }
             else if let details {
-                LabeledContent("送信待ち", value: "\(details.pending) 件")
+                LabeledContent(tr("Pending"), value: tr("{0}", details.pending))
                 if details.conflicts > 0 {
-                    Button("競合 \(details.conflicts) 件を確認") { desk.conflicts() }.disabled(blocked)
+                    Button(tr("Review Conflicts ({0})", details.conflicts)) { desk.conflicts() }.disabled(blocked)
                 }
                 if let items = details.items, !items.isEmpty {
                     let total = details.total ?? items.count
-                    DisclosureGroup("保留中のファイル \(total) 件") {
+                    DisclosureGroup(tr("Pending Files ({0})", total)) {
                         ForEach(items.indices, id: \.self) { index in
                             let item = items[index]
                             VStack(alignment: .leading, spacing: 3) {
@@ -58,13 +62,13 @@ struct SyncControls: View {
                                 Text(item.summary).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        if total > items.count { Text("先頭の \(items.count) 件を表示しています。").font(.footnote) }
+                        if total > items.count { Text(tr("Showing first {0}", items.count)).font(.footnote) }
                     }
                 }
             } else {
-                Text("同期の状況を取得できませんでした。")
+                Text(tr("Cannot get sync status."))
             }
-            Button("状況を更新") { refresh += 1 }.disabled(loading || blocked)
+            Button(tr("Refresh Status")) { refresh += 1 }.disabled(loading || blocked)
         }
         .task(id: refresh) {
             loading = true
@@ -76,22 +80,22 @@ struct SyncControls: View {
         .onChange(of: desk.syncing) { _, running in
             if !running { refresh += 1 }
         }
-        Section("接続の管理") {
+        Section(tr("Connection")) {
             if !desk.provider.isEmpty && desk.provider != "official" && desk.syncPhase != .missingKey {
-                Button("認証情報を更新") { desk.refreshCredential() }.disabled(blocked)
+                Button(tr("Update Credentials")) { desk.refreshCredential() }.disabled(blocked)
             }
-            if desk.provider.isEmpty { Text("端末の失効はサーバーで行ってください。").font(.footnote) }
-            Button("接続を解除", role: .destructive) { confirm = true }
+            Button(tr("Disconnect"), role: .destructive) { confirm = true }
                 .disabled(blocked || loading || details == nil)
-                .alert("この端末の接続を解除しますか？", isPresented: $confirm, presenting: details) { status in
-                    Button("解除する", role: .destructive) {
+                .alert(tr("Disconnect this device?"), isPresented: $confirm, presenting: details) { status in
+                    Button(tr("Disconnect Device"), role: .destructive) {
                         if desk.syncID == id { desk.unlink(pending: status.pending) }
                     }
-                    Button("キャンセル", role: .cancel) {}
+                    Button(tr("Cancel"), role: .cancel) {}
                 } message: { status in
                     let notice = desk.provider == "official"
-                        ? "\n自動更新は契約管理から別途停止してください。満了後 30 日でサーバー上の本番データが削除されます。" : ""
-                    Text("送信待ち \(status.pending) 件は送信されません。端末のノートと添付は残ります。" + notice)
+                        ? tr("\nCancel automatic renewal separately. Server data is deleted 30 days after expiration.")
+                        : desk.provider.isEmpty ? tr("\nRevoke device access on the server separately.") : ""
+                    Text(tr("Pending changes ({0}) will not be sent. Local notes and attachments will remain.", status.pending) + notice)
                 }
         }
     }
@@ -105,36 +109,34 @@ private struct FirstSync: View {
     @State private var loading = true
 
     var body: some View {
-        Section("同期する内容を確認") {
+        Section(tr("Review Sync")) {
             if loading {
-                ProgressView("件数と容量を確認中")
+                ProgressView(tr("Calculating size…"))
             } else if let preview {
                 switch preview.action {
-                case .create: Text("この端末の内容を空の保存先に送信します。")
-                case .open: Text("保存先の内容をこの端末に受信します。")
-                case .merge: Text("両方の内容を統合します。初回は片方にだけあるファイルも残します。")
+                case .create: Text(tr("Upload local files."))
+                case .open: Text(tr("Download remote files."))
+                case .merge: Text(tr("Merge both folders, keeping files found only on one side."))
                 }
-                LabeledContent("この端末", value: "\(preview.localCount) 件 · \(sizeLabel(preview.localBytes))")
-                LabeledContent("保存先", value: "\(preview.remoteCount) 件 · \(sizeLabel(preview.remoteBytes))")
+                LabeledContent(tr("This Device"), value: tr("{0} · {1}", preview.localCount, sizeLabel(preview.localBytes)))
+                LabeledContent(tr("Location"), value: tr("{0} · {1}", preview.remoteCount, sizeLabel(preview.remoteBytes)))
                 if desk.provider == "official" {
-                    Text("保存先の容量は暗号化後の値です。件数と容量には削除記録を含みます。")
+                    Text(tr("Remote size includes encryption and deletion records."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if preview.overlap > 0 {
-                    Text("同名 \(preview.overlap) 件のうち、内容が異なるものは上書きせず保留します。")
+                    Text(tr("Matching names: {0}. Conflicting versions will be held for review.", preview.overlap))
                     ForEach(preview.samples, id: \.self) { path in
                         Text(verbatim: path).font(.caption).textSelection(.enabled)
                     }
                 }
-                Button("同期を開始") { desk.approveSync(preview, id: id) }
+                Button(tr("Start Sync")) { desk.approveSync(preview, id: id) }
                     .buttonStyle(.borderedProminent).disabled(desk.busy || preview.token.isEmpty)
             } else {
-                Text("内容を確認できないため、同期を保留しています。接続と認証情報を確認してください。")
+                Text(tr("Cannot load the file list. Check your connection."))
             }
-            if !loading { Button("内容を再確認") { request += 1 }.disabled(desk.busy) }
-            Button("あとで確認", role: .cancel) { desk.panel = nil }.disabled(desk.busy)
-            Text("開始するまでファイルは同期されません。同期画面からいつでも再開できます。")
-                .font(.footnote).foregroundStyle(.secondary)
+            if !loading { Button(tr("Refresh Preview")) { request += 1 }.disabled(desk.busy) }
+            Button(tr("Later"), role: .cancel) { desk.panel = nil }.disabled(desk.busy)
         }
         .task(id: request) {
             loading = true

@@ -51,7 +51,7 @@ enum CommandResult: Decodable {
         if fields.contains(.items) {
             let list = try CommandList(from: decoder)
             guard !fields.contains(.id), list.items.count <= 100 else {
-                throw Failure("コマンドの一覧を表示できません。最大 100 件です。")
+                throw Failure(tr("The command returned more than 100 items."))
             }
             self = .list(list)
         } else {
@@ -106,6 +106,9 @@ struct Heading: Decodable {
 struct NoteLink: Decodable {
     let target: String
     let start, end: Int
+}
+struct NewLinkPath: Decodable {
+    let path: String?
 }
 struct Markdown: Decodable {
     var spans: [Span] = []
@@ -243,7 +246,7 @@ struct Failure: LocalizedError {
     var errorDescription: String? { reason }
 }
 struct Unauthorized: LocalizedError {
-    var errorDescription: String? { "認証情報を確認してください" }
+    var errorDescription: String? { tr("Check your sign-in details.") }
 }
 
 struct Core {
@@ -253,7 +256,7 @@ struct Core {
     let selectedFolder: Bool
     static var scratch: Core { Core(root: local.appendingPathComponent(".一時メモ"), external: false) }
     var isScratch: Bool { !selectedFolder && root.lastPathComponent == ".一時メモ" }
-    var name: String { isScratch ? "一時メモ" : root.lastPathComponent }
+    var name: String { isScratch ? tr("Scratchpad") : root.lastPathComponent }
     static var base: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Sanukite", isDirectory: true)
@@ -277,6 +280,7 @@ struct Core {
         if !stateless { try prepare() }
         var request = fields
         request["op"] = operation
+        request["language"] = AppLanguage.current.rawValue
         // The desktop client shares the Rust default with the local MCP process.
         #if os(iOS)
         request["stateDir"] = state.path
@@ -286,10 +290,10 @@ struct Core {
             let input = try JSONSerialization.data(withJSONObject: request)
             let output = call(request: String(decoding: input, as: UTF8.self))
             guard let response = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
-            else { throw Failure("応答を確認できません") }
+            else { throw Failure(tr("Invalid response.")) }
             if response["code"] as? String == "unauthorized" { throw Unauthorized() }
             guard response["ok"] as? Bool == true, let data = response["data"]
-            else { throw Failure(response["error"] as? String ?? "処理に失敗しました") }
+            else { throw Failure(response["error"] as? String ?? tr("Operation failed.")) }
             return data
         }
         guard selectedFolder, !stateless, !operation.hasPrefix("agent"),
@@ -297,13 +301,14 @@ struct Core {
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
         #if os(iOS)
-        guard access else { throw Failure("フォルダを選び直してください") }
+        guard access else { throw Failure(tr("Choose the folder again.")) }
         #endif
         guard external else { return try invoke(root) }
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
-        if ["read", "readCurrent", "list", "search", "searchPage", "index", "history", "backlinks", "resolve", "linkCandidates",
+        if ["read", "readCurrent", "list", "folders", "search", "searchPage", "index", "history", "backlinks",
+            "resolve", "newLinkPath", "linkCandidates",
             "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote"]
             .contains(operation) {
@@ -323,7 +328,7 @@ struct Core {
             }
         }
         if let error { throw error }
-        guard let result else { throw Failure("フォルダにアクセスできません") }
+        guard let result else { throw Failure(tr("Unable to access this folder.")) }
         return try result.get()
     }
 
@@ -350,10 +355,10 @@ struct Core {
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
         #if os(iOS)
-        guard access else { throw Failure("フォルダを選び直してください") }
+        guard access else { throw Failure(tr("Choose the folder again.")) }
         #endif
         guard FileManager.default.isReadableFile(atPath: root.path) else {
-            throw Failure("保存先を開けません。接続とアクセス権を確認してください。")
+            throw Failure(tr("Cannot open this location. Check your connection and permissions."))
         }
         return try root.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
@@ -375,7 +380,7 @@ struct Core {
             }
             let target = directory.appendingPathComponent(name + "-" + String(UUID().uuidString.prefix(8)))
             guard !(target.standardizedFileURL.path + "/").hasPrefix(root.standardizedFileURL.path + "/") else {
-                throw Failure("別のフォルダを選んでください")
+                throw Failure(tr("Choose another folder."))
             }
             var error: NSError?
             var copyError: Error?
@@ -402,14 +407,14 @@ enum Secret {
         var value: CFTypeRef?
         let result = SecItemCopyMatching(query as CFDictionary, &value)
         if result == errSecItemNotFound { return nil }
-        guard result == errSecSuccess, let bytes = value as? Data else { throw Failure("キーチェーンを確認してください") }
+        guard result == errSecSuccess, let bytes = value as? Data else { throw Failure(tr("Cannot access Keychain.")) }
         return String(data: bytes, encoding: .utf8)
     }
     static func put(_ name: String, _ value: String?) throws {
         let query = key(name)
         guard let value else {
             let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure("接続情報を解除できません") }
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(tr("Cannot remove saved credentials.")) }
             return
         }
         let fields: [String: Any] = [
@@ -420,6 +425,6 @@ enum Secret {
         if result == errSecSuccess { return }
         guard result == errSecItemNotFound,
               SecItemAdd(query.merging(fields) { _, b in b } as CFDictionary, nil) == errSecSuccess
-        else { throw Failure("接続情報を保存できません") }
+        else { throw Failure(tr("Cannot save credentials.")) }
     }
 }

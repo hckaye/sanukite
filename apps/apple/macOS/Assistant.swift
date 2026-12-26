@@ -27,6 +27,7 @@ struct Assistant: View {
     @State private var turns: [Turn] = []
     @State private var draft = ""
     @State private var confirmed = false
+    @State private var confirming = false
     @State private var error = ""
     @State private var request: Task<Void, Never>?
     @State private var finished: String?
@@ -36,10 +37,9 @@ struct Assistant: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("AI に相談", systemImage: "sparkles").font(.headline)
-                Picker("アシスタント", selection: $selected) {
+                Picker(tr("AI Tool"), selection: $selected) {
                     ForEach(["codex", "claude", "gemini"], id: \.self) { id in
-                        Text((agents[id] ?? id) + (available[id] == false ? "  未検出" : "")).tag(id)
+                        Text((agents[id] ?? id) + (available[id] == false ? tr(" (not installed)") : "")).tag(id)
                     }
                 }
                 .labelsHidden().frame(width: 165).disabled(request != nil)
@@ -47,26 +47,21 @@ struct Assistant: View {
                 Text(core.name).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if let finished {
-                    Button("回答を選択位置に提案") { desk.suggest(finished) }
+                    Button(tr("Compare with Selection")) { desk.suggest(finished) }
                     if offered > 0 {
-                        Button("生成されたファイルを確認　\(offered) 件") { desk.offerFiles(finished) }
-                            .help("回答に含まれるファイルと現在の内容の差分を確認してから保存します。")
+                        Button(tr("Review Files ({0})", offered)) { desk.offerFiles(finished) }
+                            .help(tr("Review file changes before saving."))
                     }
                 }
-                Button("新しい相談") { reset() }.disabled(request != nil)
-                Button("閉じる", action: close)
-            }
-            if !confirmed {
-                Toggle("この Vault で選択した AI ツールを使用する", isOn: $confirmed)
-                Text("ローカル CLI の認証と設定を使います。ノートが外部に送信される場合があります。信頼できる Vault でのみ実行してください。")
-                    .font(.caption).foregroundStyle(.secondary)
+                Button(tr("New Chat")) { reset() }.disabled(request != nil)
+                Button(tr("Close"), action: close)
             }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(turns) { turn in
                             Text(turn.question).font(.body.weight(.semibold))
-                            Text(turn.response.isEmpty ? "応答を待っています…" : turn.response).textSelection(.enabled)
+                            Text(turn.response.isEmpty ? tr("Waiting…") : turn.response).textSelection(.enabled)
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -75,16 +70,27 @@ struct Assistant: View {
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             HStack {
-                TextField("この Vault について質問", text: $draft, axis: .vertical)
+                TextField("", text: $draft, axis: .vertical)
+                    .accessibilityLabel(tr("Message"))
+                    .help(tr("Message"))
                     .lineLimit(1...5).textFieldStyle(.roundedBorder)
-                Toggle("アプリ作成", isOn: $appRequest).toggleStyle(.button).disabled(request != nil)
-                    .help("HTML アプリの作成を依頼します。回答に含まれるファイルは、差分を確認して承認するまで保存しません。")
+                Toggle(tr("Create App"), isOn: $appRequest).toggleStyle(.button).disabled(request != nil)
+                    .help(tr("Review proposed HTML files before saving."))
                 if request != nil {
-                    Button("停止") { request?.cancel() }
+                    Button(tr("Stop")) { request?.cancel() }
                 } else {
-                    Button("送信") { send() }
+                    Button(tr("Send")) {
+                        if confirmed { send() } else { confirming = true }
+                    }
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!confirmed || available[selected] != true || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(available[selected] != true || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .confirmationDialog(tr("Send to {0}?", agents[selected] ?? selected), isPresented: $confirming,
+                                            titleVisibility: .visible) {
+                            Button(tr("Send")) { confirmed = true; send() }
+                            Button(tr("Cancel"), role: .cancel) {}
+                        } message: {
+                            Text(tr("Your message and notes may be sent to the provider. Direct edits by the tool bypass review."))
+                        }
                 }
             }
         }
@@ -134,7 +140,7 @@ struct Assistant: View {
                             offered = reply.files?.count ?? 0
                             id = nil
                         }
-                        else { error = "AI の実行に失敗しました。CLI の認証設定を確認してください。" }
+                        else { error = tr("Cannot run the AI tool. Check the CLI sign-in.") }
                         break
                     }
                     try await Task.sleep(for: .milliseconds(150))
@@ -142,7 +148,7 @@ struct Assistant: View {
             } catch is CancellationError { }
             catch { self.error = error.localizedDescription }
             if let id { try? await core.run("agentStop", ["id": id]) }
-            if Task.isCancelled && turns[index].response.isEmpty { turns[index].response = "停止しました" }
+            if Task.isCancelled && turns[index].response.isEmpty { turns[index].response = tr("Stopped") }
             request = nil
         }
     }
@@ -161,7 +167,7 @@ extension Desk {
         let savedSelection = selection
         transition {
             let text = self.note.text
-            guard let range = Range(savedSelection, in: text) else { throw Failure("本文の選択範囲を確認してください") }
+            guard let range = Range(savedSelection, in: text) else { throw Failure(tr("Select text in the note.")) }
             self.proposal = try await self.core.get(Proposal.self, "agentPropose", [
                 "id": answer, "path": self.note.path, "version": self.note.version,
                 "start": text[..<range.lowerBound].utf8.count, "end": text[..<range.upperBound].utf8.count

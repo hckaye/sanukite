@@ -123,12 +123,109 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForDesk(_ desk: Desk) async throws {
+    private func waitForDesk(_ desk: Desk, inventory: Bool = false) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
-        while (desk.busy || desk.searching) && ContinuousClock.now < deadline {
+        while (desk.busy || desk.searching || (inventory && desk.indexing)) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertFalse(desk.busy || desk.searching)
+        XCTAssertFalse(desk.busy || desk.searching || (inventory && desk.indexing))
+    }
+
+    @MainActor
+    func testTranslationsAndEditorPreferences() throws {
+        XCTAssertEqual(AppLanguage.japanese["Vault"], "保管庫")
+        XCTAssertEqual(AppLanguage.japanese["New Note"], "新規ノート")
+        let rendered = tr("{0} · {1}", "{1}", "done")
+        XCTAssertTrue(rendered.hasPrefix("{1}"))
+        XCTAssertTrue(rendered.hasSuffix("done"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let options = EditorPreferences(defaults: defaults)
+        XCTAssertEqual(options.language, .system)
+        options.language = .ja
+        options.theme = .dark
+        options.typography = NoteTypography(family: "Helvetica Neue", size: 22, spacing: 6)
+        let restored = EditorPreferences(defaults: defaults)
+        XCTAssertEqual(restored.language, .ja)
+        XCTAssertEqual(restored.theme, .dark)
+        XCTAssertEqual(restored.typography, options.typography)
+
+        let content = "**強調** 本文"
+        let storage = NSTextStorage(string: content)
+        let range = NSRange(location: 0, length: storage.length)
+        var markdown = Markdown()
+        markdown.spans = [Span(kind: "strong", start: 0, end: 6)]
+        for reading in [true, false] {
+            _ = restored.typography.apply(to: storage, in: range, markdown: markdown, reading: reading)
+            XCTAssertEqual(storage.string, content)
+            let ink = try XCTUnwrap(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            XCTAssertEqual(ink.cgColor.alpha == 0, reading)
+            let font = try XCTUnwrap(storage.attribute(.font, at: 7, effectiveRange: nil) as? UIFont)
+            XCTAssertEqual(font.pointSize, restored.typography.font.pointSize)
+            let style = try XCTUnwrap(storage.attribute(.paragraphStyle, at: 7, effectiveRange: nil) as? NSParagraphStyle)
+            XCTAssertEqual(style.lineSpacing, 6)
+        }
+        options.typography = NoteTypography()
+        XCTAssertEqual(EditorPreferences(defaults: defaults).typography, NoteTypography())
+    }
+
+    @MainActor
+    func testFolderOperationsPreserveOpenNotesAndPositions() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.apply(.newFolder(""), to: "旅")
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.treeRows, [VaultEntry(path: "旅", kind: .folder)])
+        let create = FileAction.newNote("旅")
+        XCTAssertNil(create.destination(folder: create.folder, name: "../a"))
+        let path = try XCTUnwrap(create.destination(folder: create.folder, name: "朝"))
+        desk.apply(create, to: path)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.path, "旅/朝.md")
+        XCTAssertEqual(desk.note.text, "")
+        desk.changed()
+        desk.snapshot("朝🌅の記録", marked: false)
+        desk.selection = NSRange(location: 1, length: 2)
+        desk.scroll = 82
+        desk.apply(.duplicate(VaultEntry(path: path, kind: .note)), to: "旅/夕.md")
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.text, "朝🌅の記録")
+        desk.toggleFolder("旅")
+        XCTAssertEqual(desk.treeRows.map(\.path), ["旅"])
+        desk.apply(.move(VaultEntry(path: "旅", kind: .folder)), to: "日記")
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.note.path, "日記/夕.md")
+        XCTAssertEqual(desk.tabs, ["日記/朝.md", "日記/夕.md"])
+        XCTAssertEqual(desk.stack.last?.position.path, "日記/朝.md")
+        XCTAssertEqual(desk.treeRows.count, 3)
+        desk.cycleTab(-1)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "日記/朝.md")
+        XCTAssertEqual(desk.selection, NSRange(location: 1, length: 2))
+        XCTAssertEqual(desk.scroll, 82)
+        desk.closeTab("日記/朝.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "日記/夕.md")
+        desk.remove(VaultEntry(path: "日記/朝.md", kind: .note))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.path, "日記/夕.md")
+        desk.remove()
+        try await waitForDesk(desk, inventory: true)
+        desk.remove(VaultEntry(path: "日記", kind: .folder))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertTrue(desk.treeRows.isEmpty)
+        XCTAssertTrue(desk.tabs.isEmpty)
     }
 
     @MainActor
@@ -569,10 +666,15 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
-    func testFollowingAnAttachmentLinkOpensThePreviewOrReportsTheMissingFile() async throws {
+    func testLinksPreviewAttachmentsAndConfirmNewNotesWithoutOverwriting() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let desk = Desk()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
         desk.core = Core(root: root, external: false)
         try await desk.core.run("attach", [
             "path": "資料/報告.pdf", "base64": Data("%PDF-1.7\n".utf8).base64EncodedString()
@@ -580,7 +682,7 @@ final class BridgeTests: XCTestCase {
         desk.ready = true
         func settle() async throws {
             let deadline = ContinuousClock.now + .seconds(3)
-            while desk.quickLook == nil && desk.problem.isEmpty && ContinuousClock.now < deadline {
+            while desk.quickLook == nil && desk.missingLink == nil && desk.problem.isEmpty && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
@@ -595,13 +697,41 @@ final class BridgeTests: XCTestCase {
         try await settle()
         XCTAssertNil(desk.quickLook)
         XCTAssertTrue(desk.problem.contains("ない.pdf"))
-        // A title with a dot is still a note, not a file of an unknown type.
-        for missing in ["存在しないノート", "v1.2 リリース"] {
+        XCTAssertNil(desk.missingLink)
+        for target in ["../outside", "https://example.org", "missing.txt", "missing.png"] {
             desk.problem = ""
-            desk.resolve(missing)
+            desk.resolve(target)
             try await settle()
-            XCTAssertEqual(desk.problem, "該当するノートはありません")
+            XCTAssertNil(desk.missingLink)
+            XCTAssertFalse(desk.problem.isEmpty)
         }
+        desk.problem = ""
+        desk.resolve("v1.2 リリース")
+        try await settle()
+        let title = try XCTUnwrap(desk.missingLink)
+        XCTAssertEqual(title, "v1.2 リリース.md")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(title).path))
+        desk.missingLink = nil
+        desk.resolve("資料/旅")
+        try await settle()
+        let created = try XCTUnwrap(desk.missingLink)
+        XCTAssertEqual(created, "資料/旅.md")
+        desk.createLinkedNote(created)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.path, created)
+        XCTAssertEqual(desk.note.text, "")
+        XCTAssertFalse(desk.note.version.isEmpty)
+
+        desk.resolve("別の端末")
+        try await settle()
+        let raced = try XCTUnwrap(desk.missingLink)
+        try await desk.core.run("save", ["path": raced, "version": "", "text": "先に保存"])
+        desk.createLinkedNote(raced)
+        try await waitForDesk(desk)
+        XCTAssertFalse(desk.problem.isEmpty)
+        let original = try await desk.core.get(Note.self, "read", ["path": raced])
+        XCTAssertEqual(original.text, "先に保存")
+        XCTAssertEqual(desk.note.path, created)
     }
 
     func testLinksToHtmlAppsAndSourcesResolveByPathFolderOrName() throws {
@@ -762,4 +892,6 @@ private final class InsertRecorder: EditorLink {
     func capture() {}
     func insert(_ value: String, completion: Bool) { if completion { inserted.append(value) } }
     func undo() {}
+    func focus() {}
+    func find(replace: Bool) {}
 }

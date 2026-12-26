@@ -87,6 +87,47 @@ fn folder_move_keeps_files_and_combines_link_edits_for_review() {
 }
 
 #[test]
+fn reusing_an_externally_removed_path_keeps_the_last_local_copy() {
+    let d = Device::new();
+    let remove = |path: &str| {
+        let saved = d.call(json!({"op":"save","path":path,"text":"未送信の原稿 📝","version":""}));
+        fs::remove_file(d.root.join(path)).unwrap();
+        assert_eq!(d.call(json!({"op":"missingNote","path":path})), saved);
+        saved
+    };
+    let check = |saved: Value| {
+        let history = d.call(json!({"op":"history","path":saved["path"]}));
+        assert_eq!(history[0]["text"], saved["text"]);
+        assert_eq!(history[0]["version"], saved["version"]);
+    };
+    let saved = remove("2026-12-26.md");
+    let daily = d.call(json!({"op":"dailyNote","date":"2026-12-26"}));
+    assert_eq!(daily["text"], "");
+    check(saved);
+
+    let saved = remove("保管/記録.md");
+    fs::remove_dir(d.root.join("保管")).unwrap();
+    d.call(json!({"op":"save","path":"資料/記録.md","text":"新規","version":""}));
+    d.call(json!({"op":"moveFolder","path":"資料","to":"保管"}));
+    assert_eq!(
+        d.call(json!({"op":"read","path":"保管/記録.md"}))["text"],
+        "新規"
+    );
+    check(saved);
+}
+
+#[test]
+fn deleting_a_note_does_not_discard_a_draft_of_the_same_version() {
+    let d = Device::new();
+    let note = d.save("保存済み", &json!(""));
+    d.call(json!({"op":"draft","path":"記録.md","version":note["version"],"text":"編集中"}));
+    let delete = d.req(json!({"op":"delete","path":"記録.md","version":note["version"]}));
+    assert!(execute(&delete).is_err());
+    assert_eq!(d.read(), note);
+    assert_eq!(d.call(json!({"op":"drafts"}))[0]["text"], "編集中");
+}
+
+#[test]
 fn restore_missing_notes_preserves_bytes_and_requires_the_previewed_version() {
     let d = Device::new();
     let path = "記録.md";
@@ -773,6 +814,13 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
     let history = b.call(json!({"op":"history","path":path}));
     assert_eq!(history[0]["text"], "同期先\n");
     assert_eq!(history[1]["text"], "端末\n");
+    let file = "差し替え.md";
+    let pending = b.call(json!({"op":"save","path":file,"version":"","text":"送信前の本文"}));
+    fs::write(b.root.join(file), "外部で差し替え").unwrap();
+    sync(1);
+    let history = b.call(json!({"op":"history","path":file}));
+    assert_eq!(history[0]["version"], pending["version"]);
+    assert_eq!(history[0]["text"], pending["text"]);
     server.abort();
 }
 

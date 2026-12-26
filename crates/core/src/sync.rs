@@ -129,9 +129,7 @@ impl Vault {
             let tx = writing(&self.db)?;
             for (path, stamp) in chunk {
                 let data = self.bytes(path)?.context(crate::t("Check file access."))?;
-                let unchanged=tx.query_row("SELECT EXISTS(SELECT 1 FROM outbox WHERE path=?1 AND body IS ?2)
-                    OR (NOT EXISTS(SELECT 1 FROM outbox WHERE path=?1) AND EXISTS(SELECT 1 FROM shadow WHERE path=?1 AND body IS ?2))",params![path,data],|r|r.get::<_,bool>(0))?;
-                if !unchanged {
+                if Self::record_external_change(&tx, path, &data)? {
                     tx.execute(
                         "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",
                         params![path, id(), data],

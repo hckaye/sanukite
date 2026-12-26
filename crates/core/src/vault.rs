@@ -1,6 +1,6 @@
 use crate::{markdown::key, *};
 use directories::ProjectDirs;
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sanukite_transport::MAX_FILE;
 use sha2::{Digest, Sha256};
 use std::{
@@ -407,6 +407,35 @@ impl Vault {
         }
         Ok(json!(missing))
     }
+    // A queued deletion supersedes the server copy. Its previous bytes already
+    // belong to history, even if the server has not seen the deletion yet.
+    fn tracked_body(db: &Connection, path: &str) -> Result<Option<Vec<u8>>> {
+        Ok(db
+            .prepare_cached(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM outbox WHERE path=?1)
+                THEN (SELECT body FROM outbox WHERE path=?1)
+                ELSE (SELECT body FROM shadow WHERE path=?1) END",
+            )?
+            .query_row([path], |row| row.get(0))?)
+    }
+    // Replacing a file outside the editor, or reusing a missing path, can
+    // otherwise erase the only copy of a pending edit. Return whether it changed.
+    pub(crate) fn record_external_change(
+        tx: &Transaction<'_>,
+        path: &str,
+        data: &[u8],
+    ) -> Result<bool> {
+        if let Some(previous) = Self::tracked_body(tx, path)? {
+            if previous == data {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO history VALUES(?,?,?,?)",
+                params![id(), path, hash(&previous), previous],
+            )?;
+        }
+        Ok(true)
+    }
     fn missing_note(&self, path: &str, restore: Option<&str>) -> Result<Value> {
         ensure!(note_path(path), crate::t("Select a Markdown file."));
         let _lock = self.lock()?;
@@ -414,17 +443,18 @@ impl Vault {
             !self.locate(path, false)?.try_exists()?,
             crate::t("A note already exists at the original location.")
         );
-        // A locally queued deletion has already put the last bytes in history.
-        // Otherwise an external removal can leave a newer copy in the sync log.
-        let bytes: Option<Vec<u8>> = self.db.query_row(
-            "SELECT coalesce(
-                (SELECT body FROM outbox WHERE path=?1),
-                (SELECT body FROM shadow WHERE path=?1 AND NOT EXISTS (SELECT 1 FROM outbox WHERE path=?1)),
-                (SELECT body FROM history WHERE path=?1 ORDER BY rowid DESC LIMIT 1))",
-            [path],
-            |row| row.get(0),
-        )?;
-        let bytes = bytes.context(crate::t("No local version available to restore."))?;
+        let bytes = match Self::tracked_body(&self.db, path)? {
+            Some(bytes) => bytes,
+            None => self
+                .db
+                .query_row(
+                    "SELECT body FROM history WHERE path=?1 ORDER BY rowid DESC LIMIT 1",
+                    [path],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .context(crate::t("No local version available to restore."))?,
+        };
         let version = hash(&bytes);
         let text = text_of(&bytes)?;
         if let Some(expected) = restore {
@@ -550,6 +580,20 @@ impl Vault {
     // A null path finishes that group in a single transaction.
     fn finish(&self, path: Option<&str>) -> Result<()> {
         let tx = writing(&self.db)?;
+        {
+            let mut created = tx.prepare(
+                "SELECT path,body FROM staged WHERE (path=?1 OR (?1 IS NULL AND queued=2))
+                 AND old IS NULL AND body IS NOT NULL",
+            )?;
+            let mut rows = created.query([path])?;
+            while let Some(row) = rows.next()? {
+                Self::record_external_change(
+                    &tx,
+                    row.get_ref(0)?.as_str()?,
+                    row.get_ref(1)?.as_blob()?,
+                )?;
+            }
+        }
         tx.execute(
             "INSERT OR IGNORE INTO history SELECT id,path,version,old FROM staged
             WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND old IS NOT NULL",
@@ -560,7 +604,11 @@ impl Vault {
             WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND queued<>0",
             [path],
         )?;
-        tx.execute("DELETE FROM drafts WHERE path=?1 AND version=(SELECT version FROM staged WHERE path=?1 AND queued=1)",[path])?;
+        tx.execute(
+            "DELETE FROM drafts WHERE path=?1 AND version=(
+                SELECT version FROM staged WHERE path=?1 AND queued=1 AND body IS NOT NULL)",
+            [path],
+        )?;
         tx.execute(
             "DELETE FROM staged WHERE path=?1 OR (?1 IS NULL AND queued=2)",
             [path],
@@ -655,6 +703,10 @@ impl Vault {
             "delete" => {
                 let _lock = self.lock()?;
                 ensure!(!version()?.is_empty(), crate::t("Select a version."));
+                ensure!(
+                    !self.has_unresolved_changes(p()?)?,
+                    t("Check drafts or sync conflicts first.")
+                );
                 self.commit(p()?, version()?, None, true)?;
                 self.db
                     .execute("DELETE FROM bookmarks WHERE path=?", [p()?])?;

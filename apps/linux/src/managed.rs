@@ -14,11 +14,11 @@ pub fn config() -> Option<Value> {
 }
 
 fn payment_browser(url: &Value) -> Result<()> {
-    let href = url.as_str().context("画面を開けません")?;
+    let href = url.as_str().context(t("Cannot open this page."))?;
     ensure!(
         href.starts_with("https://checkout.stripe.com/")
             || href.starts_with("https://billing.stripe.com/"),
-        "支払い URL を確認してください"
+        t("Invalid billing URL.")
     );
     gio::AppInfo::launch_default_for_uri(href, gio::AppLaunchContext::NONE)?;
     Ok(())
@@ -37,9 +37,9 @@ impl Ui {
                     }),
                 )
                 .await?;
-            let page = result.as_array().context("同期履歴を読み込めません")?;
+            let page = result.as_array().context(t("Cannot load sync history."))?;
             if page.is_empty() {
-                self.report("これ以上の同期履歴はありません。");
+                self.report(t("No earlier versions."));
                 return Ok(None);
             }
             let mut rows: Vec<String> = page
@@ -50,17 +50,24 @@ impl Ui {
                         .and_then(|ms| glib::DateTime::from_unix_local(ms / 1000).ok())
                         .and_then(|d| d.format("%Y-%m-%d %H:%M:%S").ok())
                         .unwrap_or_else(|| "—".into());
-                    format!("{date}   版 {}   暗号化後 {} バイト", v["seq"], v["size"])
+                    tr!(
+                        "{0} · Revision {1} · {2} encrypted bytes",
+                        date,
+                        v["seq"],
+                        v["size"]
+                    )
                 })
                 .collect();
             if page.len() == 64 {
-                rows.push("さらに古い履歴を表示".into());
+                rows.push(t("Show older versions").into());
             }
             let Some(index) = self.pick(&format!("Sanukite Sync · {path}"), rows).await else {
                 return Ok(None);
             };
             if index == page.len() {
-                before = page[index - 1]["seq"].as_i64().context("版が不正です")?;
+                before = page[index - 1]["seq"]
+                    .as_i64()
+                    .context(t("Invalid version."))?;
                 continue;
             }
             let revision = self
@@ -74,7 +81,9 @@ impl Ui {
             if revision["text"].is_string() {
                 return Ok(Some(revision));
             }
-            self.report("削除の記録です。本文がある別の版を選択してください。");
+            self.report(t(
+                "This revision records a deletion. Choose an earlier one.",
+            ));
         }
     }
     async fn bind_managed(&self, mut data: Value, token: Value, initial: bool) -> Result<Value> {
@@ -89,46 +98,45 @@ impl Ui {
         Ok(data)
     }
     pub async fn connect_managed(&self) -> Result<Option<Value>> {
-        let file = config().context("運営者設定を確認してください")?;
+        let file = config().context(t("Check the service configuration."))?;
         let endpoint = file["endpoint"]
             .as_str()
-            .context("同期先を確認してください")?;
+            .context(t("Check the sync destination."))?;
         let form = gtk::Box::new(Vertical, 8);
-        form.append(&message(&format!(
-            "{}\nVault 番号と復旧キーを指定してください。初回のみキーを空欄にします。",
+        form.append(&message(&tr!(
+            "{0}\nLeave the recovery key blank for a new vault.",
             endpoint
         )));
-        let slot = choice("Vault 番号");
+        let slot = choice(t("Vault number"));
         for id in ["1", "2", "3"] {
             slot.append_text(id)
         }
         slot.set_active(Some(0));
         form.append(&slot);
         let key = gtk::PasswordEntry::builder()
-            .placeholder_text("既存の復旧キー")
+            .placeholder_text(t("Recovery key"))
             .build();
-        speak_as(&key, "既存の復旧キー");
+        speak_as(&key, t("Recovery key"));
         form.append(&key);
-        let qr = gtk::CheckButton::with_label("別の端末で QR ログイン");
+        let qr = gtk::CheckButton::with_label(t("Sign in with a QR code"));
         if file["oidc"]["device_url"].is_string() {
             form.append(&qr);
         }
-        if self.ask(OFFICIAL, &form, "認証に進む", "").await != gtk::ResponseType::Accept {
+        if self.ask(OFFICIAL, &form, t("Sign in"), "").await != gtk::ResponseType::Accept {
             return Ok(None);
         }
         let mut recovery = key.text().trim().to_owned();
         if recovery.is_empty() {
             recovery = self.call("officialKey", json!({})).await?["key"]
                 .as_str()
-                .context("復旧キーを取得できません")?
+                .context(t("Could not retrieve the recovery key."))?
                 .into();
             if !self
                 .confirm(
-                    "新しい復旧キーを保存",
-                    &format!(
-                        "{recovery}\nすべての端末と復旧キーを失うと運営者でも復元できません。"
+                    t("Save recovery key"),
+                    &tr!("{0}\nWithout the key or a connected device, your notes cannot be recovered.", recovery
                     ),
-                    "安全に保管しました",
+                    t("I saved the key"),
                 )
                 .await
             {
@@ -146,7 +154,7 @@ impl Ui {
                 .await?;
             let registered = file["oidc"]["redirect_uri"]
                 .as_str()
-                .context("認証の転送先を指定してください")?;
+                .context(t("Enter the sign-in redirect URL."))?;
             let Some(callback) = self.browser_login(&login, registered, false).await? else {
                 return Ok(None);
             };
@@ -168,33 +176,32 @@ impl Ui {
     async fn device_login(&self, settings: &Value) -> Result<Option<Value>> {
         use futures_util::future::{Either, select};
         let form = gtk::Box::new(Vertical, 8);
-        let instructions = message("ログイン用の QR を取得しています…");
+        let instructions = message(t("Loading QR code…"));
         form.append(&instructions);
-        let dialog = self.dialog("QR ログイン", &form);
-        dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+        let dialog = self.dialog(t("QR code sign-in"), &form);
+        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
         let polling = async {
             let mut step = self
                 .call("oidcDeviceBegin", json!({"settings":settings}))
                 .await?;
             let texture = crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320)
-                .context("QR を表示できません")?;
+                .context(t("Cannot display QR code."))?;
             form.prepend(&named(
                 gtk::Picture::for_paintable(&texture),
-                "ログイン用の QR コード",
+                t("Sign-in QR code"),
             ));
             let expires = glib::DateTime::from_unix_local(
-                step["expires"].as_i64().context("有効期限がありません")?,
+                step["expires"]
+                    .as_i64()
+                    .context(t("Missing expiration date."))?,
             )?
             .format("%H:%M:%S")?;
-            instructions.set_text(&format!(
-                "別の端末で読み取り、URL とコードを確認して承認してください。\n{}\n{}　有効期限 {expires}",
-                step["url"].as_str().context("URL がありません")?,
-                step["user_code"].as_str().context("コードがありません")?
+            instructions.set_text(&tr!("Scan with another device and verify the URL and code before approving.\n{1}\n{2} · Expires {0}", expires,
+                step["url"].as_str().context(t("Missing URL."))?,
+                step["user_code"].as_str().context(t("Missing code."))?
             ));
             loop {
-                let seconds = step["interval"]
-                    .as_u64()
-                    .context("認証を再開してください")?;
+                let seconds = step["interval"].as_u64().context(t("Restart sign-in."))?;
                 glib::timeout_future(std::time::Duration::from_secs(seconds)).await;
                 step = self
                     .call("oidcDevicePoll", json!({"pending":step["pending"]}))
@@ -233,20 +240,20 @@ impl Ui {
             cfg["endpoint"] == identity["endpoint"] && cfg["sales_enabled"] == true
         });
         let mut choices = vec![if linked {
-            "閉じる"
+            ("close", t("Close"))
         } else {
-            "この Vault を接続"
+            ("connect", t("Connect this vault"))
         }];
         if p["active"] != true {
             if sales {
-                choices.extend(["月払い", "年払い"]);
+                choices.extend([("month", t("Monthly")), ("year", t("Annual"))]);
             }
-            choices.push("購入を復元");
+            choices.push(("restore", t("Restore purchase")));
         }
         if p["source"] == "stripe" {
-            choices.push("契約を管理")
+            choices.push(("manage", t("Manage subscription")))
         }
-        choices.push("アカウントを削除");
+        choices.push(("delete", t("Delete account")));
         let date = |key: &str| {
             p[key]
                 .as_i64()
@@ -256,12 +263,12 @@ impl Ui {
                 .unwrap_or_else(|| "—".into())
         };
         let form = gtk::Box::new(Vertical, 8);
-        form.append(&message(&format!(
-            "{}  ·  契約期限 {}  ·  書き出し期限 {}\n{} / {} バイト\n{}",
+        form.append(&message(&tr!(
+            "{0} · Expires {1} · Export by {2}\n{3} / {4} bytes\n{5}",
             if p["active"] == true {
-                "契約中"
+                t("Active")
             } else {
-                "未契約"
+                t("No subscription")
             },
             date("expires"),
             date("readUntil"),
@@ -269,48 +276,47 @@ impl Ui {
             p["capacity"],
             p["account"]
         )));
-        let menu = choice("操作");
-        for name in &choices {
+        let menu = choice(t("Action"));
+        for (_, name) in &choices {
             menu.append_text(name)
         }
         menu.set_active(Some(0));
         form.append(&menu);
-        if self.ask(OFFICIAL, &form, "次へ", "").await != gtk::ResponseType::Accept {
+        if self.ask(OFFICIAL, &form, t("Next"), "").await != gtk::ResponseType::Accept {
             return Ok(false);
         }
-        let choice = choices[menu.active().unwrap_or(0) as usize];
+        let (choice, label) = choices[menu.active().unwrap_or(0) as usize];
         match choice {
-            "アカウントを削除" => {
-                if !self.confirm("アカウントを削除","公式同期の全 Vault を削除します。端末側のコピーは残ります。ストアの定期購入は購入元で解約してください。削除後は復旧できません。","削除を申請").await{return Ok(false)}
+            "delete" => {
+                if !self.confirm(t("Delete account"),t("Permanently delete all vaults from Sanukite Sync? Local copies remain. Cancel any subscription separately in the store."),t("Request deletion")).await{return Ok(false)}
                 args["account"] = p["account"].clone();
                 self.call("officialDelete", args).await?;
                 if linked {
                     self.disconnect().await?;
                 }
-                self.report("削除を申請しました。");
+                self.report(t("Deletion requested."));
                 Ok(false)
             }
-            "契約を管理" => {
+            "manage" => {
                 payment_browser(&self.call("officialManage", args).await?["url"])?;
                 Ok(false)
             }
-            "月払い" | "年払い" | "購入を復元" => {
+            "month" | "year" | "restore" => {
                 let reference = gtk::PasswordEntry::builder()
-                    .placeholder_text("Stripe 購入参照番号")
+                    .placeholder_text(t("Stripe purchase reference"))
                     .build();
-                speak_as(&reference, "Stripe 購入参照番号");
-                if choice != "購入を復元" {
-                    if !sales || !self.confirm(choice,"ブラウザーで金額、更新周期、解約条件を確認し、決済後にこの画面に戻ってください。","決済画面へ").await{return Ok(false)}
-                    args["period"] = json!(if choice == "月払い" {
-                        "month"
-                    } else {
-                        "year"
-                    });
+                speak_as(&reference, t("Stripe purchase reference"));
+                if choice != "restore" {
+                    if !sales || !self.confirm(label,t("Review the price, renewal terms and cancellation policy before paying."),t("Go to checkout")).await{return Ok(false)}
+                    args["period"] = json!(choice);
                     let checkout = self.call("officialCheckout", args.clone()).await?;
                     reference.set_text(checkout["reference"].as_str().unwrap_or(""));
                     payment_browser(&checkout["url"])?;
                 }
-                if self.ask("購入を確認", &reference, "照合", "").await != gtk::ResponseType::Accept
+                if self
+                    .ask(t("Confirm purchase"), &reference, t("Verify"), "")
+                    .await
+                    != gtk::ResponseType::Accept
                 {
                     return Ok(false);
                 }
@@ -319,7 +325,7 @@ impl Ui {
                 let updated = self.call("officialSubscription", args).await?;
                 ensure!(
                     updated["active"] == true,
-                    "有効な契約を確認できませんでした"
+                    t("No active subscription found.")
                 );
                 Ok(!linked)
             }

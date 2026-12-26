@@ -12,7 +12,7 @@ pub(crate) enum Secret {
 fn credential(binding: &Value) -> Result<String> {
     Ok(binding["credentials"]
         .as_str()
-        .context("認可を確認してください")?
+        .context(t("Authorization failed."))?
         .to_owned())
 }
 
@@ -31,19 +31,19 @@ pub(crate) async fn secret(root: PathBuf, action: Secret) -> Result<String> {
             .arg(root);
         let mut child = cmd
             .spawn()
-            .context("libsecret-tools と Secret Service が必要です")?;
+            .context(t("Install libsecret-tools and enable Secret Service."))?;
         if let Secret::Store(body) = action {
             child.stdin.take().unwrap().write_all(body.as_bytes())?;
         }
         let result = child.wait_with_output()?;
         ensure!(
             result.status.success(),
-            "シークレットサービスのロックまたはアクセス権を確認してください"
+            t("Unlock Secret Service or check permissions.")
         );
         Ok(String::from_utf8(result.stdout)?.trim_end().to_string())
     })
     .await
-    .map_err(|_| anyhow::anyhow!("認証情報を扱えません"))?
+    .map_err(|_| anyhow::anyhow!(t("Cannot access credentials.")))?
 }
 
 impl Ui {
@@ -104,7 +104,7 @@ impl Ui {
             if status["review"] == true || status["linked"] != true {
                 return Ok::<_, anyhow::Error>(status);
             }
-            self.state.set_label("同期中");
+            self.state.set_label(t("Syncing"));
             let credentials = self.sync_credentials().await?;
             let update = self
                 .call("sync", json!({"credentials":credentials}))
@@ -120,19 +120,19 @@ impl Ui {
         .await;
         self.syncing.set(false);
         let label = match &result {
-            Err(_) => "送信待ち · 再試行",
+            Err(_) => t("Sync failed · Retrying"),
             Ok(s) if s["review"] == true => {
                 self.cancel_watch();
-                sync_review::REVIEW
+                t(sync_review::REVIEW)
             }
             Ok(s) if s["linked"] != true => {
                 self.cancel_watch();
-                "再接続が必要です"
+                t("Reconnect to sync")
             }
-            Ok(s) if s["conflicts"] != 0 => "要確認",
-            Ok(s) if s["drafts"] != 0 => "下書きを確認",
-            Ok(s) if s["pending"] != 0 || self.dirty.get() => "送信待ち",
-            Ok(_) => "同期済み",
+            Ok(s) if s["conflicts"] != 0 => t("Needs attention"),
+            Ok(s) if s["drafts"] != 0 => t("Review drafts"),
+            Ok(s) if s["pending"] != 0 || self.dirty.get() => t("Pending"),
+            Ok(_) => t("Synced"),
         };
         self.set_sync_status(label);
         if result?["received"].as_u64().unwrap_or_default() > 0 {
@@ -147,7 +147,7 @@ impl Ui {
     pub async fn sync_menu(&self) -> Result<()> {
         ensure!(
             !self.busy.get() && !self.syncing.replace(true),
-            "処理の終了をお待ちください"
+            t("Another operation is in progress.")
         );
         // Hold the same gate as automatic sync and Vault switching, including
         // while an external browser, keyring or confirmation dialog is open.
@@ -167,11 +167,11 @@ impl Ui {
             config.peer = None;
             config.peer_target.clear();
         }
-        self.set_sync_status("端末に保存済み");
+        self.set_sync_status(t("Saved"));
         let saved = self.remember();
-        secret(self.root(), Secret::Clear)
-            .await
-            .context("同期は停止しました。Secret Service から認証情報を削除できませんでした")?;
+        secret(self.root(), Secret::Clear).await.context(t(
+            "Sync stopped, but Secret Service could not remove the credentials.",
+        ))?;
         saved
     }
 
@@ -189,17 +189,17 @@ impl Ui {
                 _ => return Ok(false),
             }
             let mut actions = vec![
-                "競合を確認".into(),
-                "下書き・履歴".into(),
-                "同期先を解除".into(),
+                t("Review conflicts").into(),
+                t("Drafts and history").into(),
+                t("Disconnect").into(),
             ];
             if peer != "Sanukite Server" {
-                actions.push("認可を更新".into());
+                actions.push(t("Renew authorization").into());
             }
             if peer == managed::OFFICIAL {
-                actions.push("契約・容量・アカウント".into());
+                actions.push(t("Plan, storage and account").into());
             }
-            match self.pick("同期の設定", actions).await {
+            match self.pick(t("Sync settings"), actions).await {
                 Some(0) => self.transition(|ui| async move { ui.conflicts().await }),
                 Some(1) => self.dispatch("recovery"),
                 Some(2) => {
@@ -221,8 +221,8 @@ impl Ui {
         }
 
         let mut labels = vec![
-            "この端末のみ",
-            "OS 同期フォルダーを開く",
+            t("This device only"),
+            t("Open a system-synced folder"),
             "Sanukite Server",
             "Dropbox",
             "GitHub",
@@ -235,7 +235,10 @@ impl Ui {
         }
         let providers = ["dropbox", "github", "onedrive", "google", "box"];
         let Some(i) = self
-            .pick("同期先", labels.iter().map(|s| s.to_string()).collect())
+            .pick(
+                t("Sync destination"),
+                labels.iter().map(|s| s.to_string()).collect(),
+            )
             .await
         else {
             return Ok(false);
@@ -250,14 +253,18 @@ impl Ui {
         let root = self.root();
         ensure!(
             Path::new("/usr/bin/secret-tool").is_file(),
-            "同期には libsecret-tools が必要です"
+            t("Sync requires libsecret-tools.")
         );
         let peer = labels[i];
-        let notice = format!(
-            "{}\n{peer} に接続して同期対象を確認します。「同期を開始」を押すまで変更を反映しません。OS で同期中のフォルダーは接続しないでください。",
+        let notice = tr!(
+            "{1}\nConnect to {0} to review the initial sync. Do not connect a folder already synced by the operating system.",
+            peer,
             root.display()
         );
-        if !self.confirm("同期先への接続", &notice, "続ける").await {
+        if !self
+            .confirm(t("Connect to sync"), &notice, t("Continue"))
+            .await
+        {
             return Ok(false);
         }
         let (credentials, destination) = if peer == managed::OFFICIAL {
@@ -266,24 +273,25 @@ impl Ui {
             };
             let slot = managed["vault"]
                 .as_str()
-                .context("Vault 番号がありません")?;
-            (managed.to_string(), format!("Vault {slot}"))
+                .context(t("Missing vault number."))?;
+            (managed.to_string(), tr!("Vault {0}", slot))
         } else if i == 2 {
             let invite = gtk::PasswordEntry::builder()
-                .placeholder_text("招待文字列")
+                .placeholder_text(t("Invitation link"))
                 .build();
-            speak_as(&invite, "招待文字列");
+            speak_as(&invite, t("Invitation link"));
             let pin = gtk::PasswordEntry::builder()
-                .placeholder_text("PIN（設定された招待のみ）")
+                .placeholder_text(t("PIN (if required)"))
                 .build();
-            speak_as(&pin, "PIN（設定された招待のみ）");
+            speak_as(&pin, t("PIN (if required)"));
             let form = gtk::Box::new(Vertical, 8);
-            let destination = message("招待を貼り付けると接続先を表示します。");
+            let destination = message("");
+            destination.set_visible(false);
             form.append(&invite);
             // A computer without a camera shows no button, and the invitation is pasted.
             let cameras = camera::devices();
             let scan = gtk::Button::builder()
-                .label("招待 QR を読み取る")
+                .label(t("Scan invitation QR code"))
                 .halign(gtk::Align::Start)
                 .visible(!cameras.is_empty())
                 .build();
@@ -304,8 +312,8 @@ impl Ui {
                     });
                 }
             });
-            dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
-            let connect = dialog.add_button("接続", gtk::ResponseType::Accept);
+            dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
+            let connect = dialog.add_button(t("Connect"), gtk::ResponseType::Accept);
             connect.set_sensitive(false);
             pin.set_sensitive(false);
             let entry = pin.clone();
@@ -315,11 +323,11 @@ impl Ui {
                 entry.set_sensitive(false);
                 connect.set_sensitive(false);
                 let code = input.text();
+                destination.set_visible(!code.is_empty());
                 if code.is_empty() {
-                    destination.set_text("招待を貼り付けると接続先を表示します。");
                     return;
                 }
-                destination.set_text("接続先を確認中…");
+                destination.set_text(t("Checking destination…"));
                 let input = input.clone();
                 let (entry, connect, destination) =
                     (entry.clone(), connect.clone(), destination.clone());
@@ -332,11 +340,11 @@ impl Ui {
                         return Ok(());
                     }
                     if let Some(url) = preview.as_ref().and_then(|p| p["origin"].as_str()) {
-                        destination.set_text(&format!("接続先  {url}"));
+                        destination.set_text(&tr!("Destination: {0}", url));
                         entry.set_sensitive(true);
                         connect.set_sensitive(true);
                     } else {
-                        destination.set_text("招待文字列を確認してください。");
+                        destination.set_text(t("Invalid invitation link."));
                     }
                     Ok(())
                 });
@@ -355,8 +363,13 @@ impl Ui {
                 )
                 .await?;
             let origin = paired["origin"].as_str().unwrap_or_default();
-            let vault = paired["vault"].as_str().context("Vault を確認できません")?;
-            (credential(&paired)?, format!("{origin}\nVault {vault}"))
+            let vault = paired["vault"]
+                .as_str()
+                .context(t("Cannot verify the vault."))?;
+            (
+                credential(&paired)?,
+                format!("{origin}\n{}", tr!("Vault {0}", vault)),
+            )
         } else {
             let Some(binding) = self.authorize(providers[i - 3], peer).await? else {
                 return Ok(false);
@@ -368,7 +381,7 @@ impl Ui {
             config.peer = Some(peer.to_string());
             config.peer_target = destination;
         }
-        self.set_sync_status(sync_review::REVIEW);
+        self.set_sync_status(t(sync_review::REVIEW));
         // Persist public connection metadata even when the keyring is locked,
         // so the user can still inspect or disconnect a paused binding.
         let saved = self.remember();
@@ -385,14 +398,14 @@ impl Ui {
         let github = provider == "github";
         let form = gtk::Box::new(Vertical, 10);
         let place = match provider {
-            "github" => "非公開リポジトリ（所有者/名前）\n変更や削除の履歴は Git に残ります。",
-            "box" | "google" => "同期先のフォルダー ID",
-            _ => "アプリ内の同期フォルダー名",
+            "github" => t("Private repository (owner/name)\nGit retains changes and deletions."),
+            "box" | "google" => t("Sync folder ID"),
+            _ => t("Sync folder name"),
         };
         form.append(&message(place));
         let root = named(gtk::Entry::new(), place.lines().next().unwrap_or(place));
         form.append(&root);
-        let create = gtk::CheckButton::with_label("同期フォルダーを新規作成する");
+        let create = gtk::CheckButton::with_label(t("Create a sync folder"));
         if can_create {
             root.set_text(
                 self.root()
@@ -406,26 +419,24 @@ impl Ui {
             .text(preset["broker"].as_str().unwrap_or_default())
             .placeholder_text("https://…")
             .build();
-        speak_as(&broker, "トークン交換先の HTTPS オリジン");
+        speak_as(&broker, t("Token exchange origin (HTTPS)"));
         if matches!(provider, "box" | "google") {
             form.append(&message(if provider == "box" {
-                "トークン交換先の HTTPS オリジン（必須）"
+                t("Token exchange origin (HTTPS, required)")
             } else {
-                "トークン交換先の HTTPS オリジン（任意）"
+                t("Token exchange origin (HTTPS, optional)")
             }));
             form.append(&broker);
         }
         let details = gtk::Box::new(Vertical, 8);
         if !preset.is_object() {
-            details.append(&message(
-                "配布元の設定が見つかりません。登録済みのアプリ情報を入力してください。",
-            ));
+            details.append(&message(t("Enter the registered app details.")));
         }
-        details.append(&message("アプリのクライアント ID"));
+        details.append(&message(t("Client ID")));
         let client = gtk::Entry::builder()
             .text(preset["client_id"].as_str().unwrap_or_default())
             .build();
-        speak_as(&client, "アプリのクライアント ID");
+        speak_as(&client, t("Client ID"));
         details.append(&client);
         let redirect = gtk::Entry::builder()
             .text(
@@ -434,12 +445,12 @@ impl Ui {
                     .unwrap_or("http://127.0.0.1:47838/callback"),
             )
             .build();
-        speak_as(&redirect, "登録済みのリダイレクト URI");
+        speak_as(&redirect, t("Registered redirect URI"));
         if !github {
-            details.append(&message("登録済みのリダイレクト URI"));
+            details.append(&message(t("Registered redirect URI")));
             details.append(&redirect);
         }
-        let title_of_details = "詳細設定 · アプリの登録情報";
+        let title_of_details = t("Advanced · App registration");
         form.append(&named(
             gtk::Expander::builder()
                 .label(title_of_details)
@@ -448,7 +459,7 @@ impl Ui {
                 .build(),
             title_of_details,
         ));
-        if self.ask(title, &form, "ブラウザーで認証", "").await != gtk::ResponseType::Accept
+        if self.ask(title, &form, t("Sign in with browser"), "").await != gtk::ResponseType::Accept
         {
             return Ok(None);
         }
@@ -456,17 +467,20 @@ impl Ui {
         let broker = broker.trim();
         ensure!(
             !client.text().trim().is_empty(),
-            "詳細設定にクライアント ID を入力してください"
+            t("Enter the client ID in Advanced.")
         );
-        ensure!(!root.text().trim().is_empty(), "同期先を入力してください");
+        ensure!(
+            !root.text().trim().is_empty(),
+            t("Enter a sync destination.")
+        );
         ensure!(
             provider != "box" || !broker.is_empty(),
-            "Box のトークン交換先を指定してください"
+            t("Enter the Box token exchange origin.")
         );
         if !broker.is_empty() && !self.confirm(
-            "トークン交換先を確認",
-            &format!("{broker}\nこのサービスに認証コードと更新用トークンを送信します。信頼できる交換先の場合だけ続けてください。"),
-            "許可して認証",
+            t("Confirm token exchange"),
+            &tr!("{0}\nThis service will receive your authorization code and refresh token. Continue only if you trust it.", broker),
+            t("Allow and sign in"),
         ).await {
             return Ok(None);
         }
@@ -476,7 +490,9 @@ impl Ui {
         let auth = self
             .call("oauthBegin", json!({"settings":settings}))
             .await
-            .context("認証を開始できません。同期先とアプリの登録情報を確認してください")?;
+            .context(t(
+                "Cannot sign in. Check the destination and app registration.",
+            ))?;
         let Some(callback) = self.browser_login(&auth, redirect.trim(), github).await? else {
             return Ok(None);
         };
@@ -493,7 +509,7 @@ impl Ui {
         let records = data.as_array().unwrap();
         let Some(i) = self
             .pick(
-                "競合を確認",
+                t("Review conflicts"),
                 records
                     .iter()
                     .map(|r| r["path"].as_str().unwrap().into())
@@ -505,31 +521,34 @@ impl Ui {
         };
         let c = &records[i];
         let layout = gtk::Box::new(Vertical, 6);
-        layout.append(&caption("この端末"));
+        layout.append(&caption(t("This device")));
         layout.append(&viewer(
-            "この端末",
-            c["local"].as_str().unwrap_or("（削除）"),
+            t("This device"),
+            c["local"].as_str().unwrap_or(t("(Deleted)")),
             false,
         ));
-        layout.append(&caption("同期先"));
+        layout.append(&caption(t("Sync destination")));
         layout.append(&viewer(
-            "同期先",
-            c["remote"].as_str().unwrap_or("（削除）"),
+            t("Sync destination"),
+            c["remote"].as_str().unwrap_or(t("(Deleted)")),
             false,
         ));
-        let choices = choice("残す版");
+        let choices = choice(t("Version to keep"));
         let options = c["choices"].as_array().unwrap();
         for choice in options {
             choices.append_text(match choice.as_str() {
-                Some("both") => "両方を保持",
-                Some("local") => "この端末",
-                Some("remote") => "同期先",
-                _ => "手動統合",
+                Some("both") => t("Keep both"),
+                Some("local") => t("This device"),
+                Some("remote") => t("Sync destination"),
+                _ => t("Merge manually"),
             });
         }
         choices.set_active(Some(0));
         layout.append(&choices);
-        if self.ask("残す版を選択", &layout, "次へ", "").await != gtk::ResponseType::Accept
+        if self
+            .ask(t("Choose a version"), &layout, t("Next"), "")
+            .await
+            != gtk::ResponseType::Accept
         {
             return Ok(());
         }
@@ -542,14 +561,15 @@ impl Ui {
                 .wrap_mode(gtk::WrapMode::WordChar)
                 .height_request(210)
                 .build();
-            speak_as(&v, "統合した内容");
+            speak_as(&v, t("Merged text"));
             v.buffer().set_text(
                 c["local"]
                     .as_str()
                     .or_else(|| c["remote"].as_str())
                     .unwrap_or(""),
             );
-            if self.ask("統合した内容", &scroll(&v), "保存", "").await != gtk::ResponseType::Accept
+            if self.ask(t("Merged text"), &scroll(&v), t("Save"), "").await
+                != gtk::ResponseType::Accept
             {
                 return Ok(());
             }
@@ -559,7 +579,11 @@ impl Ui {
                 .to_string();
         } else if choice != "both"
             && !self
-                .confirm("選択した版を採用", "もう一方の内容を置き換えます。", "採用")
+                .confirm(
+                    t("Use selected version?"),
+                    t("The other version will be replaced."),
+                    t("Use version"),
+                )
                 .await
         {
             return Ok(());

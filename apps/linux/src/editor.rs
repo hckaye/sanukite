@@ -9,15 +9,38 @@ pub(crate) struct Session {
     pub caret: i32,
     pub offset: f64,
     pub tabs: Vec<String>,
+    pub positions: std::collections::BTreeMap<String, TabPosition>,
+    pub collapsed: std::collections::BTreeSet<String>,
     pub peer: Option<String>,
     pub peer_target: String,
     pub extensions: Vec<Value>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub(crate) struct TabPosition {
+    caret: i32,
+    anchor: i32,
+    offset: f64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct SavedSessions {
     last: PathBuf,
     by_path: std::collections::BTreeMap<PathBuf, Session>,
+    #[serde(default)]
+    preferences: settings::Preferences,
+}
+
+impl SavedSessions {
+    fn persist(&self) -> Result<()> {
+        let path = Session::path()?;
+        let folder = path.parent().context(t("Settings folder not found."))?;
+        fs::create_dir_all(folder)?;
+        let tmp = tempfile::NamedTempFile::new_in(folder)?;
+        serde_json::to_writer(&tmp, self)?;
+        tmp.persist(path)?;
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -70,9 +93,15 @@ impl Session {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
-    pub fn load() -> Self {
+    pub fn load() -> (Self, settings::Preferences) {
         let mut saved = Self::sessions();
-        saved.by_path.remove(&saved.last).unwrap_or_default()
+        let session = saved.by_path.remove(&saved.last).unwrap_or_default();
+        (session, saved.preferences)
+    }
+    pub fn save_preferences(preferences: settings::Preferences) -> Result<()> {
+        let mut saved = Self::sessions();
+        saved.preferences = preferences;
+        saved.persist()
     }
     fn select(root: PathBuf) -> Self {
         Self::sessions()
@@ -85,16 +114,10 @@ impl Session {
             })
     }
     fn store(&self) -> Result<()> {
-        let path = Self::path()?;
-        let folder = path.parent().context("設定フォルダーがありません")?;
-        fs::create_dir_all(folder)?;
-        let tmp = tempfile::NamedTempFile::new_in(folder)?;
         let mut saved = Self::sessions();
         saved.last = self.root.clone();
         saved.by_path.insert(self.root.clone(), self.clone());
-        serde_json::to_writer(&tmp, &saved)?;
-        tmp.persist(path)?;
-        Ok(())
+        saved.persist()
     }
 }
 impl Page {
@@ -104,7 +127,7 @@ impl Page {
             .format("%Y-%m-%d %H%M%S-%f")
             .unwrap();
         Self {
-            path: format!("メモ {date}.md"),
+            path: tr!("Note {0}.md", date),
             ..Default::default()
         }
     }
@@ -116,7 +139,7 @@ impl Ui {
         let mut path = arg.unwrap_or_else(|| self.root());
         if !path.is_dir() {
             if !path.as_os_str().is_empty() {
-                self.report("前回の Vault に接続できません。ローカルのメモへ切り替えます。")
+                self.report(t("Previous vault unavailable. Opened the local vault."))
             }
             path = glib::home_dir().join("Sanukite");
             fs::create_dir_all(&path)?;
@@ -124,19 +147,21 @@ impl Ui {
         self.open_root(path).await
     }
     pub async fn open_root(&self, path: PathBuf) -> Result<()> {
-        ensure!(!self.syncing.get(), "同期の終了をお待ちください");
+        ensure!(!self.syncing.get(), t("Sync is in progress."));
         ensure!(
             !self.sending.get(),
-            "AI の応答を停止してから切り替えてください"
+            t("Stop the assistant before switching vaults.")
         );
         self.stop_agent().await?;
-        ensure!(!self.syncing.get(), "同期の終了をお待ちください");
+        ensure!(!self.syncing.get(), t("Sync is in progress."));
         // Pages, grants in use and note references belong to the Vault they were opened in.
         ensure!(
             self.close_sheets().await,
-            "保存していないソースがあります。"
+            t("A source file has unsaved changes.")
         );
         self.sources.borrow_mut().clear();
+        self.directories.borrow_mut().clear();
+        self.bookmarks.borrow_mut().clear();
         self.cancel_watch();
         self.reset_chat();
         self.chat.set_visible(false);
@@ -153,9 +178,9 @@ impl Ui {
         self.reset_results(search::Position::default());
         self.filenames.borrow_mut().clear();
         *self.status.borrow_mut() = if self.config.borrow().peer.is_some() {
-            "同期を確認中"
+            t("Checking sync")
         } else {
-            "端末に保存済み"
+            t("Saved")
         }
         .into();
         let (path, pos, offset) = {
@@ -192,7 +217,7 @@ impl Ui {
                     .unwrap()
                     .is_empty()
                 {
-                    ui.report("未保存の下書きがあります。「下書き・履歴」で確認してください。");
+                    ui.report(t("Unsaved drafts"));
                 }
                 ui.synchronize().await?;
             }
@@ -211,6 +236,17 @@ impl Ui {
         };
         cfg.caret = self.text.cursor_position();
         cfg.offset = self.scroll_position().value();
+        if !page.version.is_empty() {
+            let pos = TabPosition {
+                caret: cfg.caret,
+                anchor: self
+                    .text
+                    .iter_at_mark(&self.text.selection_bound())
+                    .offset(),
+                offset: cfg.offset,
+            };
+            cfg.positions.insert(page.path.clone(), pos);
+        }
         cfg.store()
     }
     // GTK text is only accessed on the main thread. All consumers of one
@@ -239,6 +275,20 @@ impl Ui {
         Ok(serde_json::from_value(
             self.call("proposalTarget", json!({"path":path})).await?,
         )?)
+    }
+    pub fn open_saved(&self, page: Page) {
+        let same = *self.page.borrow() == page;
+        if !same && !self.page.borrow().version.is_empty() {
+            self.remember_location(None);
+        }
+        self.query.set_text("");
+        self.return_result.take();
+        if self.mode.get() == Mode::Read {
+            self.set_mode(self.edit_mode.get());
+        }
+        if !same {
+            self.restore_tab(page);
+        }
     }
     fn remember_location(&self, result: Option<String>) {
         let here = self.page.borrow();
@@ -273,7 +323,7 @@ impl Ui {
                 (page, pos)
             })
             .await
-            .map_err(|_| anyhow::anyhow!("見出しを読み取れません"))?
+            .map_err(|_| anyhow::anyhow!(t("Could not read the heading.")))?
         } else {
             (page, Some(0))
         };
@@ -285,7 +335,11 @@ impl Ui {
             self.remember_location((!query.is_empty()).then(|| path.to_owned()));
         }
         self.return_result.take();
-        if same {
+        if heading.is_none() && query.is_empty() {
+            if !same {
+                self.restore_tab(page);
+            }
+        } else if same {
             if let Some(pos) = pos {
                 self.jump(pos);
             }
@@ -293,7 +347,7 @@ impl Ui {
             self.load(page, pos.unwrap_or_default());
         }
         if pos.is_none() {
-            self.report("見出しが見つかりません");
+            self.report(t("Heading not found."));
         }
         if !query.trim().is_empty()
             && let Some((start, end)) = self.text.start_iter().forward_search(
@@ -306,6 +360,67 @@ impl Ui {
             self.text.select_range(&start, &end);
         }
         self.remember()
+    }
+    pub fn restore_tab(&self, page: Page) {
+        let pos = self.config.borrow().positions.get(&page.path).copied();
+        self.load(page, pos.map_or(0, |p| p.caret));
+        if let Some(pos) = pos {
+            let endpoint = |n: i32| self.text.iter_at_offset(n.clamp(0, self.text.char_count()));
+            self.text
+                .select_range(&endpoint(pos.caret), &endpoint(pos.anchor));
+            self.restore_scroll(pos.offset);
+        }
+    }
+    pub async fn switch_tab(&self, next: bool) -> Result<()> {
+        let path = {
+            let cfg = self.config.borrow();
+            let n = cfg.tabs.len();
+            if n == 0 {
+                return Ok(());
+            }
+            let current = cfg
+                .tabs
+                .iter()
+                .position(|path| *path == self.page.borrow().path);
+            let index = match (current, next) {
+                (Some(i), true) => (i + 1) % n,
+                (Some(i), false) => (i + n - 1) % n,
+                (None, true) => 0,
+                (None, false) => n - 1,
+            };
+            cfg.tabs[index].clone()
+        };
+        self.navigate(&path, "", None).await
+    }
+    pub async fn close_tab(&self, path: &str) -> Result<()> {
+        let candidates = {
+            let mut cfg = self.config.borrow_mut();
+            let i = cfg
+                .tabs
+                .iter()
+                .position(|p| p == path)
+                .unwrap_or(cfg.tabs.len());
+            cfg.tabs.retain(|p| p != path);
+            cfg.positions.remove(path);
+            let (before, after) = cfg.tabs.split_at(i);
+            after
+                .iter()
+                .chain(before.iter().rev())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if self.page.borrow().path != path {
+            self.update_tabs();
+            return Ok(());
+        }
+        for next in candidates {
+            if !self.lacks(&next).await {
+                self.restore_tab(self.read(&next).await?);
+                return Ok(());
+            }
+        }
+        self.load(Page::blank(), 0);
+        Ok(())
     }
     fn scroll_position(&self) -> gtk::Adjustment {
         if self.mode.get() == Mode::Read {
@@ -341,7 +456,7 @@ impl Ui {
         let point = loop {
             let last = self.previous.borrow().last().cloned();
             let Some(point) = last else {
-                self.report("前に開いていたノートは削除されています。");
+                self.report(t("Previous note deleted."));
                 return Ok(());
             };
             // Another program or device may have deleted a note since.
@@ -396,6 +511,7 @@ impl Ui {
         self.focus_document();
     }
     pub fn load(&self, page: Page, caret: i32) {
+        self.hide_find();
         self.injecting.set(true);
         for timer in [self.debounce.take(), self.external_check.take()]
             .into_iter()
@@ -435,7 +551,7 @@ impl Ui {
     pub fn update_tabs(&self) {
         let page = self.page.borrow();
         let title = if page.version.is_empty() {
-            "無題のメモ"
+            t("Untitled")
         } else {
             &page.path
         };
@@ -447,18 +563,52 @@ impl Ui {
             cfg.tabs.push(page.path.clone());
         }
         for path in cfg.tabs.iter().cloned() {
-            let label = Path::new(&path).file_stem().unwrap().to_string_lossy();
+            let label = Path::new(&path)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let tab = gtk::Box::new(Horizontal, 0);
+            tab.add_css_class("tab");
             let b = button(&format!("{label:.24}"), &path);
+            tab.append(&b);
             if path == page.path {
-                b.add_css_class("active");
+                tab.add_css_class("active");
+                let close = button("×", &tr!("Close {0}", label));
+                self.wire(&close, "close-tab");
+                tab.append(&close);
+                let strip = self.strip.clone();
+                let tabs = self.tabs.clone();
+                tab.add_tick_callback(move |tab, _| {
+                    if let Some(area) = tab.compute_bounds(&tabs) {
+                        strip
+                            .hadjustment()
+                            .clamp_page(f64::from(area.x()), f64::from(area.x() + area.width()));
+                    }
+                    glib::ControlFlow::Break
+                });
             }
+            let middle = gtk::GestureClick::new();
+            middle.set_button(gdk::BUTTON_MIDDLE);
+            middle.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let ui = self.clone();
+            let to_close = path.clone();
+            middle.connect_pressed(move |gesture, _, _, _| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                let path = to_close.clone();
+                ui.transition(move |ui| async move {
+                    ui.close_tab(&path).await?;
+                    ui.remember()
+                });
+            });
+            tab.add_controller(middle);
             let ui = self.clone();
             b.connect_clicked(move |_| ui.go(path.clone(), String::new()));
-            self.tabs.append(&b);
+            self.tabs.append(&tab);
         }
         if page.version.is_empty() {
-            self.tabs.append(&caption("無題のメモ"))
+            self.tabs.append(&caption(t("Untitled")))
         }
+        drop(cfg);
         self.select_path(self.return_result.borrow().as_deref().unwrap_or(&page.path));
     }
     /// Notices what other programs add to the folders of the Vault and take out of them.
@@ -582,20 +732,18 @@ impl Ui {
             return Ok(());
         }
         if self.dirty.get() || self.composing.get() || self.busy.get() {
-            self.state.set_label("要確認");
-            self.report("外部で変更されました。下書きから両方の内容を回収できます。");
+            self.state.set_label(t("Needs attention"));
+            self.report(t("This note changed externally. Review your draft."));
             return Ok(());
         }
         if let Some(page) = page {
             self.load(page, self.text.cursor_position());
-            self.report("外部の変更を読み込みました。");
+            self.report(t("Reloaded external changes."));
         } else {
             self.config.borrow_mut().tabs.retain(|p| p != &path);
             self.load(Page::blank(), 0);
             self.remember()?;
-            self.report(&format!(
-                "{path} は削除されました。「削除・移動前のノートを復元」から確認できます。"
-            ));
+            self.report(&tr!("{0} was deleted.", path));
         }
         Ok(())
     }
@@ -608,7 +756,7 @@ impl Ui {
         }
         ensure!(
             !self.composing.get(),
-            "入力を確定してから保存してください。"
+            t("Finish composing text before saving.")
         );
         let (path, version) = {
             let page = self.page.borrow();
@@ -626,7 +774,7 @@ impl Ui {
         })
         .await;
         self.saving.set(false);
-        match result.map_err(|_| anyhow::anyhow!("保存処理が停止しました"))? {
+        match result.map_err(|_| anyhow::anyhow!(t("Saving stopped.")))? {
             Ok(data) => {
                 *self.page.borrow_mut() = serde_json::from_value(data)?;
                 self.dirty.set(generation != self.generation.get());
@@ -639,7 +787,7 @@ impl Ui {
                     self.remember()?;
                 }
                 if self.config.borrow().peer.is_some() {
-                    *self.status.borrow_mut() = "送信待ち".into();
+                    *self.status.borrow_mut() = t("Pending").into();
                     self.spawn(|ui| async move { ui.synchronize().await });
                 }
                 if !self.dirty.get() {
@@ -648,27 +796,10 @@ impl Ui {
                 Ok(())
             }
             Err(e) => {
-                self.state.set_label("要確認");
+                self.state.set_label(t("Needs attention"));
                 Err(e)
             }
         }
-    }
-    pub fn show_filenames(&self) {
-        if !self.query.text().trim().is_empty() {
-            return;
-        }
-        // Notes first, then HTML apps and their sources with the file extension.
-        let names = self.filenames.borrow();
-        let sources = self.sources.borrow();
-        let items: Vec<_> = names
-            .iter()
-            .map(|p| p.strip_suffix(".md").unwrap_or(p))
-            .chain(sources.iter().map(String::as_str))
-            .collect();
-        self.results.splice(0, self.results.n_items(), &items);
-        self.paths
-            .replace(names.iter().chain(sources.iter()).cloned().collect());
-        self.select_path(&self.page.borrow().path);
     }
     pub async fn refresh(&self) -> Result<()> {
         let root = self.root();
@@ -681,17 +812,30 @@ impl Ui {
         if root != self.root() {
             return Ok(());
         }
-        self.filenames.replace(serde_json::from_value(files)?);
         let sources = self.call("sourceList", json!({})).await?;
         if root != self.root() {
             return Ok(());
         }
+        let directories = self.call("folders", json!({})).await?;
+        if root != self.root() {
+            return Ok(());
+        }
+        let bookmarks = self.call("bookmarks", json!({})).await?;
+        if root != self.root() {
+            return Ok(());
+        }
+        self.bookmarks.replace(serde_json::from_value(bookmarks)?);
+        self.filenames.replace(serde_json::from_value(files)?);
+        self.directories
+            .replace(serde_json::from_value(directories)?);
         self.sources.replace(serde_json::from_value(sources)?);
         self.show_filenames();
         self.update_tabs();
         self.call("index", json!({})).await?;
         if root == self.root() {
-            self.search().await?;
+            if !self.query.text().trim().is_empty() {
+                self.search().await?;
+            }
             self.backlinks().await?;
         }
         Ok(())
@@ -705,12 +849,61 @@ impl Ui {
             && self.edit.is_editable()
     }
     pub fn insert(&self, value: &str) {
-        if !self.can_edit() {
-            return;
+        if self.can_edit() {
+            self.replace_selection(value);
         }
+    }
+    pub fn replace_selection(&self, value: &str) {
         self.text.begin_user_action();
         self.text.delete_selection(true, true);
         self.text.insert_at_cursor(value);
+        self.text.end_user_action();
+        self.edit.grab_focus();
+    }
+    pub fn toggle_format(&self, marker: &str) {
+        if !self.can_edit() {
+            return;
+        }
+        let cursor = self.text.cursor_position();
+        let (start, end) = self
+            .text
+            .selection_bounds()
+            .map_or((cursor, cursor), |(a, b)| (a.offset(), b.offset()));
+        let at = |n: i32| self.text.iter_at_offset(n);
+        let range = |a, b| self.text.text(&at(a), &at(b), true);
+        let closing = if marker == "[[" { "]]" } else { marker };
+        let width = marker.len() as i32;
+        let surrounds = |n| {
+            start >= n
+                && end + n <= self.text.char_count()
+                && range(start - n, start).as_str() == "*".repeat(n as usize)
+                && range(end, end + n).as_str() == "*".repeat(n as usize)
+        };
+        let outside = start >= width
+            && end + width <= self.text.char_count()
+            && range(start - width, start) == marker
+            && range(end, end + width) == closing
+            && (marker != "*" || !surrounds(2) || surrounds(3));
+        let inside = end - start >= 2 * width
+            && range(start, start + width) == marker
+            && range(end - width, end) == closing
+            && (marker != "*" || !(range(start, start + 2) == "**" && range(end - 2, end) == "**"));
+        self.text.begin_user_action();
+        let (a, b) = if outside || inside {
+            let (a, b) = if outside {
+                (start - width, end)
+            } else {
+                (start, end - width)
+            };
+            self.text.delete(&mut at(b), &mut at(b + width));
+            self.text.delete(&mut at(a), &mut at(a + width));
+            (a, b - width)
+        } else {
+            self.text.insert(&mut at(end), closing);
+            self.text.insert(&mut at(start), marker);
+            (start + width, end + width)
+        };
+        self.text.select_range(&at(b), &at(a));
         self.text.end_user_action();
         self.edit.grab_focus();
     }
@@ -750,7 +943,7 @@ impl Ui {
             }
             ui.generation.set(ui.generation.get() + 1);
             if !ui.dirty.replace(true) {
-                ui.state.set_label("編集中");
+                ui.state.set_label(t("Editing"));
             }
             ui.schedule_edit();
         });
@@ -816,12 +1009,12 @@ impl Ui {
         let view =
             gio::spawn_blocking(move || Presentation::parse(source.as_str(), &path, generation))
                 .await
-                .map_err(|_| anyhow::anyhow!("Markdown を解析できません"))?;
+                .map_err(|_| anyhow::anyhow!(t("Could not parse Markdown.")))?;
         if self.generation.get() != generation || self.composing.get() || self.close.get() {
             return Ok(());
         }
-        self.stats.set_label(&format!(
-            "{} 行    ·    {} 文字",
+        self.stats.set_label(&tr!(
+            "Lines: {0} · Characters: {1}",
             self.text.line_count(),
             self.text.char_count()
         ));
@@ -880,7 +1073,7 @@ impl Ui {
             let first = self.suggestions.first_child().is_none();
             let b = button(
                 &format!("{title:.60}"),
-                if first { "Tab で挿入" } else { insert },
+                if first { t("Insert with Tab") } else { insert },
             );
             b.set_halign(gtk::Align::Start);
             if first {

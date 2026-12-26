@@ -14,10 +14,10 @@ pub(crate) enum Mode {
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Source => "原文",
-            Self::Live => "ライブ",
-            Self::Read => "閲覧",
-            Self::Split => "左右に分割",
+            Self::Source => t("Source view"),
+            Self::Live => t("Live"),
+            Self::Read => t("Read"),
+            Self::Split => t("Split view"),
         }
     }
     pub fn action(self) -> &'static str {
@@ -50,6 +50,12 @@ struct Link {
     end: i32,
     target: String,
     image: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum InlineAction {
+    Task(i32),
+    Link(i32),
 }
 
 #[derive(Default)]
@@ -237,15 +243,9 @@ impl Ui {
         buffer.create_tag(Some("head"), &[("weight", &700i32), ("scale", &1.24f64)]);
         buffer.create_tag(
             Some("ref"),
-            &[
-                ("foreground", &"#198974"),
-                ("underline", &gtk::pango::Underline::Single),
-            ],
+            &[("underline", &gtk::pango::Underline::Single)],
         );
-        buffer.create_tag(
-            Some("task"),
-            &[("foreground", &"#198974"), ("weight", &700i32)],
-        );
+        buffer.create_tag(Some("task"), &[("weight", &700i32)]);
         buffer.create_tag(Some("bold"), &[("weight", &700i32)]);
         buffer.create_tag(Some("italic"), &[("style", &gtk::pango::Style::Italic)]);
         buffer.create_tag(
@@ -341,24 +341,29 @@ impl Ui {
         let ui = self.clone();
         click.connect_pressed(move |gesture, count, x, y| {
             press.take();
+            let modifiers = gesture.current_event_state() & gtk::accelerator_get_default_mod_mask();
             if count == 1
-                && !gesture
-                    .current_event_state()
-                    .intersects(gtk::accelerator_get_default_mod_mask())
-                && let Some(marker) = ui.marker_at(x as i32, y as i32)
+                && (modifiers.is_empty() || modifiers == gdk::ModifierType::CONTROL_MASK)
+                && let Some(action) = ui.inline_action(x as i32, y as i32, !modifiers.is_empty())
                 && gesture.set_state(gtk::EventSequenceState::Claimed)
             {
-                press.set(Some((ui.generation.get(), marker)));
+                press.set(Some((ui.generation.get(), action)));
             }
         });
         let release = pending.clone();
         let ui = self.clone();
         click.connect_released(move |_, _, x, y| {
-            if let Some((version, marker)) = release.take()
+            if let Some((version, action)) = release.take()
                 && version == ui.generation.get()
-                && ui.marker_at(x as i32, y as i32) == Some(marker)
+                && ui.inline_action(x as i32, y as i32, matches!(action, InlineAction::Link(_)))
+                    == Some(action)
             {
-                ui.toggle_marker(marker);
+                match action {
+                    InlineAction::Task(marker) => ui.toggle_marker(marker),
+                    InlineAction::Link(offset) => {
+                        ui.follow_at(offset);
+                    }
+                }
             }
         });
         click.connect_stopped(move |_| {
@@ -369,23 +374,29 @@ impl Ui {
         let ui = self.clone();
         self.edit
             .connect_query_tooltip(move |_, x, y, keyboard, tip| {
-                if !keyboard && ui.marker_at(x, y).is_some() {
-                    tip.set_text(Some("タスクの状態を切り替え   Ctrl+Enter"));
+                if !keyboard && ui.inline_action(x, y, false).is_some() {
+                    tip.set_text(Some(t("Toggle task   Ctrl+Enter")));
                     return true;
                 }
                 false
             });
     }
 
-    fn marker_at(&self, x: i32, y: i32) -> Option<i32> {
-        if self.mode.get() != Mode::Live || !self.can_edit() {
+    fn inline_action(&self, x: i32, y: i32, link: bool) -> Option<InlineAction> {
+        if !self.can_edit() || !link && self.mode.get() != Mode::Live {
             return None;
         }
         let (x, y) = self
             .edit
             .window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
         let offset = self.edit.iter_at_position(x, y)?.0.offset();
-        self.marker_between(offset, offset + 1)
+        if link {
+            self.link_at(offset)
+                .map(|link| InlineAction::Link(link.start))
+        } else {
+            self.marker_between(offset, offset + 1)
+                .map(InlineAction::Task)
+        }
     }
 
     // Only parser-confirmed task spans count, never a marker-like substring
@@ -451,17 +462,20 @@ impl Ui {
         self.edit.grab_focus();
     }
 
-    pub fn follow_at(&self, offset: i32) -> bool {
+    fn link_at(&self, offset: i32) -> Option<Link> {
         let layout = self.display.borrow();
         if layout.generation != self.generation.get() {
-            return false;
+            return None;
         }
-        if let Some(link) = layout
+        layout
             .links
             .iter()
             .find(|link| link.start <= offset && offset < link.end)
-        {
-            let target = link.target.clone();
+            .cloned()
+    }
+    pub fn follow_at(&self, offset: i32) -> bool {
+        if let Some(link) = self.link_at(offset) {
+            let target = link.target;
             if link.image && apps::is_source(&target) {
                 self.spawn(|ui| async move { ui.follow(target).await });
             } else if link.image && !matches!(kind_of(&target).as_str(), "" | "md") {
@@ -479,9 +493,9 @@ impl Ui {
     // the OS opens it. Markdown never becomes a path or a URI on this side.
     pub async fn open_attachment(&self, target: String) -> Result<()> {
         let found = self.call("attachmentFile", json!({"path":target})).await?;
-        let file = gio::File::for_path(found["file"].as_str().context("添付がありません")?);
+        let file = gio::File::for_path(found["file"].as_str().context(t("Attachment not found."))?);
         gio::AppInfo::launch_default_for_uri(&file.uri(), gio::AppLaunchContext::NONE)
-            .context("添付を開けるアプリがありません")?;
+            .context(t("No app can open this attachment."))?;
         Ok(())
     }
     // GTK tells the input method that a text view has the keyboard when the focus enters
@@ -509,6 +523,9 @@ impl Ui {
             return;
         }
         let previous = self.mode.replace(mode);
+        if mode != previous {
+            self.hide_find();
+        }
         if mode != Mode::Read {
             self.edit_mode.set(mode);
         }

@@ -1,0 +1,810 @@
+use super::*;
+use std::collections::{BTreeSet, HashMap};
+
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn note_title(name: &str) -> &str {
+    if let Some((title, ext)) = name.rsplit_once('.')
+        && ext.eq_ignore_ascii_case("md")
+    {
+        title
+    } else {
+        name
+    }
+}
+
+fn wiki_link(path: &str) -> String {
+    format!("[[./{}]]", note_title(path))
+}
+
+// A private, in-process GTK value. External drops must never move a vault entry.
+#[derive(Clone)]
+struct DragEntry {
+    root: PathBuf,
+    path: String,
+    folder: bool,
+}
+
+// The same virtualized ListView shows the tree and the current search page.
+// Keep each visible row's full path, including the extension, separate from its label.
+fn visible_rows(
+    directories: &BTreeSet<String>,
+    collapsed: &BTreeSet<String>,
+    notes: &[String],
+    sources: &[String],
+) -> Vec<String> {
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    // The core sorts each group. Within each folder show folders, notes, then app files.
+    for path in directories.iter().chain(notes).chain(sources) {
+        let (parent, _) = split(path);
+        if !collapsed.contains(parent) {
+            children.entry(parent).or_default().push(path);
+        }
+    }
+    let mut pending = children.remove("").unwrap_or_default();
+    pending.reverse();
+    let mut rows = Vec::with_capacity(notes.len() + sources.len() + directories.len());
+    while let Some(path) = pending.pop() {
+        rows.push(path.to_owned());
+        if let Some(items) = children.remove(path) {
+            pending.extend(items.into_iter().rev());
+        }
+    }
+    rows
+}
+
+impl Ui {
+    pub fn show_filenames(&self) {
+        if !self.query.text().trim().is_empty() {
+            return;
+        }
+        let paths = visible_rows(
+            &self.directories.borrow(),
+            &self.config.borrow().collapsed,
+            &self.filenames.borrow(),
+            &self.sources.borrow(),
+        );
+        self.paths.replace(paths);
+        let paths = self.paths.borrow();
+        let folders = self.directories.borrow();
+        let labels: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let (_, name) = split(path);
+                if folders.contains(path) {
+                    name
+                } else {
+                    note_title(name)
+                }
+            })
+            .collect();
+        self.results.splice(0, self.results.n_items(), &labels);
+        self.select_path(&self.page.borrow().path);
+    }
+
+    pub fn activate_entry(&self, path: String) {
+        if self.directories.borrow().contains(&path) {
+            let collapsed = self.config.borrow().collapsed.contains(&path);
+            self.expand(&path, collapsed);
+        } else {
+            self.go(path, self.query.text().to_string());
+        }
+    }
+
+    fn expand(&self, path: &str, expanded: bool) {
+        if expanded {
+            self.config.borrow_mut().collapsed.remove(path);
+        } else {
+            self.config.borrow_mut().collapsed.insert(path.to_owned());
+        }
+        self.show_filenames();
+        self.select_path(path);
+    }
+
+    fn scroll_to_entry(&self, path: &str) {
+        self.select_path(path);
+        if let Some(selection) = self.selection() {
+            let _ = self.list.activate_action(
+                "list.scroll-to-item",
+                Some(&selection.selected().to_variant()),
+            );
+        }
+    }
+
+    fn entry_at(&self, x: f64, y: f64) -> Option<String> {
+        let mut child = self.pager.scroller.pick(x, y, gtk::PickFlags::DEFAULT)?;
+        // Include the padding surrounding the row's content.
+        while let Some(parent) = child.parent() {
+            if parent == self.list {
+                let position: usize = child
+                    .first_child()?
+                    .widget_name()
+                    .strip_prefix("entry-")?
+                    .parse()
+                    .ok()?;
+                return self.paths.borrow().get(position).cloned();
+            }
+            if parent == self.pager.scroller {
+                break;
+            }
+            child = parent;
+        }
+        None
+    }
+
+    pub fn wire_explorer(&self, factory: &gtk::SignalListItemFactory) {
+        self.wire_drag();
+        factory.connect_setup(|_, item| {
+            let row = gtk::Box::new(Horizontal, 5);
+            let arrow = gtk::Image::new();
+            let label = caption("");
+            label.set_lines(2);
+            label.set_max_width_chars(24);
+            label.set_hexpand(true);
+            row.append(&arrow);
+            row.append(&label);
+            item.downcast_ref::<gtk::ListItem>()
+                .unwrap()
+                .set_child(Some(&row));
+        });
+        let ui = self.clone();
+        factory.connect_bind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+            let row = item.child().and_downcast::<gtk::Box>().unwrap();
+            let arrow = row.first_child().and_downcast::<gtk::Image>().unwrap();
+            let label = row.last_child().and_downcast::<gtk::Label>().unwrap();
+            let value = item
+                .item()
+                .and_downcast::<gtk::StringObject>()
+                .unwrap()
+                .string();
+            let paths = ui.paths.borrow();
+            let Some(path) = paths.get(item.position() as usize) else {
+                return;
+            };
+            let tree = ui.query.text().trim().is_empty();
+            let folder = tree && ui.directories.borrow().contains(path);
+            let depth = if tree {
+                path.matches('/').count().min(9) as i32
+            } else {
+                0
+            };
+            row.set_widget_name(&format!("entry-{}", item.position()));
+            row.set_margin_start(12 * depth);
+            arrow.set_visible(tree);
+            arrow.set_opacity(if folder { 1.0 } else { 0.6 });
+            let margin = if tree { 3 } else { 7 };
+            row.set_margin_top(margin);
+            row.set_margin_bottom(margin);
+            label.set_text(&value);
+            row.set_tooltip_text(Some(path));
+            if folder {
+                if ui.config.borrow().collapsed.contains(path) {
+                    arrow.set_icon_name(Some("pan-end-symbolic"));
+                    speak_row(&row, &tr!("{0}, collapsed", value));
+                } else {
+                    arrow.set_icon_name(Some("pan-down-symbolic"));
+                    speak_row(&row, &tr!("{0}, expanded", value));
+                }
+            } else if ui.is_bookmarked(path) {
+                arrow.set_opacity(1.0);
+                arrow.set_icon_name(Some("starred-symbolic"));
+                speak_row(&row, &tr!("{0}, bookmarked", value));
+            } else {
+                arrow.set_icon_name(Some("text-x-generic-symbolic"));
+                speak_row(&row, &value);
+            }
+        });
+
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(gdk::BUTTON_SECONDARY);
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let path = ui.entry_at(x, y);
+            if let Some(path) = &path {
+                ui.select_path(path);
+            } else if let Some(selection) = ui.selection() {
+                selection.unselect_all();
+            }
+            ui.entry_menu(path.unwrap_or_default(), x, y);
+        });
+        self.pager.scroller.add_controller(gesture);
+
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+            if key == gdk::Key::Menu
+                || (key == gdk::Key::F10 && modifiers == gdk::ModifierType::SHIFT_MASK)
+            {
+                let path = ui.selected_path().unwrap_or_default();
+                let origin = gtk::graphene::Point::new(10., 12.);
+                let pos = gtk::prelude::GtkWindowExt::focus(&ui.win)
+                    .and_then(|w| w.compute_point(&ui.pager.scroller, &origin))
+                    .unwrap_or(origin);
+                ui.entry_menu(path, f64::from(pos.x()), f64::from(pos.y()));
+                return glib::Propagation::Stop;
+            }
+            let Some(path) = ui.selected_path() else {
+                return glib::Propagation::Proceed;
+            };
+            if !modifiers.is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            let folder = ui.directories.borrow().contains(&path);
+            let collapsed = ui.config.borrow().collapsed.contains(&path);
+            match key {
+                gdk::Key::Right if folder && collapsed => ui.expand(&path, true),
+                gdk::Key::Right if folder => {
+                    let child = ui
+                        .paths
+                        .borrow()
+                        .iter()
+                        .find(|s| split(s).0 == path)
+                        .cloned();
+                    if let Some(child) = child {
+                        ui.scroll_to_entry(&child);
+                    }
+                }
+                gdk::Key::Left if folder && !collapsed => ui.expand(&path, false),
+                gdk::Key::Left if path.contains('/') && ui.query.text().is_empty() => {
+                    ui.scroll_to_entry(split(&path).0)
+                }
+                gdk::Key::F2 | gdk::Key::Delete if folder || !apps::is_source(&path) => {
+                    ui.entry_action(
+                        if key == gdk::Key::F2 {
+                            "rename"
+                        } else {
+                            "delete"
+                        },
+                        path,
+                        folder,
+                    );
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        self.list.add_controller(keys);
+    }
+
+    fn dragged(&self, value: &glib::Value) -> Option<DragEntry> {
+        let object = value.get::<glib::BoxedAnyObject>().ok()?;
+        let item = object.try_borrow::<DragEntry>().ok()?;
+        if self.busy.get() || self.composing.get() || self.root() != item.root {
+            return None;
+        }
+        Some(item.clone())
+    }
+
+    fn wire_drag(&self) {
+        let source = gtk::DragSource::new();
+        source.set_actions(gdk::DragAction::MOVE | gdk::DragAction::COPY);
+        source.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        source.connect_prepare(move |_, x, y| {
+            if ui.busy.get() || ui.composing.get() {
+                return None;
+            }
+            let path = ui.entry_at(x, y)?;
+            let folder = ui.directories.borrow().contains(&path);
+            if !folder && apps::is_source(&path) {
+                return None;
+            }
+            ui.select_path(&path);
+            let item = glib::BoxedAnyObject::new(DragEntry {
+                root: ui.root(),
+                path,
+                folder,
+            });
+            Some(gdk::ContentProvider::for_value(&item.to_value()))
+        });
+        self.pager.scroller.add_controller(source);
+
+        let internal = glib::BoxedAnyObject::static_type();
+        let tree = gtk::DropTarget::new(internal, gdk::DragAction::MOVE);
+        let ui = self.clone();
+        tree.connect_motion(move |_, x, y| {
+            if let Some(path) = ui.entry_at(x, y) {
+                if !ui.directories.borrow().contains(&path) {
+                    return gdk::DragAction::empty();
+                }
+                if ui.selected_path().as_deref() != Some(&path) {
+                    ui.select_path(&path);
+                }
+            } else if let Some(selection) = ui.selection() {
+                selection.unselect_all();
+            }
+            gdk::DragAction::MOVE
+        });
+        let ui = self.clone();
+        tree.connect_drop(move |_, value, x, y| {
+            let Some(item) = ui.dragged(value) else {
+                return false;
+            };
+            let destination = ui.entry_at(x, y).unwrap_or_default();
+            if !destination.is_empty() && !ui.directories.borrow().contains(&destination)
+                || Path::new(&destination).starts_with(&item.path)
+                || split(&item.path).0 == destination
+            {
+                return false;
+            }
+            let to = join(&destination, split(&item.path).1);
+            ui.transition(move |ui| async move {
+                ui.edit_entry("move", &item.path, item.folder, Some(to))
+                    .await
+            });
+            true
+        });
+        self.pager.scroller.add_controller(tree);
+
+        let editor = gtk::DropTarget::new(internal, gdk::DragAction::COPY);
+        let ui = self.clone();
+        editor.connect_drop(move |_, value, x, y| {
+            let Some(item) = ui.dragged(value) else {
+                return false;
+            };
+            if item.folder || !ui.can_edit() {
+                return false;
+            }
+            let (x, y) =
+                ui.edit
+                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            let cursor = ui
+                .edit
+                .iter_at_location(x, y)
+                .unwrap_or_else(|| ui.text.end_iter());
+            ui.text.place_cursor(&cursor);
+            ui.insert(&wiki_link(&item.path));
+            true
+        });
+        self.edit.add_controller(editor);
+    }
+
+    fn entry_menu(&self, path: String, x: f64, y: f64) {
+        if self.busy.get() || self.composing.get() {
+            return;
+        }
+        let menu = gio::Menu::new();
+        let actions = gio::SimpleActionGroup::new();
+        let root = path.is_empty();
+        let folder = root || self.directories.borrow().contains(&path);
+        let note = !folder && !apps::is_source(&path);
+        let section = |commands: &[(&'static str, &str)]| {
+            let items = gio::Menu::new();
+            for &(id, label) in commands {
+                let action = gio::SimpleAction::new(id, None);
+                let ui = self.clone();
+                let target = path.clone();
+                action.connect_activate(move |_, _| ui.entry_action(id, target.clone(), folder));
+                actions.add_action(&action);
+                items.append(Some(label), Some(&format!("explorer.{id}")));
+            }
+            menu.append_section(None, &items);
+        };
+        if folder {
+            section(&[("new-note", t("New note")), ("new-folder", t("New folder"))]);
+            if root && !self.directories.borrow().is_empty() && self.query.text().is_empty() {
+                section(&[("collapse", t("Collapse all")), ("expand", t("Expand all"))]);
+            }
+        } else {
+            section(&[("open", t("Open"))]);
+        }
+        if note || (folder && !root) {
+            let mut commands = vec![("rename", t("Rename…")), ("move", t("Move to…"))];
+            if note {
+                commands.push(("duplicate", t("Duplicate…")));
+                commands.push(("bookmark", self.bookmark_label(&path)));
+            }
+            section(&commands);
+        }
+        let mut clipboard = Vec::new();
+        if note {
+            clipboard.push(("link", t("Copy link")));
+        }
+        if !root {
+            clipboard.push(("copy", t("Copy path")));
+        }
+        clipboard.push(("reveal", t("Show in file manager")));
+        section(&clipboard);
+        if note || (folder && !root) {
+            section(&[("delete", t("Delete…"))]);
+        }
+        let popup = gtk::PopoverMenu::from_model(Some(&menu));
+        popup.insert_action_group("explorer", Some(&actions));
+        popup.set_has_arrow(false);
+        popup.set_halign(gtk::Align::Start);
+        popup.set_parent(&self.rail);
+        let origin = gtk::graphene::Point::new(x as f32, y as f32);
+        let point = self
+            .pager
+            .scroller
+            .compute_point(&self.rail, &origin)
+            .unwrap_or(origin);
+        popup.set_pointing_to(Some(&gdk::Rectangle::new(
+            point.x() as i32,
+            point.y() as i32,
+            1,
+            1,
+        )));
+        popup.connect_closed(|popup| {
+            let popup = popup.clone();
+            glib::idle_add_local_once(move || popup.unparent());
+        });
+        popup.popup();
+    }
+
+    fn entry_action(&self, id: &'static str, path: String, folder: bool) {
+        match id {
+            "open" => self.activate_entry(path),
+            "bookmark" => self.transition(move |ui| async move { ui.toggle_bookmark(&path).await }),
+            "link" => self.win.clipboard().set_text(&wiki_link(&path)),
+            "copy" => self.win.clipboard().set_text(&path),
+            "reveal" => {
+                let dir = if folder { &path } else { split(&path).0 };
+                let uri = gio::File::for_path(self.root().join(dir)).uri();
+                if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err()
+                {
+                    self.report(t("Could not open the file manager."));
+                }
+            }
+            "collapse" | "expand" => {
+                self.config.borrow_mut().collapsed = if id == "collapse" {
+                    self.directories.borrow().clone()
+                } else {
+                    BTreeSet::new()
+                };
+                self.show_filenames();
+            }
+            _ => self
+                .transition(move |ui| async move { ui.edit_entry(id, &path, folder, None).await }),
+        }
+    }
+
+    async fn entry_destination(
+        &self,
+        id: &str,
+        path: &str,
+        folder: bool,
+    ) -> Result<Option<String>> {
+        if id == "move" {
+            let mut options: Vec<String> = self
+                .directories
+                .borrow()
+                .iter()
+                .filter(|dir| !folder || !Path::new(dir).starts_with(path))
+                .cloned()
+                .collect();
+            options.insert(0, "/".to_owned());
+            return Ok(self
+                .pick(t("Move to"), options.clone())
+                .await
+                .map(|i| join(if i == 0 { "" } else { &options[i] }, split(path).1)));
+        }
+        let (parent, name) = split(path);
+        let (title, initial, ok) = match id {
+            "new-folder" => (t("New folder"), join(path, ""), t("Create")),
+            "new-note" => (t("New note"), join(path, ""), t("Create")),
+            "duplicate" => (
+                t("Duplicate note"),
+                join(parent, &tr!("{0} copy", note_title(name))),
+                t("Duplicate"),
+            ),
+            _ => (
+                t("Rename or move"),
+                if folder {
+                    path.to_owned()
+                } else {
+                    note_title(path).to_owned()
+                },
+                t("Save"),
+            ),
+        };
+        let input = named(
+            gtk::Entry::builder()
+                .text(&initial)
+                .activates_default(true)
+                .build(),
+            t("Name and location"),
+        );
+        let layout = gtk::Box::new(Vertical, 8);
+        layout.append(&input);
+        if id == "rename"
+            && !folder
+            && (self.page.borrow().path != path || !self.page.borrow().version.is_empty())
+        {
+            let refs: Vec<String> =
+                serde_json::from_value(self.call("backlinks", json!({"path":path})).await?)?;
+            if !refs.is_empty() {
+                layout.append(&commands::message(&tr!(
+                    "Linked from ({0})\n{1}",
+                    refs.len(),
+                    refs.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
+                )));
+            }
+        }
+        let dialog = self.dialog(title, &layout);
+        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
+        let accept = dialog.add_button(ok, gtk::ResponseType::Accept);
+        accept.add_css_class("suggested-action");
+        dialog.set_default_response(gtk::ResponseType::Accept);
+        let update = move |input: &gtk::Entry| {
+            let text = input.text();
+            let name = split(text.trim()).1;
+            accept.set_sensitive(!matches!(name, "" | "." | ".."));
+        };
+        update(&input);
+        input.connect_changed(update);
+        gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&input));
+        input.select_region(
+            (initial.chars().count() - split(&initial).1.chars().count()) as i32,
+            -1,
+        );
+        let result = dialog.run_future().await;
+        dialog.close();
+        if result != gtk::ResponseType::Accept {
+            return Ok(None);
+        }
+        let mut name = input.text().trim().to_owned();
+        if !folder && note_title(&name) == name {
+            name.push_str(".md");
+        }
+        Ok(Some(name))
+    }
+
+    fn is_bookmarked(&self, path: &str) -> bool {
+        self.bookmarks.borrow().iter().any(|p| p == path)
+    }
+    pub fn bookmark_label(&self, path: &str) -> &'static str {
+        if self.is_bookmarked(path) {
+            t("Remove bookmark")
+        } else {
+            t("Add bookmark")
+        }
+    }
+    pub async fn toggle_bookmark(&self, path: &str) -> Result<()> {
+        ensure!(
+            self.page.borrow().path != path || !self.page.borrow().version.is_empty(),
+            t("Save this note before bookmarking it.")
+        );
+        let enabled = !self.is_bookmarked(path);
+        let entries = self
+            .call("setBookmark", json!({"path":path,"enabled":enabled}))
+            .await?;
+        self.bookmarks.replace(serde_json::from_value(entries)?);
+        self.show_filenames();
+        self.select_path(path);
+        Ok(())
+    }
+    pub async fn create_note(&self, path: &str) -> Result<()> {
+        let saved = self
+            .call("save", json!({"path":path,"text":"","version":""}))
+            .await?;
+        self.open_saved(serde_json::from_value(saved)?);
+        self.reload_entries(Some(path.to_owned()));
+        self.remember()
+    }
+    pub async fn edit_entry(
+        &self,
+        id: &str,
+        path: &str,
+        folder: bool,
+        destination: Option<String>,
+    ) -> Result<()> {
+        let create = id == "new-folder" || id == "new-note";
+        let folder = if create { id == "new-folder" } else { folder };
+        let current = self.page.borrow().path == path;
+        let version = if create || folder {
+            String::new()
+        } else if current {
+            self.page.borrow().version.clone()
+        } else {
+            self.read(path).await?.version
+        };
+        if id == "delete" {
+            if folder {
+                if !self.confirm(t("Delete folder?"), path, t("Delete")).await {
+                    return Ok(());
+                }
+                self.call("deleteFolder", json!({"path":path})).await?;
+                self.config.borrow_mut().collapsed.remove(path);
+            } else {
+                if !version.is_empty() {
+                    let title = if self.config.borrow().peer.is_some() {
+                        t("Delete on all synced devices?")
+                    } else {
+                        t("Delete note?")
+                    };
+                    if !self.confirm(title, path, t("Delete")).await {
+                        return Ok(());
+                    }
+                    self.call("delete", json!({"path":path,"version":version}))
+                        .await?;
+                }
+                self.close_tab(path).await?;
+            }
+            self.reload_entries(None);
+            return self.remember();
+        }
+        let to = match destination {
+            Some(to) => to,
+            None => {
+                let Some(to) = self.entry_destination(id, path, folder).await? else {
+                    return Ok(());
+                };
+                to
+            }
+        };
+        if !create && to == path {
+            return Ok(());
+        }
+        let mut saved = match id {
+            "new-folder" => self.call("createFolder", json!({"path":to})).await?,
+            "new-note" => return self.create_note(&to).await,
+            "duplicate" => {
+                self.call("duplicate", json!({"path":path,"to":to,"version":version}))
+                    .await?
+            }
+            _ if folder => {
+                ensure!(
+                    self.close_folder_sheets(path).await,
+                    t("A source file has unsaved changes.")
+                );
+                self.call("moveFolder", json!({"path":path,"to":to}))
+                    .await?
+            }
+            _ if version.is_empty() => {
+                self.call(
+                    "save",
+                    json!({"path":to,"text":self.contents(),"version":""}),
+                )
+                .await?
+            }
+            _ => {
+                self.call(
+                    "rename",
+                    json!({"path":path,"version":version,"to":to,"suggestLinks":true}),
+                )
+                .await?
+            }
+        };
+        let proposals = saved
+            .get_mut("proposals")
+            .map(Value::take)
+            .unwrap_or_default();
+        let skipped = saved["skipped"].as_array().map_or(0, Vec::len);
+        if id == "duplicate" {
+            self.open_saved(serde_json::from_value(saved)?);
+        } else if !create {
+            self.relocate(path, &to);
+            if current && !folder {
+                self.restore_tab(serde_json::from_value(saved)?);
+            } else if folder {
+                let mut active = self.page.borrow().path.clone();
+                if relocate(&mut active, path, &to) {
+                    self.restore_tab(self.read(&active).await?);
+                }
+            }
+        }
+        self.remember()?;
+        self.reload_entries(Some(to));
+        if proposals.as_array().is_some_and(|items| !items.is_empty()) {
+            self.review_changes(false, Some(proposals)).await?;
+        }
+        if skipped > 0 {
+            self.report(&tr!("Could not update links in {0} notes.", skipped));
+        }
+        Ok(())
+    }
+
+    fn relocate(&self, path: &str, to: &str) {
+        let mut cfg = self.config.borrow_mut();
+        for tab in &mut cfg.tabs {
+            relocate(tab, path, to);
+        }
+        cfg.positions = std::mem::take(&mut cfg.positions)
+            .into_iter()
+            .map(|(mut name, p)| {
+                relocate(&mut name, path, to);
+                (name, p)
+            })
+            .collect();
+        cfg.collapsed = std::mem::take(&mut cfg.collapsed)
+            .into_iter()
+            .map(|mut name| {
+                relocate(&mut name, path, to);
+                name
+            })
+            .collect();
+        for point in self.previous.borrow_mut().iter_mut() {
+            relocate(&mut point.path, path, to);
+            if let Some(result) = &mut point.result {
+                relocate(result, path, to);
+            }
+        }
+        if let Some(result) = self.return_result.borrow_mut().as_mut() {
+            relocate(result, path, to);
+        }
+    }
+
+    pub fn reload_entries(&self, reveal: Option<String>) {
+        let root = self.root();
+        if let Some(path) = &reveal {
+            self.config
+                .borrow_mut()
+                .collapsed
+                .retain(|dir| dir == path || !Path::new(path).starts_with(dir));
+        }
+        self.spawn(move |ui| async move {
+            ui.refresh().await?;
+            if root == ui.root() {
+                if let Some(path) = reveal
+                    && ui.query.text().is_empty()
+                {
+                    ui.scroll_to_entry(&path);
+                }
+                if ui.config.borrow().peer.is_some() {
+                    ui.synchronize().await?;
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
+fn relocate(name: &mut String, path: &str, to: &str) -> bool {
+    if name == path
+        || name
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        name.replace_range(..path.len(), to);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hierarchy_includes_empty_folders_and_keeps_descendants_together() {
+        let dirs = BTreeSet::from(["A".into(), "A/sub".into(), "AA".into()]);
+        let notes = vec!["A/n.md".into(), "A/sub/s.md".into(), "index.md".into()];
+        let files = vec!["A/sub/app.html".into()];
+        assert_eq!(
+            visible_rows(&dirs, &BTreeSet::new(), &notes, &files),
+            [
+                "A",
+                "A/sub",
+                "A/sub/s.md",
+                "A/sub/app.html",
+                "A/n.md",
+                "AA",
+                "index.md"
+            ]
+        );
+        assert_eq!(
+            visible_rows(&dirs, &BTreeSet::from(["A".into()]), &notes, &files),
+            ["A", "AA", "index.md"]
+        );
+        let mut before = "A/sub/文.md".to_owned();
+        assert!(relocate(&mut before, "A", "日誌/一月"));
+        assert_eq!(before, "日誌/一月/sub/文.md");
+        assert!(!relocate(&mut before, "日誌/一", "x"));
+    }
+}

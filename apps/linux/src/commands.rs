@@ -2,38 +2,54 @@ use super::*;
 use base64::Engine;
 
 const COMMANDS: &[(&str, &str, &str)] = &[
-    ("new", "新規ノート", "<Ctrl>n"),
-    ("search", "検索", "<Ctrl>o"),
-    ("save", "保存", "<Ctrl>s"),
-    ("close-tab", "タブを閉じる", "<Ctrl>w"),
-    ("vault", "フォルダーを開く", "<Ctrl><Shift>o"),
-    ("rename", "名前や場所を変更", "F2"),
-    ("delete", "削除", ""),
-    ("attach", "添付", ""),
-    ("apps", "HTML アプリとソースを開く", ""),
-    ("link", "リンクを挿入", "<Ctrl>k"),
-    ("task", "タスクを挿入", ""),
-    ("toggle-task", "タスクの状態を切り替え   Ctrl+Enter", ""),
-    ("back", "戻る", "<Alt>Left"),
-    ("focus", "集中モード", "F11"),
-    ("mode", "編集と閲覧を切り替え", "<Ctrl>e"),
-    ("source", "原文を編集", ""),
-    ("live", "ライブプレビュー", ""),
-    ("split", "左右に分割してプレビュー", "<Ctrl><Shift>e"),
-    ("read", "閲覧モード", ""),
-    ("rail", "サイドバー", "<Ctrl>b"),
-    ("details", "アウトライン", ""),
-    ("refresh", "索引を更新", "F5"),
-    ("recovery", "下書き・履歴", ""),
-    ("missing", "削除・移動前のノートを復元", ""),
-    ("sync", "同期先と競合", ""),
-    ("agent", "AI エージェント", "<Ctrl>grave"),
-    ("changes", "提案を確認", ""),
-    ("undo", "承認の取り消し", ""),
-    ("list", "中黒を Markdown の箇条書きに変換", ""),
-    ("task-list", "選択した未完了タスクの一覧   ·   taskList", ""),
-    ("extensions", "JavaScript 拡張", ""),
-    ("commands", "コマンド", "<Ctrl>p"),
+    ("new", "New note", "<Ctrl>n"),
+    ("new-folder", "New folder", "<Ctrl><Shift>n"),
+    ("daily-note", "Open today's note", ""),
+    ("bookmarks", "Bookmarks", ""),
+    ("bookmark", "Add bookmark", ""),
+    ("template", "Insert template…", ""),
+    ("next-tab", "Next tab", "<Ctrl>Tab"),
+    ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
+    ("search", "Search", "<Ctrl>o"),
+    ("find", "Find in note", "<Ctrl>f"),
+    ("replace", "Find and replace", "<Ctrl>h"),
+    ("find-next", "Next match", "F3"),
+    ("find-previous", "Previous match", "<Shift>F3"),
+    ("bold", "Bold", "<Ctrl>b"),
+    ("italic", "Italic", "<Ctrl>i"),
+    ("strike", "Strikethrough", "<Ctrl><Shift>x"),
+    ("inline-code", "Inline code", ""),
+    ("save", "Save", "<Ctrl>s"),
+    ("close-tab", "Close tab", "<Ctrl>w"),
+    ("vault", "Open folder", "<Ctrl><Shift>o"),
+    ("rename", "Rename or move a note", "F2"),
+    ("delete", "Delete", ""),
+    ("attach", "Attach file", ""),
+    ("apps", "Open HTML app or source", ""),
+    ("link", "Insert link", "<Ctrl>k"),
+    ("task", "Insert task", ""),
+    ("toggle-task", "Toggle task   Ctrl+Enter", ""),
+    ("back", "Back", "<Alt>Left"),
+    ("focus", "Focus mode", "F11"),
+    ("mode", "Toggle reading view", "<Ctrl>e"),
+    ("source", "Edit source", ""),
+    ("live", "Live preview", ""),
+    ("split", "Split preview", "<Ctrl><Shift>e"),
+    ("read", "Reading view", ""),
+    ("rail", "Sidebar", "<Ctrl><Shift>b"),
+    ("details", "Outline", ""),
+    ("refresh", "Refresh index", "F5"),
+    ("recovery", "Drafts and history", ""),
+    ("missing", "Restore deleted or moved notes", ""),
+    ("sync", "Sync and conflicts", ""),
+    ("agent", "AI assistant", "<Ctrl>grave"),
+    ("changes", "Review changes", ""),
+    ("undo", "Undo approval", ""),
+    ("list", "Convert Japanese bullets to Markdown", ""),
+    ("task-list", "List incomplete tasks", ""),
+    ("extensions", "JavaScript extensions", ""),
+    ("settings", "Settings", "<Ctrl>comma"),
+    ("commands", "Commands", "<Ctrl>p"),
 ];
 
 /// The keys of a command as the rest of the window writes them: Ctrl+Shift+O for
@@ -45,6 +61,7 @@ fn key_label(keys: &str) -> String {
     let (modifiers, key) = keys.split_at(end + 1);
     let key = match key {
         "grave" => "`".to_owned(),
+        "comma" => ",".to_owned(),
         "Left" => "←".to_owned(),
         key if key.chars().count() == 1 => key.to_uppercase(),
         key => key.to_owned(),
@@ -54,8 +71,34 @@ fn key_label(keys: &str) -> String {
 
 impl Ui {
     pub fn install_commands(&self, app: &gtk::Application) {
+        // GTK otherwise uses Ctrl+Tab to move focus between groups of controls.
+        let tabs = gtk::EventControllerKey::new();
+        tabs.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        tabs.connect_key_pressed(move |_, key, _, modifiers| {
+            let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
+            if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
+                && modifiers - gdk::ModifierType::SHIFT_MASK == gdk::ModifierType::CONTROL_MASK
+            {
+                ui.dispatch(if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                    "previous-tab"
+                } else {
+                    "next-tab"
+                });
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        self.win.add_controller(tabs);
         for &(name, _, keys) in COMMANDS {
-            if keys.is_empty() && Mode::for_action(name).is_none() {
+            if keys.is_empty()
+                && Mode::for_action(name).is_none()
+                && !matches!(
+                    name,
+                    "inline-code" | "daily-note" | "bookmarks" | "template"
+                )
+            {
                 continue;
             }
             let action = gio::SimpleAction::new(name, None);
@@ -87,7 +130,14 @@ impl Ui {
                 self.query.grab_focus();
                 self.query.select_region(0, -1);
             }
+            "link" if self.text.has_selection() => self.toggle_format("[["),
             "link" => self.insert("[["),
+            "find" | "replace" => self.show_find(name == "replace"),
+            "find-next" | "find-previous" => self.find_next(name == "find-next"),
+            "bold" => self.toggle_format("**"),
+            "italic" => self.toggle_format("*"),
+            "strike" => self.toggle_format("~~"),
+            "inline-code" => self.toggle_format("`"),
             "task" => self.insert("- [ ] "),
             "toggle-task" => self.activate_line(false),
             "mode" | "source" | "live" | "split" | "read" if !self.busy.get() => {
@@ -128,6 +178,9 @@ impl Ui {
             "agent" => self.spawn(|ui| async move { ui.toggle_agent().await }),
             "apps" => self.spawn(|ui| async move { ui.choose_sheet().await }),
             "sync" => self.spawn(|ui| async move { ui.sync_menu().await }),
+            "settings" if !self.busy.get() => {
+                self.spawn(|ui| async move { ui.preferences_dialog().await })
+            }
             // Opening the queue should not commit an unrelated, unfinished edit.
             "changes" | "undo" => self.lock_editor(false, move |ui| async move {
                 ui.review_changes(name == "undo", None).await
@@ -137,9 +190,9 @@ impl Ui {
                 let page = ui.page.borrow().clone();
                 if !ui
                     .confirm(
-                        "手元の原稿を保護",
-                        "編集中の内容を別のノートに保存しますか？",
-                        "別名で保存",
+                        t("Unsaved note"),
+                        t("Save changes as a separate note?"),
+                        t("Save as"),
                     )
                     .await
                 {
@@ -169,10 +222,17 @@ impl Ui {
             "commands" => self.spawn(|ui| async move {
                 if let Some(i) = ui
                     .pick(
-                        "コマンド",
+                        t("Commands"),
                         COMMANDS
                             .iter()
-                            .map(|(_, name, key)| format!("{name}    {}", key_label(key)))
+                            .map(|&(id, name, key)| {
+                                let title = if id == "bookmark" {
+                                    ui.bookmark_label(&ui.page.borrow().path)
+                                } else {
+                                    t(name)
+                                };
+                                format!("{title}    {}", key_label(key))
+                            })
                             .collect(),
                     )
                     .await
@@ -242,11 +302,25 @@ impl Ui {
                 return self
                     .open_attachment(target)
                     .await
-                    .context("リンク先を開けません");
+                    .context(t("Cannot open link."));
             }
-            0 => bail!("対象のノートがありません"),
+            0 => {
+                let proposal = self.call("newLinkPath", json!({"target":target})).await?;
+                let Some(path) = proposal["path"].as_str() else {
+                    bail!(t("Note not found."));
+                };
+                if self.generation.get() == origin
+                    && !self.busy.get()
+                    && self.confirm(t("Create note?"), path, t("Create")).await
+                    && self.generation.get() == origin
+                {
+                    let path = path.to_owned();
+                    self.transition(move |ui| async move { ui.create_note(&path).await });
+                }
+                return Ok(());
+            }
             1 => Some(0),
-            _ => self.pick("リンク先", paths.clone()).await,
+            _ => self.pick(t("Link target"), paths.clone()).await,
         };
         if let Some(i) = path
             && self.generation.get() == origin
@@ -304,7 +378,7 @@ impl Ui {
         other: &str,
     ) -> gtk::ResponseType {
         let dialog = self.dialog_in(parent, title, widget);
-        dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
         if !other.is_empty() {
             dialog.add_button(other, gtk::ResponseType::No);
         }
@@ -325,7 +399,7 @@ impl Ui {
         let body = scroll(&message(text));
         body.set_height_request(300);
         let dialog = self.dialog_in(parent, title, &body);
-        let cancel = dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+        let cancel = dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
         dialog.add_button(ok, gtk::ResponseType::Accept);
         gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&cancel));
         let result = dialog.run_future().await;
@@ -345,7 +419,7 @@ impl Ui {
         options: Vec<String>,
     ) -> Option<usize> {
         if options.is_empty() {
-            self.report("該当する項目はありません。");
+            self.report(t("No matching items."));
             return None;
         }
         let dialog = gtk::Dialog::builder()
@@ -355,9 +429,9 @@ impl Ui {
             .default_width(530)
             .default_height(360)
             .build();
-        dialog.add_button("閉じる", gtk::ResponseType::Cancel);
+        dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         let body = dialog.content_area();
-        let query = named(gtk::SearchEntry::new(), &format!("{title}を検索"));
+        let query = named(gtk::SearchEntry::new(), &tr!("Search {0}", title));
         body.append(&query);
         let menu = named(gtk::ListBox::new(), title);
         for entry in &options {
@@ -373,10 +447,16 @@ impl Ui {
             }
         }
         let filter = query.clone();
+        let commands = title == t("Commands");
         menu.set_filter_func(move |row| {
-            options[row.index() as usize]
-                .to_lowercase()
-                .contains(&filter.text().to_lowercase())
+            let index = row.index() as usize;
+            let needle = filter.text().to_lowercase();
+            options[index].to_lowercase().contains(&needle)
+                || commands
+                    && COMMANDS.get(index).is_some_and(|(id, title, _)| {
+                        title.to_lowercase().contains(&needle)
+                            || id.replace('-', "").contains(&needle)
+                    })
         });
         let search = menu.downgrade();
         query.connect_search_changed(move |_| {
@@ -420,15 +500,15 @@ impl Ui {
     }
     async fn choose(&self, folder: bool) -> Option<PathBuf> {
         let dlg = gtk::FileChooserNative::new(
-            Some("開く"),
+            Some(t("Open")),
             Some(&self.win),
             if folder {
                 gtk::FileChooserAction::SelectFolder
             } else {
                 gtk::FileChooserAction::Open
             },
-            Some("開く"),
-            Some("キャンセル"),
+            Some(t("Open")),
+            Some(t("Cancel")),
         );
         if dlg.run_future().await == gtk::ResponseType::Accept {
             dlg.file()?.path()
@@ -437,17 +517,71 @@ impl Ui {
         }
     }
     async fn command(&self, name: &str) -> Result<()> {
-        let page = self.page.borrow().clone();
-        let pos = self.text.cursor_position();
+        let path = self.page.borrow().path.clone();
         match name {
             "new" => {
                 self.set_mode(Mode::Live);
                 self.load(Page::blank(), 0);
             }
+            "daily-note" => {
+                let today = glib::DateTime::now_local()?.format("%Y-%m-%d")?;
+                let note = self
+                    .call("dailyNote", json!({"date":today.as_str()}))
+                    .await?;
+                let page: Page = serde_json::from_value(note)?;
+                let reveal = page.path.clone();
+                self.open_saved(page);
+                if !self.filenames.borrow().contains(&reveal) {
+                    self.reload_entries(Some(reveal));
+                }
+            }
+            "bookmark" => self.toggle_bookmark(&path).await?,
+            "bookmarks" => {
+                let paths: Vec<String> =
+                    serde_json::from_value(self.call("bookmarks", json!({})).await?)?;
+                if paths.is_empty() {
+                    self.report(t("No bookmarks."));
+                } else if let Some(index) = self.pick(t("Bookmarks"), paths.clone()).await {
+                    self.navigate(&paths[index], "", None).await?;
+                }
+            }
+            "template" => {
+                ensure!(
+                    self.mode.get() != Mode::Read,
+                    t("Switch to edit mode to insert a template.")
+                );
+                let templates: Vec<String> =
+                    serde_json::from_value(self.call("templateList", json!({})).await?)?;
+                if templates.is_empty() {
+                    self.report(t("No templates."));
+                } else if let Some(index) = self.pick(t("Insert template"), templates.clone()).await
+                {
+                    let now = glib::DateTime::now_local()?;
+                    let title = Path::new(&path)
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    let template = self
+                        .call(
+                            "templateText",
+                            json!({
+                                "path":templates[index],"title":title,
+                                "date":now.format("%Y-%m-%d")?.as_str(),
+                                "time":now.format("%H:%M")?.as_str()
+                            }),
+                        )
+                        .await?;
+                    let text = template["text"]
+                        .as_str()
+                        .filter(|v| !v.is_empty())
+                        .context(t("Template is empty."))?;
+                    self.replace_selection(text);
+                }
+            }
             "close" => {
                 ensure!(
                     self.close_sheets().await,
-                    "保存していないソースがあります。"
+                    t("A source file has unsaved changes.")
                 );
                 self.stop_agent().await?;
                 self.close.set(true);
@@ -460,112 +594,30 @@ impl Ui {
             }
             "back" => self.go_back().await?,
             "refresh" => self.refresh().await?,
-            "rename" => {
-                let input = gtk::Entry::builder().text(&page.path).build();
-                speak_as(&input, "名前と場所");
-                let layout = gtk::Box::new(Vertical, 8);
-                layout.append(&input);
-                let refs: Vec<String> = serde_json::from_value(
-                    self.call("backlinks", json!({"path":page.path})).await?,
-                )?;
-                if !refs.is_empty() {
-                    layout.append(&message(&format!(
-                        "改名後、リンクの更新案を確認できます。参照元 {} 件\n{}",
-                        refs.len(),
-                        refs.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
-                    )));
-                }
-                if self.ask("名前・場所を変更", &layout, "保存", "").await
-                    != gtk::ResponseType::Accept
-                {
-                    return Ok(());
-                }
-                let mut to = input.text().trim().to_owned();
-                if !to.ends_with(".md") {
-                    to.push_str(".md")
-                }
-                if to == page.path {
-                    return Ok(());
-                }
-                let mut saved = if page.version.is_empty() {
-                    self.call("save", json!({"path":to,"text":page.text,"version":""}))
-                        .await?
-                } else {
-                    self.call(
-                        "rename",
-                        json!({"path":page.path,"version":page.version,"to":to,"suggestLinks":true}),
-                    )
-                    .await?
-                };
-                self.config.borrow_mut().tabs.retain(|p| p != &page.path);
-                for point in self.previous.borrow_mut().iter_mut() {
-                    if point.path == page.path {
-                        point.path.clone_from(&to);
-                    }
-                    if point.result.as_deref() == Some(&page.path) {
-                        point.result = Some(to.clone());
-                    }
-                }
-                let proposals = saved["proposals"].take();
-                let skipped = saved["skipped"].as_array().map_or(0, Vec::len);
-                self.load(serde_json::from_value(saved)?, pos);
-                self.remember()?;
-                if proposals.as_array().is_some_and(|items| !items.is_empty()) {
-                    self.review_changes(false, Some(proposals)).await?;
-                }
-                if skipped > 0 {
-                    self.report(&format!(
-                        "更新できない参照元が {skipped} 件あります。リンクを確認してください。"
-                    ));
-                }
-                self.spawn(|ui| async move { ui.refresh().await });
-            }
-            "delete" | "close-tab" => {
-                if name == "delete" && !page.version.is_empty() {
-                    if !self
-                        .confirm("他の端末にも削除を反映します", &page.path, "削除")
-                        .await
-                    {
-                        return Ok(());
-                    }
-                    self.call("delete", json!({"path":page.path,"version":page.version}))
-                        .await?;
-                    self.spawn(|ui| async move { ui.refresh().await });
-                }
-                self.config.borrow_mut().tabs.retain(|p| p != &page.path);
-                let tabs = self.config.borrow().tabs.clone();
-                let mut next = None;
-                for path in tabs.into_iter().rev() {
-                    if !self.lacks(&path).await {
-                        next = Some(path);
-                        break;
-                    }
-                }
-                match next {
-                    Some(path) => self.load(self.read(&path).await?, 0),
-                    None => self.load(Page::blank(), 0),
-                }
-            }
+            "new-folder" => self.edit_entry(name, "", true, None).await?,
+            "rename" | "delete" => self.edit_entry(name, &path, false, None).await?,
+            "close-tab" => self.close_tab(&path).await?,
+            "next-tab" | "previous-tab" => self.switch_tab(name == "next-tab").await?,
             "attach" if self.mode.get() == Mode::Read => {
-                self.report("編集に切り替えてから添付してください。")
+                self.report(t("Switch to edit mode to attach a file."))
             }
             "attach" => {
                 if let Some(path) = self.choose(false).await {
                     let filename = path
                         .file_name()
-                        .context("ファイル名がありません")?
+                        .context(t("Missing file name."))?
                         .to_string_lossy()
                         .to_string();
                     let body = gio::spawn_blocking(move || -> Result<String> {
                         ensure!(
                             path.metadata()?.len() <= 50 * 1024 * 1024,
-                            "50 MiB 以下のファイルを選んでください"
+                            t("Files must be 50 MiB or smaller.")
                         );
                         Ok(base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?))
                     })
                     .await
-                    .map_err(|_| anyhow::anyhow!("添付を読み込めません"))??;
-                    let dest = format!("添付/{filename}");
+                    .map_err(|_| anyhow::anyhow!(t("Could not read the attachment.")))??;
+                    let dest = tr!("Attachments/{0}", filename);
                     self.call("attach", json!({"path":dest,"base64":body}))
                         .await?;
                     self.text.insert_at_cursor(&format!("![[{dest}]]"));
@@ -575,12 +627,14 @@ impl Ui {
             "missing" => {
                 let paths: Vec<String> =
                     serde_json::from_value(self.call("missingNotes", json!({})).await?)?;
-                if let Some(i) = self.pick("削除・移動前のノートを復元", paths.clone()).await
+                if let Some(i) = self
+                    .pick(t("Restore deleted or moved notes"), paths.clone())
+                    .await
                 {
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
-                    let body = viewer("この端末に残る版", preview["text"].as_str().unwrap(), false);
-                    let saved = match self.ask(path, &body, "元の場所に復元", "新規メモに保存").await {
+                    let body = viewer(t("Local copy"), preview["text"].as_str().unwrap(), false);
+                    let saved = match self.ask(path, &body, t("Restore in place"), t("Save as new note")).await {
                         gtk::ResponseType::Accept => self.call("restoreMissing",
                             json!({"path":path,"version":preview["version"]})).await?,
                         gtk::ResponseType::No => self.call("save",
@@ -618,9 +672,9 @@ impl Ui {
                 format!(
                     "{}   {}   {:.32}",
                     if *k == "drafts" {
-                        "下書き"
+                        t("Drafts")
                     } else {
-                        "履歴"
+                        t("History")
                     },
                     d["path"].as_str().unwrap_or(&page.path),
                     d["text"].as_str().unwrap().replace('\n', " ")
@@ -629,9 +683,9 @@ impl Ui {
             .collect();
         if self.config.borrow().peer.as_deref() == Some(managed::OFFICIAL) && !page.path.is_empty()
         {
-            titles.push(format!("Sanukite Sync   {} の暗号化履歴を表示", page.path));
+            titles.push(tr!("Sanukite Sync · Version history for {0}", page.path));
         }
-        if let Some(i) = self.pick("下書き・履歴", titles).await {
+        if let Some(i) = self.pick(t("Drafts and history"), titles).await {
             let (kind, value) = if i == options.len() {
                 let Some(revision) = self.managed_revision(&page.path).await? else {
                     return Ok(());
@@ -640,8 +694,11 @@ impl Ui {
             } else {
                 options.swap_remove(i)
             };
-            let body = viewer("内容", value["text"].as_str().unwrap(), false);
-            if self.ask("別のノートを作成", &body, "復元", "").await == gtk::ResponseType::Accept
+            let body = viewer(t("Content"), value["text"].as_str().unwrap(), false);
+            if self
+                .ask(t("Create a separate note"), &body, t("Restore"), "")
+                .await
+                == gtk::ResponseType::Accept
             {
                 let saved = self
                     .call(
@@ -660,11 +717,11 @@ impl Ui {
     }
     async fn extensions(&self) -> Result<()> {
         let plugins = self.config.borrow().extensions.clone();
-        let mut items = vec!["外部拡張フォルダーを追加".into()];
+        let mut items = vec![t("Add extension folder").into()];
         for p in &plugins {
             items.push(p["id"].as_str().unwrap().to_string())
         }
-        let Some(i) = self.pick("拡張", items).await else {
+        let Some(i) = self.pick(t("Extensions"), items).await else {
             return Ok(());
         };
         if i == 0 {
@@ -674,14 +731,14 @@ impl Ui {
             let info = self.call("install", json!({"directory":directory})).await?;
             if self
                 .confirm(
-                    "この Vault で拡張に権限を許可",
+                    t("Extension permissions for this vault"),
                     &format!(
                         "{}\n{}\n{}",
                         directory.display(),
                         info["id"],
                         info["permissions"]
                     ),
-                    "許可",
+                    t("Allow"),
                 )
                 .await
             {
@@ -698,8 +755,8 @@ impl Ui {
                 .iter()
                 .map(|c| c["title"].as_str().unwrap().to_string())
                 .collect();
-            labels.push("無効にする".to_string());
-            if let Some(index) = self.pick("コマンド", labels).await {
+            labels.push(t("Disable").to_string());
+            if let Some(index) = self.pick(t("Commands"), labels).await {
                 if index == cmds.len() {
                     self.call("revoke", json!({"id":plugin["id"]})).await?;
                     self.config.borrow_mut().extensions.remove(i - 1);
@@ -725,7 +782,7 @@ impl Ui {
         let (a, b) = self
             .text
             .selection_bounds()
-            .context("対象の範囲を選択してください。")?;
+            .context(t("Select some text."))?;
         let to_byte = |i: &gtk::TextIter| {
             self.text
                 .text(&self.text.start_iter(), i, true)
@@ -744,11 +801,13 @@ impl Ui {
             )
             .await?;
         if let Some(items) = item["items"].as_array() {
-            let source = item["source"].as_str().context("コマンド名がありません")?;
+            let source = item["source"]
+                .as_str()
+                .context(t("Missing command name."))?;
             let panel = gtk::Box::new(Vertical, 8);
-            panel.append(&message(&format!("{source}   ·   読み取り専用")));
+            panel.append(&message(&tr!("{0} · Read-only", source)));
             if items.is_empty() {
-                panel.append(&message("該当する項目はありません。"));
+                panel.append(&message(t("No matching items.")));
             } else {
                 let rows = items.iter().take(100).map(|row| {
                     (
@@ -756,15 +815,18 @@ impl Ui {
                         row["description"].as_str().unwrap_or_default().to_owned(),
                     )
                 });
-                panel.append(&text_list("結果", rows, 320));
+                panel.append(&text_list(t("Results"), rows, 320));
             }
             let title = if plugin.is_none() && command == "taskList" {
-                "未完了タスクの一覧"
+                t("Incomplete tasks")
             } else {
-                "拡張の結果"
+                t("Extension results")
             };
-            let dialog = self.dialog(&format!("{title}  ·  {} 件", items.len().min(100)), &panel);
-            dialog.add_button("閉じる", gtk::ResponseType::Close);
+            let dialog = self.dialog(
+                &tr!("{0} · {1} results", title, items.len().min(100)),
+                &panel,
+            );
+            dialog.add_button(t("Close"), gtk::ResponseType::Close);
             dialog.run_future().await;
             dialog.close();
             return Ok(());

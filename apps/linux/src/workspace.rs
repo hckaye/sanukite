@@ -18,9 +18,11 @@ pub(crate) struct Desktop {
     pub list: gtk::ListView,
     pub pager: search::Pager,
     pub tabs: gtk::Box,
+    pub strip: gtk::ScrolledWindow,
     pub path_label: gtk::Label,
     pub edit: sourceview5::View,
     pub text: sourceview5::Buffer,
+    pub find: find::FindBar,
     pub source_pane: gtk::ScrolledWindow,
     pub read_pane: gtk::ScrolledWindow,
     pub reader: gtk::TextView,
@@ -46,11 +48,15 @@ pub(crate) struct Desktop {
     pub app_request: gtk::ToggleButton,
     pub chat: gtk::Box,
     pub config: RefCell<Session>,
+    pub preferences: RefCell<settings::Preferences>,
+    pub typography: gtk::CssProvider,
     pub page: RefCell<Page>,
     pub previous: RefCell<Vec<ReturnPoint>>,
     pub return_result: RefCell<Option<String>>,
     pub activate_query: Cell<bool>,
     pub filenames: RefCell<Vec<String>>,
+    pub directories: RefCell<std::collections::BTreeSet<String>>,
+    pub bookmarks: RefCell<Vec<String>>,
     pub sources: RefCell<Vec<String>>,
     pub sheets: RefCell<Vec<Rc<apps::Sheet>>>,
     pub paths: RefCell<Vec<String>>,
@@ -118,11 +124,10 @@ pub(crate) fn speak_as(widget: &impl IsA<gtk::Widget>, name: &str) {
 }
 // speak_as for the row around a label. GTK binds the first item of a row before anything owns
 // the row. A reference to it from the bindings would become the only one, and end it.
-fn speak_row(label: &gtk::Label, name: &str) {
+pub(crate) fn speak_row(child: &impl IsA<gtk::Widget>, name: &str) {
     use glib::translate::ToGlibPtr;
     unsafe {
-        let row =
-            gtk::ffi::gtk_widget_get_parent(label.upcast_ref::<gtk::Widget>().to_glib_none().0);
+        let row = gtk::ffi::gtk_widget_get_parent(child.as_ref().to_glib_none().0);
         if !row.is_null() {
             speak_raw(row, name)
         }
@@ -136,7 +141,7 @@ pub(crate) fn named<W: IsA<gtk::Widget>>(widget: W, name: &str) -> W {
 // toggle button inside a menu button, so that one is named.
 pub(crate) fn name_mode(button: &gtk::MenuButton, mode: Mode) {
     if let Some(toggle) = button.first_child() {
-        speak_as(&toggle, &format!("表示モード: {}", mode.label()));
+        speak_as(&toggle, &tr!("View mode: {0}", mode.label()));
     }
 }
 // A choice among texts. The keyboard is on a button inside it, which draws the chosen text as a
@@ -207,6 +212,8 @@ fn request_text_input() {
 }
 
 pub(crate) fn start(app: &gtk::Application) {
+    let (session, preferences) = Session::load();
+    preferences.set_language();
     request_text_input();
     let provider = gtk::CssProvider::new();
     provider.load_from_data(include_str!("style.css"));
@@ -214,6 +221,12 @@ pub(crate) fn start(app: &gtk::Application) {
         &gdk::Display::default().unwrap(),
         &provider,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    let typography = gtk::CssProvider::new();
+    gtk::style_context_add_provider_for_display(
+        &gdk::Display::default().unwrap(),
+        &typography,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
     );
     let win = gtk::ApplicationWindow::builder()
         .title("Sanukite")
@@ -225,60 +238,58 @@ pub(crate) fn start(app: &gtk::Application) {
     let rail = gtk::Box::new(Vertical, 10);
     rail.add_css_class("rail");
     rail.set_size_request(230, -1);
-    let brand = caption("◩   Sanukite");
+    let brand = caption("Sanukite");
+    brand.set_hexpand(true);
     brand.add_css_class("brand");
-    rail.append(&brand);
-    let vault_button = button("Vault  ▾", "フォルダーを開く");
+    let heading = gtk::Box::new(Horizontal, 3);
+    heading.append(&brand);
+    let preferences_button = named(
+        gtk::Button::from_icon_name("preferences-system-symbolic"),
+        t("Settings"),
+    );
+    preferences_button.set_tooltip_text(Some(t("Settings   Ctrl+,")));
+    preferences_button.add_css_class("flat");
+    heading.append(&preferences_button);
+    rail.append(&heading);
+    let vault_button = button("▾", t("Open folder"));
     vault_button.set_hexpand(true);
-    let create = button("＋", "新規ノート   Ctrl+N");
+    let create = button("＋", t("New note   Ctrl+N"));
     create.add_css_class("create");
     let top = gtk::Box::new(Horizontal, 4);
     top.append(&vault_button);
     top.append(&create);
     rail.append(&top);
     let query = gtk::SearchEntry::builder()
-        .placeholder_text("ノートを検索    Ctrl+O")
+        .placeholder_text(t("Search notes"))
         .search_delay(70)
         .build();
-    speak_as(&query, "ノートを検索");
+    speak_as(&query, t("Search notes"));
     rail.append(&query);
-    let label = caption("ノート");
+    let label = caption(t("Notes"));
     label.add_css_class("section");
-    rail.append(&label);
+    label.set_hexpand(true);
+    let folder = named(
+        gtk::Button::from_icon_name("folder-new-symbolic"),
+        t("New folder"),
+    );
+    folder.add_css_class("flat");
+    folder.set_tooltip_text(Some(t("New folder   Ctrl+Shift+N")));
+    let section = gtk::Box::new(Horizontal, 4);
+    section.append(&label);
+    section.append(&folder);
+    rail.append(&section);
     let results = gtk::StringList::new(&[]);
     let selection = gtk::SingleSelection::new(Some(results.clone()));
     selection.set_autoselect(false);
+    selection.set_can_unselect(true);
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        let label = caption("");
-        label.set_lines(2);
-        label.set_max_width_chars(24);
-        label.set_margin_top(7);
-        label.set_margin_bottom(7);
-        item.downcast_ref::<gtk::ListItem>()
-            .unwrap()
-            .set_child(Some(&label));
-    });
-    factory.connect_bind(|_, item| {
-        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-        let label = item.child().and_downcast::<gtk::Label>().unwrap();
-        let value = item
-            .item()
-            .and_downcast::<gtk::StringObject>()
-            .unwrap()
-            .string();
-        label.set_text(&value);
-        label.set_tooltip_text(Some(&value));
-        // The keyboard is on the row around the label.
-        speak_row(&label, &value);
-    });
-    let list = gtk::ListView::new(Some(selection), Some(factory));
+    let list = gtk::ListView::new(Some(selection), Some(factory.clone()));
     list.set_single_click_activate(true);
-    speak_as(&list, "Vault のノート");
+    speak_as(&list, t("Vault notes"));
     let pager = search::Pager::new(&rail, &list);
-    let palette = button("コマンド    Ctrl+P", "コマンド検索");
-    let changes = button("提案と変更", "AI とプラグインの差分を確認");
-    let drafts = button("下書き・履歴", "下書きと以前の版を復元");
+    let palette = button(t("Commands"), t("Commands   Ctrl+P"));
+    let changes = button(t("Changes"), t("Review AI and plugin changes"));
+    let drafts = button(t("Drafts and history"), t("Restore drafts and versions"));
     for b in [&palette, &changes, &drafts] {
         rail.append(b)
     }
@@ -287,12 +298,12 @@ pub(crate) fn start(app: &gtk::Application) {
     main.set_hexpand(true);
     let toolbar = gtk::Box::new(Horizontal, 3);
     toolbar.add_css_class("toolbar");
-    let left = button("☰", "サイドバー");
-    let back = button("←", "戻る   Alt+←");
-    let right = button("☷", "アウトラインとリンク");
+    let left = button("☰", t("Sidebar"));
+    let back = button("←", t("Back   Alt+←"));
+    let right = button("☷", t("Outline and links"));
     // DejaVu Sans has this square. It has no U+26F6, the square with four corners that stood
     // here, and a system with no other font for that character drew a box with its number.
-    let focus = button("▣", "集中モード   F11");
+    let focus = button("▣", t("Focus mode   F11"));
     let modes = gio::Menu::new();
     for variant in [Mode::Source, Mode::Live, Mode::Split, Mode::Read] {
         modes.append(
@@ -303,7 +314,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let mode = gtk::MenuButton::builder()
         .label(Mode::Live.label())
         .menu_model(&modes)
-        .tooltip_text("編集・ライブ・分割・閲覧   Ctrl+E")
+        .tooltip_text(t("View mode   Ctrl+E"))
         .build();
     mode.add_css_class("flat");
     name_mode(&mode, Mode::Live);
@@ -332,20 +343,53 @@ pub(crate) fn start(app: &gtk::Application) {
     let path_label = caption("");
     path_label.set_hexpand(true);
     row.append(&path_label);
-    let link = button("リンク", "リンクを挿入   Ctrl+K");
-    let task = button("☐", "タスクを挿入   ·   状態の切り替えは Ctrl+Enter");
-    let attach = button("添付", "添付を追加");
+    let link = button(t("Link"), t("Insert link   Ctrl+K"));
+    let task = button("☐", t("Insert task   Ctrl+Enter to toggle"));
+    let attach = button(t("Attach file"), t("Add attachment"));
+    let formatting = gio::Menu::new();
+    for (label, action) in [
+        (t("Bold"), "win.bold"),
+        (t("Italic"), "win.italic"),
+        (t("Strikethrough"), "win.strike"),
+        (t("Inline code"), "win.inline-code"),
+    ] {
+        formatting.append(Some(label), Some(action));
+    }
+    let format = gtk::MenuButton::builder()
+        .icon_name("format-text-bold-symbolic")
+        .menu_model(&formatting)
+        .tooltip_text(t("Formatting"))
+        .build();
+    format.add_css_class("flat");
+    if let Some(toggle) = format.first_child() {
+        speak_as(&toggle, t("Formatting"));
+    }
+    row.append(&format);
     for b in [&task, &link, &attach] {
         row.append(b)
     }
+    let find_button = named(
+        gtk::Button::from_icon_name("edit-find-symbolic"),
+        t("Find in note"),
+    );
+    find_button.set_tooltip_text(Some(t("Find in note   Ctrl+F")));
+    find_button.add_css_class("flat");
+    row.append(&find_button);
     page.append(&row);
     let text = sourceview5::Buffer::new(None);
     let edit = sourceview5::View::with_buffer(&text);
-    edit.set_wrap_mode(gtk::WrapMode::WordChar);
-    edit.set_show_line_numbers(false);
+    let extra = gio::Menu::new();
+    extra.append_submenu(Some(t("Formatting")), &formatting);
+    let notes = gio::Menu::new();
+    notes.append(Some(t("Open today's note")), Some("win.daily-note"));
+    notes.append(Some(t("Bookmarks")), Some("win.bookmarks"));
+    notes.append(Some(t("Insert template…")), Some("win.template"));
+    extra.append_section(None, &notes);
+    edit.set_extra_menu(Some(&extra));
+    let find = find::FindBar::new(&text);
+    page.append(&find.area);
     edit.set_auto_indent(true);
     edit.set_insert_spaces_instead_of_tabs(true);
-    edit.set_tab_width(4);
     edit.set_left_margin(36);
     edit.set_right_margin(32);
     edit.set_top_margin(16);
@@ -353,7 +397,7 @@ pub(crate) fn start(app: &gtk::Application) {
     edit.set_pixels_below_lines(5);
     edit.set_highlight_current_line(true);
     edit.add_css_class("manuscript");
-    speak_as(&edit, "Markdown 本文");
+    speak_as(&edit, t("Markdown editor"));
     let reader = gtk::TextView::builder()
         .editable(false)
         .cursor_visible(false)
@@ -365,7 +409,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .pixels_below_lines(6)
         .build();
     reader.add_css_class("manuscript");
-    speak_as(&reader, "閲覧");
+    speak_as(&reader, t("Read"));
     reader.buffer().set_enable_undo(false);
     let source_pane = scroll(&edit);
     let read_pane = scroll(&reader);
@@ -390,9 +434,9 @@ pub(crate) fn start(app: &gtk::Application) {
     let links = gtk::Box::new(Vertical, 2);
     let back_refs = gtk::Box::new(Vertical, 2);
     for (title, block) in [
-        ("アウトライン", &outline),
-        ("リンク", &links),
-        ("バックリンク", &back_refs),
+        (t("Outline"), &outline),
+        (t("Link"), &links),
+        (t("Backlinks"), &back_refs),
     ] {
         let l = caption(title);
         l.add_css_class("section");
@@ -406,14 +450,14 @@ pub(crate) fn start(app: &gtk::Application) {
     chat.add_css_class("chat");
     chat.set_visible(false);
     let header = gtk::Box::new(Horizontal, 6);
-    let agent = choice("AI エージェント");
+    let agent = choice(t("AI assistant"));
     for item in ["Codex", "Claude Code", "Gemini CLI"] {
         agent.append_text(item);
     }
     agent.set_active(Some(0));
-    let stop = button("停止", "送信中の依頼を停止");
-    let reset = button("新規", "新しい会話");
-    let review = button("提案を確認", "変更を確認");
+    let stop = button(t("Stop"), t("Stop generation"));
+    let reset = button(t("New"), t("New conversation"));
+    let review = button(t("Review changes"), t("Review changes"));
     header.append(&agent);
     header.append(&stop);
     header.append(&reset);
@@ -430,7 +474,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .left_margin(10)
         .top_margin(8)
         .build();
-    speak_as(&prompt, "依頼内容");
+    speak_as(&prompt, t("Message"));
     composer.append(
         &gtk::ScrolledWindow::builder()
             .child(&prompt)
@@ -438,13 +482,11 @@ pub(crate) fn start(app: &gtk::Application) {
             .hexpand(true)
             .build(),
     );
-    let app_request = gtk::ToggleButton::with_label("アプリ作成");
-    app_request.set_tooltip_text(Some(
-        "HTML アプリの作成を依頼します。回答に含まれるファイルは、差分を確認して承認するまで保存しません。",
-    ));
+    let app_request = gtk::ToggleButton::with_label(t("Create app"));
+    app_request.set_tooltip_text(Some(t("Review files before saving.")));
     app_request.set_valign(gtk::Align::End);
     composer.append(&app_request);
-    let send = button("送信", "AI に送信");
+    let send = button(t("Send"), t("Send to AI"));
     send.add_css_class("suggested-action");
     composer.append(&send);
     chat.append(&header);
@@ -453,11 +495,11 @@ pub(crate) fn start(app: &gtk::Application) {
     main.append(&chat);
     let status_bar = gtk::Box::new(Horizontal, 8);
     status_bar.add_css_class("status");
-    let ai = button("✧  AI", "AI エージェント");
-    speak_as(&ai, "AI エージェント");
+    let ai = button("AI", t("AI assistant"));
+    speak_as(&ai, t("AI assistant"));
     let stats = caption("");
     stats.set_hexpand(true);
-    let state = button("起動中", "保存と同期");
+    let state = button(t("Starting"), t("Save and sync"));
     status_bar.append(&ai);
     status_bar.append(&stats);
     status_bar.append(&state);
@@ -473,9 +515,11 @@ pub(crate) fn start(app: &gtk::Application) {
         list,
         pager,
         tabs,
+        strip,
         path_label,
         edit,
         text,
+        find,
         source_pane,
         read_pane,
         reader,
@@ -500,12 +544,16 @@ pub(crate) fn start(app: &gtk::Application) {
         send,
         app_request,
         chat,
-        config: RefCell::new(Session::load()),
+        config: RefCell::new(session),
+        preferences: RefCell::new(preferences),
+        typography,
         page: Default::default(),
         previous: Default::default(),
         return_result: Default::default(),
         activate_query: Default::default(),
         filenames: Default::default(),
+        directories: Default::default(),
+        bookmarks: Default::default(),
         sources: Default::default(),
         sheets: Default::default(),
         paths: Default::default(),
@@ -533,9 +581,12 @@ pub(crate) fn start(app: &gtk::Application) {
         conversation: Default::default(),
         sending: Default::default(),
         focus_layout: Default::default(),
-        status: RefCell::new("端末に保存済み".into()),
+        status: RefCell::new(t("Saved").into()),
     }));
+    ui.wire_explorer(&factory);
     ui.wire_editor();
+    ui.wire_find();
+    ui.apply_preferences();
     ui.wire_agent();
     ui.install_commands(app);
     let view = ui.clone();
@@ -562,7 +613,9 @@ pub(crate) fn start(app: &gtk::Application) {
         glib::ControlFlow::Continue
     });
     ui.wire(&ui.vault_button, "vault");
+    ui.wire(&preferences_button, "settings");
     ui.wire(&create, "new");
+    ui.wire(&folder, "new-folder");
     ui.wire(&palette, "commands");
     ui.wire(&changes, "changes");
     ui.wire(&drafts, "recovery");
@@ -573,6 +626,7 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&link, "link");
     ui.wire(&attach, "attach");
     ui.wire(&task, "task");
+    ui.wire(&find_button, "find");
     ui.wire(&ai, "agent");
     ui.wire(&stop, "stop");
     ui.wire(&reset, "reset");
@@ -591,7 +645,7 @@ impl Ui {
         let ui = self.clone();
         glib::spawn_future_local(async move {
             if let Err(e) = run(ui.clone()).await {
-                ui.report(&format!("{e:#}"));
+                ui.report(&e.to_string());
             }
         });
     }
@@ -612,6 +666,6 @@ impl Ui {
         args["root"] = json!(self.root());
         gio::spawn_blocking(move || sanukite::execute(&args))
             .await
-            .map_err(|_| anyhow::anyhow!("コアが停止しました"))?
+            .map_err(|_| anyhow::anyhow!(t("Core process stopped.")))?
     }
 }

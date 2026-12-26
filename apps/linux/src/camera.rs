@@ -188,7 +188,7 @@ struct Camera {
 }
 impl Camera {
     fn start(path: &Path) -> Result<Self> {
-        let (file, _) = open(path).context("カメラを開けません")?;
+        let (file, _) = open(path).context(t("Could not open the camera."))?;
         // The layout that the camera has now is asked for first, and then the others in turn.
         // SAFETY: as above.
         let mut current: Format = unsafe { std::mem::zeroed() };
@@ -221,10 +221,10 @@ impl Camera {
                 }
             }
         }
-        let (pix, step, first) = chosen.context("このカメラの画像の形式は読み取れません")?;
+        let (pix, step, first) = chosen.context(t("Unsupported camera format."))?;
         let (width, height) = (pix.width as usize, pix.height as usize);
         let stride = (pix.bytesperline as usize).max(width * step);
-        ensure!(width >= 160 && height >= 120, "カメラの画像が小さすぎます");
+        ensure!(width >= 160 && height >= 120, t("Image too small."));
         let mut wanted = RequestBuffers {
             count: 4,
             kind: CAPTURE,
@@ -233,8 +233,8 @@ impl Camera {
             flags: 0,
             reserved: [0; 3],
         };
-        control(&file, REQBUFS, &mut wanted).context("カメラの画像を受け取れません")?;
-        ensure!(wanted.count > 0, "カメラの画像を受け取れません");
+        control(&file, REQBUFS, &mut wanted).context(t("Could not read the camera image."))?;
+        ensure!(wanted.count > 0, t("Could not read the camera image."));
         let mut camera = Self {
             file,
             maps: Vec::new(),
@@ -260,7 +260,10 @@ impl Camera {
                     buffer.offset as libc::off_t,
                 )
             };
-            ensure!(start != libc::MAP_FAILED, "カメラの画像を受け取れません");
+            ensure!(
+                start != libc::MAP_FAILED,
+                t("Could not read the camera image.")
+            );
             camera.maps.push(Mapping {
                 start,
                 length: buffer.length as usize,
@@ -268,7 +271,7 @@ impl Camera {
             control(&camera.file, QBUF, &mut buffer)?;
         }
         let mut kind = CAPTURE as i32;
-        control(&camera.file, STREAMON, &mut kind).context("カメラを始められません")?;
+        control(&camera.file, STREAMON, &mut kind).context(t("Could not start the camera."))?;
         Ok(camera)
     }
     /// The brightness of the next picture, row after row, or nothing when none came in time.
@@ -282,19 +285,19 @@ impl Camera {
         if unsafe { libc::poll(&mut wait, 1, 100) } <= 0 {
             return Ok(None);
         }
-        ensure!(wait.revents & libc::POLLIN != 0, "カメラが止まりました");
+        ensure!(wait.revents & libc::POLLIN != 0, t("Camera stopped."));
         // SAFETY: as above.
         let mut buffer: Buffer = unsafe { std::mem::zeroed() };
         (buffer.kind, buffer.memory) = (CAPTURE, MMAP);
         match control(&self.file, DQBUF, &mut buffer) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
-            Err(e) => return Err(e).context("カメラが止まりました"),
+            Err(e) => return Err(e).context(t("Camera stopped.")),
         }
         let map = self
             .maps
             .get(buffer.index as usize)
-            .context("カメラが止まりました")?;
+            .context(t("Camera stopped."))?;
         let used = (buffer.bytesused as usize).min(map.length);
         // SAFETY: the mapping holds `length` bytes until this camera is dropped, and the
         // driver does not write to a buffer that it has handed over.
@@ -307,7 +310,7 @@ impl Camera {
             }
             luma
         });
-        control(&self.file, QBUF, &mut buffer).context("カメラが止まりました")?;
+        control(&self.file, QBUF, &mut buffer).context(t("Camera stopped."))?;
         Ok(luma)
     }
 }
@@ -385,7 +388,7 @@ impl Watch {
                 Ok(())
             })();
             if let Err(e) = outcome {
-                let _ = send.send(Seen::Stopped(format!("{e:#}")));
+                let _ = send.send(Seen::Stopped(e.to_string()));
             }
         });
         Self {
@@ -419,8 +422,8 @@ impl Ui {
             .width_request(480)
             .height_request(270)
             .build();
-        speak_as(&view, "カメラの映像");
-        let status = crate::commands::message("カメラに招待の QR を写してください。");
+        speak_as(&view, t("Camera preview"));
+        let status = crate::commands::message(t("Scan the invitation QR code"));
         let body = gtk::Box::new(Vertical, 8);
         // Two cameras of one name are told apart by their devices.
         let names: Vec<String> = cameras
@@ -439,7 +442,7 @@ impl Ui {
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
-        let other = gtk::Button::with_label("別のカメラに切り替える");
+        let other = gtk::Button::with_label(t("Switch camera"));
         if cameras.len() > 1 {
             let row = gtk::Box::new(Horizontal, 8);
             row.append(&name);
@@ -448,8 +451,8 @@ impl Ui {
         }
         body.append(&view);
         body.append(&status);
-        let dialog = self.dialog_in(parent, "招待 QR を読み取る", &body);
-        dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+        let dialog = self.dialog_in(parent, t("Scan invitation QR code"), &body);
+        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
         if cameras.len() > 1 {
             gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&other));
         }
@@ -464,7 +467,7 @@ impl Ui {
                 // The camera in use is closed first, and then the next one is opened.
                 watch.borrow_mut().take();
                 view.set_paintable(gtk::gdk::Paintable::NONE);
-                status.set_text("カメラに招待の QR を写してください。");
+                status.set_text(t("Scan the invitation QR code"));
                 *watch.borrow_mut() = Some(Watch::new(cameras[chosen.get()].0.clone()));
             }
         });
@@ -481,7 +484,7 @@ impl Ui {
                                 *found.borrow_mut() = Some(text.trim().to_string());
                             }
                             Seen::Text(_) => {
-                                status.set_text("Sanukite Server の招待ではない QR です。")
+                                status.set_text(t("Not a Sanukite Server invitation."))
                             }
                             Seen::Stopped(reason) => {
                                 status.set_text(&reason);

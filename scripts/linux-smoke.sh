@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run inside an isolated Xvfb. Only ephemeral fixtures are used.
 set -eu
+export SANUKITE_LANGUAGE=ja
 desktop=$(cd "$1" && pwd)
 bin=$(cd "${2:-$1}" && pwd)
 work=$(mktemp -d /tmp/sanukite-smoke.XXXXXXXX)
@@ -264,7 +265,7 @@ sleep 2
 xdotool key ctrl+o ctrl+a
 xdotool type --delay 50 noresults
 xdotool key alt+Left
-wait_for xdotool search --onlyvisible --name '無題のメモ'
+wait_for xdotool search --onlyvisible --name '無題'
 sleep 2
 echo 'Returning to the last body match on page 5'
 xdotool key ctrl+o Return
@@ -400,7 +401,7 @@ await() {
 # began a second later.
 palette() {
     xdotool key ctrl+p
-    await focused '^コマンド$'
+    await focused "^${2:-コマンド}$"
     sleep 1
     xdotool type --delay 200 "$1"
     sleep 1
@@ -582,10 +583,8 @@ sleep 1
 if none; then echo 'The second rename proposed no link update'; exit 1; fi
 xdotool key space
 sleep 1
-# Backwards from the first choice, the keyboard passes the two texts above it, which can be
-# selected, then reaches the last button of the dialog, which approves, and the one before
-# it, which rejects.
-for step in 1 2 3 4; do
+# Backwards from the first choice: the group title, then Approve and Reject.
+for step in 1 2 3; do
     xdotool key shift+Tab
     sleep 0.3
 done
@@ -646,7 +645,7 @@ outside
 printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fq 'typed during the other write'
 # With unsaved text, the command for drafts offers to keep the text at hand as another note.
 palette 下書き
-await focused '^手元の原稿を保護$'
+await focused '^未保存のノート$'
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
@@ -707,16 +706,124 @@ xdotool key ctrl+w
 await focused 'early.md'
 rm -r links/early.md links/later
 
-echo 'Refusing to list a Vault with two names that differ only in case, and leaving its files alone'
 kill "$client"
 wait "$client" 2>/dev/null || :
 client=
+echo 'Opening settings and creating a note from the empty file tree in English'
+mkdir editor
+SANUKITE_LANGUAGE=en "$desktop/sanukite-desktop" "$work/editor" > editor.log 2>&1 &
+client=$!
+await focused '^Untitled .*Sanukite'
+sleep 1
+editor_window=$(xdotool getwindowfocus)
+xdotool key ctrl+comma
+await focused '^Settings$'
+sleep 1
+xdotool key Escape
+await focused '^Untitled .*Sanukite'
+eval "$(xdotool getwindowgeometry --shell "$editor_window")"
+xdotool mousemove $((X + 90)) $((Y + HEIGHT / 2)) click 3
+sleep 1
+xdotool key --delay 100 Home Return
+await focused '^New note$'
+sleep 1
+xdotool type --delay 60 first
+xdotool key Return
+await focused '^first\.md .*Sanukite'
+await test -f editor/first.md
+test ! -s editor/first.md
+echo 'Formatting, then finding and replacing text within the note'
+xdotool type --delay 60 'fox red fox'
+xdotool key --delay 120 ctrl+Home shift+Right shift+Right shift+Right ctrl+b
+await grep -Fxq '**fox** red fox' editor/first.md
+xdotool key --delay 120 ctrl+b ctrl+i
+await grep -Fxq '*fox* red fox' editor/first.md
+xdotool key --delay 120 ctrl+i ctrl+Home ctrl+h
+sleep 1
+xdotool type --delay 80 fox
+xdotool key Tab
+xdotool type --delay 80 sky
+xdotool key Return
+await grep -Fxq 'sky red fox' editor/first.md
+xdotool key ctrl+Return
+await grep -Fxq 'sky red sky' editor/first.md
+xdotool key --delay 150 Escape ctrl+z
+await grep -Fxq 'sky red fox' editor/first.md
+echo 'Creating a folder and checking the open tab follows a move'
+xdotool key ctrl+shift+n
+await focused '^New folder$'
+sleep 1
+xdotool type --delay 60 books
+xdotool key Return
+await test -d editor/books
+await focused '^first\.md .*Sanukite'
+sleep 1
+xdotool key F2
+await focused '^Rename or move$'
+sleep 1
+xdotool key ctrl+a
+xdotool type --delay 60 books/first
+xdotool key Return
+await focused '^books/first\.md .*Sanukite'
+await grep -Fxq 'sky red fox' editor/books/first.md
+test ! -e editor/first.md
+xdotool key ctrl+n
+await focused '^Untitled .*Sanukite'
+xdotool type --delay 80 second
+xdotool key ctrl+s
+await focused '^Note .*\.md .*Sanukite'
+await grep -Fxq second editor/*.md
+xdotool key ctrl+Tab
+await focused '^books/first\.md .*Sanukite'
+xdotool key ctrl+w
+await focused '^Note .*\.md .*Sanukite'
+echo 'Following an unresolved internal link only creates a file after confirmation'
+xdotool key --delay 100 ctrl+End Return
+xdotool type --delay 70 '[[later]]'
+xdotool key --delay 100 Left ctrl+Return
+await focused '^Create note?$'
+xdotool key Escape
+await focused '^Note .*\.md .*Sanukite'
+test ! -e editor/later.md
+xdotool key ctrl+Return
+await focused '^Create note?$'
+sleep 1
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+await focused '^later\.md .*Sanukite'
+await test -f editor/later.md
+test ! -s editor/later.md
+xdotool key alt+Left
+await focused '^Note .*\.md .*Sanukite'
+echo 'Bookmarking this note and inserting a template into the daily note'
+mkdir editor/Templates
+printf '{{title}} {{date}} {{time}}\n' > editor/Templates/entry.md
+palette 'add bookmark' Commands
+await focused '^Note .*\.md .*Sanukite'
+today=$(date '+%Y-%m-%d')
+palette daily Commands
+await focused "^$today.md .*Sanukite"
+palette template Commands
+await focused '^Insert template$'
+sleep 1
+xdotool key Return
+await grep -Eq "^$today $today [0-9]{2}:[0-9]{2}$" "editor/$today.md"
+palette bookmarks Commands
+await focused '^Bookmarks$'
+sleep 1
+xdotool key Return
+await focused '^Note .*\.md .*Sanukite'
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+if grep -Eq 'CRITICAL|panicked' editor.log; then cat editor.log; exit 1; fi
+echo 'Refusing to list a Vault with two names that differ only in case, and leaving its files alone'
 mkdir cases
 printf 'upper\n' > cases/Case.md
 printf 'lower\n' > cases/case.md
 test "$(ls cases | wc -l)" -eq 2
 listing=$(printf '{"op":"list","root":"%s/cases"}' "$work" | "$bin/sanukite" call) && { echo 'The Vault was listed'; exit 1; }
-printf '%s' "$listing" | grep -Fq '同名ファイルがあります'
+printf '%s' "$listing" | grep -Fq '同じ名前のファイルがあります'
 # The window still takes a new note, and the two files stay as they were.
 "$desktop/sanukite-desktop" "$work/cases" &
 client=$!

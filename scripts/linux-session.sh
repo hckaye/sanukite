@@ -21,6 +21,7 @@
 # and the last one at-spi2-core, xdotool, dwm and what the client needs for an HTML app. The
 # pictures of the ninth and the tenth need xwd.
 set -eu
+export SANUKITE_LANGUAGE=ja
 desktop=$(cd "$1" && pwd)
 mode=$2
 # The input method of a check on Xvfb.
@@ -1016,12 +1017,22 @@ elif [ "$mode" = names ]; then
         xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
     }
     sleep 2
-    seen 'The window' ノートを検索 'Vault のノート' 'Markdown 本文' '表示モード: ライブ' 新規ノート サイドバー 戻る 集中モード 'アウトラインとリンク' タスクを挿入 first second
+    seen 'The window' ノートを検索 '保管庫のノート' 'Markdown 本文' '表示モード: ライブ' 新規ノート 新規フォルダー サイドバー 戻る 集中モード 'アウトラインとリンク' タスクを挿入 first second 設定 書式 ノート内を検索
+    xdotool key ctrl+h
+    seen 'Find and replace' 検索と置換 ノート内を検索 置換後の文字列
+    xdotool key Escape
+    pick ctrl+comma '^設定$'
+    seen 'Appearance settings' 既定に戻す 適用
+    for label in 本文のフォント コードのフォント '文字サイズ（px）' テーマ '言語（再起動後に反映）'; do
+        grep -Fq "|$label" controls || { echo "Missing setting: $label"; nameless=$((nameless+1)); }
+    done
+    xdotool key Escape
+    await focused 'Sanukite'
     xdotool key ctrl+e
     seen 'The window that shows the note for reading' '表示モード: 閲覧' 閲覧
     xdotool key ctrl+e
     xdotool key ctrl+grave
-    seen 'The window with the agent' 'AI エージェント: Codex' 依頼内容 停止 送信
+    seen 'The window with the agent' 'AI エージェント: Codex' メッセージ 停止 送信
     xdotool key ctrl+grave
     pick ctrl+p '^コマンド$'
     seen 'The commands' コマンドを検索 コマンド
@@ -1043,12 +1054,12 @@ elif [ "$mode" = names ]; then
     }
     place Server list
     await focused '^Sanukite Server$'
-    seen 'The form of a Server' 招待文字列 PIN
+    seen 'The form of a Server' 招待リンク PIN
     xdotool key Escape
     await focused '·  Sanukite'
     for name in Dropbox GitHub Google; do
         place "$name"
-        seen "The form of $name" 'アプリのクライアント ID'
+        seen "The form of $name" 'クライアント ID'
         xdotool key Escape
         await focused '·  Sanukite'
     done

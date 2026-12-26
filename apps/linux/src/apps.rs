@@ -17,9 +17,8 @@ use webkit::{Library, Raw, library};
 const SCHEME: &str = "sanukite-app";
 const SOURCE_TYPES: [&str; 6] = ["html", "htm", "css", "js", "mjs", "json"];
 const MAX_MESSAGE: usize = 3_000_000;
-const MISSING: &str = "HTML の表示には WebKitGTK 6.0（libwebkitgtk-6.0.so.4）が必要です。Debian と Ubuntu では libwebkitgtk-6.0-4 を入れると表示できます。ソースはこのまま編集できます。";
-const LEAKY: &str =
-    "この端末の WebKitGTK では通信を止められることを確認できないため、スクリプトを実行しません。";
+const MISSING: &str = "HTML preview requires WebKitGTK 6.0 (libwebkitgtk-6.0.so.4).";
+const LEAKY: &str = "Scripts disabled. WebKitGTK could not block network access.";
 
 pub(crate) fn is_source(path: &str) -> bool {
     SOURCE_TYPES.contains(&kind_of(path).as_str())
@@ -331,16 +330,19 @@ impl Sheet {
         let layout = gtk::Box::new(Vertical, 0);
         let bar = gtk::Box::new(Horizontal, 4);
         bar.add_css_class("toolbar");
-        let files = choice("編集するファイル");
+        let files = choice(t("File to edit"));
         let hint = caption("");
         hint.set_hexpand(true);
-        let run = button("この版を実行…", "このアプリの JavaScript を実行   Ctrl+R");
-        let stop = button("停止", "スクリプトを止めて表示し直す");
-        let note = button("ノートを選ぶ", "このアプリに渡すノートを選ぶ");
-        let revoke = button("許可を取り消す", "この版の実行の許可を取り消す");
-        let history = button("履歴", "保存前の内容を確認");
-        let toggle = button("ソース", "表示とソースを切り替え   Ctrl+E");
-        let save = button("保存", "ソースを保存   Ctrl+S");
+        let run = button(t("Run this version…"), t("Run JavaScript   Ctrl+R"));
+        let stop = button(t("Stop"), t("Stop scripts and reload"));
+        let note = button(t("Choose a note"), t("Share a note with this app"));
+        let revoke = button(
+            t("Revoke permission"),
+            t("Revoke permission to run this version"),
+        );
+        let history = button(t("History"), t("View previous versions"));
+        let toggle = button(t("Source"), t("Toggle source view   Ctrl+E"));
+        let save = button(t("Save"), t("Save source   Ctrl+S"));
         bar.append(&files);
         bar.append(&hint);
         for b in [&run, &stop, &note, &revoke, &history, &save, &toggle] {
@@ -357,9 +359,11 @@ impl Sheet {
         layout.append(&banner);
         let surface = gtk::Box::new(Vertical, 0);
         let buffer = sourceview5::Buffer::new(None);
+        buffer.set_style_scheme(ui.text.style_scheme().as_ref());
         buffer.set_implicit_trailing_newline(false);
-        let editor = named(sourceview5::View::with_buffer(&buffer), "ソース");
+        let editor = named(sourceview5::View::with_buffer(&buffer), t("Source"));
         editor.set_monospace(true);
+        editor.add_css_class("source-document");
         editor.set_show_line_numbers(true);
         editor.set_auto_indent(true);
         editor.set_left_margin(8);
@@ -534,7 +538,7 @@ impl Sheet {
                 return;
             }
             if let Err(error) = run(sheet.clone()).await {
-                sheet.say(&format!("{error:#}"));
+                sheet.say(&error.to_string());
             }
         });
     }
@@ -555,7 +559,7 @@ impl Sheet {
             .to_string()
     }
     async fn call(&self, operation: &str, args: Value) -> Result<Value> {
-        ensure!(self.ui.root() == self.root, "Vault が変更されました");
+        ensure!(self.ui.root() == self.root, t("Vault changed."));
         self.ui.call(operation, args).await
     }
 
@@ -605,9 +609,9 @@ impl Sheet {
         self.run
             .set_visible(ready && can_run && !self.running.get() && !self.leaky.get());
         self.run.set_label(if granted {
-            "再開"
+            t("Resume")
         } else {
-            "この版を実行…"
+            t("Run this version…")
         });
         self.stop.set_visible(ready && self.running.get());
         self.note.set_visible(ready && self.running.get());
@@ -618,40 +622,42 @@ impl Sheet {
         self.save.set_sensitive(self.dirty.get());
         self.toggle.set_visible(self.entry.is_some());
         self.toggle
-            .set_label(if source { "表示" } else { "ソース" });
+            .set_label(if source { t("Preview") } else { t("Source") });
         let path = self.file.borrow().path.clone();
         let hint = if source {
             if self.dirty.get() {
-                format!("{path}　　未保存　Ctrl+S で保存")
+                tr!("{0} · Unsaved", path)
             } else {
                 path
             }
         } else if let Some(failure) = self.failure.borrow().as_ref() {
             failure.clone()
         } else if self.starting.get() || app.is_none() {
-            "読み込み中…".into()
+            t("Loading…").into()
         } else {
             let app = app.as_ref().unwrap();
             let skipped = app.missing.len() + app.blocked.len();
             let extra = if skipped > 0 {
-                format!("　読み込まない参照 {skipped} 件")
+                tr!(" · Skipped references: {0}", skipped)
             } else {
                 String::new()
             };
             let state = if self.running.get() {
-                "実行中　　選んだノートだけを読み、変更は確認後に保存します。ネットワークには接続しません。"
+                t("Running")
             } else if self.leaky.get() {
-                LEAKY
+                t(LEAKY)
             } else if !app.scripts {
-                "静的なページ"
+                ""
             } else if !app.can_grant {
-                "この環境ではスクリプトを実行しません。"
-            } else if app.granted {
-                "スクリプトを停止しています。"
+                t("Scripts disabled")
             } else {
-                "スクリプトを止めて表示しています。動かすには「この版を実行…」、内容は「ソース」で確認できます。"
+                t("Scripts stopped")
             };
-            format!("{state}{extra}")
+            if state.is_empty() {
+                extra.trim_start_matches([' ', '·']).into()
+            } else {
+                format!("{state}{extra}")
+            }
         };
         self.hint.set_text(&hint);
         self.hint.set_tooltip_text(Some(&hint));
@@ -691,7 +697,7 @@ impl Sheet {
         let app: AppInfo = match opened.and_then(|value| Ok(serde_json::from_value(value)?)) {
             Ok(app) => app,
             Err(error) => {
-                self.failure.replace(Some(format!("{error:#}")));
+                self.failure.replace(Some(error.to_string()));
                 self.show_source();
                 return Ok(());
             }
@@ -725,7 +731,7 @@ impl Sheet {
         let mut address = url::Url::parse(&format!("{SCHEME}://{}/", self.host.borrow()))?;
         address
             .path_segments_mut()
-            .map_err(|_| anyhow::anyhow!("ページの場所を作れません"))?
+            .map_err(|_| anyhow::anyhow!(t("Could not create the page URL.")))?
             .clear()
             .extend(path.split('/'));
         address.set_query(query);
@@ -742,14 +748,12 @@ impl Sheet {
             return Ok(());
         };
         let Some(lib) = library() else {
-            self.unavailable(MISSING);
+            self.unavailable(t(MISSING));
             return Ok(());
         };
         // WebKitGTK ends the whole program when bubblewrap cannot start a web process.
         if let Some(fault) = sandbox_fault() {
-            self.unavailable(&format!(
-                "HTML を表示できません。{fault} ソースはこのまま編集できます。"
-            ));
+            self.unavailable(&tr!("HTML preview failed. {0}", fault));
             return Ok(());
         }
         let mut run = run && app.scripts && app.can_grant && app.granted;
@@ -920,7 +924,7 @@ impl Sheet {
                 .property("default-content-security-policy", policy)
                 .build()
                 .downcast::<gtk::Widget>()
-                .map_err(|_| anyhow::anyhow!("WebKitGTK のビューを作れません"))?;
+                .map_err(|_| anyhow::anyhow!(t("Could not create a WebKitGTK view.")))?;
         let address = raw(&view) as usize;
         if run {
             let registered = unsafe {
@@ -930,7 +934,7 @@ impl Sheet {
                     null(),
                 )
             };
-            ensure!(registered != 0, "ページとの連絡口を用意できません");
+            ensure!(registered != 0, t("Could not connect to the page."));
             if !shim.is_empty() {
                 let source = text(shim);
                 unsafe {
@@ -1040,7 +1044,9 @@ impl Sheet {
             {
                 sheet.act(|s| async move {
                     s.show(false).await?;
-                    s.say("ページの処理が止まったため、スクリプトなしで表示し直しました。");
+                    s.say(t(
+                        "The page stopped responding and reloaded without scripts.",
+                    ));
                     Ok(())
                 });
             }
@@ -1131,12 +1137,9 @@ impl Sheet {
             .borrow()
             .as_ref()
             .map(|app| app.session.clone())
-            .context("アプリを開き直してください")?;
+            .context(t("Reopen the app."))?;
         if message["call"] == "pickNote" {
-            return self
-                .choose_note()
-                .await?
-                .context("ノートは選択されませんでした。");
+            return self.choose_note().await?.context(t("No note selected."));
         }
         let mut result = self
             .call("appMessage", json!({"session":session,"message":message}))
@@ -1174,7 +1177,7 @@ impl Sheet {
             return Ok(None);
         };
         let notes = self.ui.filenames.borrow().clone();
-        let title = format!("「{}」に渡すノート", app.entry);
+        let title = tr!("Share a note with “{0}”", app.entry);
         let Some(index) = self.ui.pick_in(&self.win, &title, notes.clone()).await else {
             return Ok(None);
         };
@@ -1204,9 +1207,7 @@ impl Sheet {
         }
         let ui = self.ui.clone();
         if ui.busy.get() || ui.composing.get() {
-            self.say(
-                "変更の提案があります。メインウィンドウの「提案と変更」で差分を確認できます。",
-            );
+            self.say(t("New changes pending review."));
             return;
         }
         ui.win.present();
@@ -1257,19 +1258,16 @@ impl Sheet {
             return Ok(());
         }
         if !app.granted {
-            let mut summary = format!(
-                "このアプリの JavaScript を、この端末のこの Vault で実行します。\n\n・ 読めるのは「ノートを選ぶ」で渡したノートだけです。\n・ ノートの変更は、差分を確認して承認するまで保存しません。\n・ ネットワーク、ほかのファイル、端末の機能は使えません。\n・ ファイルが 1 つでも変わると、もう一度確認するまで止まります。\n\n実行するファイル   {} 件\n",
+            let mut summary = tr!(
+                "This app can read only the notes you select. Changes require your approval. Network access, other files and device features are blocked. Any change to the app requires new approval.\n\nFiles ({0})\n",
                 app.files.len()
             );
             for file in &app.files {
                 summary.push_str(&format!("{}    {} B\n", file.path, file.size));
             }
             for (title, list) in [
-                ("見つからない参照", &app.missing),
-                (
-                    "読み込まない参照（アプリのフォルダーの外、または別のサイト）",
-                    &app.blocked,
-                ),
+                (t("Missing references"), &app.missing),
+                (t("Blocked references outside the app folder"), &app.blocked),
             ] {
                 if !list.is_empty() {
                     summary.push_str(&format!(
@@ -1282,9 +1280,9 @@ impl Sheet {
                 .ui
                 .agree_in(
                     &self.win,
-                    &format!("「{}」を実行", app.entry),
+                    &tr!("Run “{0}”", app.entry),
                     &summary,
-                    "この版を実行",
+                    t("Run this version"),
                 )
                 .await;
             let same = self.app.borrow().as_ref().map(|now| &now.session) == Some(&app.session);
@@ -1305,8 +1303,7 @@ impl Sheet {
             return Ok(());
         };
         self.call("appRevoke", json!({"path":entry})).await?;
-        self.start(Some("この版の実行の許可を取り消しました。"))
-            .await
+        self.start(Some(t("Permission revoked."))).await
     }
 
     async fn switch(self: &Rc<Self>) -> Result<()> {
@@ -1328,10 +1325,16 @@ impl Sheet {
         }
         self.win.present();
         let path = self.file.borrow().path.clone();
-        let body = message(&format!("「{path}」に保存していない変更があります。"));
+        let body = message(&tr!("Save changes to “{0}”?", path));
         match self
             .ui
-            .ask_in(&self.win, "ソースの変更", &body, "保存", "破棄")
+            .ask_in(
+                &self.win,
+                t("Unsaved changes"),
+                &body,
+                t("Save"),
+                t("Discard"),
+            )
             .await
         {
             gtk::ResponseType::Accept => {
@@ -1404,13 +1407,17 @@ impl Sheet {
             .iter()
             .map(|text| format!("{:.60}", text.replace('\n', " ")))
             .collect();
-        let Some(index) = self.ui.pick_in(&self.win, "保存前の内容", titles).await else {
+        let Some(index) = self
+            .ui
+            .pick_in(&self.win, t("Previous version"), titles)
+            .await
+        else {
             return Ok(());
         };
-        let body = commands::viewer("保存前の内容", &texts[index], false);
+        let body = commands::viewer(t("Previous version"), &texts[index], false);
         if self
             .ui
-            .ask_in(&self.win, &path, &body, "エディタに戻す", "")
+            .ask_in(&self.win, &path, &body, t("Restore in editor"), "")
             .await
             == gtk::ResponseType::Accept
             && self.file.borrow().path == path
@@ -1446,10 +1453,8 @@ impl Sheet {
             let same = self.app.borrow().as_ref().map(|app| &app.session) == Some(&session);
             if !current && same && !self.starting.get() {
                 let shown = self.source_shown();
-                self.start(Some(
-                    "ファイルが変更されました。スクリプトを止めて読み込み直しています。",
-                ))
-                .await?;
+                self.start(Some(t("Files changed. Reloading without scripts.")))
+                    .await?;
                 if shown {
                     self.show_source();
                 }
@@ -1468,7 +1473,9 @@ impl Sheet {
             return Ok(());
         }
         if self.dirty.get() {
-            self.say("このファイルは外部で変更されました。保存すると競合として確認されます。");
+            self.say(t(
+                "This file changed externally. Saving will create a conflict.",
+            ));
         } else {
             self.fill(latest);
         }
@@ -1535,10 +1542,13 @@ impl Ui {
     pub async fn choose_sheet(&self) -> Result<()> {
         let all: Vec<String> = serde_json::from_value(self.call("sourceList", json!({})).await?)?;
         if all.is_empty() {
-            self.report("この Vault に HTML、CSS、JavaScript、JSON のファイルはありません。");
+            self.report(t("No HTML apps or source files."));
             return Ok(());
         }
-        if let Some(index) = self.pick("HTML アプリとソース", all.clone()).await {
+        if let Some(index) = self
+            .pick(t("HTML apps and source files"), all.clone())
+            .await
+        {
             self.open_sheet(all[index].clone());
         }
         Ok(())
@@ -1584,7 +1594,7 @@ impl Ui {
         let choice = match found.len() {
             0 => return Ok(false),
             1 => Some(0),
-            _ => self.pick("リンク先", found.clone()).await,
+            _ => self.pick(t("Link target"), found.clone()).await,
         };
         if let Some(index) = choice {
             self.open_sheet(found[index].clone());
@@ -1593,11 +1603,34 @@ impl Ui {
     }
     // Before the Vault changes or the application quits. False while a source has unsaved edits.
     pub async fn close_sheets(&self) -> bool {
-        let open = self.sheets.borrow().clone();
+        self.close_folder_sheets("").await
+    }
+    pub fn update_source_theme(&self) {
+        for sheet in self.sheets.borrow().iter() {
+            sheet
+                .buffer
+                .set_style_scheme(self.text.style_scheme().as_ref());
+        }
+    }
+    pub async fn close_folder_sheets(&self, folder: &str) -> bool {
+        let open: Vec<_> = self
+            .sheets
+            .borrow()
+            .iter()
+            .filter(|sheet| {
+                folder.is_empty()
+                    || Path::new(&sheet.file.borrow().path).starts_with(folder)
+                    || sheet
+                        .entry
+                        .as_ref()
+                        .is_some_and(|path| Path::new(path).starts_with(folder))
+            })
+            .cloned()
+            .collect();
         for sheet in &open {
             if sheet.dirty.get() {
                 sheet.win.present();
-                sheet.say("保存していない変更があります。保存するか、このウィンドウを閉じて破棄してください。");
+                sheet.say(t("An app has unsaved changes. Save or discard them first."));
                 return false;
             }
         }
@@ -1624,7 +1657,7 @@ impl Ui {
         let open = self.sheets.borrow().clone();
         for sheet in open {
             if let Err(error) = sheet.notify().await {
-                sheet.say(&format!("{error:#}"));
+                sheet.say(&error.to_string());
             }
         }
     }

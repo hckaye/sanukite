@@ -8,7 +8,7 @@ mod redirect;
 
 fn launch(login: &Url) -> Result<()> {
     gio::AppInfo::launch_default_for_uri(login.as_str(), gio::AppLaunchContext::NONE)
-        .map_err(|_| anyhow::anyhow!("既定のブラウザーを起動できません"))
+        .map_err(|_| anyhow::anyhow!(t("Could not open the default browser.")))
 }
 
 impl Ui {
@@ -18,25 +18,30 @@ impl Ui {
         registered: &str,
         github: bool,
     ) -> Result<Option<String>> {
-        let login = Url::parse(auth["url"].as_str().context("認証先を確認してください")?)?;
+        let login = Url::parse(
+            auth["url"]
+                .as_str()
+                .context(t("Invalid authorization URL."))?,
+        )?;
         ensure!(
             login.scheme() == "https" && login.username().is_empty() && login.password().is_none(),
-            "認証先を確認してください"
+            t("Invalid authorization URL.")
         );
         if github {
             let code = auth["user_code"]
                 .as_str()
-                .context("デバイスコードがありません")?;
+                .context(t("Missing device code."))?;
             ensure!(
                 login.as_str() == "https://github.com/login/device" && !code.is_empty(),
-                "GitHub の認証先を確認してください"
+                t("Invalid GitHub authorization URL.")
             );
             launch(&login)?;
-            let prompt = format!(
-                "GitHub に次のコードを入力して承認してください。\n\n{code}\n\nコードを第三者と共有しないでください。"
+            let prompt = tr!(
+                "Enter this code on GitHub to authorize access.\n\n{0}\n\nDo not share it with anyone.",
+                code
             );
             return Ok(self
-                .confirm("GitHub", &prompt, "承認しました")
+                .confirm("GitHub", &prompt, t("Authorized"))
                 .await
                 .then(String::new));
         }
@@ -45,13 +50,19 @@ impl Ui {
         let Some(endpoint) = redirect.endpoint else {
             launch(&login)?;
             let form = gtk::Box::new(Vertical, 8);
-            form.append(&message("この転送先では自動受信が使えません。認証後に表示された URL 全体を貼り付けてください。第三者と共有しないでください。"));
+            form.append(&message(t(
+                "Paste the complete URL after signing in. Do not share it with anyone.",
+            )));
             let input = gtk::PasswordEntry::builder()
-                .placeholder_text("転送先 URL")
+                .placeholder_text(t("Redirect URL"))
                 .build();
-            speak_as(&input, "転送先 URL");
+            speak_as(&input, t("Redirect URL"));
             form.append(&input);
-            if self.ask("認証を完了", &form, "接続", "").await != gtk::ResponseType::Accept {
+            if self
+                .ask(t("Complete sign-in"), &form, t("Connect"), "")
+                .await
+                != gtk::ResponseType::Accept
+            {
                 return Ok(None);
             }
             return redirect.manual(input.text().trim()).map(Some);
@@ -70,11 +81,11 @@ impl Ui {
         listener.set_backlog(4);
         listener.add_address(
             &address, gio::SocketType::Stream, gio::SocketProtocol::Tcp, None::<&glib::Object>,
-        ).context("認証用のポートを開けません。他の認証画面を閉じるか、登録済みの別の転送先を選んでください")?;
+        ).context(t("Cannot open the sign-in port. Close other sign-in windows or choose a different redirect URI."))?;
         launch(&login)?;
 
         let dialog = gtk::Dialog::builder()
-            .title("ブラウザーで認証")
+            .title(t("Sign in with browser"))
             .transient_for(&self.win)
             .modal(true)
             .default_width(430)
@@ -86,20 +97,16 @@ impl Ui {
         row.set_margin_top(20);
         row.set_margin_bottom(20);
         row.append(&gtk::Spinner::builder().spinning(true).build());
-        row.append(&message(
-            "ブラウザーで認証を完了すると自動で接続します。3 分で待機を終了します。",
-        ));
+        row.append(&message(t("Waiting for browser sign-in (3 minutes)…")));
         body.append(&row);
-        dialog.add_button("キャンセル", gtk::ResponseType::Cancel);
+        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
         let wait =
             glib::future_with_timeout(Duration::from_secs(180), receive(&listener, &redirect));
         // Dropping a pending GIO future also cancels its accept/read operation.
         let result = match select(dialog.run_future(), Box::pin(wait)).await {
             Either::Left(_) => Ok(None),
             Either::Right((Ok(result), _)) => result.map(Some),
-            Either::Right((Err(_), _)) => Err(anyhow::anyhow!(
-                "認証の待機時間を過ぎました。もう一度お試しください"
-            )),
+            Either::Right((Err(_), _)) => Err(anyhow::anyhow!(t("Sign-in timed out. Try again."))),
         };
         listener.close();
         dialog.close();
@@ -112,7 +119,7 @@ async fn receive(listener: &gio::SocketListener, redirect: &Redirect<'_>) -> Res
         let (connection, _) = listener
             .accept_future()
             .await
-            .context("認証の応答を受け取れません")?;
+            .context(t("No response from sign-in."))?;
         // Ignore incomplete speculative browser connections and unrelated requests.
         if let Ok(Some(callback)) = glib::future_with_timeout(
             Duration::from_secs(2),
@@ -157,10 +164,10 @@ async fn handle_request(
     let (status, body) = if callback.is_some() {
         (
             "200 OK",
-            "認証の応答を受け取りました。このタブを閉じて Sanukite に戻ってください。",
+            t("Signed in. Close this tab to return to Sanukite."),
         )
     } else {
-        ("400 Bad Request", "この要求は受け付けられません。")
+        ("400 Bad Request", t("Request rejected."))
     };
     // Do not reflect URL parameters into the response or log any credentials.
     let reply = format!(

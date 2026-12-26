@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use sanukite::i18n::t;
 use std::{borrow::Cow, collections::HashMap, net::SocketAddr};
 use url::{Position, Url};
 
@@ -25,10 +26,10 @@ fn fields(query: &str) -> Option<HashMap<Cow<'_, str>, Cow<'_, str>>> {
 
 impl<'a> Redirect<'a> {
     pub fn new(registered: &'a str, login: &Url) -> Result<Self> {
-        const INVALID: &str = "登録済みのリダイレクト URI を確認してください";
-        let mut args = login.query().and_then(fields).context(INVALID)?;
-        let state = args.remove("state").context(INVALID)?.into_owned();
-        let uri = Url::parse(registered).context(INVALID)?;
+        let invalid = t("Invalid redirect URI.");
+        let mut args = login.query().and_then(fields).context(invalid)?;
+        let state = args.remove("state").context(invalid)?.into_owned();
+        let uri = Url::parse(registered).context(invalid)?;
         ensure!(
             !state.is_empty()
                 && args.get("redirect_uri").is_some_and(|v| v == registered)
@@ -36,26 +37,26 @@ impl<'a> Redirect<'a> {
                 && uri.password().is_none()
                 && uri.query().is_none()
                 && uri.fragment().is_none(),
-            INVALID
+            invalid
         );
         // RFC 8252 §7.3. Never resolve hostnames or listen on a wildcard address.
         let endpoint = if uri.scheme() == "http" {
             let ip = match uri.host_str() {
                 Some("127.0.0.1") => std::net::Ipv4Addr::LOCALHOST.into(),
                 Some("[::1]") => std::net::Ipv6Addr::LOCALHOST.into(),
-                _ => anyhow::bail!("認証の転送先にループバック IP を指定してください"),
+                _ => anyhow::bail!(t("Use a loopback IP for the sign-in redirect.")),
             };
-            let port = uri.port_or_known_default().context(INVALID)?;
+            let port = uri.port_or_known_default().context(invalid)?;
             ensure!(
                 port > 0
                     && (uri.as_str() == registered || uri.as_str() == format!("{registered}/")),
-                INVALID
+                invalid
             );
             Some(SocketAddr::new(ip, port))
         } else {
             ensure!(
                 uri.scheme() == "https" || uri.scheme().contains('.'),
-                INVALID
+                invalid
             );
             None
         };
@@ -88,7 +89,7 @@ impl<'a> Redirect<'a> {
                 && callback
                     .split_once('?')
                     .is_some_and(|(uri, query)| { uri == self.registered && self.matches(query) }),
-            "今回の認証後に表示された転送先 URL 全体を貼り付けてください"
+            t("Paste the complete redirect URL from this sign-in.")
         );
         Ok(callback.to_owned())
     }

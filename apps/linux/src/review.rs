@@ -31,7 +31,7 @@ fn replacement(before: &str, after: &str) -> String {
         .zip(new[start..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    let mut result = format!("{} 行目からの置換\n\n", start + 1);
+    let mut result = tr!("Replace from line {0}\n\n", start + 1);
     for (mark, lines) in [
         ("− ", &old[start..old.len() - tail]),
         ("+ ", &new[start..new.len() - tail]),
@@ -58,7 +58,7 @@ impl Preview {
         let pane = self.clone();
         clear(&pane.body);
         pane.body.append(&message(&item.path));
-        pane.body.append(&message("現在の版を確認中…"));
+        pane.body.append(&message(t("Checking current version…")));
         ui.spawn(move |ui| async move {
             let current = ui.target(&item.path).await;
             if pane.request.get() != request {
@@ -68,19 +68,21 @@ impl Preview {
             pane.body.append(&message(&item.path));
             let dirty = ui.unfinished(&item.path);
             let status = match &current {
-                _ if dirty => "編集中です。保存してから開き直してください。",
-                Err(_) => "原本を読み込めません。ファイルと権限を確認してください。",
+                _ if dirty => t("Unsaved changes. Save and reopen."),
+                Err(_) => t("Could not read the file. Check access permissions."),
                 Ok(page) if history && page.text != item.after => {
-                    "承認後に更新されています。元の版は別名で保存できます。"
+                    t("Changed since approval. Save the earlier version as a copy.")
                 }
                 Ok(page) if !history && page.version != item.version => {
-                    "提案時から更新されています。最新の版で提案を作り直してください。"
+                    t("The file has changed. Request a new proposal.")
                 }
-                _ if history => "取り消すと、変更前の内容に戻ります。",
-                _ => "提案時と同じ版です。",
+                _ if history => t("Undo restores the earlier version."),
+                _ => "",
             };
-            pane.body.append(&message(status));
-            let tabs = named(gtk::Notebook::new(), "変更の内容");
+            if !status.is_empty() {
+                pane.body.append(&message(status));
+            }
+            let tabs = named(gtk::Notebook::new(), t("Proposed changes"));
             tabs.set_scrollable(true);
             tabs.set_vexpand(true);
             let add = |title: &str, text: &str| {
@@ -89,14 +91,21 @@ impl Preview {
                     Some(&gtk::Label::new(Some(title))),
                 );
             };
-            add("差分", &replacement(&item.before, &item.after));
-            add("変更前", &item.before);
-            add(if history { "承認後" } else { "提案" }, &item.after);
+            add(t("Diff"), &replacement(&item.before, &item.after));
+            add(t("Before"), &item.before);
+            add(
+                if history {
+                    t("Approved version")
+                } else {
+                    t("Proposal")
+                },
+                &item.after,
+            );
             if let Ok(page) = current {
-                add("現在", &page.text)
+                add(t("Current"), &page.text)
             }
             if dirty && ui.page.borrow().path == item.path {
-                add("編集中", &ui.contents())
+                add(t("Editing"), &ui.contents())
             }
             pane.body.append(&tabs);
             Ok(())
@@ -122,19 +131,19 @@ impl Ui {
             self.call("save", json!({"path":path,"text":item.before,"version":""}))
                 .await?;
             self.filenames.borrow_mut().push(path.clone());
-            return Ok(format!("別名保存済み  {path}"));
+            return Ok(tr!("Saved as {0}", path));
         }
         if action != "reject" {
             ensure!(
                 protected != Some(item.path.as_str()) && !self.unfinished(&item.path),
-                "編集中です。保存後に開き直してください。"
+                t("Unsaved changes. Save and reopen.")
             );
         }
         // The core locks the file and verifies drafts, conflicts and the
         // expected revision (including the post-approval hash for undo).
         let result = self.call(action, json!({"id":item.id})).await?;
         if action == "reject" {
-            return Ok("却下済み".into());
+            return Ok(t("Rejected").into());
         }
         if self.page.borrow().path == item.path && !self.unfinished(&item.path) {
             self.load(serde_json::from_value(result)?, self.text.cursor_position());
@@ -150,9 +159,9 @@ impl Ui {
             self.check_sheets();
         }
         Ok(if action == "undo" {
-            "取り消し済み"
+            t("Undone")
         } else {
-            "承認済み"
+            t("Approved")
         }
         .into())
     }
@@ -176,7 +185,7 @@ impl Ui {
                 };
                 serde_json::from_value(self.call(op, json!({})).await?)?
             };
-            ensure!(root == self.root(), "Vault が変更されました");
+            ensure!(root == self.root(), t("Vault changed."));
             let next = self
                 .review_dialog(proposals, history, protected.as_deref(), &root)
                 .await;
@@ -200,9 +209,9 @@ impl Ui {
             .transient_for(&self.win)
             .modal(true)
             .title(if history {
-                "承認の取り消し"
+                t("Undo approval")
             } else {
-                "提案と変更"
+                t("Changes")
             })
             .default_width(940)
             .default_height(610)
@@ -213,11 +222,8 @@ impl Ui {
         area.set_margin_bottom(12);
         area.set_margin_start(16);
         area.set_margin_end(16);
-        let summary = message(if history {
-            "承認済みの提案を新しい順に最大 50 件表示します。後から編集した版は保護されます。"
-        } else {
-            "ノート名を押して差分を確認し、処理する提案にチェックを入れてください。"
-        });
+        let summary = message("");
+        summary.set_visible(false);
         area.append(&summary);
         let panels = gtk::Paned::new(Horizontal);
         let list = gtk::Box::new(Vertical, 5);
@@ -230,31 +236,31 @@ impl Ui {
         preview.body.set_margin_start(14);
         panels.set_end_child(Some(&preview.body));
         area.append(&panels);
-        let total = caption("選択なし");
+        let total = caption(t("None selected"));
         area.append(&total);
-        dialog.add_button("閉じる", gtk::ResponseType::Cancel);
+        dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         dialog.add_button(
             if history {
-                "提案に戻る"
+                t("Back to proposals")
             } else {
-                "承認履歴"
+                t("Approval history")
             },
             gtk::ResponseType::Help,
         );
         dialog.add_button(
             if history {
-                "元の版を別名で保存"
+                t("Save original as…")
             } else {
-                "選択分を却下"
+                t("Reject selected")
             },
             gtk::ResponseType::No,
         );
         dialog
             .add_button(
                 if history {
-                    "選択分を取り消す"
+                    t("Undo selected")
                 } else {
-                    "選択分を承認"
+                    t("Approve selected")
                 },
                 gtk::ResponseType::Accept,
             )
@@ -271,7 +277,7 @@ impl Ui {
                 .push(rows.len());
             let item = Rc::new(item);
             let check = gtk::CheckButton::new();
-            let choice = format!("{} を選択", item.path);
+            let choice = tr!("Select {0}", item.path);
             check.set_tooltip_text(Some(&choice));
             speak_as(&check, &choice);
             let inspect = button(&format!("{:.32}", item.path), &item.path);
@@ -290,18 +296,18 @@ impl Ui {
                     counter.get().saturating_sub(1)
                 };
                 counter.set(n);
-                count.set_text(&format!("{n} 件を選択中"));
+                count.set_text(&tr!("{0} selected", n));
                 if let Some(dialog) = weak.upgrade() {
                     dialog.set_response_sensitive(gtk::ResponseType::Accept, n > 0);
                     dialog.set_response_sensitive(gtk::ResponseType::No, n > 0);
                 }
             });
             let status = message(if protected == Some(item.path.as_str()) {
-                "編集中・変更を保留"
+                t("Editing · Pending")
             } else if history {
-                "承認済み"
+                t("Approved")
             } else {
-                "確認待ち"
+                t("Pending review")
             });
             status.set_margin_start(32);
             status.set_max_width_chars(35);
@@ -318,7 +324,7 @@ impl Ui {
             title.add_css_class("section");
             title.set_max_width_chars(34);
             list.append(&title);
-            let group = button("このグループを選択／解除", "未処理の項目だけをまとめて選択");
+            let group = button(t("Toggle selection"), t("Select all pending changes"));
             let checks: Vec<_> = indices.iter().map(|&i| rows[i].check.clone()).collect();
             group.connect_clicked(move |_| {
                 let enabled = || checks.iter().filter(|c| c.is_sensitive());
@@ -342,9 +348,9 @@ impl Ui {
             preview.show(self, row.item.clone(), history);
         } else {
             list.append(&message(if history {
-                "取り消せる承認はありません。"
+                t("Nothing to undo.")
             } else {
-                "確認待ちの提案はありません。"
+                t("No pending changes.")
             }));
         }
         // GTK 4.14 starts a dialog on its first text and GTK 4.8 on its first button. The
@@ -371,7 +377,7 @@ impl Ui {
                 if root != self.root() {
                     break;
                 }
-                row.status.set_text("処理中…");
+                row.status.set_text(t("Working…"));
                 match self.process_proposal(&row.item, action, protected).await {
                     Ok(status) => {
                         changed |= action != "reject";
@@ -383,24 +389,20 @@ impl Ui {
                     }
                     Err(error) => {
                         pending += 1;
-                        row.status.set_text(&format!("保留  {error}"));
+                        row.status.set_text(&tr!("Pending · {0}", error));
                     }
                 }
             }
             dialog.set_sensitive(true);
             dialog.set_deletable(true);
+            summary.set_visible(true);
             if let Some(row) = rows.iter().find(|r| r.check.is_active()) {
-                summary.set_text(&format!(
-                    "完了 {done} 件   保留 {pending} 件。保留分は選択を残しています。"
-                ));
+                summary.set_text(&tr!("Completed: {0} · Pending: {1}", done, pending));
                 preview.show(self, row.item.clone(), history);
             } else {
-                summary.set_text(&format!("{done} 件の処理が完了しました。"));
+                summary.set_text(&tr!("Completed: {0}", done));
                 preview.request.set(preview.request.get() + 1);
                 clear(&preview.body);
-                preview
-                    .body
-                    .append(&message("ほかのノート名を押すと差分を確認できます。"));
             }
         };
         preview.request.set(preview.request.get() + 1);

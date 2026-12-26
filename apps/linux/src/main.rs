@@ -4,6 +4,7 @@ use gtk::{
     gdk, gio, glib,
     prelude::*,
 };
+use sanukite::{i18n::t, tr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sourceview5::prelude::*;
@@ -20,12 +21,15 @@ mod camera;
 mod commands;
 mod connections;
 mod editor;
+mod explorer;
+mod find;
 mod managed;
 mod measure;
 mod oauth;
 mod presentation;
 mod review;
 mod search;
+mod settings;
 mod sync_review;
 mod webkit;
 mod workspace;

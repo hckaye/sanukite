@@ -30,8 +30,8 @@ impl Pager {
         let row = gtk::Box::new(Horizontal, 4);
         row.add_css_class("pages");
         row.set_visible(false);
-        let prev_button = button("前へ", "前のページ   Ctrl+Page Up");
-        let next_button = button("次へ", "次のページ   Ctrl+Page Down");
+        let prev_button = button(t("Previous"), t("Previous page   Ctrl+Page Up"));
+        let next_button = button(t("Next"), t("Next page   Ctrl+Page Down"));
         let range = caption("");
         range.set_xalign(0.5);
         range.set_hexpand(true);
@@ -91,8 +91,9 @@ impl Ui {
         });
         let ui = self.clone();
         self.list.connect_activate(move |_, i| {
-            if let Some(path) = ui.paths.borrow().get(i as usize) {
-                ui.go(path.clone(), ui.query.text().to_string())
+            let path = ui.paths.borrow().get(i as usize).cloned();
+            if let Some(path) = path {
+                ui.activate_entry(path);
             }
         });
         let ui = self.clone();
@@ -134,7 +135,7 @@ impl Ui {
         self.pager
             .row
             .set_visible(!self.query.text().trim().is_empty());
-        self.pager.controls("検索中", true);
+        self.pager.controls(t("Searching…"), true);
         self.activate_query.set(false);
         self.return_result.take();
         self.paths.borrow_mut().clear();
@@ -166,7 +167,7 @@ impl Ui {
         self.spawn(|ui| async move { ui.search().await });
     }
 
-    fn selection(&self) -> Option<gtk::SingleSelection> {
+    pub fn selection(&self) -> Option<gtk::SingleSelection> {
         self.list.model().and_downcast::<gtk::SingleSelection>()
     }
     pub fn selected_path(&self) -> Option<String> {
@@ -201,11 +202,11 @@ impl Ui {
             .activate_action("list.scroll-to-item", Some(&index.to_variant()));
     }
     fn open_result(&self) {
-        if let Some(path) = self
+        let path = self
             .selected_path()
-            .or_else(|| self.paths.borrow().first().cloned())
-        {
-            self.go(path, self.query.text().to_string());
+            .or_else(|| self.paths.borrow().first().cloned());
+        if let Some(path) = path {
+            self.activate_entry(path);
         }
     }
 
@@ -248,7 +249,7 @@ impl Ui {
         let id = glib::uuid_string_random().to_string();
         let position = self.pager.position.borrow().clone();
         self.search_id.replace(Some(id.clone()));
-        self.pager.controls("検索中", true);
+        self.pager.controls(t("Searching…"), true);
         let result = self.call(
             "searchPage",
             json!({"query":query.as_str(), "limit":LIMIT, "searchId":id, "cursor":position.cursor}),
@@ -264,15 +265,15 @@ impl Ui {
         }
         let response = result.inspect_err(|_| {
             self.activate_query.set(false);
-            self.pager.controls("検索エラー", false);
+            self.pager.controls(t("Search failed"), false);
         })?;
         let mut items = vec![];
         let mut paths = vec![];
         for item in response["items"]
             .as_array()
-            .context("検索結果を取得できません")?
+            .context(t("Could not load search results."))?
         {
-            let path = item["path"].as_str().context("ノートを特定できません")?;
+            let path = item["path"].as_str().context(t("Missing note path."))?;
             paths.push(path.to_string());
             items.push(format!(
                 "{path}\n{}",
@@ -282,13 +283,13 @@ impl Ui {
         let selected = self
             .selected_path()
             .or_else(|| self.return_result.borrow().clone());
+        let count = paths.len();
+        self.paths.replace(paths);
         self.results.splice(
             0,
             self.results.n_items(),
             &items.iter().map(String::as_str).collect::<Vec<_>>(),
         );
-        let count = paths.len();
-        self.paths.replace(paths);
         if let Some(path) = selected {
             self.select_path(&path);
         } else if count > 0
@@ -303,9 +304,13 @@ impl Ui {
                 .map(str::to_owned),
         );
         let range = if count == 0 {
-            "0 件".to_string()
+            t("No matches").to_string()
         } else {
-            format!("{}–{} 件", position.offset + 1, position.offset + count)
+            tr!(
+                "Matches: {0}–{1}",
+                position.offset + 1,
+                position.offset + count
+            )
         };
         self.pager.controls(&range, false);
         if self.activate_query.replace(false) {

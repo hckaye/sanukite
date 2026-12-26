@@ -279,7 +279,7 @@ struct Core {
         if !selectedFolder { try fs.createDirectory(at: root, withIntermediateDirectories: true) }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = ["parse", "cancelSearch", "inspectInvite", "attachmentTypes"].contains(operation)
+        let stateless = ["parse", "cancelSearch", "inspectInvite", "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }
         var request = fields
         request["op"] = operation

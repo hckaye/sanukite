@@ -1,8 +1,13 @@
-//! Headless AI clients. No shell, free-form executable names or assistant-supplied arguments.
+//! The desktop AI panel. CLI options are passed without a shell.
+mod openai;
+mod options;
+pub use openai::ai_endpoint;
+pub(crate) use options::menu;
+
 use crate::*;
 use command_group::{CommandGroup, GroupChild};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -17,6 +22,7 @@ enum Agent {
     Codex,
     Claude,
     Gemini,
+    OpenAi,
 }
 impl Agent {
     fn parse(value: &str) -> Result<Self> {
@@ -24,6 +30,7 @@ impl Agent {
             "codex" => Ok(Self::Codex),
             "claude" => Ok(Self::Claude),
             "gemini" => Ok(Self::Gemini),
+            "openai" => Ok(Self::OpenAi),
             _ => bail!(crate::t("Select an AI service.")),
         }
     }
@@ -32,9 +39,13 @@ impl Agent {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Gemini => "gemini",
+            Self::OpenAi => "openai",
         }
     }
     fn executable(self, root: &Path) -> Option<Command> {
+        if self == Self::OpenAi {
+            return None;
+        }
         let mut dirs =
             env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
         if let Some(home) = directories::BaseDirs::new() {
@@ -70,6 +81,7 @@ impl Agent {
                     "@anthropic-ai/claude-code/cli.js",
                 ],
                 Self::Codex => &["@openai/codex/bin/codex.js"],
+                Self::OpenAi => return None,
             };
             let entry = dirs
                 .iter()
@@ -88,12 +100,12 @@ impl Agent {
                 .find(|p| trusted(p))?;
             let mut cmd = Command::new(node);
             cmd.arg(entry);
-            return Some(cmd);
+            Some(cmd)
         }
         #[cfg(not(windows))]
         None
     }
-    fn configure(self, cmd: &mut Command, session: Option<&str>) {
+    fn configure(self, cmd: &mut Command, session: Option<&str>, options: &options::Selection) {
         match self {
             Self::Codex => {
                 cmd.args([
@@ -103,6 +115,7 @@ impl Agent {
                     "--skip-git-repo-check",
                     "--json",
                 ]);
+                options.apply(cmd);
                 if let Some(s) = session {
                     cmd.args(["resume", s]);
                 }
@@ -119,26 +132,32 @@ impl Agent {
                     "--tools",
                     "Read,Glob,Grep",
                 ]);
+                options.apply(cmd);
                 if let Some(s) = session {
                     cmd.args(["--resume", s]);
                 }
             }
             Self::Gemini => {
                 cmd.args(["--output-format", "stream-json", "--approval-mode", "plan"]);
+                options.apply(cmd);
                 if let Some(s) = session {
                     cmd.args(["--resume", s]);
                 }
             }
+            Self::OpenAi => unreachable!("no CLI for HTTP requests"),
         }
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default)]
 struct Response {
     text: String,
     session: String,
     failed: bool,
     done: bool,
+    error: Option<openai::Failure>,
+    history: Option<openai::History>,
+    saved: bool,
 }
 impl Response {
     fn event(&mut self, agent: Agent, v: &Value) {
@@ -252,22 +271,42 @@ fn offered(answer: &str) -> Vec<(String, String)> {
 struct Request {
     root: PathBuf,
     agent: Agent,
-    child: GroupChild,
+    run: Run,
     response: Arc<Mutex<Response>>,
 }
-impl Drop for Request {
+enum Run {
+    Cli(GroupChild),
+    Api(tokio::task::AbortHandle),
+}
+impl Drop for Run {
     fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        match self {
+            Self::Cli(child) => {
+                if !matches!(child.try_wait(), Ok(Some(_))) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            Self::Api(task) => task.abort(),
         }
     }
 }
-static LIVE: LazyLock<Mutex<HashMap<String, Request>>> = LazyLock::new(Default::default);
-static SESSIONS: LazyLock<Mutex<HashMap<String, (Agent, PathBuf)>>> =
-    LazyLock::new(Default::default);
-fn start(root: PathBuf, r: &Value) -> Result<Request> {
+struct Session {
+    id: String,
+    root: PathBuf,
+    agent: Agent,
+    history: Option<openai::History>,
+}
+#[derive(Default)]
+struct Registry {
+    live: HashMap<String, Request>,
+    sessions: VecDeque<Session>,
+}
+static REQUESTS: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
+
+fn start(root: PathBuf, r: &Value, sessions: &VecDeque<Session>) -> Result<Request> {
     let agent = Agent::parse(field(r, "agent")?)?;
+    let options = options::Selection::parse(agent, r)?;
     let mut prompt = field(r, "prompt")?.to_owned();
     ensure!(
         !prompt.trim().is_empty() && prompt.len() <= 1024 * 1024 && !prompt.contains('\0'),
@@ -278,19 +317,21 @@ fn start(root: PathBuf, r: &Value) -> Result<Request> {
         prompt = crate::apps::brief(&prompt);
     }
     let session = r["session"].as_str().filter(|s| !s.is_empty());
-    if let Some(s) = session {
-        let table = SESSIONS
-            .lock()
-            .map_err(|_| anyhow::anyhow!(crate::t("Conversation unavailable.")))?;
-        ensure!(
-            table.get(s).is_some_and(|(a, p)| *a == agent && *p == root),
-            crate::t("Choose a conversation for this vault and service.")
-        );
+    let previous = session
+        .map(|s| {
+            sessions
+                .iter()
+                .find(|item| item.id == s && item.agent == agent && item.root == root)
+                .context(t("Choose a conversation for this vault and service."))
+        })
+        .transpose()?;
+    if agent == Agent::OpenAi {
+        return openai::start(root, r, prompt, options, previous);
     }
     let mut command = agent
         .executable(&root)
         .with_context(|| crate::tr!("{0} CLI not found. Install it and sign in.", agent.name()))?;
-    agent.configure(&mut command, session);
+    agent.configure(&mut command, session, &options);
     command
         .current_dir(dunce::simplified(&root))
         .stdin(Stdio::piped())
@@ -340,12 +381,15 @@ fn start(root: PathBuf, r: &Value) -> Result<Request> {
     Ok(Request {
         root,
         agent,
-        child,
+        run: Run::Cli(child),
         response,
     })
 }
 
 pub fn dispatch(v: Vault, op: &str, r: &Value) -> Result<Value> {
+    if op == "agentModels" {
+        return openai::models(r);
+    }
     if op == "agentAvailability" {
         let mut out = json!({});
         for agent in [Agent::Codex, Agent::Claude, Agent::Gemini] {
@@ -353,16 +397,22 @@ pub fn dispatch(v: Vault, op: &str, r: &Value) -> Result<Value> {
         }
         return Ok(out);
     }
-    let mut live = LIVE
+    let mut registry = REQUESTS
         .lock()
         .map_err(|_| anyhow::anyhow!(crate::t("AI service unavailable.")))?;
+    let Registry { live, sessions } = &mut *registry;
+    if op == "agentForget" {
+        let id = field(r, "session")?;
+        sessions.retain(|s| s.id != id || s.root != v.root);
+        return Ok(Value::Null);
+    }
     if op == "agentStart" {
         ensure!(
             live.len() < 12,
             crate::t("Close the finished conversation.")
         );
         let id = id();
-        live.insert(id.clone(), start(v.root, r)?);
+        live.insert(id.clone(), start(v.root, r, sessions)?);
         return Ok(json!({"id":id}));
     }
     let key = field(r, "id")?;
@@ -377,23 +427,36 @@ pub fn dispatch(v: Vault, op: &str, r: &Value) -> Result<Value> {
         live.remove(key);
         return Ok(Value::Null);
     }
-    let status = task.child.try_wait()?;
-    let out = task
+    let status = match &mut task.run {
+        Run::Cli(child) => child.try_wait()?.map(|status| status.success()),
+        Run::Api(_) => Some(true),
+    };
+    let mut out = task
         .response
         .lock()
         .map_err(|_| anyhow::anyhow!(crate::t("Cannot retrieve the response.")))?;
     let closed = out.done && status.is_some();
-    let success =
-        closed && status.is_some_and(|s| s.success()) && !out.failed && !out.text.trim().is_empty();
-    if success && !out.session.is_empty() {
-        SESSIONS
-            .lock()
-            .map_err(|_| anyhow::anyhow!(crate::t("Conversation unavailable.")))?
-            .insert(out.session.clone(), (task.agent, task.root.clone()));
+    let success = closed
+        && status == Some(true)
+        && !out.failed
+        && out.error.is_none()
+        && !out.text.trim().is_empty();
+    if success && !out.session.is_empty() && !out.saved {
+        sessions.retain(|s| s.id != out.session || s.root != task.root || s.agent != task.agent);
+        sessions.push_front(Session {
+            id: out.session.clone(),
+            agent: task.agent,
+            root: task.root.clone(),
+            history: out.history.take(),
+        });
+        sessions.truncate(32);
+        out.saved = true;
     }
     match op {
         "agentRead" => {
-            let text = if closed && !success && out.text.is_empty() {
+            let text = if let Some(error) = &out.error {
+                &error.message()
+            } else if closed && !success && out.text.is_empty() {
                 crate::t("No response. Check the CLI version, sign-in and quota.")
             } else {
                 &out.text
@@ -462,6 +525,7 @@ mod tests {
                     json!({"type":"message","role":"assistant","content":"日"}),
                     json!({"type":"message","role":"assistant","content":"本語","delta":true}),
                 ],
+                Agent::OpenAi => unreachable!(),
             };
             for event in events {
                 out.event(agent, &event);

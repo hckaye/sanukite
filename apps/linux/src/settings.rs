@@ -71,7 +71,7 @@ fn group(page: &gtk::Box) -> gtk::Box {
     group
 }
 
-fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) {
+pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) {
     let row = gtk::Box::new(Horizontal, 16);
     let label = gtk::Label::new(Some(title));
     label.set_xalign(0.0);

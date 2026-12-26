@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.System;
@@ -9,8 +10,8 @@ public sealed partial class Workspace
     private readonly DispatcherTimer agentTimer = new();
     private string? activeTask, conversation, finished;
     private TextBlock? answer;
+    private Button? compareAnswer, reviewFiles;
     private bool expanded, reading, showAgent, sending, agentConfigured;
-    private static readonly string[] Agents = ["codex","claude","gemini"];
     private void ConfigureAgent()
     {
         if (agentConfigured) return;
@@ -25,24 +26,30 @@ public sealed partial class Workspace
                 if (activeTask == null) Guard(SendPrompt);
             }
         };
-        Model.SelectionChanged += (_, _) =>
-        {
-            if (ready) Guard(async () => { await ReleaseResult(); ResetThread(); await CheckAgents(); });
-        };
+        ConfigureChoices();
+        Editor.SelectionChanged += (_, _) => UpdateComparison();
+    }
+    private void UpdateComparison()
+    {
+        if (compareAnswer == null) return;
+        var selection = Editor.TextDocument.Selection;
+        compareAnswer.IsEnabled = current != null && !sheetVisible && Editor.Visibility == Visibility.Visible &&
+            selection.StartPosition != selection.EndPosition;
     }
     private void LayoutAgent()
     {
         if (!agentConfigured) return;
-        AgentPane.Height = expanded ? Math.Max(160, Shell.ActualHeight - 152) : Math.Clamp(Shell.ActualHeight * .42, 160, 420);
+        double width = Shell.ActualWidth - Left.Width.Value;
+        bool compact = width < 735;
+        Grid.SetRow(AgentChoices, compact ? 1 : 0);
+        Grid.SetColumn(AgentChoices, compact ? 0 : 1);
+        Grid.SetColumnSpan(AgentChoices, compact ? 3 : 1);
+        AgentChoices.Margin = new(0, compact ? 6 : 0, 0, 0);
+        AgentChanges.Visibility = Visible(width >= 380);
+        UpdateComparison();
+        int minimum = compact ? 192 : 160;
+        AgentPane.Height = expanded ? Math.Max(minimum, Shell.ActualHeight - 152) : Math.Clamp(Shell.ActualHeight * .42, minimum, 420);
         AgentPane.Visibility = Visible(showAgent && !focused);
-    }
-    private async Task CheckAgents()
-    {
-        var installed = await vault.Call<AgentList>("agentAvailability");
-        if (closed || sending || activeTask != null) return;
-        bool available = Model.SelectedIndex switch { 0 => installed.Codex, 1 => installed.Claude, _ => installed.Gemini };
-        Activity.Text = available ? "" : Tr("{0} not found", Model.SelectedItem);
-        SendButton.IsEnabled = available;
     }
     private void AgentClick(object sender, RoutedEventArgs e) => Guard(ToggleAgent);
     private async Task ToggleAgent()
@@ -63,14 +70,19 @@ public sealed partial class Workspace
     private void ResetChat(object sender, RoutedEventArgs e)
     {
         if (activeTask != null || sending) { Message(Tr("Stop the current request first.")); return; }
-        Guard(async () => { await ReleaseResult(); ResetThread(); });
+        Guard(ClearChat);
     }
-    private void ResetThread()
+    private async Task ClearChat()
     {
+        string? previous = conversation;
+        var owner = vault;
         conversation = null;
         answer = null;
+        compareAnswer = reviewFiles = null;
         Messages.Children.Clear();
-        Prompt.Text = "";
+        Activity.Text = "";
+        await ReleaseResult();
+        if (previous != null) await owner.Run("agentForget", new() { ["session"] = previous });
     }
     private void SendOrStop(object sender, RoutedEventArgs e)
     {
@@ -81,33 +93,57 @@ public sealed partial class Workspace
     {
         var prompt = Prompt.Text.Trim();
         if (prompt == "" || sending || activeTask != null || composing || !SendButton.IsEnabled) return;
-        string name = Model.SelectedItem.ToString()!;
-        string agent = Agents[Model.SelectedIndex];
+        if (UsesApi && (prefs.ApiEndpoint.Length == 0 || SelectedModel.Length == 0))
+        {
+            if (prefs.ApiEndpoint.Length == 0) await ConfigureEndpoint();
+            if (SelectedModel == "" && prefs.ApiEndpoint != "")
+            {
+                Activity.Text = Tr("Enter a model ID.");
+                AgentModel.Focus(FocusState.Programmatic);
+            }
+            return;
+        }
+        string name = AgentProvider.SelectedItem.ToString()!;
         var owner = vault;
-        if (conversation == null && !await Confirm(Tr("Send to {0}", name),
-            Label(vault.Root + Tr("\n\nYour prompt and the notes accessed by the CLI may be sent to the AI provider. Direct file edits by the CLI bypass MCP approval.")), Tr("Send"))) return;
-        if (vault != owner) return;
-        await StartPrompt(owner, prompt, name, agent);
+        if (conversation == null)
+        {
+            string details = UsesApi ? prefs.ApiEndpoint + "\n\n" + Tr("Messages in this chat will be sent to this endpoint.")
+                : vault.Root + Tr("\n\nYour prompt and the notes accessed by the CLI may be sent to the AI provider. Direct file edits by the CLI bypass MCP approval.");
+            if (UsesApi && new Uri(prefs.ApiEndpoint) is { Scheme: "http", IsLoopback: false })
+                details += "\n" + Tr("HTTP sends the API key and messages without encryption.");
+            if (!await Confirm(Tr("Send to {0}", name), Label(details), Tr("Send"))) return;
+        }
+        if (vault != owner || closed) return;
+        await StartPrompt(owner, prompt);
     }
-    private async Task StartPrompt(Vault owner, string prompt, string name, string agent)
+    private async Task StartPrompt(Vault owner, string prompt)
     {
+        var name = AgentProvider.SelectedItem.ToString()!;
+        string model = SelectedModel, effort = SelectedEffort;
+        var fields = UsesApi ? ApiFields(prefs.ApiEndpoint, prefs.ApiProtocol, apiKey) : new JsonObject();
+        fields["agent"] = Provider;
+        fields["prompt"] = prompt;
+        fields["session"] = conversation;
+        fields["model"] = model;
+        fields["effort"] = effort;
+        fields["app"] = AppRequest.IsChecked == true;
         sending = true;
-        Model.IsEnabled = SendButton.IsEnabled = false;
+        EnableChoices(false);
+        Prompt.IsEnabled = SendButton.IsEnabled = false;
         Activity.Text = Tr("Starting…");
         try
         {
             await Save();
             await ReleaseResult();
-            Prompt.IsEnabled = false;
-            // For an app, the core adds the rules of HTML apps and the form of an answer whose files can be reviewed.
-            var result = await owner.Call<ResourceId>("agentStart", new()
-                { ["agent"] = agent, ["prompt"] = prompt, ["session"] = conversation, ["app"] = AppRequest.IsChecked == true });
+            var result = await owner.Call<ResourceId>("agentStart", fields);
             if (owner != vault || closed) { await owner.Run("agentStop", new() { ["id"] = result.Id }); return; }
             activeTask = result.Id;
             Prompt.Text = "";
             Messages.Children.Add(Column(new TextBlock { Text = Tr("You"), Opacity = .7 },Label(prompt)));
             answer = Label("…");
-            Messages.Children.Add(Column(new TextBlock { Text = name, Opacity = .7 },answer));
+            if (model != "") name += " · " + model;
+            if (effort != "") name += " · " + EffortLabel(effort);
+            Messages.Children.Add(Column(new TextBlock { Text = name, Opacity = .7, TextWrapping = TextWrapping.Wrap }, answer));
             SendButton.Content = Tr("Stop");
             Activity.Text = Tr("Running");
             Schedule(agentTimer, 280);
@@ -117,7 +153,7 @@ public sealed partial class Workspace
             sending = false;
             Prompt.IsEnabled = true;
             SendButton.IsEnabled = true;
-            if (activeTask == null) { Model.IsEnabled = true; Activity.Text = Tr("Could not start"); }
+            if (activeTask == null) { EnableChoices(true); Activity.Text = Tr("Could not start"); }
         }
     }
     private async Task ReadAgent()
@@ -138,18 +174,25 @@ public sealed partial class Workspace
             finished = id;
             activeTask = null;
             agentTimer.Stop();
-            Model.IsEnabled = true;
+            EnableChoices(true);
             SendButton.Content = Tr("Send");
             if (result.Success && result.Text != "")
-                Messages.Children.Add(ToolButton(Tr("Compare with selection"), Tr("Compare the response with selected text"),
-                    () => ProposeAnswer(id)));
+            {
+                compareAnswer = ToolButton(Tr("Compare with selection"), Tr("Compare the response with selected text"),
+                    () => ProposeAnswer(id));
+                UpdateComparison();
+                Messages.Children.Add(compareAnswer);
+            }
             if (result.Success && result.Files is { Length: > 0 } files)
-                Messages.Children.Add(ToolButton(Tr("Review files ({0})", files.Length), Tr("Compare files before saving"),
-                    () => ProposeFiles(id)));
-            Activity.Text = result.Success ? Tr("Done") : Tr("Request failed. Check CLI sign-in.");
-            ScheduleCheck();
+            {
+                reviewFiles = ToolButton(Tr("Review files ({0})", files.Length), Tr("Compare files before saving"),
+                    () => ProposeFiles(id));
+                Messages.Children.Add(reviewFiles);
+            }
+            Activity.Text = result.Success ? "" : Tr("Request failed");
+            if (!UsesApi) ScheduleCheck();
         }
-        catch { agentTimer.Stop(); throw; }
+        catch { await StopAgent(); throw; }
         finally { reading = false; }
     }
     private Task ProposeAnswer(string id) => Navigate(async () =>
@@ -173,6 +216,9 @@ public sealed partial class Workspace
     {
         if (finished is not string id) return;
         finished = null;
+        if (compareAnswer != null) Messages.Children.Remove(compareAnswer);
+        if (reviewFiles != null) Messages.Children.Remove(reviewFiles);
+        compareAnswer = reviewFiles = null;
         await vault.Run("agentStop", new() { ["id"] = id });
     }
     private async Task StopAgent()
@@ -180,9 +226,10 @@ public sealed partial class Workspace
         if (activeTask is not string id) return;
         activeTask = null;
         agentTimer.Stop();
-        Model.IsEnabled = true;
+        EnableChoices(true);
         SendButton.Content = Tr("Send");
-        Activity.Text = Tr("Stop");
+        Activity.Text = Tr("Stopped");
+        if (answer?.Text == "…") answer.Text = Activity.Text;
         await vault.Run("agentStop", new() { ["id"] = id });
     }
     private async Task EndAgent()
@@ -190,9 +237,12 @@ public sealed partial class Workspace
         if (!agentConfigured) return;
         if (sending) throw new IOException(Tr("Starting…"));
         await StopAgent();
-        await ReleaseResult();
+        await ClearChat();
+        ++optionsRevision;
+        apiKey = "";
+        apiModels = [];
+        Prompt.Text = "";
         showAgent = expanded = false;
-        ResetThread();
         LayoutAgent();
     }
 }

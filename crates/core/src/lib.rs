@@ -29,6 +29,8 @@ pub fn app_guide() -> String {
 }
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod agents;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub use agents::ai_endpoint;
 pub use vault::{Vault, state_home};
 uniffi::setup_scaffolding!();
 
@@ -49,6 +51,8 @@ fn dispatch(r: &Value) -> Result<Value> {
     let op = field(r, "op")?;
     match op {
         "messages" => return i18n::messages(r),
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "agentOptions" => return agents::menu(r),
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),
         "inspectInvite" => {
             let invite = sanukite_transport::Invite::parse(field(r, "invite")?)?;

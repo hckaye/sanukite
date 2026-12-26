@@ -8,7 +8,8 @@ ZIP を書き込み可能な場所に展開し、desktop\Sanukite.Desktop.exe �
 左上から保管庫を開きます。Ctrl+N で作成、Ctrl+O で検索、Ctrl+P でコマンドを開きます。
 Ctrl+F で本文を検索し、Ctrl+H で置換します。Ctrl+, でフォントや言語を設定します。
 ノートの右クリックで名前の変更、移動、複製、ブックマークの追加ができます。
-AI パネルは別途インストール・認証した Codex、Claude Code、Gemini CLI を使います。
+AI パネルで Codex、Claude Code、Gemini CLI、OpenAI 互換 API を選べます。
+CLI は別途インストールと認証が必要です。互換 API の URL とモデル ID は歯車から設定します。
 依頼や参照先の情報を各サービスに送信する場合があります。内容を確認して送信してください。
 同期を使う場合は右下の保存状態から接続先を選びます。公式同期は販売前です。
 

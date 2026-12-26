@@ -133,16 +133,28 @@ public sealed partial class Workspace
         button.Margin = new(indent, 0, 0, 0);
         area.Children.Add(button);
     }
+    private int backlinksTicket;
+    private (Vault? Vault, string? Path) referencesFor;
+    private string[] displayedBacklinks = [];
     private async Task UpdateBacklinks()
     {
         var owner = vault;
-        string? path = current?.Path;
-        References.Children.Clear();
-        if (path is null || current?.Version.Length == 0) return;
+        int ticket = ++backlinksTicket;
+        string? path = current is { Version.Length: > 0 } ? current.Path : null;
+        if (referencesFor != (owner, path))
+        {
+            referencesFor = (owner, path);
+            displayedBacklinks = [];
+            References.Children.Clear();
+        }
+        if (path == null) return;
         var refs = await owner.Call<string[]>("backlinks", new() { ["path"] = path });
-        if (vault != owner || current?.Path != path) return;
-        References.Children.Clear();
-        foreach (var entry in refs.Take(100)) LinkButton(References, entry, () => Open(entry));
+        if (ticket != backlinksTicket || vault != owner || current?.Path != path) return;
+        var links = refs.Take(100);
+        if (displayedBacklinks.SequenceEqual(links)) return;
+        if (displayedBacklinks.Length > 0) References.Children.Clear();
+        displayedBacklinks = links.ToArray();
+        foreach (var entry in displayedBacklinks) LinkButton(References, entry, () => Open(entry));
     }
 
     private async Task Render()

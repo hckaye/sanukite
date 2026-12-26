@@ -363,7 +363,7 @@ public sealed partial class Workspace : UserControl
             VaultLabel.Text = vault.Name;
             Query.Text = "";
             ResetPages();
-            FileList.ItemsSource = null;
+            ResetExplorer();
         }
         syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         awaitingReview = false;
@@ -715,12 +715,10 @@ public sealed partial class Workspace : UserControl
             UpdateTitle();
         }
         modified = times;
-        if (Query.Text.Length == 0) RefreshTree();
-        TreeTitle.Text = Tr("Updating index…");
+        if (Query.Text.Trim().Length == 0) RefreshTree();
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
-        if (Query.Text.Length > 0) await Search();
-        else TreeTitle.Text = Tr("Notes   {0}", (files.Length).ToString("N0"));
+        if (Query.Text.Trim().Length > 0) await Search();
         await UpdateBacklinks();
     }
     private void Rescan(object sender, RoutedEventArgs e) => Guard(Refresh);

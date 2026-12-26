@@ -146,7 +146,7 @@ public sealed partial class Workspace
         await vault.Save(new Note(data, reading, ""));
         var home = current!.Path;
         await Refresh();
-        var listed = (List<Row>)FileList.ItemsSource;
+        var listed = (IEnumerable<Row>)FileList.ItemsSource;
         check(sources.Contains(entry) && listed.Any(row => row.Path == "読書/本棚" && row.IsFolder) &&
             listed.Any(row => row is { Path: entry, Source: true, Title: "index.html" }) &&
             !files.Any(IsSource), "File tree lists HTML apps and their sources beside the notes");
@@ -211,6 +211,7 @@ public sealed partial class Workspace
         await Eval($"location.href = 'http://127.0.0.1:{port}/leave'; 1");
         await Eval($"var f = document.createElement('iframe'); f.src = 'http://127.0.0.1:{port}/frame'; document.body.append(f); 1");
         await Task.Delay(700);
+        await Until(async () => await Eval("window.state.ice.length") != "0", "WebRTC gathering completed", 10);
         string ice = await Eval("JSON.stringify(window.state.ice)");
         check(await Eval("window.state.net") == "rejected,rejected,rejected,rejected" && await Eval("window.state.opened") == "null" &&
             await Eval("location.host") == page.Host && await Eval("window.state.own") == "postMessage('alive');" &&
@@ -383,12 +384,12 @@ public sealed partial class Workspace
         try
         {
             ConfigureAgent();
-            ResetThread();
+            await ClearChat();
             AppRequest.IsChecked = true;
-            await StartPrompt(vault, "依頼アプリ", "Codex", Agents[Model.SelectedIndex]);
+            await StartPrompt(vault, "依頼アプリ");
             await Until(() => Task.FromResult(activeTask == null && finished != null), "answer of the assistant");
             var buttons = Messages.Children.OfType<Button>().Select(button => button.Content as string ?? "").ToArray();
-            check(Model.SelectedIndex == 0 && answer!.Text.Contains("FILE: " + entry) && buttons.Any(label => label.StartsWith("ファイルを確認（2件）")),
+            check(AgentProvider.SelectedIndex == 0 && answer!.Text.Contains("FILE: " + entry) && buttons.Any(label => label.StartsWith("ファイルを確認（2件）")),
                 "An app request to the assistant ends with a button that reviews the two files of the answer");
             var offered = await OfferFiles(finished!);
             check(offered.Select(p => p.Path).SequenceEqual([entry, script]) && offered.All(p => p is { Source: "codex", Version: "", Before: "" }) &&
@@ -405,8 +406,7 @@ public sealed partial class Workspace
         {
             Environment.SetEnvironmentVariable("PATH", search);
             AppRequest.IsChecked = false;
-            await ReleaseResult();
-            ResetThread();
+            await ClearChat();
         }
     }
 

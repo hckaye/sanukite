@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -19,6 +21,73 @@ public sealed partial class Workspace
     private const int PageSize = 50;
     private string[] pageStarts = [""];
     private string? nextStart;
+    private readonly ExplorerRows visibleRows = [];
+    private string? treeDocument;
+    private double? treeScroll;
+    private int listRevision;
+
+    private sealed partial class ExplorerRows : ObservableCollection<Row>
+    {
+        public int IndexOfPath(string? path)
+        {
+            if (path != null)
+                for (int i = 0; i < Count; i++)
+                    if (this[i].Path == path) return i;
+            return -1;
+        }
+
+        public void ResetTo(IReadOnlyList<Row> rows)
+        {
+            Items.Clear();
+            foreach (var row in rows) Items.Add(row);
+            OnPropertyChanged(new(nameof(Count)));
+            OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new(NotifyCollectionChangedAction.Reset));
+        }
+    }
+
+    private void ResetExplorer()
+    {
+        EndDrag();
+        listRevision++;
+        treeDocument = null;
+        treeScroll = null;
+        visibleRows.Clear();
+    }
+    private bool UpdateRows(IReadOnlyList<Row> rows, bool keepScroll)
+    {
+        int start = 0;
+        while (start < rows.Count && start < visibleRows.Count && rows[start] == visibleRows[start]) start++;
+        if (start == rows.Count && start == visibleRows.Count) return false;
+        listRevision++;
+        int oldEnd = visibleRows.Count, newEnd = rows.Count;
+        while (oldEnd > start && newEnd > start && visibleRows[oldEnd - 1] == rows[newEnd - 1])
+        {
+            oldEnd--;
+            newEnd--;
+        }
+        // A large re-sort or view switch would otherwise raise one event per item.
+        if (Math.Max(oldEnd, newEnd) - start > 128)
+        {
+            double? offset = keepScroll && visibleRows.Count > 0 ? Scroller(FileList)?.VerticalOffset : null;
+            visibleRows.ResetTo(rows);
+            if (offset.HasValue) RestoreListScroll(offset.Value);
+            return true;
+        }
+        for (int i = start; i < Math.Min(oldEnd, newEnd); i++)
+            if (visibleRows[i] != rows[i]) visibleRows[i] = rows[i];
+        for (int i = oldEnd - 1; i >= newEnd; i--) visibleRows.RemoveAt(i);
+        for (int i = oldEnd; i < newEnd; i++) visibleRows.Insert(i, rows[i]);
+        return true;
+    }
+    private void RestoreListScroll(double scroll)
+    {
+        int revision = listRevision;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (revision == listRevision && !closed) Scroller(FileList)?.ChangeView(null, scroll, null, true);
+        });
+    }
 
     private void ResetPages()
     {
@@ -79,7 +148,7 @@ public sealed partial class Workspace
         searchToken?.Cancel();
         var owner = vault;
         var q = searchingFor = Query.Text.Trim();
-        if (q == "") { displayedQuery = ""; returningTo = null; ResetPages(); RefreshTree(); return; }
+        if (q == "") { returningTo = null; ResetPages(); RefreshTree(); return; }
         var starts = requested ?? (returningTo?.Query.Trim() == q ? returningTo.PageStarts :
             displayedQuery == q ? pageStarts : [""]);
         var id = Guid.NewGuid().ToString();
@@ -92,6 +161,8 @@ public sealed partial class Workspace
                 new() { ["searchId"] = id, ["query"] = q, ["limit"] = PageSize, ["cursor"] = starts[^1] }, cancel.Token);
             if (closed || owner != vault || q != Query.Text.Trim() || cancel.IsCancellationRequested) return;
             var found = page.Items.Select(m => SearchRow(m, q)).ToArray();
+            bool newPage = displayedQuery != q || !starts.SequenceEqual(pageStarts);
+            if (displayedQuery == "") treeScroll = Scroller(FileList)?.VerticalOffset;
             pageStarts = starts;
             nextStart = page.Next;
             int first = (starts.Length - 1) * PageSize;
@@ -103,18 +174,15 @@ public sealed partial class Workspace
             PreviousPage.IsEnabled = first > 0;
             NextPage.IsEnabled = nextStart != null;
             displayedQuery = q;
-            FileList.ItemsSource = found;
-            var previous = returningTo;
+            var previous = returningTo?.Query.Trim() == q ? returningTo : null;
             returningTo = null;
-            if (found.Length == 0) return;
-            var selected = previous?.Query.Trim() == q ? Array.FindIndex(found, r => r.Path == previous.Result) : -1;
-            FileList.SelectedIndex = Math.Max(0,selected);
-            if (selected < 0) FileList.ScrollIntoView(found[0]);
-            if (selected >= 0) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                if (FileList.ItemsSource == found && owner == vault)
-                    Scroller(FileList)?.ChangeView(null, previous!.Scroll, null, true);
-            });
+            string? path = previous?.Result ?? (newPage ? null : (FileList.SelectedItem as Row)?.Path);
+            bool changed = UpdateRows(found, keepScroll: !newPage && previous == null);
+            if (found.Length == 0 || (!changed && !newPage && previous == null)) return;
+            int selected = visibleRows.IndexOfPath(path);
+            FileList.SelectedIndex = Math.Max(0, selected);
+            if (selected < 0) FileList.ScrollIntoView(visibleRows[0]);
+            else if (previous != null) RestoreListScroll(previous.Scroll);
         }
         catch (IOException) when (cancel.IsCancellationRequested) { }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
@@ -126,7 +194,7 @@ public sealed partial class Workspace
         public readonly List<(string Path, string Name, Branch? Folder, bool Source)> Items = [];
         public readonly Dictionary<string, Branch> Folders = [];
     }
-    private void RefreshTree()
+    private void RefreshTree(string? select = null)
     {
         if (!ready || Query.Text.Trim().Length > 0) return;
         var root = new Branch();
@@ -167,14 +235,23 @@ public sealed partial class Workspace
         List(root, 0);
         TreeButtons.Visibility = Visibility.Visible;
         TreeTitle.Text = Tr("Notes   {0}", (files.Length).ToString("N0"));
-        FileList.ItemsSource = rows;
-        SelectCurrentFile();
+        bool returning = displayedQuery.Length > 0;
+        displayedQuery = "";
+        bool keepSelection = !returning && treeDocument == ActiveTab;
+        treeDocument = ActiveTab;
+        if (keepSelection && select == null) select = (FileList.SelectedItem as Row)?.Path;
+        bool changed = UpdateRows(rows, keepScroll: !returning);
+        if (!changed && keepSelection && select == (FileList.SelectedItem as Row)?.Path) return;
+        int index = visibleRows.IndexOfPath(select);
+        if (index < 0) index = visibleRows.IndexOfPath(treeDocument);
+        if (FileList.SelectedIndex != index) FileList.SelectedIndex = index;
+        if (returning && treeScroll is double offset) RestoreListScroll(offset);
     }
     private void SelectCurrentFile()
     {
-        string? shown = sheetVisible ? sheet?.Path : current?.Path;
-        if (Query.Text == "" && FileList.ItemsSource is List<Row> rows)
-            FileList.SelectedIndex = rows.FindIndex(row => !row.IsFolder && row.Path == shown);
+        if (displayedQuery.Length > 0 || Query.Text.Trim().Length > 0 || treeDocument == ActiveTab) return;
+        treeDocument = ActiveTab;
+        FileList.SelectedIndex = visibleRows.IndexOfPath(treeDocument);
     }
     private void SelectRow(Row row)
     {
@@ -182,8 +259,7 @@ public sealed partial class Workspace
         if (row.IsFolder)
         {
             if (!session.Collapsed.Remove(row.Path)) session.Collapsed.Add(row.Path);
-            RefreshTree();
-            FileList.SelectedIndex = ((List<Row>)FileList.ItemsSource).FindIndex(r => r.Path == row.Path);
+            RefreshTree(row.Path);
         }
         else if (row.Source) Guard(() => OpenSheet(row.Path));
         else if (row.Attachment) Guard(() => OpenAttachment(row.Path));
@@ -229,8 +305,8 @@ public sealed partial class Workspace
             else if (right && row.IsFolder && index >= 0 &&
                 index + 1 < FileList.Items.Count && FileList.Items[index + 1] is Row child && child.Depth > row.Depth)
                 FileList.SelectedIndex = index + 1;
-            else if (!right && row.Depth > 0 && FileList.ItemsSource is List<Row> tree)
-                FileList.SelectedIndex = tree.FindIndex(entry => entry.Path == ParentPath(row.Path));
+            else if (!right && row.Depth > 0)
+                FileList.SelectedIndex = visibleRows.IndexOfPath(ParentPath(row.Path));
         }
     }
     private bool NeedsLookup()
@@ -329,6 +405,10 @@ public sealed partial class Workspace
         if (restore) await Search();
     }
 
+    private (string? Front, string? Draft, bool Reopen, ElementTheme Theme, string Language) tabState;
+    private string[] tabPaths = [];
+    private HashSet<string> tabPins = [];
+
     private void UpdateTitle()
     {
         if (current == null) return;
@@ -339,8 +419,14 @@ public sealed partial class Workspace
         BackButton.IsEnabled = back.Count > 0;
         ForwardButton.IsEnabled = forward.Count > 0;
         State.Text = dirty ? Tr("Editing") : (current.Version == "" && session.Peer == null ? "" : syncLabel);
-        Tabs.Children.Clear();
         SelectCurrentFile();
+        var state = (front ?? current.Path, current.Version == "" ? current.Path : null,
+            recentlyClosed.Count > 0, Shell.ActualTheme, UiText.Language);
+        if (state == tabState && tabPaths.SequenceEqual(session.Tabs) && tabPins.SetEquals(session.Pinned)) return;
+        tabState = state;
+        tabPaths = [.. session.Tabs];
+        tabPins = [.. session.Pinned];
+        Tabs.Children.Clear();
         foreach (string path in session.Tabs)
         {
             bool page = IsSource(path);

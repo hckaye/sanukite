@@ -80,7 +80,7 @@
                 </Button>
             </Grid>
             <TextBox Grid.Row="2" x:Name="Query" PlaceholderText="{x:Bind local:UiText.Get('Search')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Search notes  Ctrl+O')}" TextChanged="OnQuery" KeyDown="QueryKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Search notes')}" />
-            <Grid Grid.Row="3" Padding="8,0,0,0">
+            <Grid x:Name="TreeHeader" Grid.Row="3" Padding="8,0,0,0" Background="Transparent" CornerRadius="4">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <TextBlock x:Name="TreeTitle" VerticalAlignment="Center" Foreground="#A4B9B4" FontSize="12" Text="{x:Bind local:UiText.Get('Notes')}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                 <StackPanel x:Name="SearchPages" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed">
@@ -103,11 +103,12 @@
             <ListView x:Name="FileList" Background="Transparent" Grid.Row="4" IsItemClickEnabled="True" ItemClick="OpenItem" KeyDown="ListKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Vault files')}">
                 <ListView.Resources>
                     <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#31524A"/>
-                    <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#A1F3CD"/>
+                    <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#A1F3CD"/>
+                    <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
                 </ListView.Resources>
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="local:Row">
-                        <Grid Padding="0,6" Margin="{x:Bind Indent}" ColumnSpacing="10">
+                        <Grid Padding="0,6" Margin="{x:Bind Indent}" Background="Transparent" CornerRadius="4" ColumnSpacing="10">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" Foreground="#B7CEC8"/>
                             <StackPanel Grid.Column="1" Spacing="4">
@@ -204,7 +205,7 @@
                         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SourceColumn" Width="*"/><ColumnDefinition x:Name="PreviewColumn" Width="0"/></Grid.ColumnDefinitions>
                         <!-- Give RichEdit one family and let DirectWrite handle fallback.
                              A comma-separated family list makes mixed Japanese runs slow to load. -->
-                        <RichEditBox x:Name="Editor" FontSize="17" FontFamily="Yu Gothic UI" AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" Padding="8,8,10,12" MaxWidth="880"
+                        <RichEditBox x:Name="Editor" FontSize="17" FontFamily="Yu Gothic UI" AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" Padding="8,8,10,12"
                             ClipboardCopyFormat="PlainText" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AllowDrop="True" AutomationProperties.Name="{x:Bind local:UiText.Get('Markdown editor')}"
                             ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <RichEditBox.Resources>
@@ -217,7 +218,7 @@
                             AutomationProperties.AccessibilityView="Raw"/>
                         <Border x:Name="PreviewBox" x:Load="False" Grid.Column="1" Visibility="Collapsed" BorderBrush="{ThemeResource RuleBrush}" Padding="16,6,0,0">
                             <ScrollViewer>
-                                <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" MaxWidth="800" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
+                                <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
                             </ScrollViewer>
                         </Border>
                     </Grid>
@@ -261,17 +262,29 @@
             </Grid>
             <Grid Grid.Row="3" x:Name="AgentPane" x:Load="False" Background="{ThemeResource PanelBrush}" Visibility="Collapsed" Padding="14,8,14,10" Height="310" RowSpacing="6">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <Grid ColumnSpacing="8">
+                <Grid ColumnSpacing="6">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <ComboBox x:Name="Model" SelectedIndex="0" AutomationProperties.Name="{x:Bind local:UiText.Get('AI panel')}">
-                        <x:String>Codex</x:String><x:String>Claude Code</x:String><x:String>Gemini CLI</x:String>
-                    </ComboBox>
-                    <TextBlock x:Name="Activity" Grid.Column="1" VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
-                        <Button Style="{StaticResource Tool}" Click="ChangesClick" Content="{x:Bind local:UiText.Get('Changes')}"/>
-                        <Button Style="{StaticResource Tool}" Click="ResetChat" Content="{x:Bind local:UiText.Get('New')}"/>
-                        <Button Style="{StaticResource Tool}" Click="ExpandAgent" AutomationProperties.Name="{x:Bind local:UiText.Get('Expand AI panel')}"><FontIcon Glyph="&#xE740;" FontSize="16"/></Button>
-                        <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Close AI panel')}"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <ComboBox x:Name="AgentProvider" AutomationProperties.Name="{x:Bind local:UiText.Get('AI provider')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI provider')}"/>
+                        <Button x:Name="EndpointButton" Visibility="Collapsed" Style="{StaticResource Tool}" Click="EditEndpoint"
+                                AutomationProperties.Name="{x:Bind local:UiText.Get('API settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('API settings')}">
+                            <FontIcon Glyph="&#xE713;" FontSize="16"/>
+                        </Button>
+                    </StackPanel>
+                    <Grid x:Name="AgentChoices" Grid.Column="1" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="280"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <ComboBox x:Name="AgentModel" IsEditable="True" IsTextSearchEnabled="False" HorizontalAlignment="Stretch" MinWidth="80"
+                                  AutomationProperties.Name="{x:Bind local:UiText.Get('Model')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Model')}"/>
+                        <ComboBox Grid.Column="1" x:Name="AgentEffort" Width="152" AutomationProperties.Name="{x:Bind local:UiText.Get('Reasoning effort')}"
+                                  ToolTipService.ToolTip="{x:Bind local:UiText.Get('Reasoning effort')}"/>
+                        <TextBlock Grid.Column="2" x:Name="Activity" VerticalAlignment="Center" Foreground="{ThemeResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+                    </Grid>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="AgentChanges" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Changes')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Changes')}"><FontIcon Glyph="&#xE81C;" FontSize="15"/></Button>
+                        <Button Style="{StaticResource Tool}" Click="ResetChat" AutomationProperties.Name="{x:Bind local:UiText.Get('New chat')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('New chat')}"><FontIcon Glyph="&#xE710;" FontSize="15"/></Button>
+                        <Button Style="{StaticResource Tool}" Click="ExpandAgent" AutomationProperties.Name="{x:Bind local:UiText.Get('Expand AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Expand AI panel')}"><FontIcon Glyph="&#xE740;" FontSize="16"/></Button>
+                        <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Close AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Close AI panel')}"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
                     </StackPanel>
                 </Grid>
                 <ScrollViewer Grid.Row="1" x:Name="ThreadScroll">

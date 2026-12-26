@@ -4,7 +4,7 @@
 
 ## 1. 画面と操作
 
-PC 版の完成時の配置案。初期の Windows・Linux では同じメニューとショートカットを使い、AI 専用パネルから 3 種の CLI を使える。サイドバー、右ペイン、下部AI パネルをそれぞれ閉じて本文だけでも使えるようにする。
+PC 版の配置例。左右のサイドバーと AI パネルは個別に閉じられる。
 
 ```text
 ┌ 研究ノート ▾    │  日報.md   ＋   企画.md             │ 同期済み ✓ ┐
@@ -14,7 +14,7 @@ PC 版の完成時の配置案。初期の Windows・Linux では同じメニュ
 │   日報.md       │  次回は [[企画]] の案を確認する。    │            │
 │ ▸ 添付          │                                      │ 被リンク 3 │
 │                 ├──────────────────────────────────────┤            │
-│ 設定   拡張     │  AI     Codex ▾   依頼を入力               │            │
+│ 設定   拡張     │  AI   Codex ▾   モデル ▾   推論量 ▾  │            │
 └─────────────────┴──────────────────────────────────────┴────────────┘
 ```
 
@@ -28,10 +28,14 @@ PC 版の完成時の配置案。初期の Windows・Linux では同じメニュ
 | 操作 | 参考にした機能 | Sanukite での操作 |
 | --- | --- | --- |
 | ノートの整理 | [Obsidian のファイル一覧](https://obsidian.md/help/plugins/file-explorer) | 行を右クリックすると、そのノートを複製・移動できる。別のノートを編集中でも操作対象はクリックした行。フォルダーではその中への新規作成を選べる。スマートフォンでは長押しする。 |
+| ドラッグとドロップ | [Obsidian のドラッグ操作](https://obsidian.md/help/drag-and-drop) | Windows ではノートやフォルダーを移動先のフォルダーに重ねて離す。最上位に戻すには「ノート」の見出しか一覧下の余白に移す。本文にノートをドロップするとリンクになる。 |
+| AI のモデルと推論量 | [VS Code のモデル選択](https://code.visualstudio.com/updates/v1_113) | AI パネルでモデルと推論量を選ぶ。推論量の指定ができない場合は欄を隠す。 |
 | 書体の変更 | [Obsidian の外観設定](https://obsidian.md/help/settings) | 設定で本文のフォントと文字サイズを変更する。Windows ではコード用の書体を別に選べる。 |
 | 設定の検索と復元 | [VS Code の設定](https://code.visualstudio.com/docs/configure/settings) | [Windows の設定画面](images/windows-settings.png)で「フォント」などの項目名を検索できる。既定値に戻すボタンは変更した項目の横に表示する。 |
 | 本文の検索と置換 | [VS Code の検索と置換](https://code.visualstudio.com/docs/editing/codebasics) | Windows と Linux では Ctrl+F で本文を検索し、Ctrl+H で置換する。保管庫全体の検索とは別に開く。 |
 | 毎日の記録 | Obsidian の[デイリーノート](https://obsidian.md/help/plugins/daily-notes)、[テンプレート](https://obsidian.md/help/plugins/templates)、[ブックマーク](https://obsidian.md/help/Plugins/Bookmarks) | 「今日のノートを開く」で保管庫直下の日付ファイルを開く。ひな形は「テンプレートを挿入」から選ぶ。ブックマークは保管庫ごとに端末内に保存する。 |
+
+Windows では本文とプレビューにペインの幅を使う。「設定」→「エディター」→「行の幅を制限」をオンにすると、広い画面では本文を中央に寄せる。既定値はオフ。保存済みの設定は引き継ぐ。
 
 操作の比較には[参加者による試験](ux-study.md)を使う。上の表は実装した操作を示しており、試験結果はまだない。
 
@@ -140,9 +144,14 @@ gemini mcp add sanukite sanukite mcp --vault work
 
 ### PC の AI パネル
 
-Windows、Linux、macOS の直接配布版では、利用者が導入した [Codex](https://developers.openai.com/codex/noninteractive/)、[Claude Code](https://code.claude.com/docs/en/headless)、[Gemini CLI](https://geminicli.com/docs/cli/headless/) から選ぶ。ログインと料金は各社 CLI が扱う。端末で CLI が検出されても認証済みとは限らない。
+Windows、Linux、macOS の直接配布版では、AI パネルで接続先とモデルを選ぶ。候補にないモデル ID も入力できる。推論量はモデルごとに記憶する。モデルや推論量だけを変更した場合、会話は続く。
 
-信頼する Vault で、参照先と送信先を確認して依頼する。依頼は標準入力へ渡し、構造化出力から回答文と会話 ID を取得する。汎用シェルや任意のコマンド入力は提供しない。直前のセッションは同じ Vault・同じ AI に限定する。回答を選択範囲の置換に使う場合は、変更を確認して承認する。
+- **CLI**　[Codex](https://developers.openai.com/codex/cli/reference)、[Claude Code](https://code.claude.com/docs/en/cli-reference)、[Gemini CLI](https://geminicli.com/docs/cli/cli-reference/) は各社の手順でインストールしてログインする。モデルを指定しなければ CLI の既定値を使う。Gemini CLI には推論量を渡さない。
+- **OpenAI 互換 API**　接続先の設定でベース URL（例 `http://localhost:1234/v1`）、API の種類、必要に応じてキーを入力する。`/chat/completions` または `/responses` まで含む URL なら種類を自動判定する。モデル ID は直接入力するか、「モデル一覧を取得」で[接続先の一覧](https://developers.openai.com/api/reference/resources/models/methods/list)から選ぶ。取得できなくても手入力で送信できる。
+
+互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは保存しない。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
+
+回答と選択範囲を比較してから、本文に反映するかを決める。
 
 「アプリ作成」を有効にして送信すると、HTML アプリの制約と回答の書式を依頼文の前に付ける。CLI は読み取り中心のモードのままで、ファイルを書き込まない。回答の `FILE: パス` とそれに続くコードブロックを 1 ファイルとして取り出し、「生成されたファイルを確認」から現在の内容との差分を表示する。承認したファイルだけを Vault に保存する。途中で切れたコードブロックは提案に含めない。
 

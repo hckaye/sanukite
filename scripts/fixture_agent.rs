@@ -5,7 +5,10 @@ fn main() {
     let id = "c363aefc-5e57-4533-a9d4-60e19e85b87a";
     // The command runs in the Vault: `notes`, or the folder the caller names.
     let folder = env::var("SANUKITE_FIXTURE_FOLDER").unwrap_or("notes".into());
-    assert_eq!(env::current_dir().unwrap().file_name().unwrap(), folder.as_str());
+    assert_eq!(
+        env::current_dir().unwrap().file_name().unwrap(),
+        folder.as_str()
+    );
     // A request for an HTML app arrives with the rules of apps and the form of the answer.
     let app = prompt.ends_with("\nRequest:\n依頼アプリ");
     assert!(app || matches!(prompt.as_str(), "依頼1" | "依頼2"));
@@ -24,7 +27,27 @@ fn main() {
         .replace('\n', "\\n");
     let (head, tail) = text.split_at(text.char_indices().nth(2).unwrap().0);
     let exe = env::current_exe().unwrap();
-    match exe.file_stem().unwrap().to_str().unwrap() {
+    let provider = exe.file_stem().unwrap().to_str().unwrap();
+    let option = |flag: &str| {
+        args.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].as_str())
+    };
+    if app {
+        assert_eq!(option("--model"), None);
+        assert_eq!(option("--effort"), None);
+    } else {
+        assert_eq!(
+            option("--model"),
+            Some(if prompt == "依頼1" {
+                "fixture-1"
+            } else {
+                "fixture-2"
+            })
+        );
+        assert_eq!(option("--effort"), (provider != "gemini").then_some("high"));
+    }
+    match provider {
         "codex" => {
             assert!(args.iter().any(|a| a == "--json") && args.iter().any(|a| a == "read-only"));
             println!(r#"{{"type":"thread.started","thread_id":"{id}"}}"#);

@@ -34,7 +34,13 @@ try {
     $session = ''
     foreach($turn in 1..2) {
       $prompt = "依頼$turn"
-      $task = Invoke-SanukiteTestOperation 'agentStart' @{ agent=$agent;prompt=$prompt;session=$session }
+      $options = Invoke-SanukiteTestOperation 'agentOptions' @{agent=$agent}
+      $effort = if ($agent -eq 'gemini') { '' } else { 'high' }
+      if ($options.models.Count -eq 0 -or ($effort -and $options.efforts -notcontains $effort) -or
+          (!$effort -and $options.efforts.Count)) { throw "$agent options failed" }
+      $task = Invoke-SanukiteTestOperation 'agentStart' @{
+        agent=$agent;prompt=$prompt;session=$session;model="fixture-$turn";effort=$effort
+      }
       try {
         foreach ($tick in 1..100) {
           Start-Sleep -Milliseconds 30
@@ -46,7 +52,8 @@ try {
       }
       finally { Invoke-SanukiteTestOperation 'agentStop' @{id=$task.id} }
     }
-    Write-Output "$agent verified two local turns"
+    Invoke-SanukiteTestOperation 'agentForget' @{session=$session}
+    Write-Output "$agent verified model and effort on two local turns"
 
     # A request for an HTML app: the files of the answer wait for review and nothing is written.
     $task = Invoke-SanukiteTestOperation 'agentStart' @{ agent=$agent;prompt='依頼アプリ';session='';app=$true }

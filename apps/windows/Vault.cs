@@ -67,6 +67,7 @@ internal record SyncItem(string Path, string Operation, long Bytes, string Reaso
 internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total);
 internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
+internal record AgentOptions(string[] Models, string[] Efforts);
 internal record Reading(string Text, bool Closed, bool Success, string Session, string[]? Files = null);
 internal record ResourceId(string Id);
 internal record Attached(string Path);
@@ -190,7 +191,12 @@ internal sealed class Preferences
     public string CodeFont { get; set; } = DefaultCodeFont;
     public const string DefaultFont = "Yu Gothic UI";
     public const string DefaultCodeFont = "Consolas";
-    public bool LimitWidth { get; set; } = true;
+    public bool LimitWidth { get; set; }
+    public string AgentProvider { get; set; } = "codex";
+    public Dictionary<string, string> Models { get; set; } = [];
+    public Dictionary<string, string> Efforts { get; set; } = [];
+    public string ApiEndpoint { get; set; } = "";
+    public string ApiProtocol { get; set; } = "chat";
     public bool SpellCheck { get; set; }
     public bool ShowStats { get; set; } = true;
     public bool ShowTools { get; set; } = true;

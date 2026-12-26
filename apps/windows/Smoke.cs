@@ -299,7 +299,7 @@ public sealed partial class Workspace
                 "Reject remaining proposal");
             var availability = await vault.Call<AgentList>("agentAvailability");
             ConfigureAgent();
-            Check(availability != null && Model.Items.Count == 3, "Local AI availability, no prompts sent");
+            Check(availability != null && AgentProvider.Items.Count == 4, "Local AI availability, no prompts sent");
             var delayedApproval = new TaskCompletionSource<Token>(TaskCreationOptions.RunContinuationsAsynchronously);
             CancellationToken request = default;
             var login = await WaitForLogin("QR ログイン", Label("確認中"), (dialog, cancel) =>

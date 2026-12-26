@@ -29,6 +29,8 @@ struct SavedSessions {
     by_path: std::collections::BTreeMap<PathBuf, Session>,
     #[serde(default)]
     preferences: settings::Preferences,
+    #[serde(default)]
+    assistant: agents::AgentSettings,
 }
 
 impl SavedSessions {
@@ -93,10 +95,15 @@ impl Session {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
-    pub fn load() -> (Self, settings::Preferences) {
+    pub fn load() -> (Self, settings::Preferences, agents::AgentSettings) {
         let mut saved = Self::sessions();
         let session = saved.by_path.remove(&saved.last).unwrap_or_default();
-        (session, saved.preferences)
+        (session, saved.preferences, saved.assistant)
+    }
+    pub fn save_assistant(assistant: agents::AgentSettings) -> Result<()> {
+        let mut saved = Self::sessions();
+        saved.assistant = assistant;
+        saved.persist()
     }
     pub fn save_preferences(preferences: settings::Preferences) -> Result<()> {
         let mut saved = Self::sessions();
@@ -164,6 +171,7 @@ impl Ui {
         self.bookmarks.borrow_mut().clear();
         self.cancel_watch();
         self.reset_chat();
+        self.prompt.buffer().set_text("");
         self.chat.set_visible(false);
         let root = path.canonicalize()?;
         if root != self.root() {

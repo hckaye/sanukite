@@ -41,7 +41,7 @@ pub(crate) struct Desktop {
     pub banner: gtk::Label,
     pub suggestions: gtk::Box,
     pub completion: RefCell<Option<Completion>>,
-    pub agent: gtk::ComboBoxText,
+    pub assistant: agents::Controls,
     pub prompt: gtk::TextView,
     pub messages: gtk::Box,
     pub send: gtk::Button,
@@ -212,7 +212,7 @@ fn request_text_input() {
 }
 
 pub(crate) fn start(app: &gtk::Application) {
-    let (session, preferences) = Session::load();
+    let (session, preferences, assistant) = Session::load();
     preferences.set_language();
     request_text_input();
     let provider = gtk::CssProvider::new();
@@ -449,19 +449,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let chat = gtk::Box::new(Vertical, 6);
     chat.add_css_class("chat");
     chat.set_visible(false);
-    let header = gtk::Box::new(Horizontal, 6);
-    let agent = choice(t("AI assistant"));
-    for item in ["Codex", "Claude Code", "Gemini CLI"] {
-        agent.append_text(item);
-    }
-    agent.set_active(Some(0));
-    let stop = button(t("Stop"), t("Stop generation"));
-    let reset = button(t("New"), t("New conversation"));
-    let review = button(t("Review changes"), t("Review changes"));
-    header.append(&agent);
-    header.append(&stop);
-    header.append(&reset);
-    header.append(&review);
+    let assistant = agents::Controls::new(&chat, assistant);
     let messages = gtk::Box::new(Vertical, 6);
     let screen = gtk::ScrolledWindow::builder()
         .child(&messages)
@@ -489,7 +477,6 @@ pub(crate) fn start(app: &gtk::Application) {
     let send = button(t("Send"), t("Send to AI"));
     send.add_css_class("suggested-action");
     composer.append(&send);
-    chat.append(&header);
     chat.append(&screen);
     chat.append(&composer);
     main.append(&chat);
@@ -538,7 +525,7 @@ pub(crate) fn start(app: &gtk::Application) {
         banner,
         suggestions,
         completion: Default::default(),
-        agent,
+        assistant,
         prompt,
         messages,
         send,
@@ -628,9 +615,6 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&task, "task");
     ui.wire(&find_button, "find");
     ui.wire(&ai, "agent");
-    ui.wire(&stop, "stop");
-    ui.wire(&reset, "reset");
-    ui.wire(&review, "changes");
     ui.wire(&ui.state, "sync");
     ui.edit.set_editable(false);
     ui.win.present();
@@ -661,9 +645,12 @@ impl Ui {
     pub fn root(&self) -> PathBuf {
         self.config.borrow().root.clone()
     }
-    pub async fn call(&self, operation: &str, mut args: Value) -> Result<Value> {
+    pub async fn call(&self, operation: &str, args: Value) -> Result<Value> {
+        Self::call_at(&self.root(), operation, args).await
+    }
+    pub(crate) async fn call_at(root: &Path, operation: &str, mut args: Value) -> Result<Value> {
         args["op"] = json!(operation);
-        args["root"] = json!(self.root());
+        args["root"] = json!(root);
         gio::spawn_blocking(move || sanukite::execute(&args))
             .await
             .map_err(|_| anyhow::anyhow!(t("Core process stopped.")))?

@@ -200,7 +200,7 @@ public sealed partial class Workspace
         var toolbar = SwitchSetting(Tr("Show editing toolbar"), prefs.ShowTools, true);
 
         Section(Tr("Editor"), "\uE70F");
-        var readable = SwitchSetting(Tr("Limit line width"), prefs.LimitWidth, true);
+        var readable = SwitchSetting(Tr("Limit line width"), prefs.LimitWidth, false);
         var spell = SwitchSetting(Tr("Spell check"), prefs.SpellCheck, false);
         var indent = SwitchSetting(Tr("Continue lists on Enter"), prefs.ContinueLists, true);
         var tab = Choice(Tr("Indent size"), ["2", "4", "8"], Array.IndexOf(new[] { 2,4,8 }, prefs.TabSize), 1);
@@ -293,6 +293,11 @@ public sealed partial class Workspace
         if (previous != UiText.Language)
         {
             Bindings.Update();
+            if (agentConfigured)
+            {
+                LocalizeChoices();
+                if (activeTask == null && !sending) await CheckAgents();
+            }
             syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
             VaultLabel.Text = vault.Name;
             ScheduleSync();

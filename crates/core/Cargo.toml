@@ -50,6 +50,7 @@ walkdir = "2"
 [target.'cfg(not(any(target_os="ios",target_os="android")))'.dependencies]
 command-group = "5"
 dunce = "1"
+tokio = { version = "1", features = ["rt", "net", "time"] }
 
 [target.'cfg(any(target_os="ios",target_os="android",target_abi="llvm"))'.dependencies]
 rquickjs = { version = "0.15", features = ["bindgen"] }

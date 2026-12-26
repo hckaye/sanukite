@@ -12,17 +12,21 @@ private struct Turn: Identifiable {
     let id = UUID()
     let question: String
     var response = ""
+    var failed = false
 }
 
-/// An explicit prompt starts the selected, installed CLI. No shell input, commands
-/// from notes, automatic requests, or credentials are accepted by this panel.
 struct Assistant: View {
     let core: Core
     @ObservedObject var desk: Desk
     let close: () -> Void
-    private let agents = ["codex": "Codex", "claude": "Claude Code", "gemini": "Gemini CLI"]
     @State private var available = [String: Bool]()
-    @State private var selected = "codex"
+    @State private var preferences = AssistantPreferences()
+    @State private var loaded = false
+    @State private var options: AgentOptions?
+    @State private var connectionSheet = false
+    @State private var apiKey = ""
+    @State private var remoteModels: [String] = []
+    @State private var fetching: Task<Void, Never>?
     @State private var session = ""
     @State private var turns: [Turn] = []
     @State private var draft = ""
@@ -34,80 +38,236 @@ struct Assistant: View {
     @State private var appRequest = false
     @State private var offered = 0
 
+    private var usesAPI: Bool { preferences.service == .openai }
+    private var canSend: Bool {
+        guard !connectionSheet, request == nil,
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if usesAPI { return preferences.endpoint.components != nil && !preferences.modelID.isEmpty }
+        return available[preferences.service.rawValue] == true
+    }
+    private var service: Binding<AIService> {
+        Binding(get: { preferences.service }, set: { next in
+            guard next != preferences.service, request == nil else { return }
+            resetConnection()
+            options = nil
+            preferences.service = next
+            if next == .openai && preferences.endpoint.address.isEmpty { connectionSheet = true }
+        })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Picker(tr("AI Tool"), selection: $selected) {
-                    ForEach(["codex", "claude", "gemini"], id: \.self) { id in
-                        Text((agents[id] ?? id) + (available[id] == false ? tr(" (not installed)") : "")).tag(id)
-                    }
-                }
-                .labelsHidden().frame(width: 165).disabled(request != nil)
-                .onChange(of: selected) { _, _ in reset() }
-                Text(core.name).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
-                if let finished {
-                    Button(tr("Compare with Selection")) { desk.suggest(finished) }
-                    if offered > 0 {
-                        Button(tr("Review Files ({0})", offered)) { desk.offerFiles(finished) }
-                            .help(tr("Review file changes before saving."))
-                    }
-                }
-                Button(tr("New Chat")) { reset() }.disabled(request != nil)
-                Button(tr("Close"), action: close)
+            header
+            modelControls
+            conversation
+            if !error.isEmpty {
+                Text(verbatim: error).foregroundStyle(.red).lineLimit(2).help(error).textSelection(.enabled)
             }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(turns) { turn in
-                            Text(turn.question).font(.body.weight(.semibold))
-                            Text(turn.response.isEmpty ? tr("Waiting…") : turn.response).textSelection(.enabled)
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .onChange(of: turns.last?.response) { _, _ in proxy.scrollTo("bottom") }
-            }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
-            HStack {
-                TextField("", text: $draft, axis: .vertical)
-                    .accessibilityLabel(tr("Message"))
-                    .help(tr("Message"))
-                    .lineLimit(1...5).textFieldStyle(.roundedBorder)
-                Toggle(tr("Create App"), isOn: $appRequest).toggleStyle(.button).disabled(request != nil)
-                    .help(tr("Review proposed HTML files before saving."))
-                if request != nil {
-                    Button(tr("Stop")) { request?.cancel() }
-                } else {
-                    Button(tr("Send")) {
-                        if confirmed { send() } else { confirming = true }
-                    }
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(available[selected] != true || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .confirmationDialog(tr("Send to {0}?", agents[selected] ?? selected), isPresented: $confirming,
-                                            titleVisibility: .visible) {
-                            Button(tr("Send")) { confirmed = true; send() }
-                            Button(tr("Cancel"), role: .cancel) {}
-                        } message: {
-                            Text(tr("Your message and notes may be sent to the provider. Direct edits by the tool bypass review."))
-                        }
-                }
+            composer
+        }
+        .padding(14).frame(minHeight: 160, idealHeight: 300)
+        .onAppear {
+            if !loaded {
+                preferences = AssistantPreferences.load()
+                loaded = true
             }
         }
-        .padding(14).frame(minHeight: 160, idealHeight: 280)
+        .onChange(of: preferences) { _, value in value.save() }
         .task {
             do { available = try await core.get([String: Bool].self, "agentAvailability") }
-            catch { self.error = error.localizedDescription }
+            catch { if !Task.isCancelled && !usesAPI { self.error = error.localizedDescription } }
         }
-        .onDisappear { request?.cancel(); release() }
+        .task(id: loaded ? [preferences.service.rawValue, preferences.modelID] : []) {
+            guard loaded else { return }
+            let previousEffort = preferences.effortID
+            do {
+                // Only local presets are looked up while typing.
+                try await Task.sleep(for: .milliseconds(160))
+                let fields = ["agent": preferences.service.rawValue, "model": preferences.modelID]
+                let choices = try await core.get(AgentOptions.self, "agentOptions", fields)
+                try Task.checkCancellation()
+                options = choices
+                let effort = preferences.effortID
+                if !effort.isEmpty && !choices.efforts.contains(effort) &&
+                    (choices.efforts.isEmpty || previousEffort == effort) {
+                    preferences.effort = ""
+                }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+        .sheet(isPresented: $connectionSheet) {
+            APISettings(endpoint: preferences.endpoint, key: apiKey) { endpoint, key in
+                guard endpoint != preferences.endpoint || key != apiKey else { return }
+                resetConnection()
+                preferences.endpoint = endpoint
+                apiKey = key
+            }
+        }
+        .onDisappear {
+            request?.cancel()
+            resetConnection()
+        }
     }
-    private func reset() {
+
+    private var header: some View {
+        HStack {
+            Picker(tr("AI Tool"), selection: service) {
+                ForEach(AIService.allCases, id: \.self) { tool in
+                    let missing = tool != .openai && available[tool.rawValue] == false
+                    Text(tool.title + (missing ? tr(" (not installed)") : "")).tag(tool)
+                }
+            }
+            .labelsHidden().frame(width: 165).disabled(request != nil)
+            if usesAPI {
+                Button { connectionSheet = true } label: {
+                    Label(preferences.endpoint.components?.host ?? tr("API Settings"), systemImage: "slider.horizontal.3")
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .disabled(request != nil)
+                .accessibilityLabel(tr("API Settings"))
+                .help(preferences.endpoint.address.isEmpty ? tr("API Settings") : preferences.endpoint.address)
+            } else {
+                Text(core.name).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button { resetChat() } label: {
+                Label(tr("New Chat"), systemImage: "square.and.pencil")
+            }
+            .labelStyle(.iconOnly).help(tr("New Chat")).disabled(request != nil)
+            Button(tr("Close"), action: close)
+        }
+    }
+
+    private var modelControls: some View {
+        HStack(spacing: 8) {
+            AssistantChoice(title: tr("Model"), prompt: usesAPI ? tr("Model ID") : tr("Default Model"),
+                            choices: remoteModels.isEmpty ? (options?.models ?? []) : remoteModels,
+                            allowsDefault: !usesAPI, value: $preferences.model)
+                .frame(minWidth: 90, maxWidth: .infinity)
+            if preferences.service != .gemini && options?.efforts.isEmpty != true {
+                AssistantChoice(title: tr("Reasoning Effort"), prompt: tr("Default Effort"),
+                                choices: options?.efforts ?? [], value: $preferences.effort)
+                    .frame(minWidth: 90, idealWidth: 145, maxWidth: 170)
+            }
+            if usesAPI {
+                if fetching != nil {
+                    ProgressView().controlSize(.small)
+                    Button(tr("Cancel")) { cancelFetch() }
+                } else {
+                    Button(action: fetchModels) {
+                        ViewThatFits(in: .horizontal) {
+                            Text(tr("Fetch Models"))
+                            Image(systemName: "arrow.down.circle")
+                        }
+                    }
+                    .accessibilityLabel(tr("Fetch Models")).help(tr("Fetch Models"))
+                    .disabled(preferences.endpoint.components == nil)
+                }
+            }
+        }
+        .disabled(request != nil)
+    }
+
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(turns) { turn in
+                        Text(verbatim: turn.question).font(.body.weight(.semibold)).textSelection(.enabled)
+                        Text(verbatim: turn.response.isEmpty ? tr("Waiting…") : turn.response)
+                            .foregroundStyle(turn.failed ? Color.red : Color.primary)
+                            .textSelection(.enabled)
+                    }
+                    if let finished {
+                        HStack {
+                            Button(tr("Compare with Selection")) { desk.suggest(finished) }
+                            if offered > 0 {
+                                Button(tr("Review Files ({0})", offered)) { desk.offerFiles(finished) }
+                                    .help(tr("Review file changes before saving."))
+                            }
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: turns.last?.response) { _, _ in proxy.scrollTo("bottom") }
+            .onChange(of: finished) { _, _ in proxy.scrollTo("bottom") }
+        }
+    }
+
+    private var composer: some View {
+        HStack {
+            TextField("", text: $draft, axis: .vertical)
+                .accessibilityLabel(tr("Message"))
+                .help(tr("Message"))
+                .lineLimit(1...5).textFieldStyle(.roundedBorder)
+            Toggle(tr("Create App"), isOn: $appRequest).toggleStyle(.button).disabled(request != nil)
+                .help(tr("Review proposed HTML files before saving."))
+            if request != nil {
+                Button(tr("Stop")) { request?.cancel() }
+            } else {
+                let destination = usesAPI ? preferences.endpoint.address : preferences.service.title
+                Button(tr("Send")) {
+                    if confirmed { send() } else { confirming = true }
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canSend)
+                .confirmationDialog(tr("Send to {0}?", destination), isPresented: $confirming,
+                                    titleVisibility: .visible) {
+                    Button(tr("Send")) { confirmed = true; send() }
+                    Button(tr("Cancel"), role: .cancel) {}
+                } message: {
+                    if usesAPI {
+                        Text(tr("The API receives your message and this chat’s history."))
+                    } else {
+                        Text(tr("Your message and notes may be sent to the provider. Direct edits by the tool bypass review."))
+                    }
+                }
+            }
+        }
+    }
+
+    private func cancelFetch() {
+        fetching?.cancel()
+        fetching = nil
+    }
+    private func fetchModels() {
+        guard usesAPI, preferences.endpoint.components != nil, fetching == nil, request == nil else { return }
+        let fields = preferences.endpoint.fields(key: apiKey)
+        error = ""
+        fetching = Task { @MainActor in
+            defer { if !Task.isCancelled { fetching = nil } }
+            do {
+                try Task.checkCancellation()
+                let list = try await core.get([String].self, "agentModels", fields)
+                try Task.checkCancellation()
+                var seen = Set<String>()
+                remoteModels = list.filter { !$0.isEmpty && seen.insert($0).inserted }
+                if remoteModels.isEmpty { error = tr("No models returned.") }
+            } catch {
+                if !Task.isCancelled { self.error = redacted(error.localizedDescription) }
+            }
+        }
+    }
+    private func resetConnection() {
+        cancelFetch()
+        apiKey = ""
+        remoteModels = []
+        resetChat()
+    }
+    private func resetChat() {
         release()
+        forget(session)
         turns = []
-        draft = ""
         session = ""
         confirmed = false
+        confirming = false
         error = ""
+    }
+    private func forget(_ previous: String) {
+        guard !previous.isEmpty else { return }
+        Task { try? await core.run("agentForget", ["session": previous]) }
     }
     private func release() {
         guard let finished else { return }
@@ -115,42 +275,74 @@ struct Assistant: View {
         offered = 0
         Task { try? await core.run("agentStop", ["id": finished]) }
     }
+    private func redacted(_ text: String) -> String {
+        apiKey.isEmpty ? text : text.replacingOccurrences(of: apiKey, with: "••••")
+    }
+
     private func send() {
+        guard canSend else { return }
+        cancelFetch()
         release()
-        // For an app, the core adds the rules of HTML apps and the form of an answer whose files can be reviewed.
-        var input: [String: Any] = ["agent": selected, "prompt": draft, "app": appRequest]
+        var input: [String: Any] = [
+            "agent": preferences.service.rawValue, "prompt": draft, "app": appRequest,
+            "model": preferences.modelID, "effort": preferences.effortID
+        ]
+        if usesAPI { input.merge(preferences.endpoint.fields(key: apiKey)) { _, new in new } }
         if !session.isEmpty { input["session"] = session }
         let fields = input
-        let index = turns.count
-        turns.append(Turn(question: draft))
+        let turn = Turn(question: draft)
+        turns.append(turn)
         draft = ""
         error = ""
         request = Task { @MainActor in
             var id: String?
             do {
+                try Task.checkCancellation()
                 let handle = try await core.get(AgentID.self, "agentStart", fields)
                 id = handle.id
                 while !Task.isCancelled {
                     let reply = try await core.get(Reply.self, "agentRead", ["id": handle.id])
-                    turns[index].response = reply.text
+                    guard !Task.isCancelled, turns.last?.id == turn.id else {
+                        if let unused = reply.session, unused != session { forget(unused) }
+                        break
+                    }
+                    if reply.closed && !reply.success {
+                        failed(turn, message: reply.text.isEmpty ? tr("No response.") : reply.text)
+                        break
+                    }
+                    if turns.last?.response != reply.text {
+                        let index = turns.count - 1
+                        turns[index].response = reply.text
+                    }
                     if reply.closed {
-                        if reply.success && !Task.isCancelled {
-                            session = reply.session ?? ""
-                            finished = handle.id
-                            offered = reply.files?.count ?? 0
-                            id = nil
-                        }
-                        else { error = tr("Cannot run the AI tool. Check the CLI sign-in.") }
+                        let next = reply.session ?? ""
+                        if next != session { forget(session); session = next }
+                        finished = handle.id
+                        offered = reply.files?.count ?? 0
+                        id = nil
                         break
                     }
                     try await Task.sleep(for: .milliseconds(150))
                 }
-            } catch is CancellationError { }
-            catch { self.error = error.localizedDescription }
+            } catch is CancellationError {} catch {
+                if !Task.isCancelled {
+                    failed(turn, message: error.localizedDescription)
+                    if id == nil && draft.isEmpty { draft = turn.question }
+                }
+            }
             if let id { try? await core.run("agentStop", ["id": id]) }
-            if Task.isCancelled && turns[index].response.isEmpty { turns[index].response = tr("Stopped") }
+            if Task.isCancelled, turns.last?.id == turn.id, turns.last?.response.isEmpty == true {
+                failed(turn, message: tr("Stopped"))
+            }
             request = nil
         }
+    }
+
+    private func failed(_ turn: Turn, message: String) {
+        guard turns.last?.id == turn.id else { return }
+        let index = turns.count - 1
+        turns[index].response = redacted(message)
+        turns[index].failed = true
     }
 }
 

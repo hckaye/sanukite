@@ -1,18 +1,26 @@
 use super::*;
 use crate::commands::message;
 
+mod options;
+pub(crate) use options::{AgentSettings, Controls};
+
 impl Ui {
-    fn agent_name(&self) -> &'static str {
-        match self.agent.active() {
-            Some(1) => "claude",
-            Some(2) => "gemini",
-            _ => "codex",
-        }
-    }
     pub fn reset_chat(&self) {
-        self.conversation.take();
+        let job = self.job.take();
+        let session = self.conversation.take();
         clear(&self.messages);
-        self.prompt.buffer().set_text("");
+        if job.is_some() || session.is_some() {
+            let root = self.root();
+            self.spawn(move |_| async move {
+                if let Some(id) = job {
+                    Self::call_at(&root, "agentStop", json!({"id":id})).await?;
+                }
+                if let Some(id) = session {
+                    Self::call_at(&root, "agentForget", json!({"session":id})).await?;
+                }
+                Ok(())
+            });
+        }
     }
     pub async fn stop_agent(&self) -> Result<()> {
         if let Some(id) = self.job.take() {
@@ -21,42 +29,20 @@ impl Ui {
         Ok(())
     }
     pub fn wire_agent(&self) {
-        let ui = self.clone();
-        self.agent.connect_changed(move |_| {
-            ui.spawn(|ui| async move {
-                ui.stop_agent().await?;
-                ui.reset_chat();
-                ui.check_agents().await
-            })
-        });
+        self.wire_options();
         let ui = self.clone();
         self.send.connect_clicked(move |_| {
             ui.spawn(|ui| async move {
                 if ui.sending.replace(true) {
                     return Ok(());
                 }
-                ui.send.set_sensitive(false);
-                ui.agent.set_sensitive(false);
-                ui.prompt.set_editable(false);
+                ui.update_agent_controls();
                 let result = ui.query_agent().await;
-                ui.send.set_sensitive(true);
-                ui.agent.set_sensitive(true);
-                ui.prompt.set_editable(true);
                 ui.sending.set(false);
+                ui.update_agent_controls();
                 result
             })
         });
-    }
-    async fn check_agents(&self) -> Result<()> {
-        let available = self.call("agentAvailability", json!({})).await?;
-        let ready = available[self.agent_name()].as_bool().unwrap_or_default();
-        self.send.set_sensitive(ready && !self.sending.get());
-        if !ready {
-            self.report(t("The selected command-line tool is not installed."));
-        } else {
-            self.report("");
-        }
-        Ok(())
     }
     pub async fn toggle_agent(&self) -> Result<()> {
         self.chat.set_visible(!self.chat.is_visible());
@@ -72,30 +58,36 @@ impl Ui {
             .text(&input.start_iter(), &input.end_iter(), true)
             .to_string();
         ensure!(!prompt.trim().is_empty(), t("Enter a message."));
-        let name = self.agent_name();
+        let mut request = self.assistant.request()?;
+        let title = self.assistant.title();
         let root = self.root();
         let session = self.conversation.borrow().clone();
-        if session.is_none() && !self.confirm(t("Send to AI"),
-            &tr!("{1}\n{0} may send your message and notes it reads to the AI provider. Direct file edits bypass MCP approval.", name,root.display()),t("Send")).await{return Ok(())}
+        if session.is_none()
+            && !self
+                .confirm(
+                    t("Send to AI"),
+                    &self.assistant.confirm_text(&root),
+                    t("Send"),
+                )
+                .await
+        {
+            return Ok(());
+        }
         self.save().await?;
         self.stop_agent().await?;
         // For an app, the core adds the rules of HTML apps and the form of an answer whose
         // files can be reviewed.
-        let app = self.app_request.is_active();
-        let started = self
-            .call(
-                "agentStart",
-                json!({"agent":name,"prompt":prompt,"session":session,"app":app}),
-            )
-            .await?;
+        request["prompt"] = json!(prompt);
+        request["session"] = json!(session);
+        request["app"] = json!(self.app_request.is_active());
+        let started = self.call("agentStart", request).await?;
         let id = started["id"]
             .as_str()
             .context(t("Could not start the assistant."))?
             .to_owned();
         self.job.replace(Some(id.clone()));
-        input.set_text("");
         self.messages.append(&message(&tr!("You\n{0}", prompt)));
-        self.messages.append(&caption(name));
+        self.messages.append(&caption(&title));
         let output = message(t("Running…"));
         self.messages.append(&output);
         loop {
@@ -104,12 +96,18 @@ impl Ui {
                 output.set_text(t("Stopped"));
                 break;
             }
-            let result = self.call("agentRead", json!({"id":id})).await?;
+            let result = self.call("agentRead", json!({"id":id})).await;
+            if self.job.borrow().as_ref() != Some(&id) || self.root() != root {
+                output.set_text(t("Stopped"));
+                break;
+            }
+            let result = result?;
             if let Some(text) = result["text"].as_str().filter(|s| !s.is_empty()) {
                 output.set_text(text)
             }
             if result["closed"] == true {
                 if result["success"] == true {
+                    input.set_text("");
                     self.conversation.replace(
                         result["session"]
                             .as_str()

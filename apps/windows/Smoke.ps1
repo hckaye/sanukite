@@ -24,8 +24,8 @@ if ((Test-Path -LiteralPath $fixture) -and (Get-Command rustc -ErrorAction Silen
 }
 try {
     $process = Start-Process -FilePath $exe -ArgumentList '--smoke' -WindowStyle Hidden -PassThru -Environment $variables
-    # The run includes real WebView2 pages. A slow machine needs more than the usual ten seconds.
-    if (-not $process.WaitForExit(90000)) {
+    # The suite starts WebView2 with a fresh profile, the local API fixture and the sync server.
+    if (-not $process.WaitForExit(180000)) {
         $process.Kill()
         throw 'Smoke test timeout'
     }

@@ -584,6 +584,7 @@ impl Ui {
                     t("A source file has unsaved changes.")
                 );
                 self.stop_agent().await?;
+                self.flush_options()?;
                 self.close.set(true);
                 self.win.close();
             }

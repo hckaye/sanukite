@@ -37,7 +37,9 @@ Windows では Ctrl+N で新規作成、Ctrl+O で保管庫の検索、Ctrl+F �
 
 [Vault 内の HTML アプリ](docs/vault-apps.md) として、Vault に置いた HTML をタブに表示し、ソースの編集に切り替えられます。Windows と Linux では、利用者が許可した版に限って JavaScript を実行します。アプリが読めるのは利用者が選んだノートだけで、変更は差分を確認して承認するまで保存しません。Mac、iPhone、iPad、Android ではスクリプトを実行せず、表示とソースの編集だけを行います。動作を確認したのは Windows、仮想環境の Linux、Android のエミュレータです。Apple 向けは CI でビルドし、シミュレータの試験で、スクリプトを止める応答とソースの保存を確かめました。画面への描画は確かめていません。Ubuntu 24.04 では [AppArmor のプロファイル](docs/linux.md#ubuntu-2404-の-apparmor-プロファイル)が必要です。OS ごとの確認状況は[実装の状況](docs/vault-apps.md#実装の状況)にまとめています。
 
-PC の AI パネルで **Codex、Claude Code、Gemini CLI** を選びます。利用する CLI を別途インストールして認証してください。依頼、回答の続き、停止、選択範囲の変更提案を扱います。「アプリ作成」を有効にして依頼すると、回答に含まれる HTML・CSS・JavaScript を差分で確認してから保存できます。CLI が対象のノートを外部に送信する場合があります。信頼する Vault で送信先と入力範囲を確認してください。
+PC の [AI パネル](docs/clients.md#pc-の-ai-パネル)で **Codex、Claude Code、Gemini CLI、OpenAI 互換 API** を選べます。パネル内でモデルと、対応するモデルでは推論量を切り替えられます。CLI は事前にインストールと認証が必要です。互換 API は接続先の URL とモデル ID を指定します。API キーはディスクに保存しません。
+
+回答は本文の選択範囲と比較できます。「アプリ作成」で受け取った HTML・CSS・JavaScript は、差分を確認してから保存できます。
 
 PC では拡張や MCP から届いた提案を提案元ごとに確認し、ノートを選んで一括承認・却下できます。承認済みの変更を取り消すときは、その後に編集したノートを保護します。
 

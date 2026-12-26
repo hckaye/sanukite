@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Storage;
 using Windows.System;
 
@@ -13,6 +14,9 @@ public sealed partial class Workspace
     private string[] folders = [];
     private Dictionary<string,DateTime> modified = [];
     private Row? dragged;
+    private uint dragPointer;
+    private Grid? dropHighlight;
+    private Brush? dropBackground;
 
     private static bool IsValidName(string name) =>
         !string.IsNullOrWhiteSpace(name) && name == name.Trim() && !name.StartsWith('.') &&
@@ -30,13 +34,13 @@ public sealed partial class Workspace
         return path;
     }
 
-    private void RevealFolder(string folder)
+    private void RevealFolder(string folder, bool refresh = true)
     {
         if (panelsReady && Query.Text.Length > 0) Query.Text = "";
         bool changed = false;
         for (; folder.Length > 0; folder = ParentPath(folder))
             changed |= session.Collapsed.Remove(folder);
-        if (changed) RefreshTree();
+        if (changed && refresh) RefreshTree();
     }
 
     private Row? RowAt(object? source)
@@ -51,6 +55,9 @@ public sealed partial class Workspace
 
     private void ConfigureExplorer()
     {
+        // Keep row coordinates stable during folder expansion, moves and search updates.
+        FileList.ItemContainerTransitions = new();
+        FileList.ItemsSource = visibleRows;
         FileList.ContextRequested += (_, e) =>
         {
             if (!ready || dialogOpen || composing || sourceComposing) return;
@@ -61,55 +68,163 @@ public sealed partial class Workspace
             if (pointer) menu.ShowAt(FileList, point);
             else menu.ShowAt(row != null && FileList.ContainerFromItem(row) is FrameworkElement item ? item : FileList);
         };
-        FileList.AllowDrop = FileList.CanDragItems = true;
+        TreeHeader.AllowDrop = FileList.AllowDrop = FileList.CanDragItems = true;
+        FileList.ContainerContentChanging += (_, e) =>
+        {
+            var item = e.ItemContainer;
+            item.AllowDrop = !e.InRecycleQueue && e.Item is Row { IsFolder: true };
+            if (dropHighlight != null && item.ContentTemplateRoot == dropHighlight) HighlightDrop(null);
+        };
+        FileList.AddHandler(PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (e.GetCurrentPoint(FileList).Properties.IsLeftButtonPressed) dragPointer = e.Pointer.PointerId;
+        }), true);
         FileList.DragItemsStarting += (_, e) =>
         {
-            if (e.Items.FirstOrDefault() is not Row { Source: false } row || composing || sourceComposing ||
-                navigating || displayedQuery != Query.Text.Trim()) { e.Cancel = true; return; }
+            if (!ready || e.Items.FirstOrDefault() is not Row { Source: false } row || composing || sourceComposing ||
+                navigating || dialogOpen || closing || displayedQuery != Query.Text.Trim()) { e.Cancel = true; return; }
             dragged = row;
             e.Data.SetData("application/x-sanukite-vault-item", "1");
             e.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Link;
         };
-        FileList.DragItemsCompleted += (_, _) => dragged = null;
-        Editor.DragOver += (_, e) =>
+        FileList.DragItemsCompleted += (_, _) => EndDrag();
+        // A quick drag can release the pointer before WinUI starts routing DragOver and Drop.
+        // Whichever event completes the move first clears the drag so it cannot run twice.
+        Shell.AddHandler(PointerMovedEvent, new PointerEventHandler(TrackTreeDrag), true);
+        Shell.AddHandler(PointerReleasedEvent, new PointerEventHandler(FinishTreeDrag), true);
+        // Native item presenters can handle routed drag events before they reach the list.
+        foreach (UIElement area in new UIElement[] { FileList, TreeHeader })
         {
+            area.AddHandler(UIElement.DragEnterEvent, new DragEventHandler(PreviewMove), true);
+            area.AddHandler(UIElement.DragOverEvent, new DragEventHandler(PreviewMove), true);
+            area.AddHandler(UIElement.DragLeaveEvent, new DragEventHandler((_, _) => HighlightDrop(null)), true);
+            area.AddHandler(UIElement.DropEvent, new DragEventHandler(DropEntry), true);
+        }
+        Editor.AddHandler(UIElement.DragOverEvent, new DragEventHandler((_, e) =>
+        {
+            HighlightDrop(null);
             e.Handled = true;
             e.AcceptedOperation = CanEdit && dragged is { IsFolder: false } ? DataPackageOperation.Link : DataPackageOperation.None;
             if (e.AcceptedOperation == DataPackageOperation.Link) e.DragUIOverride.Caption = Tr("Insert link");
-        };
-        Editor.Drop += (_, e) =>
+        }), true);
+        Editor.AddHandler(UIElement.DropEvent, new DragEventHandler((_, e) =>
         {
             e.Handled = true;
             if (!CanEdit || dragged is not { IsFolder: false } row) return;
             e.AcceptedOperation = DataPackageOperation.Link;
-            dragged = null;
-            var doc = Editor.TextDocument;
-            int at = CharacterAt(e.GetPosition(Editor));
-            doc.Selection.SetRange(at, at);
-            Insert(LinkFor(row));
-        };
-        FileList.DragOver += (_, e) =>
-        {
-            if (!DropTarget(e, out var folder)) return;
-            e.AcceptedOperation = DataPackageOperation.Move;
-            e.DragUIOverride.Caption = Tr("Move to {0}", folder == "" ? vault.Name : folder);
-            e.Handled = true;
-        };
-        FileList.Drop += (_, e) =>
-        {
-            if (dragged is not { } row || !DropTarget(e, out var folder)) return;
-            dragged = null;
-            e.AcceptedOperation = DataPackageOperation.Move;
-            e.Handled = true;
-            Guard(() => Navigate(() => MoveInto(row, folder)));
-        };
+            DropLink(row, e.GetPosition(Editor));
+        }), true);
     }
 
-    private bool DropTarget(DragEventArgs e, out string folder)
+    private static bool Over(PointerRoutedEventArgs e, FrameworkElement element)
     {
-        var target = RowAt(e.OriginalSource);
-        folder = target == null ? "" : target.IsFolder ? target.Path : ParentPath(target.Path);
-        return dragged is { Editable: true } from && target?.Path != from.Path && CanMoveInto(from, folder);
+        var p = e.GetCurrentPoint(element).Position;
+        return element.Visibility == Visibility.Visible && p.X >= 0 && p.Y >= 0 &&
+            p.X < element.ActualWidth && p.Y < element.ActualHeight;
+    }
+    private void TrackTreeDrag(object sender, PointerRoutedEventArgs e)
+    {
+        if (dragged is not { } row || e.Pointer.PointerId != dragPointer) return;
+        DropTarget(row, Over(e, TreeHeader), e.GetCurrentPoint(FileList).Position, out _, out var zone);
+        HighlightDrop(zone);
+    }
+    private void FinishTreeDrag(object sender, PointerRoutedEventArgs e)
+    {
+        if (dragged is not { } row || e.Pointer.PointerId != dragPointer ||
+            e.GetCurrentPoint(FileList).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        if (CanEdit && !row.IsFolder && Over(e, Editor))
+            DropLink(row, e.GetCurrentPoint(Editor).Position);
+        else
+            DropMove(row, Over(e, TreeHeader), e.GetCurrentPoint(FileList).Position);
+    }
+    private void DropLink(Row row, Point point)
+    {
+        EndDrag();
+        int at = CharacterAt(point);
+        Editor.TextDocument.Selection.SetRange(at, at);
+        Insert(LinkFor(row));
+    }
+    private void EndDrag()
+    {
+        dragged = null;
+        dragPointer = 0;
+        HighlightDrop(null);
+    }
+    private void HighlightDrop(Grid? zone)
+    {
+        if (dropHighlight == zone) return;
+        if (dropHighlight != null) dropHighlight.Background = dropBackground;
+        dropHighlight = zone;
+        dropBackground = zone?.Background;
+        if (zone != null) zone.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 43, 104, 89));
+    }
+    // The original source can be the list's ScrollViewer, even over a folder.
+    // Hit-test the full width of a realized row, including its indentation.
+    private bool TryDropRow(Point point, out ListViewItem? hit)
+    {
+        hit = null;
+        if (point.X < 0 || point.X >= FileList.ActualWidth || point.Y < 0 || point.Y >= FileList.ActualHeight ||
+            FileList.ItemsPanelRoot is not { } panel) return false;
+        // The panel's visible index range can lag the layout after a branch is folded.
+        bool belowLast = false;
+        foreach (var child in panel.Children)
+        {
+            if (child is not ListViewItem { Visibility: Visibility.Visible, ActualHeight: > 0 } item) continue;
+            double y = item.TransformToVisual(FileList).TransformPoint(default).Y;
+            if (point.Y < y) continue;
+            int index = FileList.IndexFromContainer(item);
+            if (index < 0 || index >= visibleRows.Count) continue;
+            if (point.Y < y + item.ActualHeight) { hit = item; return true; }
+            if (index == visibleRows.Count - 1) belowLast = true;
+        }
+        return belowLast;
+    }
+    private bool DropTarget(Row from, bool header, Point point, out string folder, out Grid? zone)
+    {
+        folder = "";
+        zone = null;
+        if (!from.Editable || !ready || composing || sourceComposing || navigating || dialogOpen || closing ||
+            displayedQuery != Query.Text.Trim()) return false;
+        ListViewItem? hit = null;
+        if (!header && !TryDropRow(point, out hit)) return false;
+        if (hit != null)
+        {
+            var target = visibleRows[FileList.IndexFromContainer(hit)];
+            folder = target.IsFolder ? target.Path : ParentPath(target.Path);
+            if (!target.IsFolder && folder != "")
+            {
+                string parent = folder;
+                hit = FileList.ItemsPanelRoot.Children.OfType<ListViewItem>()
+                    .FirstOrDefault(i => i.Content is Row { IsFolder: true } r && r.Path == parent) ?? hit;
+            }
+        }
+        if (!CanMoveInto(from, folder)) return false;
+        zone = folder == "" ? TreeHeader : hit?.ContentTemplateRoot as Grid;
+        return true;
+    }
+    private void PreviewMove(object sender, DragEventArgs e)
+    {
+        if (dragged is not { } row) return;
+        bool valid = DropTarget(row, ReferenceEquals(sender, TreeHeader), e.GetPosition(FileList), out var folder, out var zone);
+        HighlightDrop(zone);
+        e.AcceptedOperation = valid ? DataPackageOperation.Move : DataPackageOperation.None;
+        if (valid) e.DragUIOverride.Caption = Tr("Move to {0}", folder == "" ? vault.Name : folder);
+        e.Handled = true;
+    }
+    private void DropEntry(object sender, DragEventArgs e)
+    {
+        if (dragged is not { } row) return;
+        e.Handled = true;
+        e.AcceptedOperation = DropMove(row, ReferenceEquals(sender, TreeHeader), e.GetPosition(FileList))
+            ? DataPackageOperation.Move : DataPackageOperation.None;
+    }
+    private bool DropMove(Row row, bool header, Point point)
+    {
+        bool valid = DropTarget(row, header, point, out var folder, out _);
+        EndDrag();
+        if (valid) Guard(() => Navigate(() => MoveInto(row, folder)));
+        return valid;
     }
     private static bool CanMoveInto(Row row, string folder) =>
         folder != ParentPath(row.Path) && (!row.IsFolder || !Within(folder, row.Path));
@@ -223,9 +338,9 @@ public sealed partial class Workspace
         var path = await AskName(Tr("New folder"), AvailableName(parent, Tr("Untitled"), ""), true, Tr("Create"));
         if (path == null) return;
         await vault.Run("createFolder", new() { ["path"] = path });
-        RevealFolder(path);
+        RevealFolder(path, refresh: false);
         await Refresh();
-        if (FileList.ItemsSource is List<Row> rows && rows.FirstOrDefault(r => r.Path == path) is { } row)
+        if (visibleRows.FirstOrDefault(r => r.Path == path) is { } row)
         {
             FileList.SelectedItem = row;
             FileList.ScrollIntoView(row);
@@ -256,7 +371,7 @@ public sealed partial class Workspace
         var to = AvailableName(ParentPath(path), Tr("{0} copy", Path.GetFileNameWithoutExtension(path)), ".md");
         var copy = await vault.Call<Note>("duplicate", new() { ["path"] = path, ["to"] = to, ["version"] = note.Version });
         RememberBack();
-        RevealFolder(ParentPath(to));
+        RevealFolder(ParentPath(to), refresh: false);
         LoadNote(copy);
         await Refresh();
         ScheduleSync();
@@ -321,7 +436,7 @@ public sealed partial class Workspace
     }
     private async Task FinishMove(string path, LinkChanges? changes)
     {
-        RevealFolder(ParentPath(path));
+        RevealFolder(ParentPath(path), refresh: false);
         UpdateTitle();
         if (!IsSmoke) prefs.Persist();
         await Refresh();

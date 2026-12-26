@@ -43,6 +43,93 @@ public sealed partial class Workspace
             $"{where}: {heard.Length} controls have a name for a screen reader" + (nameless.Length == 0 ? "" : ", except " + string.Join(", ", nameless)));
     }
 
+    private async Task CheckAiPanel(Func<string, Task<ContentDialog>> opened, Func<DependencyObject, IEnumerable<DependencyObject>> inside, Action<bool, string> check)
+    {
+        static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
+        Button ActionOf(ContentDialog dialog, string title) => inside(dialog).OfType<Button>().First(b => b.Content as string == Tr(title));
+        async Task Select(int index)
+        {
+            AgentProvider.SelectedIndex = index;
+            await Until(() => Task.FromResult(AgentProvider.IsEnabled && AgentEffort.IsEnabled && Provider == Agents[index]
+                && (index != 3 || EndpointButton.Visibility == Visibility.Visible && SendButton.IsEnabled)), "provider choices");
+        }
+        await Select(1);
+        AgentModel.SelectedItem = "sonnet";
+        await Until(() => Task.FromResult(SelectedModel == "sonnet" && AgentEffort.IsEnabled), "Claude model");
+        AgentEffort.SelectedIndex = Array.IndexOf(efforts, "high") + 1;
+        Prompt.Text = "下書き";
+        await Select(2);
+        check(AgentEffort.Visibility == Visibility.Collapsed && Prompt.Text == "下書き", "Gemini has no effort control and changing service keeps the unsent message");
+        await Select(1);
+        check(SelectedModel == "sonnet" && SelectedEffort == "high", "The model and effort follow the provider");
+
+        using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        server.Start();
+        var endpoint = $"http://{server.LocalEndpoint}/custom/v1";
+        async Task<string> Reply(string payload)
+        {
+            using var client = await server.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            using var stream = client.GetStream();
+            using var reader = new StreamReader(stream, System.Text.Encoding.ASCII);
+            var path = await reader.ReadLineAsync();
+            int length = 0;
+            bool auth = false;
+            while (await reader.ReadLineAsync() is { Length: > 0 } line)
+            {
+                if (line.StartsWith("content-length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(line.Split(':')[1]);
+                if (line.Equals("authorization: Bearer local-test-key", StringComparison.OrdinalIgnoreCase)) auth = true;
+            }
+            var body = new char[length];
+            if (length != 0) await reader.ReadBlockAsync(body);
+            var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
+            await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n"));
+            await stream.WriteAsync(bytes);
+            check(auth, "An explicitly configured API key is sent to the test server");
+            return path + "\n" + new string(body);
+        }
+        await Select(3);
+        var setup = ConfigureEndpoint();
+        var dialog = await opened(Tr("API settings"));
+        T Field<T>(string key) where T : DependencyObject => inside(dialog).OfType<T>()
+            .First(n => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(n) == Tr(key));
+        var address = Field<TextBox>("Endpoint URL");
+        var key = Field<PasswordBox>("API key (optional, kept in memory)");
+        var model = Field<ComboBox>("Model ID");
+        address.Text = endpoint + "/responses";
+        await Until(() => Task.FromResult(Field<ComboBox>("API type").SelectedIndex == 1), "infer Responses from URL");
+        key.Password = "old";
+        address.Text = endpoint + "/chat/completions";
+        await Until(() => Task.FromResult(key.Password == "" && Field<ComboBox>("API type").SelectedIndex == 0), "clear the previous endpoint key");
+        check(!server.Pending(), "Setting an endpoint does not initiate a request");
+        key.Password = "local-test-key";
+        var get = Reply("""{"data":[{"id":"local/one"},{"id":"local/two"}]}""");
+        Invoke(ActionOf(dialog, "Fetch models"));
+        check((await get).StartsWith("GET /custom/v1/models "), "Model discovery uses the configured base URL");
+        await Until(() => Task.FromResult(model.Items.Count == 2 && model.IsEnabled), "two API models");
+        model.IsDropDownOpen = false;
+        model.SelectedIndex = 1;
+        if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1") await CaptureFixture("endpoint", dialog);
+        Invoke(ActionOf(dialog, "Apply"));
+        await setup;
+        check(SelectedModel == "local/two" && AgentModel.SelectedItem as string == SelectedModel &&
+            !System.Text.Json.JsonSerializer.Serialize(prefs, WireJson.Default.Preferences).Contains("local-test-key"),
+            "The selected model reaches the panel and the key stays out of session settings");
+        AgentEffort.SelectedIndex = Array.IndexOf(efforts, "high") + 1;
+        var post = Reply("""{"choices":[{"message":{"content":"接続確認"}}]}""");
+        var sendingTest = SendPrompt();
+        var confirmation = await opened(Tr("Send to {0}", AgentProvider.SelectedItem));
+        Invoke(ActionOf(confirmation, "Send"));
+        await sendingTest;
+        string sent = await post;
+        check(sent.StartsWith("POST /custom/v1/chat/completions ") && sent.Contains("\"model\":\"local/two\"")
+            && sent.Contains("\"reasoning_effort\":\"high\""), "The selected API model and effort reach the endpoint");
+        await Until(() => Task.FromResult(finished != null), "local API answer");
+        check(answer?.Text == "接続確認" && conversation != null, "The API reply is available for review");
+        await ClearChat();
+        await Select(0);
+        check(apiKey == "" && AgentModel.SelectedIndex == 0 && SelectedEffort == "", "API credentials and model stay with their provider");
+    }
+
     private async Task CheckSpoken(Action<bool, string> check)
     {
         async Task<ContentDialog> Opened(string title)
@@ -66,8 +153,11 @@ public sealed partial class Workspace
         }
 
         await ToggleAgent();
+        if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
+            await CaptureFixture("ai", AgentPane);
         CheckNames("The window with the agent", this, check, "コマンド", "変更案と履歴", "プラグイン", "設定", "ノートを検索", "保管庫のファイル",
-            "調べもの 000", "表示モード", "Markdown本文", Tr("Storage and sync"), "AIパネル", "メッセージ", "送信");
+            "調べもの 000", "表示モード", "Markdown本文", Tr("Storage and sync"), "AIパネル", "AIサービス", "モデル", "推論量", "メッセージ", "送信");
+        await CheckAiPanel(Opened, Inside, check);
         await ToggleAgent();
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
         await Dialog("設定", Settings, "外観", "文字サイズ");
@@ -108,6 +198,16 @@ public sealed partial class Workspace
             var font = Named<ComboBox>("Text font");
             var language = Named<ComboBox>("Language");
             var size = Named<NumberBox>("Font size");
+            var limitWidth = Named<ToggleSwitch>("Limit line width");
+            check(limitWidth.IsOn == !english && (english ? double.IsPositiveInfinity(Editor.MaxWidth) : Editor.MaxWidth == 880),
+                "Editor starts at full width and honors the optional line length limit");
+            if (english) limitWidth.IsOn = true;
+            else
+            {
+                var reset = Named<Button>(Tr("Reset {0}", Tr("Limit line width")));
+                ((IInvokeProvider)new ButtonAutomationPeer(reset)).Invoke();
+                await Until(() => Task.FromResult(!limitWidth.IsOn), "Reset removes the line length limit");
+            }
             if (english)
             {
                 Named<TextBox>("Search settings").Text = Tr("Text font");
@@ -131,6 +231,61 @@ public sealed partial class Workspace
         }
         await PreferencesDialog(true);
         await PreferencesDialog(false);
+        check(double.IsPositiveInfinity(Editor.MaxWidth), "Reset restores full editor width");
+    }
+
+    private async Task CheckExplorerMoves(Note note, Row directory, Action<bool, string> check)
+    {
+        Row Entry(string path) => visibleRows.Single(r => r.Path == path);
+        var source = FileList.ItemsSource;
+        FileList.SelectedItem = directory;
+        var item = FileList.ContainerFromItem(directory);
+        await Refresh();
+        check(ReferenceEquals(source, FileList.ItemsSource) && ReferenceEquals(item, FileList.ContainerFromItem(directory))
+            && ReferenceEquals(directory, FileList.SelectedItem), "Refreshing the same tree keeps the selected folder and its container");
+
+        async Task Move(string path, Row? target)
+        {
+            var row = Entry(path);
+            Windows.Foundation.Point point = default;
+            if (target != null)
+            {
+                FileList.ScrollIntoView(target);
+                FileList.UpdateLayout();
+                await Until(() => Task.FromResult(FileList.ContainerFromItem(target) is ListViewItem
+                    { IsLoaded: true, ActualHeight: > 0, AllowDrop: true, ContentTemplateRoot: Grid }), "realized folder drop target");
+                var hit = (ListViewItem)FileList.ContainerFromItem(target);
+                point = hit.TransformToVisual(FileList).TransformPoint(new(2, hit.ActualHeight / 2));
+            }
+            check(DropTarget(row, target == null, point, out var to, out var zone) &&
+                to == (target?.Path ?? "") && zone != null && (target != null || zone == TreeHeader),
+                $"A drop on {target?.Path ?? "the tree header"} resolves the destination");
+            HighlightDrop(zone);
+            check(dropHighlight == zone, "The destination is highlighted");
+            EndDrag();
+            await Navigate(() => MoveInto(row, to));
+        }
+
+        await Move(note.Path, directory);
+        check(current?.Path == "資料/文書.md" && session.Tabs.Contains(current.Path) && Source() == note.Text,
+            "A drop into an expanded folder follows the open note");
+        await Move("資料/文書.md", null);
+        check(current?.Path == note.Path && (await vault.Read(note.Path)).Text == note.Text,
+            "The tree header moves a note back to the vault root");
+
+        await vault.Run("createFolder", new() { ["path"] = "仕分け" });
+        await Refresh();
+        SelectRow(Entry(directory.Path));
+        var collapsed = Entry(directory.Path);
+        check(collapsed.Closed, "The drop target is collapsed");
+        await Move("仕分け", collapsed);
+        check(Entry("資料/仕分け").IsFolder && !Entry(directory.Path).Closed &&
+            !CanMoveInto(directory, "資料/仕分け") && !CanMoveInto(directory, directory.Path),
+            "A folder drop reveals the destination and rejects cycles");
+        await Move("資料/仕分け", null);
+        await vault.Run("deleteFolder", new() { ["path"] = "仕分け" });
+        await Refresh();
+        check(current?.Path == note.Path && Source() == note.Text, "Moving a different folder keeps the current note");
     }
 
     private async Task CheckEditorCommands(string folder, Action<bool, string> check)
@@ -142,7 +297,7 @@ public sealed partial class Workspace
         var other = await vault.Save(new("資料/下書き.md", "原文", ""));
         await Refresh();
         await Open(note.Path);
-        var rows = (List<Row>)FileList.ItemsSource;
+        var rows = (IEnumerable<Row>)FileList.ItemsSource;
         var directory = rows.Single(row => row.Path == "資料");
         var row = rows.Single(row => row.Path == other.Path);
         bool Has(Row? item, string name) => FileMenu(item).Items.OfType<MenuFlyoutItem>().Any(entry => entry.Text == name);
@@ -165,6 +320,7 @@ public sealed partial class Workspace
         check(labels.Contains("新規ノート") && labels.Contains("空のフォルダーを削除…") && current?.Path == note.Path,
             "The requested folder supplies the context menu while a different note stays open");
         menu.IsOpen = false;
+        await CheckExplorerMoves(note, directory, check);
         await Navigate(() => RenameNote(other, "資料/改訂.md"));
         check(current?.Path == note.Path && Source() == note.Text && (await vault.Read("資料/改訂.md")).Text == other.Text,
             "Rename on a different row keeps the current editor");

@@ -775,3 +775,49 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
     assert_eq!(history[1]["text"], "端末\n");
     server.abort();
 }
+
+#[test]
+fn everyday_note_actions_survive_reopen_and_keep_source_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("notes");
+    std::fs::create_dir(&root).unwrap();
+    let request = |mut r: serde_json::Value| {
+        r["root"] = json!(root);
+        r["stateDir"] = json!(tmp.path().join("local"));
+        sanukite::execute(&r)
+    };
+    let daily = json!({"op":"dailyNote", "date":"2028-02-29"});
+    assert!(request(json!({"op":"dailyNote","date":"2027-02-29"})).is_err());
+    let today = request(daily.clone()).unwrap();
+    assert_eq!(today["path"], "2028-02-29.md");
+    let saved =
+        request(json!({"op":"save","path":today["path"],"text":"朝","version":today["version"]}))
+            .unwrap();
+    assert_eq!(request(daily).unwrap(), saved);
+    let path = "テンプレート/日誌.md";
+    let body = "# {{title}}\n{{date}} {{time}}　{{date:YYYY年MM月DD日}} {{unknown}}";
+    let template = request(json!({"op":"save","path":path,"text":body,"version":""})).unwrap();
+    assert_eq!(
+        request(json!({"op":"templateList"})).unwrap(),
+        json!([path])
+    );
+    let expanded = request(json!({"op":"templateText","path":path,"title":"朝{{time}}","date":"2028-02-29","time":"09:45"})).unwrap();
+    assert_eq!(
+        expanded["text"],
+        "# 朝{{time}}\n2028-02-29 09:45　2028年02月29日 {{unknown}}"
+    );
+    assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), body);
+    assert_eq!(
+        request(json!({"op":"setBookmark","path":path,"enabled":true})).unwrap(),
+        json!([path])
+    );
+    request(json!({"op":"rename","path":path,"to":"テンプレート/日記.md","version":template["version"]})).unwrap();
+    request(json!({"op":"moveFolder","path":"テンプレート","to":"Templates"})).unwrap();
+    assert_eq!(
+        request(json!({"op":"bookmarks"})).unwrap(),
+        json!(["Templates/日記.md"])
+    );
+    request(json!({"op":"delete","path":"Templates/日記.md","version":template["version"]}))
+        .unwrap();
+    assert_eq!(request(json!({"op":"bookmarks"})).unwrap(), json!([]));
+}

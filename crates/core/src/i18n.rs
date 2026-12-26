@@ -166,6 +166,32 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn localized_messages_keep_every_argument() {
+        let argument = regex::Regex::new(r"\{[0-9]+\}").unwrap();
+        let arguments = |text: &str| {
+            let mut found = argument
+                .find_iter(text)
+                .map(|m| m.as_str().to_owned())
+                .collect::<Vec<_>>();
+            found.sort();
+            found
+        };
+        for catalog in [
+            CORE,
+            include_str!("../locales/apple.json"),
+            include_str!("../locales/android.json"),
+            include_str!("../locales/linux.json"),
+            include_str!("../locales/windows.json"),
+        ] {
+            let messages: HashMap<String, String> = serde_json::from_str(catalog).unwrap();
+            for (key, translation) in messages {
+                assert!(!translation.trim().is_empty(), "{key}");
+                assert_eq!(arguments(&key), arguments(&translation), "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn messages_do_not_need_a_vault_or_change_other_requests() {
         let call = |language: &str| {
             crate::execute(&json!({

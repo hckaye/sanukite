@@ -114,6 +114,7 @@ impl Vault {
             File::open(parent)?.sync_all()?;
         }
         self.finish(None)?;
+        self.move_bookmarks(path, to)?;
         let _ = self.index_ops("index", &json!({}));
         let mut result = json!({});
         self.suggest_links(&mut result, preview)?;

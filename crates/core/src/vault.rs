@@ -11,6 +11,7 @@ use std::{
 };
 use walkdir::WalkDir;
 mod folders;
+mod shortcuts;
 
 pub struct Vault {
     pub root: PathBuf,
@@ -170,6 +171,7 @@ impl Vault {
             fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
         }
         let db = db(&state.join("state.sqlite"), include_str!("state.sql"))?;
+        Self::upgrade_state(&db)?;
         let v = Self { root, state, db };
         if v.db.prepare("SELECT 1 FROM staged")?.exists([])? {
             let _lock = v.lock()?;
@@ -584,7 +586,7 @@ impl Vault {
         for (path, change, version, queued) in rows {
             let body =
                 self.db
-                    .query_row("SELECT body FROM staged WHERE id=?", [&change], |row| {
+                    .query_row("SELECT body FROM staged WHERE path=?", [&path], |row| {
                         row.get::<_, Option<Vec<u8>>>(0)
                     })?;
             // A save that ended between writing and renaming left its file beside the target.
@@ -612,6 +614,9 @@ impl Vault {
         let version = || field(r, "version");
         match op {
             "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
+            "bookmarks" | "setBookmark" | "dailyNote" | "templateList" | "templateText" => {
+                self.shortcuts(op, r)
+            }
             "folders" | "createFolder" | "deleteFolder" | "moveFolder" => self.folder_op(op, r),
             "read" => self.note(p()?),
             "readCurrent" => {
@@ -651,6 +656,8 @@ impl Vault {
                 let _lock = self.lock()?;
                 ensure!(!version()?.is_empty(), crate::t("Select a version."));
                 self.commit(p()?, version()?, None, true)?;
+                self.db
+                    .execute("DELETE FROM bookmarks WHERE path=?", [p()?])?;
                 Ok(Value::Null)
             }
             "rename" | "duplicate" => {
@@ -683,6 +690,7 @@ impl Vault {
                     return self.note(to);
                 }
                 self.commit(p()?, version()?, None, true)?;
+                self.move_bookmarks(p()?, to)?;
                 let mut renamed = self.note(to)?;
                 if suggest {
                     self.suggest_links(&mut renamed, preview)?;

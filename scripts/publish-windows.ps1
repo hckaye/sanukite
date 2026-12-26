@@ -30,7 +30,8 @@ try {
         Copy-Item -LiteralPath "$native/sanukite.pdb","$native/sanukite_plugin.pdb" -Destination "$dist/desktop"
     }
     ./apps/windows/Smoke.ps1 -Desktop "$dist/desktop"
-    ./scripts/test-ai.ps1 -Lib "$dist/desktop/sanukite.dll"
+    # Release the fixture's DLL before moving the package or testing a second configuration.
+    & "$PSHOME/pwsh.exe" -NoProfile -File ./scripts/test-ai.ps1 -Lib "$dist/desktop/sanukite.dll"
     ./scripts/test-plugins.ps1 -Cli "$dist/sanukite.exe"
     ./scripts/notices.ps1 -Destination $dist
     Copy-Item -LiteralPath docs/START-HERE.txt,docs/windows.md,docs/server-run.md,docs/verification.md -Destination $dist -Force

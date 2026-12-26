@@ -23,6 +23,18 @@ PC 版の完成時の配置案。初期の Windows・Linux では同じメニュ
 - **移動**　初期割当は Ctrl／Cmd + O でノートを開く、Ctrl／Cmd + P でコマンドを検索。ファイル名変更時は参照先が確定したリンクの更新内容をプレビューする。同名候補が複数あればユーザーが選ぶ。
 - **モバイル**　片手で検索、作成、戻る操作ができる下部操作列を用意する。入力中はキーボード上にリンク、チェックリスト、インデント、Undo を並べる。横長のタブレットでは左右ペインを復帰できる。同期中でもノートは書ける。
 
+### 他のエディターを参考にした操作
+
+| 操作 | 参考にした機能 | Sanukite での操作 |
+| --- | --- | --- |
+| ノートの整理 | [Obsidian のファイル一覧](https://obsidian.md/help/plugins/file-explorer) | 行を右クリックすると、そのノートを複製・移動できる。別のノートを編集中でも操作対象はクリックした行。フォルダーではその中への新規作成を選べる。スマートフォンでは長押しする。 |
+| 書体の変更 | [Obsidian の外観設定](https://obsidian.md/help/settings) | 設定で本文のフォントと文字サイズを変更する。Windows ではコード用の書体を別に選べる。 |
+| 設定の検索と復元 | [VS Code の設定](https://code.visualstudio.com/docs/configure/settings) | [Windows の設定画面](images/windows-settings.png)で「フォント」などの項目名を検索できる。既定値に戻すボタンは変更した項目の横に表示する。 |
+| 本文の検索と置換 | [VS Code の検索と置換](https://code.visualstudio.com/docs/editing/codebasics) | Windows と Linux では Ctrl+F で本文を検索し、Ctrl+H で置換する。保管庫全体の検索とは別に開く。 |
+| 毎日の記録 | Obsidian の[デイリーノート](https://obsidian.md/help/plugins/daily-notes)、[テンプレート](https://obsidian.md/help/plugins/templates)、[ブックマーク](https://obsidian.md/help/Plugins/Bookmarks) | 「今日のノートを開く」で保管庫直下の日付ファイルを開く。ひな形は「テンプレートを挿入」から選ぶ。ブックマークは保管庫ごとに端末内に保存する。 |
+
+操作の比較には[参加者による試験](ux-study.md)を使う。上の表は実装した操作を示しており、試験結果はまだない。
+
 ### 読み書きの互換性
 
 UTF-8 の Markdown、通常のリンク、`[[ノート#見出し|別名]]`、`![[画像.png]]`、タグ、チェックリスト、YAML フロントマターを優先する。既存ノートの改行形式、未知のプロパティ、未対応の構文を保持する。初回オープンだけで全ファイルを書き換えない。Canvas、Dataview 等の独自機能は初版で解釈せず、元ファイルや記述を残す。

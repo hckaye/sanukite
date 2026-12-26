@@ -62,6 +62,8 @@ macOS・Linux では `sh apps/android/build-native.sh` と `sh gradlew` を使�
 
 ### 設定
 
+[ノートを長押ししたときのメニュー](images/android-file-menu.png) ｜ [設定画面](images/android-settings.png)
+
 画面下の歯車から言語、テーマ、本文のフォント、文字サイズ、行間を変更する。言語は「システム設定に従う」「日本語」「English」から選べる。Android 13 以降は端末側のアプリの言語設定と連動する。
 
 Android 10 以降では、標準の書体に加えて端末のフォントを名前で検索できる。書体、文字サイズ、行間は見本と本文にすぐ反映される。「フォント設定をリセット」でこの 3 項目を元に戻せる。

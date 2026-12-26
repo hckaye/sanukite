@@ -453,8 +453,10 @@ public sealed partial class Workspace
     }
     private void Rename(object? sender = null, RoutedEventArgs? e = null)
     {
-        if (FocusedRow() is { Editable: true } row)
-            Guard(() => RenameEntry(row));
+        if (FocusedRow() is { } row)
+        {
+            if (row.Editable) Guard(() => RenameEntry(row));
+        }
         else if (!sheetVisible && current != null)
             Guard(() => RenameEntry(new Row(current.Path, "")));
     }

@@ -53,7 +53,11 @@ struct Library: View {
     private var browser: some View {
         ScrollViewReader { proxy in
             List(desk.treeRows, selection: $selected) { entry in
-                row(entry).tag(entry.path)
+                row(entry)
+                    #if os(macOS)
+                    .vaultDrag(entry, in: desk)
+                    #endif
+                    .tag(entry.path)
             }
             .listStyle(.sidebar)
             .contextMenu(forSelectionType: String.self) { selection in

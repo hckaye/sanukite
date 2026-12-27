@@ -190,6 +190,27 @@ pub(crate) fn caption(s: &str) -> gtk::Label {
     l
 }
 
+fn with_sidebar(sidebar: &gtk::Box, content: &gtk::Box, left: bool) -> gtk::Paned {
+    let pane = gtk::Paned::builder()
+        .orientation(Horizontal)
+        .start_child(if left { sidebar } else { content })
+        .end_child(if left { content } else { sidebar })
+        .resize_start_child(!left)
+        .resize_end_child(left)
+        .shrink_start_child(false)
+        .shrink_end_child(false)
+        .wide_handle(true)
+        .build();
+    named(
+        pane,
+        if left {
+            t("Sidebar")
+        } else {
+            t("Outline and links")
+        },
+    )
+}
+
 // On Wayland, GTK asks the compositor for the text input of the program when one of its input
 // contexts first has something to tell, and the note brought that about while the window
 // was laid out for its first frame. sway tells a text input that its window has the
@@ -234,10 +255,8 @@ pub(crate) fn start(app: &gtk::Application) {
         .default_width(1220)
         .default_height(790)
         .build();
-    let layout = gtk::Box::new(Horizontal, 0);
     let rail = gtk::Box::new(Vertical, 10);
     rail.add_css_class("rail");
-    rail.set_size_request(230, -1);
     let brand = caption("Sanukite");
     brand.set_hexpand(true);
     brand.add_css_class("brand");
@@ -293,7 +312,6 @@ pub(crate) fn start(app: &gtk::Application) {
     for b in [&palette, &changes, &drafts] {
         rail.append(b)
     }
-    layout.append(&rail);
     let main = gtk::Box::new(Vertical, 0);
     main.set_hexpand(true);
     let toolbar = gtk::Box::new(Horizontal, 3);
@@ -335,7 +353,6 @@ pub(crate) fn start(app: &gtk::Application) {
     banner.set_visible(false);
     banner.add_css_class("banner");
     main.append(&banner);
-    let panes = gtk::Box::new(Horizontal, 0);
     let page = gtk::Box::new(Vertical, 5);
     page.set_hexpand(true);
     let row = gtk::Box::new(Horizontal, 4);
@@ -425,10 +442,8 @@ pub(crate) fn start(app: &gtk::Application) {
     page.append(&document);
     let suggestions = gtk::Box::new(Vertical, 3);
     page.append(&suggestions);
-    panes.append(&page);
     let summary = gtk::Box::new(Vertical, 0);
     summary.add_css_class("inspector");
-    summary.set_width_request(210);
     let sections = gtk::Box::new(Vertical, 4);
     let outline = gtk::Box::new(Vertical, 2);
     let links = gtk::Box::new(Vertical, 2);
@@ -444,7 +459,7 @@ pub(crate) fn start(app: &gtk::Application) {
         sections.append(block);
     }
     summary.append(&scroll(&sections));
-    panes.append(&summary);
+    let panes = with_sidebar(&summary, &page, false);
     main.append(&panes);
     let chat = gtk::Box::new(Vertical, 6);
     chat.add_css_class("chat");
@@ -491,7 +506,7 @@ pub(crate) fn start(app: &gtk::Application) {
     status_bar.append(&stats);
     status_bar.append(&state);
     main.append(&status_bar);
-    layout.append(&main);
+    let layout = with_sidebar(&rail, &main, true);
     win.set_child(Some(&layout));
     let ui = Ui(Rc::new(Desktop {
         win,
@@ -570,6 +585,41 @@ pub(crate) fn start(app: &gtk::Application) {
         focus_layout: Default::default(),
         status: RefCell::new(t("Saved").into()),
     }));
+    for (index, (sidebar, pane)) in [(&ui.rail, &layout), (&ui.summary, &panes)]
+        .into_iter()
+        .enumerate()
+    {
+        // The right divider is measured from the left edge of its own pane.
+        let split = pane.downgrade();
+        let view = ui.clone();
+        sidebar.connect_map(move |_| {
+            let Some(pane) = split.upgrade() else { return };
+            let width = view.preferences.borrow().sidebar_widths[index].max(0);
+            pane.add_tick_callback(move |pane, _| {
+                if pane.width() <= 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                pane.set_position(if index == 0 {
+                    width
+                } else {
+                    (pane.width() - width).max(0)
+                });
+                glib::ControlFlow::Break
+            });
+        });
+        let view = ui.clone();
+        let side = sidebar.clone();
+        pane.connect_position_notify(move |pane| {
+            if side.is_mapped() && pane.width() > 0 {
+                let width = if index == 0 {
+                    pane.position()
+                } else {
+                    pane.width() - pane.position()
+                };
+                view.preferences.borrow_mut().sidebar_widths[index] = width;
+            }
+        });
+    }
     ui.wire_explorer(&factory);
     ui.wire_editor();
     ui.wire_find();

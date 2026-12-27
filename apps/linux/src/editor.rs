@@ -120,8 +120,9 @@ impl Session {
                 ..Self::default()
             })
     }
-    fn store(&self) -> Result<()> {
+    fn store(&self, sidebar_widths: [i32; 2]) -> Result<()> {
         let mut saved = Self::sessions();
+        saved.preferences.sidebar_widths = sidebar_widths;
         saved.last = self.root.clone();
         saved.by_path.insert(self.root.clone(), self.clone());
         saved.persist()
@@ -177,10 +178,12 @@ impl Ui {
         if root != self.root() {
             *self.config.borrow_mut() = Session::select(root.clone());
         }
-        self.vault_button.set_label(&format!(
-            "{:.17}  ▾",
+        let vault_name = caption(&format!(
+            "{}  ▾",
             root.file_name().unwrap_or_default().to_string_lossy()
         ));
+        vault_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        self.vault_button.set_child(Some(&vault_name));
         self.previous.borrow_mut().clear();
         self.query.set_text("");
         self.reset_results(search::Position::default());
@@ -255,7 +258,7 @@ impl Ui {
             };
             cfg.positions.insert(page.path.clone(), pos);
         }
-        cfg.store()
+        cfg.store(self.preferences.borrow().sidebar_widths)
     }
     // GTK text is only accessed on the main thread. All consumers of one
     // revision share the same immutable snapshot, including manual saves.
@@ -982,8 +985,8 @@ impl Ui {
         });
     }
     pub(crate) fn section(&self, panel: &gtk::Box, title: &str, action: impl Fn(Ui) + 'static) {
-        let b = button(&format!("{title:.22}"), title);
-        b.set_halign(gtk::Align::Start);
+        let b = button("", title);
+        b.set_child(Some(&caption(title)));
         let ui = self.clone();
         b.connect_clicked(move |_| action(ui.clone()));
         panel.append(&b);

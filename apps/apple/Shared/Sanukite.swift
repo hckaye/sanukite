@@ -159,7 +159,7 @@ struct Workspace: View {
     @State private var side: NavigationSplitViewVisibility = .automatic
     @State private var inspector = false
     #if os(macOS)
-    @State private var assistant: URL?
+    @StateObject private var assistant = AssistantPanel()
     #else
     @StateObject private var store = Store()
     @Environment(\.horizontalSizeClass) private var size
@@ -201,6 +201,9 @@ struct Workspace: View {
                         }
                         .buttonStyle(.plain)
                         .padding()
+                        #if os(macOS)
+                        .modifier(FolderDrop(desk: desk, folder: ""))
+                        #endif
                         Library(desk: desk)
                     }
                     .navigationSplitViewColumnWidth(min: 210, ideal: 265, max: 420)
@@ -220,6 +223,9 @@ struct Workspace: View {
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
         .sheet(isPresented: Binding(get: { desk.panel != nil }, set: { if !$0 { desk.panel = nil } }),
                onDismiss: {
+                   #if os(macOS)
+                   if assistant.waitingForSheet { assistant.configure() }
+                   #endif
                    if let replace = desk.pendingFind {
                        desk.pendingFind = nil
                        desk.find(replace: replace)
@@ -302,14 +308,19 @@ struct Workspace: View {
                         Editor(desk: desk, preview: true).frame(minWidth: 190)
                     }
                 }.frame(minHeight: 180)
-                if assistant == desk.core.root {
-                    Assistant(core: desk.core, desk: desk) { assistant = nil }
+                if assistant.root == desk.core.root {
+                    Assistant(core: desk.core, desk: desk, panel: assistant)
                         .frame(height: desk.focusMode ? 0 : nil)
                         .clipped().accessibilityHidden(desk.focusMode)
                         .allowsHitTesting(!desk.focusMode)
                 }
             }
-            .onChange(of: desk.core.root) { _, _ in assistant = nil }
+            .onChange(of: desk.core.root) { _, root in
+                if assistant.root != root { assistant.close() }
+            }
+            .onChange(of: desk.ready, initial: true) { _, ready in
+                if ready { assistant.attach(desk, to: preferences) }
+            }
             #else
             Editor(desk: desk)
             #endif
@@ -351,7 +362,7 @@ struct Workspace: View {
                 #if os(macOS)
                 icon("bubble.left.and.bubble.right", tr("AI Panel")) {
                     desk.focusMode = false
-                    if assistant == nil { assistant = desk.core.root } else { assistant = nil }
+                    if assistant.root == nil { assistant.root = desk.core.root } else { assistant.close() }
                 }
                 Spacer()
                 #endif

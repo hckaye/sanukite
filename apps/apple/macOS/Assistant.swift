@@ -18,12 +18,11 @@ private struct Turn: Identifiable {
 struct Assistant: View {
     let core: Core
     @ObservedObject var desk: Desk
-    let close: () -> Void
+    @ObservedObject var panel: AssistantPanel
     @State private var available = [String: Bool]()
     @State private var preferences = AssistantPreferences()
     @State private var loaded = false
     @State private var options: AgentOptions?
-    @State private var connectionSheet = false
     @State private var apiKey = ""
     @State private var remoteModels: [String] = []
     @State private var fetching: Task<Void, Never>?
@@ -39,8 +38,11 @@ struct Assistant: View {
     @State private var offered = 0
 
     private var usesAPI: Bool { preferences.service == .openai }
+    private var connectionSheet: Binding<Bool> {
+        Binding(get: { loaded && panel.editingAPI }, set: { panel.editingAPI = $0 })
+    }
     private var canSend: Bool {
-        guard !connectionSheet, request == nil,
+        guard !panel.editingAPI, request == nil,
               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if usesAPI { return preferences.endpoint.components != nil && !preferences.modelID.isEmpty }
         return available[preferences.service.rawValue] == true
@@ -48,10 +50,13 @@ struct Assistant: View {
     private var service: Binding<AIService> {
         Binding(get: { preferences.service }, set: { next in
             guard next != preferences.service, request == nil else { return }
+            if next == .openai && preferences.endpoint.address.isEmpty {
+                panel.editingAPI = true
+                return
+            }
             resetConnection()
             options = nil
             preferences.service = next
-            if next == .openai && preferences.endpoint.address.isEmpty { connectionSheet = true }
         })
     }
 
@@ -96,10 +101,12 @@ struct Assistant: View {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
-        .sheet(isPresented: $connectionSheet) {
-            APISettings(endpoint: preferences.endpoint, key: apiKey) { endpoint, key in
-                guard endpoint != preferences.endpoint || key != apiKey else { return }
+        .sheet(isPresented: connectionSheet) {
+            APISettings(endpoint: preferences.endpoint, key: apiKey, busy: request != nil) { endpoint, key in
+                guard request == nil, !usesAPI || endpoint != preferences.endpoint || key != apiKey else { return }
                 resetConnection()
+                if !usesAPI { options = nil }
+                preferences.service = .openai
                 preferences.endpoint = endpoint
                 apiKey = key
             }
@@ -120,7 +127,7 @@ struct Assistant: View {
             }
             .labelsHidden().frame(width: 165).disabled(request != nil)
             if usesAPI {
-                Button { connectionSheet = true } label: {
+                Button { panel.editingAPI = true } label: {
                     Label(preferences.endpoint.components?.host ?? tr("API Settings"), systemImage: "slider.horizontal.3")
                         .lineLimit(1).truncationMode(.middle)
                 }
@@ -135,7 +142,7 @@ struct Assistant: View {
                 Label(tr("New Chat"), systemImage: "square.and.pencil")
             }
             .labelStyle(.iconOnly).help(tr("New Chat")).disabled(request != nil)
-            Button(tr("Close"), action: close)
+            Button(tr("Close")) { panel.close() }
         }
     }
 

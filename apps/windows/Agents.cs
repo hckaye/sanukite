@@ -45,7 +45,8 @@ public sealed partial class Workspace
         Grid.SetColumn(AgentChoices, compact ? 0 : 1);
         Grid.SetColumnSpan(AgentChoices, compact ? 3 : 1);
         AgentChoices.Margin = new(0, compact ? 6 : 0, 0, 0);
-        AgentChanges.Visibility = Visible(width >= 380);
+        AgentChanges.Visibility = Visible(width >= 432);
+        AISettingsLabel.Visibility = Visible(width >= 404);
         UpdateComparison();
         int minimum = compact ? 192 : 160;
         AgentPane.Height = expanded ? Math.Max(minimum, Shell.ActualHeight - 152) : Math.Clamp(Shell.ActualHeight * .42, minimum, 420);

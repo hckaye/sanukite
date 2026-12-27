@@ -167,13 +167,25 @@ internal sealed class Vault(string root)
     private byte[] Entropy => SHA256.HashData(Encoding.UTF8.GetBytes(Root));
     private string KeyFile => Path.Combine(Preferences.Home, Convert.ToHexString(Entropy) + ".key");
 
-    public string? GetCredentials() => File.Exists(KeyFile)
-        ? Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(KeyFile), Entropy, DataProtectionScope.CurrentUser))
+    public string? GetCredentials() => LocalSecret.Read(KeyFile, Entropy);
+    public void SetCredentials(string? credentials) => LocalSecret.Write(KeyFile, Entropy, credentials);
+}
+
+internal static class LocalSecret
+{
+    public static string? Read(string file, byte[] context) => File.Exists(file)
+        ? Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(file), context, DataProtectionScope.CurrentUser))
         : null;
-    public void SetCredentials(string? credentials)
+
+    public static void Write(string file, byte[] context, string? secret)
     {
-        if (credentials is null) File.Delete(KeyFile);
-        else Preferences.Replace(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(credentials), Entropy, DataProtectionScope.CurrentUser));
+        if (secret is null)
+        {
+            try { File.Delete(file); }
+            catch (DirectoryNotFoundException) { }
+            return;
+        }
+        Preferences.Replace(file, ProtectedData.Protect(Encoding.UTF8.GetBytes(secret), context, DataProtectionScope.CurrentUser));
     }
 }
 
@@ -181,8 +193,10 @@ internal enum FileOrder { Name, Descending, Modified }
 
 internal sealed class Preferences
 {
-    public static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sanukite", "Desktop");
-    private static readonly string SettingsFile = Path.Combine(Home, "session.json");
+    public static readonly string Home = Workspace.IsSmoke
+        ? Path.Combine(Path.GetTempPath(), "sanukite-settings-" + Path.GetRandomFileName())
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sanukite", "Desktop");
+    internal static readonly string SettingsFile = Path.Combine(Home, "session.json");
 
     public List<VaultSession> Vaults { get; set; } = [];
     public ElementTheme Theme { get; set; }
@@ -197,6 +211,23 @@ internal sealed class Preferences
     public Dictionary<string, string> Efforts { get; set; } = [];
     public string ApiEndpoint { get; set; } = "";
     public string ApiProtocol { get; set; } = "chat";
+    internal static readonly string ApiKeyFile = Path.Combine(Home, "openai.key");
+    private static byte[] ApiContext(string url, string protocol) => SHA256.HashData(Encoding.UTF8.GetBytes($"openai\n{protocol}\n{url}"));
+    public bool TryReadApiKey(out string? value)
+    {
+        try
+        {
+            value = LocalSecret.Read(ApiKeyFile, ApiContext(ApiEndpoint, ApiProtocol));
+            return true;
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            value = null;
+            return false;
+        }
+    }
+    public static void SaveApiKey(string url, string protocol, string? secret) =>
+        LocalSecret.Write(ApiKeyFile, ApiContext(url, protocol), secret);
     public bool SpellCheck { get; set; }
     public bool ShowStats { get; set; } = true;
     public bool ShowTools { get; set; } = true;
@@ -205,6 +236,9 @@ internal sealed class Preferences
     public bool ContinueLists { get; set; } = true;
     public FileOrder Order { get; set; }
     public double FontSize { get; set; } = 17;
+    public const int DefaultLeftWidth = 244, DefaultRightWidth = 238;
+    public int LeftWidth { get; set; } = DefaultLeftWidth;
+    public int RightWidth { get; set; } = DefaultRightWidth;
     public bool Left { get; set; } = true;
     public bool Right { get; set; } = true;
     public string Mode { get; set; } = "live";

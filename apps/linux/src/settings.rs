@@ -20,6 +20,7 @@ pub(crate) struct Preferences {
     tab_width: u32,
     line_numbers: bool,
     wrap: bool,
+    pub sidebar_widths: [i32; 2],
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -32,6 +33,7 @@ impl Default for Preferences {
             tab_width: 4,
             line_numbers: false,
             wrap: true,
+            sidebar_widths: [246, 220],
         }
     }
 }
@@ -177,6 +179,9 @@ impl Ui {
         row(&general, t("Language (after restart)"), &language);
         let theme = gtk::DropDown::from_strings(&[t("System default"), t("Light"), t("Dark")]);
         row(&general, t("Theme"), &theme);
+        let connection = gtk::Button::with_label(t("Connection…"));
+        connection.set_sensitive(!self.sending.get());
+        row(&general, t("OpenAI-compatible API"), &connection);
         let fonts = group(&appearance);
         let body = font_field(t("Text font"));
         let code = font_field(t("Code font"));
@@ -239,6 +244,13 @@ impl Ui {
         };
         populate(&self.preferences.borrow());
         let dialog = self.dialog(t("Settings"), &content);
+        let parent = dialog.downgrade();
+        let ui = self.clone();
+        connection.connect_clicked(move |_| {
+            if let Some(parent) = parent.upgrade() {
+                ui.spawn(move |ui| async move { ui.edit_connection(&parent).await });
+            }
+        });
         dialog.add_button(t("Reset defaults"), gtk::ResponseType::Apply);
         dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
         dialog.add_button(t("Apply"), gtk::ResponseType::Accept);
@@ -268,6 +280,7 @@ impl Ui {
                 tab_width: tab.value_as_int() as u32,
                 line_numbers: lines.is_active(),
                 wrap: wrap.is_active(),
+                sidebar_widths: self.preferences.borrow().sidebar_widths,
             };
             Session::save_preferences(next.clone())?;
             self.preferences.replace(next);

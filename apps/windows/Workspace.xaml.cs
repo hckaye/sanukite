@@ -107,6 +107,8 @@ public sealed partial class Workspace : UserControl
         };
         Editor.PreviewKeyDown += EditorKeys;
         Editor.AddHandler(PointerPressedEvent, new PointerEventHandler(EditorPointer), true);
+        ConfigureDivider(LeftDivider, true);
+        ConfigureDivider(RightDivider, false);
         Shell.SizeChanged += (_, _) => Layout();
         Shell.Loaded += Start;
         autosave.Tick += (_, _) => { autosave.Stop(); Guard(Save); };
@@ -179,11 +181,16 @@ public sealed partial class Workspace : UserControl
         double width = Shell.ActualWidth;
         var left = !focused && (width >= 780 ? prefs.Left : showNarrowRail);
         var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
-        if (left && right && width < 870) right = false;
+        if (left && right && width < 870) left = false;
         if (Rail != null) Rail.Visibility = Visible(left);
         if (Inspector != null) Inspector.Visibility = Visible(right);
-        Left.Width = new(left ? 244 : 0);
-        Right.Width = new(right ? 238 : 0);
+        LeftDivider.Visibility = Visible(left);
+        RightDivider.Visibility = Visible(right);
+        var space = width - MinimumPageWidth;
+        var rightWidth = right ? PanelWidth(false, prefs.RightWidth, space - (left ? MinimumLeftWidth : 0)) : 0;
+        var leftWidth = left ? PanelWidth(true, prefs.LeftWidth, space - rightWidth) : 0;
+        Left.Width = new(leftWidth);
+        Right.Width = new(rightWidth);
         var available = width - Left.Width.Value - Right.Width.Value;
         PageArea.Padding = new(available > 680 ? 36 : 12, 12, available > 680 ? 36 : 12, 10);
         var source = prefs.Mode != "read";
@@ -208,6 +215,7 @@ public sealed partial class Workspace : UserControl
     {
         focused = false;
         if (Shell.ActualWidth < 780) { showNarrowRail = !showNarrowRail; showNarrowDetails = false; }
+        else if (Shell.ActualWidth < 870 && showNarrowDetails) { showNarrowDetails = false; prefs.Left = true; }
         else prefs.Left = !prefs.Left;
         Layout();
     }
@@ -268,7 +276,7 @@ public sealed partial class Workspace : UserControl
     {
         if (closed) return;
         args.Cancel = true;
-        if (closing || dialogOpen || navigating) return;
+        if (closing || dialogOpen || navigating || savingSettings) return;
         if (composing) { Message(Tr("Finish composing text before closing.")); return; }
         Guard(async () =>
         {
@@ -286,6 +294,7 @@ public sealed partial class Workspace : UserControl
                 foreach (var timer in new[]{ autosave, syntax, monitor, lookup, syncTimer, agentTimer })
                     timer.Stop();
                 closed = true;
+                settingsWindow?.Close();
                 window.Close();
             }
             finally
@@ -296,7 +305,7 @@ public sealed partial class Workspace : UserControl
     }
 
     // Do not allow content switches or an approval to race with native IME or a pending write.
-    private async Task Navigate(Func<Task> operation)
+    private async Task Navigate(Func<Task> operation, bool focusEditor = true)
     {
         if (closed || composing || sourceComposing || navigating || closing || dialogOpen) return;
         navigating = true;
@@ -311,7 +320,7 @@ public sealed partial class Workspace : UserControl
         {
             navigating = false;
             Editor.IsReadOnly = false;
-            if (current != null) FocusEditor();
+            if (focusEditor && current != null) FocusEditor();
         }
     }
 
@@ -332,6 +341,7 @@ public sealed partial class Workspace : UserControl
     }
     private async Task ActivateVault(Vault next, Note? initial, bool temporary = false)
     {
+        settingsWindow?.Close();
         await EndAgent();
         watcher?.Dispose();
         ready = false;

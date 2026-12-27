@@ -86,6 +86,60 @@ struct AgentOptions: Decodable {
     let efforts: [String]
 }
 
+// Settings opens the existing sheet in the frontmost editor. Credentials stay in that panel.
+@MainActor final class AssistantPanel: ObservableObject {
+    private weak var desk: Desk?
+    private(set) var waitingForSheet = false
+    @Published var root: URL?
+    @Published var editingAPI = false
+
+    var window: NSWindow? { (desk?.editor as? Editor.Coordinator)?.view?.window }
+
+    func attach(_ desk: Desk, to preferences: EditorPreferences) {
+        self.desk = desk
+        preferences.assistantPanels.add(self)
+        if preferences.configureOnLaunch {
+            preferences.configureOnLaunch = false
+            configure()
+        }
+    }
+
+    func configure() {
+        guard let desk else { return }
+        window?.makeKeyAndOrderFront(nil)
+        waitingForSheet = desk.panel != nil
+        guard !waitingForSheet else { return }
+        desk.focusMode = false
+        root = desk.core.root
+        editingAPI = true
+    }
+
+    func close() {
+        waitingForSheet = false
+        editingAPI = false
+        root = nil
+    }
+}
+
+struct APISettingsButton: View {
+    @EnvironmentObject private var preferences: EditorPreferences
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(AIService.openai.title + "…") {
+            let panels = preferences.assistantPanels.allObjects
+            for window in NSApp.orderedWindows {
+                if let panel = panels.first(where: { $0.window === window }) {
+                    panel.configure()
+                    return
+                }
+            }
+            preferences.configureOnLaunch = true
+            openWindow(id: "notes")
+        }
+    }
+}
+
 /// Model IDs and effort levels may be newer than the presets available locally.
 struct AssistantChoice: NSViewRepresentable {
     let title: String
@@ -152,11 +206,13 @@ struct APISettings: View {
     @State private var endpoint: APIEndpoint
     @State private var key: String
     @FocusState private var editingAddress: Bool
+    let busy: Bool
     let apply: (APIEndpoint, String) -> Void
 
-    init(endpoint: APIEndpoint, key: String, apply: @escaping (APIEndpoint, String) -> Void) {
+    init(endpoint: APIEndpoint, key: String, busy: Bool, apply: @escaping (APIEndpoint, String) -> Void) {
         _endpoint = State(initialValue: endpoint)
         _key = State(initialValue: key)
+        self.busy = busy
         self.apply = apply
     }
     // Clear credentials in the edit itself, before the destination can be used.
@@ -206,7 +262,7 @@ struct APISettings: View {
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(endpoint.components == nil)
+                .disabled(busy || endpoint.components == nil)
             }
         }
         .padding(20)

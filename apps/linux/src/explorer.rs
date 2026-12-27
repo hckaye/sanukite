@@ -121,7 +121,15 @@ impl Ui {
     }
 
     fn entry_at(&self, x: f64, y: f64) -> Option<String> {
+        self.tree_location(x, y).filter(|path| !path.is_empty())
+    }
+
+    fn tree_location(&self, x: f64, y: f64) -> Option<String> {
         let mut child = self.pager.scroller.pick(x, y, gtk::PickFlags::DEFAULT)?;
+        // Empty list space means the vault root. A scrollbar is not a drop site.
+        if child == self.list || child == self.pager.scroller {
+            return Some(String::new());
+        }
         // Include the padding surrounding the row's content.
         while let Some(parent) = child.parent() {
             if parent == self.list {
@@ -289,6 +297,18 @@ impl Ui {
         Some(item.clone())
     }
 
+    fn move_destination(&self, x: f64, y: f64, item: Option<&DragEntry>) -> Option<String> {
+        let path = self.tree_location(x, y)?;
+        if !path.is_empty() && !self.directories.borrow().contains(&path)
+            || item.is_some_and(|entry| {
+                Path::new(&path).starts_with(&entry.path) || split(&entry.path).0 == path
+            })
+        {
+            return None;
+        }
+        Some(path)
+    }
+
     fn wire_drag(&self) {
         let source = gtk::DragSource::new();
         source.set_actions(gdk::DragAction::MOVE | gdk::DragAction::COPY);
@@ -315,32 +335,46 @@ impl Ui {
 
         let internal = glib::BoxedAnyObject::static_type();
         let tree = gtk::DropTarget::new(internal, gdk::DragAction::MOVE);
+        tree.set_preload(true);
         let ui = self.clone();
-        tree.connect_motion(move |_, x, y| {
-            if let Some(path) = ui.entry_at(x, y) {
-                if !ui.directories.borrow().contains(&path) {
-                    return gdk::DragAction::empty();
-                }
-                if ui.selected_path().as_deref() != Some(&path) {
-                    ui.select_path(&path);
+        let preview = move |target: &gtk::DropTarget, x, y| {
+            let destination = match target.value() {
+                Some(value) => ui
+                    .dragged(&value)
+                    .and_then(|item| ui.move_destination(x, y, Some(&item))),
+                None => ui.move_destination(x, y, None),
+            };
+            if let Some(path) = destination.as_deref().filter(|p| !p.is_empty()) {
+                if ui.selected_path().as_deref() != Some(path) {
+                    ui.select_path(path);
                 }
             } else if let Some(selection) = ui.selection() {
                 selection.unselect_all();
             }
-            gdk::DragAction::MOVE
+            if destination.is_some() {
+                gdk::DragAction::MOVE
+            } else {
+                gdk::DragAction::empty()
+            }
+        };
+        tree.connect_enter(preview.clone());
+        tree.connect_motion(preview);
+        let ui = self.clone();
+        tree.connect_leave(move |target| {
+            if let Some(item) = target.value().and_then(|value| ui.dragged(&value)) {
+                ui.select_path(&item.path);
+            } else if let Some(selection) = ui.selection() {
+                selection.unselect_all();
+            }
         });
         let ui = self.clone();
         tree.connect_drop(move |_, value, x, y| {
             let Some(item) = ui.dragged(value) else {
                 return false;
             };
-            let destination = ui.entry_at(x, y).unwrap_or_default();
-            if !destination.is_empty() && !ui.directories.borrow().contains(&destination)
-                || Path::new(&destination).starts_with(&item.path)
-                || split(&item.path).0 == destination
-            {
+            let Some(destination) = ui.move_destination(x, y, Some(&item)) else {
                 return false;
-            }
+            };
             let to = join(&destination, split(&item.path).1);
             ui.transition(move |ui| async move {
                 ui.edit_entry("move", &item.path, item.folder, Some(to))

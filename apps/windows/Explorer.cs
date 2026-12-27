@@ -14,7 +14,11 @@ public sealed partial class Workspace
     private string[] folders = [];
     private Dictionary<string,DateTime> modified = [];
     private Row? dragged;
-    private uint dragPointer;
+    private sealed record TreePress(Row Row, uint Pointer, Point Start)
+    {
+        public bool Moved(Point point) => Math.Abs(point.X - Start.X) >= 6 || Math.Abs(point.Y - Start.Y) >= 6;
+    }
+    private TreePress? treePress;
     private Grid? dropHighlight;
     private Brush? dropBackground;
 
@@ -53,6 +57,9 @@ public sealed partial class Workspace
     private Row? FocusedRow() => RowAt(FocusManager.GetFocusedElement(XamlRoot)) ??
         (FileList.FocusState != FocusState.Unfocused ? FileList.SelectedItem as Row : null);
 
+    private bool CanDragEntry => ready && !closed && !closing && !composing && !sourceComposing &&
+        !composingQuery && !navigating && !dialogOpen && displayedQuery == Query.Text.Trim();
+
     private void ConfigureExplorer()
     {
         // Keep row coordinates stable during folder expansion, moves and search updates.
@@ -77,21 +84,47 @@ public sealed partial class Workspace
         };
         FileList.AddHandler(PointerPressedEvent, new PointerEventHandler((_, e) =>
         {
-            if (e.GetCurrentPoint(FileList).Properties.IsLeftButtonPressed) dragPointer = e.Pointer.PointerId;
+            if (dragged != null) return;
+            EndDrag();
+            if (!CanDragEntry || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
+                RowAt(e.OriginalSource) is not { Source: false } row) return;
+            var point = e.GetCurrentPoint(FileList);
+            if (point.Properties.IsLeftButtonPressed) treePress = new(row, e.Pointer.PointerId, point.Position);
         }), true);
         FileList.DragItemsStarting += (_, e) =>
         {
-            if (!ready || e.Items.FirstOrDefault() is not Row { Source: false } row || composing || sourceComposing ||
-                navigating || dialogOpen || closing || displayedQuery != Query.Text.Trim()) { e.Cancel = true; return; }
+            if (!CanDragEntry || e.Items.FirstOrDefault() is not Row { Source: false } row)
+            {
+                e.Cancel = true;
+                EndDrag();
+                return;
+            }
             dragged = row;
             e.Data.SetData("application/x-sanukite-vault-item", "1");
             e.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Link;
         };
-        FileList.DragItemsCompleted += (_, _) => EndDrag();
-        // A quick drag can release the pointer before WinUI starts routing DragOver and Drop.
-        // Whichever event completes the move first clears the drag so it cannot run twice.
+        FileList.DragItemsCompleted += (_, _) => { if (dragged != null) EndDrag(); };
+        // A short mouse drag can end before WinUI sends DragItemsStarting or Drop.
+        // Never infer a drop from the last hover, capture loss or a canceled drag.
         Shell.AddHandler(PointerMovedEvent, new PointerEventHandler(TrackTreeDrag), true);
         Shell.AddHandler(PointerReleasedEvent, new PointerEventHandler(FinishTreeDrag), true);
+        Shell.AddHandler(PointerCanceledEvent, new PointerEventHandler((_, e) =>
+        {
+            if (treePress?.Pointer == e.Pointer.PointerId) CancelTreePress();
+        }), true);
+        Shell.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, e) =>
+        {
+            if (dragged != null || treePress is not { } press || press.Pointer != e.Pointer.PointerId) return;
+            // ListViewItem can release capture as PointerReleased bubbles up to the shell.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (dragged == null && ReferenceEquals(treePress, press)) CancelTreePress();
+            });
+        }), true);
+        Shell.AddHandler(KeyDownEvent, new KeyEventHandler((_, e) =>
+        {
+            if (e.Key == VirtualKey.Escape) EndDrag();
+        }), true);
         // Native item presenters can handle routed drag events before they reach the list.
         foreach (UIElement area in new UIElement[] { FileList, TreeHeader })
         {
@@ -124,19 +157,30 @@ public sealed partial class Workspace
     }
     private void TrackTreeDrag(object sender, PointerRoutedEventArgs e)
     {
-        if (dragged is not { } row || e.Pointer.PointerId != dragPointer) return;
-        DropTarget(row, Over(e, TreeHeader), e.GetCurrentPoint(FileList).Position, out _, out var zone);
+        if (treePress is not { } press || press.Pointer != e.Pointer.PointerId) return;
+        var point = e.GetCurrentPoint(FileList);
+        if (!point.Properties.IsLeftButtonPressed) { CancelTreePress(); return; }
+        if (dragged == null && !press.Moved(point.Position)) { HighlightDrop(null); return; }
+        DropTarget(dragged ?? press.Row, Over(e, TreeHeader), point.Position, out _, out var zone);
         HighlightDrop(zone);
     }
     private void FinishTreeDrag(object sender, PointerRoutedEventArgs e)
     {
-        if (dragged is not { } row || e.Pointer.PointerId != dragPointer ||
-            e.GetCurrentPoint(FileList).Properties.IsLeftButtonPressed) return;
-        e.Handled = true;
+        if (treePress is not { } press || press.Pointer != e.Pointer.PointerId) return;
+        var point = e.GetCurrentPoint(FileList);
+        if (point.Properties.IsLeftButtonPressed) return;
+        var row = dragged ?? press.Row;
+        CancelTreePress();
+        if (!CanDragEntry || (dragged == null && !press.Moved(point.Position))) return;
         if (CanEdit && !row.IsFolder && Over(e, Editor))
             DropLink(row, e.GetCurrentPoint(Editor).Position);
-        else
-            DropMove(row, Over(e, TreeHeader), e.GetCurrentPoint(FileList).Position);
+        else if (!DropMove(row, Over(e, TreeHeader), point.Position)) return;
+        e.Handled = true;
+    }
+    private void CancelTreePress()
+    {
+        treePress = null;
+        if (dragged == null) HighlightDrop(null);
     }
     private void DropLink(Row row, Point point)
     {
@@ -148,8 +192,7 @@ public sealed partial class Workspace
     private void EndDrag()
     {
         dragged = null;
-        dragPointer = 0;
-        HighlightDrop(null);
+        CancelTreePress();
     }
     private void HighlightDrop(Grid? zone)
     {
@@ -184,8 +227,7 @@ public sealed partial class Workspace
     {
         folder = "";
         zone = null;
-        if (!from.Editable || !ready || composing || sourceComposing || navigating || dialogOpen || closing ||
-            displayedQuery != Query.Text.Trim()) return false;
+        if (!from.Editable || !CanDragEntry) return false;
         ListViewItem? hit = null;
         if (!header && !TryDropRow(point, out hit)) return false;
         if (hit != null)
@@ -221,10 +263,10 @@ public sealed partial class Workspace
     }
     private bool DropMove(Row row, bool header, Point point)
     {
-        bool valid = DropTarget(row, header, point, out var folder, out _);
+        if (!DropTarget(row, header, point, out var folder, out _)) return false;
         EndDrag();
-        if (valid) Guard(() => Navigate(() => MoveInto(row, folder)));
-        return valid;
+        Guard(() => Navigate(() => MoveInto(row, folder), focusEditor: false));
+        return true;
     }
     private static bool CanMoveInto(Row row, string folder) =>
         folder != ParentPath(row.Path) && (!row.IsFolder || !Within(folder, row.Path));
@@ -427,6 +469,7 @@ public sealed partial class Workspace
             links = new(result.Proposals, result.Skipped);
         }
         RemapPaths(source.Path, to);
+        if (!files.Contains(to)) files = [.. files, to];
         if (current?.Path == source.Path)
         {
             current = saved;
@@ -436,10 +479,15 @@ public sealed partial class Workspace
     }
     private async Task FinishMove(string path, LinkChanges? changes)
     {
+        // The core has committed the move. Show it now and coalesce the full scan
+        // with the filesystem notifications, outside the navigation lock.
+        scanTicket++;
+        rescan = true;
+        ScheduleCheck();
         RevealFolder(ParentPath(path), refresh: false);
+        RefreshTree(path, reveal: true);
         UpdateTitle();
         if (!IsSmoke) prefs.Persist();
-        await Refresh();
         Schedule(syntax, 1);
         ScheduleSync();
         if (changes?.Proposals is { Length: >0 } proposals) await Review(proposals);
@@ -449,12 +497,22 @@ public sealed partial class Workspace
     private void RemapPaths(string from, string to)
     {
         string Map(string name) => Within(name, from) ? to + name[from.Length..] : name;
-        session.Tabs = session.Tabs.Select(Map).Distinct().ToList();
-        foreach (var (path, position) in session.Positions.Where(p => Within(p.Key, from)).ToArray())
+        void MapKeys<T>(Dictionary<string,T> values)
         {
-            session.Positions.Remove(path);
-            session.Positions[Map(path)] = position;
+            foreach (var (path, value) in values.Where(p => Within(p.Key, from)).ToArray())
+            {
+                values.Remove(path);
+                values[Map(path)] = value;
+            }
         }
+        files = files.Select(Map).Distinct().ToArray();
+        folders = folders.Select(Map).Distinct().ToArray();
+        attachments = attachments.Select(Map).Distinct().ToArray();
+        sources = sources.Select(Map).Distinct().ToArray();
+        bookmarks = bookmarks.Select(Map).ToHashSet();
+        MapKeys(modified);
+        MapKeys(session.Positions);
+        session.Tabs = session.Tabs.Select(Map).Distinct().ToList();
         session.Collapsed = session.Collapsed.Select(Map).ToHashSet();
         session.Pinned = session.Pinned.Select(Map).ToHashSet();
         var closed = recentlyClosed.Reverse().Select(Map).ToArray();

@@ -43,10 +43,16 @@ public sealed partial class Workspace
             $"{where}: {heard.Length} controls have a name for a screen reader" + (nameless.Length == 0 ? "" : ", except " + string.Join(", ", nameless)));
     }
 
+    private async Task<Grid> SettingsPage()
+    {
+        await Until(() => Task.FromResult(settingsWindow?.Content is Grid { ActualWidth: > 0 }), "Settings window");
+        return (Grid)settingsWindow!.Content;
+    }
+
     private async Task CheckAiPanel(Func<string, Task<ContentDialog>> opened, Func<DependencyObject, IEnumerable<DependencyObject>> inside, Action<bool, string> check)
     {
         static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
-        Button ActionOf(ContentDialog dialog, string title) => inside(dialog).OfType<Button>().First(b => b.Content as string == Tr(title));
+        Button ActionOf(UIElement dialog, string title) => inside(dialog).OfType<Button>().First(b => b.Content as string == Tr(title));
         async Task Select(int index)
         {
             AgentProvider.SelectedIndex = index;
@@ -87,13 +93,18 @@ public sealed partial class Workspace
             check(auth, "An explicitly configured API key is sent to the test server");
             return path + "\n" + new string(body);
         }
-        await Select(3);
-        var setup = ConfigureEndpoint();
-        var dialog = await opened(Tr("API settings"));
+        check(EndpointButton.Visibility == Visibility.Visible && EndpointButton.IsEnabled, "AI settings are available before switching providers");
+        await ToggleAgent();
+        var setup = Settings();
+        var dialog = await SettingsPage();
+        await ConfigureEndpoint();
+        check(!dialogOpen && dialog == settingsWindow?.Content, "The panel opens the AI section in the existing settings window");
         T Field<T>(string key) where T : DependencyObject => inside(dialog).OfType<T>()
             .First(n => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(n) == Tr(key));
         var address = Field<TextBox>("Endpoint URL");
-        var key = Field<PasswordBox>("API key (optional, kept in memory)");
+        var key = Field<PasswordBox>("API key (optional)");
+        dialog.UpdateLayout();
+        check(address.ActualWidth > 0, "OpenAI-compatible API is visible from AI settings");
         var model = Field<ComboBox>("Model ID");
         address.Text = endpoint + "/responses";
         await Until(() => Task.FromResult(Field<ComboBox>("API type").SelectedIndex == 1), "infer Responses from URL");
@@ -109,9 +120,10 @@ public sealed partial class Workspace
         model.IsDropDownOpen = false;
         model.SelectedIndex = 1;
         if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1") await CaptureFixture("endpoint", dialog);
-        Invoke(ActionOf(dialog, "Apply"));
-        await setup;
-        check(SelectedModel == "local/two" && AgentModel.SelectedItem as string == SelectedModel &&
+        Invoke(ActionOf(dialog, "Save"));
+        await setup.WaitAsync(TimeSpan.FromSeconds(15));
+        check(AgentPane.Visibility == Visibility.Visible && UsesApi && !File.Exists(Preferences.ApiKeyFile) &&
+            SelectedModel == "local/two" && AgentModel.SelectedItem as string == SelectedModel &&
             !System.Text.Json.JsonSerializer.Serialize(prefs, WireJson.Default.Preferences).Contains("local-test-key"),
             "The selected model reaches the panel and the key stays out of session settings");
         AgentEffort.SelectedIndex = Array.IndexOf(efforts, "high") + 1;
@@ -126,6 +138,25 @@ public sealed partial class Workspace
         await Until(() => Task.FromResult(finished != null), "local API answer");
         check(answer?.Text == "接続確認" && conversation != null, "The API reply is available for review");
         await ClearChat();
+
+        async Task KeepKey(bool keep)
+        {
+            var saving = ConfigureEndpoint();
+            var root = await SettingsPage();
+            var remember = inside(root).OfType<CheckBox>().Single(box => box.Content as string == Tr("Save API key on this PC"));
+            check(remember.IsChecked == !keep, "Key storage choice is restored");
+            remember.IsChecked = keep;
+            Invoke(ActionOf(root, "Save"));
+            await saving.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        await KeepKey(true);
+        await Select(0);
+        await Select(3);
+        check(apiKey == "local-test-key" && SelectedModel == "local/two" &&
+            !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Preferences.ApiKeyFile)).Contains(apiKey),
+            "Only the opted-in key returns from Windows protected storage");
+        await KeepKey(false);
+        check(!File.Exists(Preferences.ApiKeyFile), "Turning off key storage deletes the saved key");
         await Select(0);
         check(apiKey == "" && AgentModel.SelectedIndex == 0 && SelectedEffort == "", "API credentials and model stay with their provider");
     }
@@ -160,7 +191,11 @@ public sealed partial class Workspace
         await CheckAiPanel(Opened, Inside, check);
         await ToggleAgent();
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
-        await Dialog("設定", Settings, "外観", "文字サイズ");
+        var settings = Settings();
+        var options = await SettingsPage();
+        CheckNames("設定", options, check, "外観", "文字サイズ", "設定フォルダーを開く", "保存");
+        settingsWindow!.Close();
+        await settings;
         await Dialog("名前を変更", () => { Rename(); return Task.CompletedTask; }, "ファイル名");
         await Until(() => Task.FromResult(!dialogOpen && !navigating), "The form for a new name closes");
         foreach (var (name, provider) in Providers)
@@ -187,10 +222,10 @@ public sealed partial class Workspace
         await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "対象ファイル", "読み上げ.md", "表示内容");
         await vault.Run("reject", new() { ["id"] = proposal.Id });
 
-        async Task PreferencesDialog(bool english)
+        async Task CheckPreferences(bool english)
         {
             var opening = Settings();
-            var box = await Opened(Tr("Settings"));
+            var box = await SettingsPage();
             if (english && Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
                 await CaptureFixture("settings", box);
             T Named<T>(string key) where T : DependencyObject =>
@@ -221,7 +256,7 @@ public sealed partial class Workspace
             font.SelectedItem = english ? "Arial" : Preferences.DefaultFont;
             language.SelectedIndex = english ? 2 : 1;
             size.Value = english ? 22 : 17;
-            var apply = Inside(box).OfType<Button>().First(b => b.Content as string == Tr("Apply"));
+            var apply = Inside(box).OfType<Button>().First(b => b.Content as string == Tr("Save"));
             ((IInvokeProvider)new ButtonAutomationPeer(apply)).Invoke();
             await opening;
             var label = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(Query);
@@ -229,8 +264,8 @@ public sealed partial class Workspace
                 Editor.FontFamily.Source == (english ? "Arial" : Preferences.DefaultFont) && Editor.FontSize == (english ? 22 : 17),
                 $"Changing language, font and size applies to the open workspace ({label}, {Editor.FontFamily.Source}, {Editor.FontSize})");
         }
-        await PreferencesDialog(true);
-        await PreferencesDialog(false);
+        await CheckPreferences(true);
+        await CheckPreferences(false);
         check(double.IsPositiveInfinity(Editor.MaxWidth), "Reset restores full editor width");
     }
 
@@ -260,10 +295,17 @@ public sealed partial class Workspace
             check(DropTarget(row, target == null, point, out var to, out var zone) &&
                 to == (target?.Path ?? "") && zone != null && (target != null || zone == TreeHeader),
                 $"A drop on {target?.Path ?? "the tree header"} resolves the destination");
+            dragged = row;
             HighlightDrop(zone);
             check(dropHighlight == zone, "The destination is highlighted");
-            EndDrag();
-            await Navigate(() => MoveInto(row, to));
+            check(!DropMove(row, false, new(-1, -1)) && dragged == row,
+                "An invalid pointer release leaves the native drop available");
+            check(DropMove(row, target == null, point) && dragged == null && dropHighlight == null,
+                "A valid drop finishes the drag once");
+            await Until(() => Task.FromResult(!navigating), "tree move");
+            var moved = Entry(JoinPath(to, Path.GetFileName(path)));
+            check(FileList.SelectedItem is Row selected && selected.Path == moved.Path && !CanMoveInto(moved, to),
+                "The moved row stays selected and cannot move to the same parent");
         }
 
         await Move(note.Path, directory);
@@ -275,11 +317,16 @@ public sealed partial class Workspace
 
         await vault.Run("createFolder", new() { ["path"] = "仕分け" });
         await Refresh();
+        await Move(note.Path, Entry("仕分け"));
+        await Move("仕分け/文書.md", null);
+        check(current?.Path == note.Path && Entry("仕分け").IsFolder,
+            "A note can move into an empty folder and straight back out");
         SelectRow(Entry(directory.Path));
         var collapsed = Entry(directory.Path);
         check(collapsed.Closed, "The drop target is collapsed");
         await Move("仕分け", collapsed);
-        check(Entry("資料/仕分け").IsFolder && !Entry(directory.Path).Closed &&
+        await Refresh();
+        check((FileList.SelectedItem as Row)?.Path == "資料/仕分け" && Entry("資料/仕分け").IsFolder && !Entry(directory.Path).Closed &&
             !CanMoveInto(directory, "資料/仕分け") && !CanMoveInto(directory, directory.Path),
             "A folder drop reveals the destination and rejects cycles");
         await Move("資料/仕分け", null);

@@ -4,7 +4,7 @@
 
 ## 1. 画面と操作
 
-PC 版の配置例。左右のサイドバーと AI パネルは個別に閉じられる。
+PC 版の配置例。左右のサイドバーは境界をドラッグして幅を調整できる。サイドバーと AI パネルは個別に閉じられる。
 
 ```text
 ┌ 研究ノート ▾    │  日報.md   ＋   企画.md             │ 同期済み ✓ ┐
@@ -149,7 +149,9 @@ Windows、Linux、macOS の直接配布版では、AI パネルで接続先と�
 - **CLI**　[Codex](https://developers.openai.com/codex/cli/reference)、[Claude Code](https://code.claude.com/docs/en/cli-reference)、[Gemini CLI](https://geminicli.com/docs/cli/cli-reference/) は各社の手順でインストールしてログインする。モデルを指定しなければ CLI の既定値を使う。Gemini CLI には推論量を渡さない。
 - **OpenAI 互換 API**　接続先の設定でベース URL（例 `http://localhost:1234/v1`）、API の種類、必要に応じてキーを入力する。`/chat/completions` または `/responses` まで含む URL なら種類を自動判定する。モデル ID は直接入力するか、「モデル一覧を取得」で[接続先の一覧](https://developers.openai.com/api/reference/resources/models/methods/list)から選ぶ。取得できなくても手入力で送信できる。
 
-互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは保存しない。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
+Windows は「設定」→「AI」またはパネルの「AI設定」から、Mac は「設定」→「AI パネル」、Linux は「設定」→「外観」の「OpenAI 互換 API」から接続先を指定できる。
+
+互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは既定で保存しない。Windows では保存を選んだ場合だけ[暗号化して端末に保存する](windows.md#ai-パネル)。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
 
 回答と選択範囲を比較してから、本文に反映するかを決める。
 

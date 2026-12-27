@@ -141,6 +141,10 @@ struct NoteTypography: Equatable, Codable {
 }
 
 @MainActor final class EditorPreferences: ObservableObject {
+    #if os(macOS)
+    let assistantPanels = NSHashTable<AssistantPanel>.weakObjects()
+    var configureOnLaunch = false
+    #endif
     enum Theme: String, CaseIterable {
         case system, light, dark
         var scheme: ColorScheme? {
@@ -208,6 +212,9 @@ struct EditorSettings: View {
                 Button(tr("Reset Typography")) { preferences.typography = NoteTypography() }
                     .disabled(preferences.typography == NoteTypography())
             }
+            #if os(macOS)
+            Section(tr("AI Panel")) { APISettingsButton() }
+            #endif
             if let desk {
                 Section(tr("Vaults")) {
                     Button(tr("Manage Vaults")) { desk.present(.vault) }

@@ -12,6 +12,7 @@ public sealed partial class Workspace
     private string apiKey = "";
     private int optionsRevision;
     private bool updatingChoices, providerAvailable;
+    private static string[] ProviderNames => ["Codex", "Claude Code", "Gemini CLI", Tr("OpenAI compatible")];
     private string Provider => prefs.AgentProvider;
     private bool UsesApi => Provider == "openai";
     private string SelectedModel => prefs.Models.GetValueOrDefault(Provider, "");
@@ -63,7 +64,7 @@ public sealed partial class Workspace
         try
         {
             if (!Agents.Contains(Provider)) prefs.AgentProvider = Agents[0];
-            AgentProvider.ItemsSource = new[] { "Codex", "Claude Code", "Gemini CLI", Tr("OpenAI compatible") };
+            AgentProvider.ItemsSource = ProviderNames;
             AgentProvider.SelectedIndex = Array.IndexOf(Agents, Provider);
         }
         finally { updatingChoices = false; }
@@ -116,7 +117,6 @@ public sealed partial class Workspace
             AgentEffort.Visibility = Visible(efforts.Length > 0);
             AgentEffort.IsEnabled = activeTask == null && !sending;
             if (!refreshModels && AgentEffort.IsEnabled) SendButton.IsEnabled = providerAvailable;
-            EndpointButton.Visibility = Visible(UsesApi);
         }
         finally { updatingChoices = false; }
     }
@@ -134,6 +134,12 @@ public sealed partial class Workspace
             "gemini" => installed!.Gemini, _ => true };
         Activity.Text = !available ? Tr("{0} not found", AgentProvider.SelectedItem)
             : UsesApi && Uri.TryCreate(prefs.ApiEndpoint, UriKind.Absolute, out var url) ? url.Authority : "";
+        if (UsesApi && apiKey.Length == 0)
+        {
+            if (prefs.TryReadApiKey(out string? stored)) apiKey = stored ?? "";
+            else Activity.Text = Tr("Re-enter the API key.");
+        }
+        if (UsesApi && prefs.ApiEndpoint.Length == 0) Activity.Text = Tr("No endpoint configured");
         providerAvailable = SendButton.IsEnabled = available;
     }
 
@@ -144,112 +150,5 @@ public sealed partial class Workspace
 
     private void EditEndpoint(object sender, RoutedEventArgs e) => Guard(ConfigureEndpoint);
 
-    private async Task ConfigureEndpoint()
-    {
-        if (!UsesApi || activeTask != null || sending || dialogOpen) return;
-        var address = new TextBox { Header = Tr("Endpoint URL"), PlaceholderText = "http://localhost:1234/v1",
-            Text = prefs.ApiEndpoint, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, MaxLength = 4096 };
-        var protocol = new ComboBox { Header = Tr("API type"), HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = new[] { "Chat Completions", "Responses" }, SelectedIndex = prefs.ApiProtocol == "responses" ? 1 : 0 };
-        var key = new PasswordBox { Header = Tr("API key (optional, kept in memory)"), Password = apiKey,
-            PasswordRevealMode = PasswordRevealMode.Hidden, MaxLength = 8192 };
-        var model = new ComboBox { Header = Tr("Model ID"), IsEditable = true,
-            IsTextSearchEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var fetch = new Button { Content = Tr("Fetch models") };
-        var status = Label("");
-        var warning = Label(Tr("HTTP sends the API key and messages without encryption."));
-        var column = Column(address, protocol, key, warning, model, fetch, status);
-        string[] models = apiModels;
-        SetModels(model, models, SelectedModel, false);
-        foreach (var (control, label) in new (FrameworkElement, object)[] {
-            (address, address.Header), (protocol, protocol.Header), (key, key.Header), (model, model.Header) })
-            AutomationProperties.SetName(control, label.ToString());
-        string Endpoint() => address.Text.Trim();
-        string Protocol() => protocol.SelectedIndex == 1 ? "responses" : "chat";
-        string ModelId() => (model.Text ?? "").Trim();
-        bool open = true, loading = false;
-        var result = await Ask(Tr("API settings"), new ScrollViewer { Content = column }, Tr("Apply"), init: dialog =>
-        {
-            void Validate()
-            {
-                bool ok = Uri.TryCreate(Endpoint(), UriKind.Absolute, out var url) && url.Scheme is "http" or "https"
-                    && url.Host != "" && url.UserInfo == "" && url.Query == "" && url.Fragment == ""
-                    && !Endpoint().Contains('\\') && Endpoint().StartsWith(url.Scheme + "://", StringComparison.OrdinalIgnoreCase)
-                    && !Endpoint().Split('/')[2].Contains('@');
-                var path = ok ? url!.AbsolutePath.TrimEnd('/') : "";
-                bool chat = path.EndsWith("/chat/completions", StringComparison.Ordinal);
-                bool responses = path.EndsWith("/responses", StringComparison.Ordinal);
-                if (chat || responses) protocol.SelectedIndex = chat ? 0 : 1;
-                protocol.IsEnabled = !loading && !chat && !responses;
-                warning.Visibility = Visible(ok && url!.Scheme == "http" && !url.IsLoopback);
-                address.Description = Endpoint().Length > 0 && !ok ? Tr("Invalid endpoint URL") : null;
-                fetch.IsEnabled = !loading && ok;
-                dialog.IsPrimaryButtonEnabled = !loading && ok;
-                status.Visibility = Visible(status.Text.Length > 0);
-            }
-            string last = Endpoint();
-            protocol.SelectionChanged += (_, _) => key.Password = "";
-            address.TextChanged += (_, _) =>
-            {
-                if (last != Endpoint())
-                {
-                    last = Endpoint();
-                    key.Password = "";
-                    status.Text = "";
-                    models = [];
-                    SetModels(model, models, "", false);
-                }
-                Validate();
-            };
-            fetch.Click += async (_, _) =>
-            {
-                if (loading || !fetch.IsEnabled) return;
-                loading = true;
-                address.IsEnabled = key.IsEnabled = model.IsEnabled = false;
-                status.Text = Tr("Fetching models…");
-                Validate();
-                try
-                {
-                    var list = await vault.Call<string[]>("agentModels", ApiFields(Endpoint(), Protocol(), key.Password.Trim()));
-                    if (!open) return;
-                    models = list;
-                    string current = ModelId();
-                    SetModels(model, models, current == "" && list.Length == 1 ? list[0] : current, false);
-                    status.Text = Tr("{0} models", list.Length);
-                    model.IsEnabled = true;
-                    model.Focus(FocusState.Programmatic);
-                    model.IsDropDownOpen = true;
-                }
-                catch (Exception ex) { if (open) status.Text = ex.Message; }
-                finally
-                {
-                    if (open)
-                    {
-                        address.IsEnabled = key.IsEnabled = model.IsEnabled = true;
-                        loading = false;
-                        Validate();
-                    }
-                }
-            };
-            Validate();
-        });
-        open = false;
-        if (result != ContentDialogResult.Primary || closed || !UsesApi) return;
-        string token = key.Password.Trim();
-        if (Endpoint() != prefs.ApiEndpoint || Protocol() != prefs.ApiProtocol || apiKey != token)
-        {
-            await ClearChat();
-            if (Endpoint() != prefs.ApiEndpoint)
-                foreach (string id in prefs.Efforts.Keys.Where(s => s.StartsWith("openai/", StringComparison.Ordinal)).ToArray())
-                    prefs.Efforts.Remove(id);
-        }
-        prefs.ApiEndpoint = Endpoint();
-        prefs.ApiProtocol = Protocol();
-        prefs.Models[Provider] = ModelId();
-        apiKey = token;
-        apiModels = models;
-        if (!IsSmoke) prefs.Persist();
-        await CheckAgents();
-        if (SelectedModel == "") AgentModel.Focus(FocusState.Programmatic);
-    }
+    private Task ConfigureEndpoint() => ShowSettings(true);
 }

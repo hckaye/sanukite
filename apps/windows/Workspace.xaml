@@ -29,6 +29,21 @@
                         <SolidColorBrush x:Key="JadeBrush" Color="{ThemeResource SystemColorHotlightColor}"/>
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
+                <Style x:Key="SidebarDivider" TargetType="ContentControl">
+                    <Setter Property="Width" Value="10"/>
+                    <Setter Property="IsTabStop" Value="True"/>
+                    <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ContentControl">
+                                <Grid Background="Transparent">
+                                    <Border Width="1" Background="{ThemeResource RuleBrush}" HorizontalAlignment="Center"/>
+                                    <Border Width="2" Background="{TemplateBinding Background}" HorizontalAlignment="Center"/>
+                                </Grid>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
                 <Style x:Key="Tool" TargetType="Button">
                     <Setter Property="Padding" Value="8,6"/>
                     <Setter Property="Background" Value="Transparent"/>
@@ -46,7 +61,7 @@
             </ResourceDictionary>
         </Grid.Resources>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="Left" Width="244"/>
+            <ColumnDefinition x:Name="Left" Width="0"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Grid x:Name="Rail" x:Load="False" Visibility="Collapsed" RequestedTheme="Dark" Background="#182322" Padding="12,0,12,12" RowSpacing="10">
@@ -120,11 +135,11 @@
                 </ListView.ItemTemplate>
             </ListView>
             <Border Grid.Row="5" BorderBrush="#394A45" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-                <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="12">
-                    <Button Width="44" Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Commands')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Commands    Ctrl+P')}"><FontIcon Glyph="&#xE756;" FontSize="16"/></Button>
-                    <Button Width="44" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggestions and history')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggestions and history')}"><FontIcon Glyph="&#xE81C;" FontSize="16"/></Button>
-                    <Button Width="44" Style="{StaticResource Tool}" Click="PluginsClick" AutomationProperties.Name="{x:Bind local:UiText.Get('JavaScript plugins')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('JavaScript plugins')}"><FontIcon Glyph="&#xEA86;" FontSize="16"/></Button>
-                    <Button Width="44" Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Settings    Ctrl+,')}"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
+                <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="4">
+                    <Button Width="40" Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Commands')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Commands    Ctrl+P')}"><FontIcon Glyph="&#xE756;" FontSize="16"/></Button>
+                    <Button Width="40" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggestions and history')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggestions and history')}"><FontIcon Glyph="&#xE81C;" FontSize="16"/></Button>
+                    <Button Width="40" Style="{StaticResource Tool}" Click="PluginsClick" AutomationProperties.Name="{x:Bind local:UiText.Get('JavaScript plugins')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('JavaScript plugins')}"><FontIcon Glyph="&#xEA86;" FontSize="16"/></Button>
+                    <Button Width="40" Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Settings    Ctrl+,')}"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
                 </StackPanel>
             </Border>
         </Grid>
@@ -164,7 +179,7 @@
             </Grid>
             <InfoBar x:Name="Notice" x:Load="False" Grid.Row="1" IsOpen="False" Severity="Warning" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
             <Grid Grid.Row="2" x:Name="NoteArea">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="Right" Width="238"/></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="Right" Width="0"/></Grid.ColumnDefinitions>
                 <Grid x:Name="PageArea" Padding="24,14,24,8" RowSpacing="12">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <StackPanel Spacing="8">
@@ -224,7 +239,7 @@
                     </Grid>
                     <ListView x:Name="Completions" x:Load="False" Grid.Row="2" MaxHeight="160" Visibility="Collapsed" IsItemClickEnabled="True" ItemClick="CompleteLink" KeyDown="CompletionKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Link suggestions')}"/>
                 </Grid>
-                <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Visibility="Collapsed" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource RuleBrush}" Padding="12,0,12,10">
+                <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Visibility="Collapsed" Padding="12,0,12,10">
                     <ScrollViewer>
                         <StackPanel>
                             <TextBlock Text="{x:Bind local:UiText.Get('Outline')}" Style="{StaticResource Group}"/>
@@ -236,6 +251,8 @@
                         </StackPanel>
                     </ScrollViewer>
                 </Border>
+                <ContentControl x:Name="RightDivider" Grid.Column="1" Style="{StaticResource SidebarDivider}"
+                                HorizontalAlignment="Left" Margin="-5,0,0,0" AutomationProperties.Name="{x:Bind local:UiText.Get('Resize outline and links')}"/>
             </Grid>
             <!-- An HTML app or one of its source files. Nothing here loads before such a tab opens,
                  and the web view itself is created in code only for the displayed page. -->
@@ -267,9 +284,12 @@
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <StackPanel Orientation="Horizontal" Spacing="4">
                         <ComboBox x:Name="AgentProvider" AutomationProperties.Name="{x:Bind local:UiText.Get('AI provider')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI provider')}"/>
-                        <Button x:Name="EndpointButton" Visibility="Collapsed" Style="{StaticResource Tool}" Click="EditEndpoint"
-                                AutomationProperties.Name="{x:Bind local:UiText.Get('API settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('API settings')}">
-                            <FontIcon Glyph="&#xE713;" FontSize="16"/>
+                        <Button x:Name="EndpointButton" Style="{StaticResource Tool}" Click="EditEndpoint"
+                                AutomationProperties.Name="{x:Bind local:UiText.Get('AI settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI settings')}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE713;" FontSize="15"/>
+                                <TextBlock x:Name="AISettingsLabel" Text="{x:Bind local:UiText.Get('AI settings')}"/>
+                            </StackPanel>
                         </Button>
                     </StackPanel>
                     <Grid x:Name="AgentChoices" Grid.Column="1" ColumnSpacing="6">
@@ -313,5 +333,7 @@
                 </Grid>
             </Border>
         </Grid>
+        <ContentControl x:Name="LeftDivider" Style="{StaticResource SidebarDivider}" HorizontalAlignment="Right"
+                        Margin="0,0,-5,0" AutomationProperties.Name="{x:Bind local:UiText.Get('Resize sidebar')}"/>
     </Grid>
 </UserControl>

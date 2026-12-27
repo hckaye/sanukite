@@ -63,49 +63,73 @@ public sealed partial class Workspace
         previewState = default;
     }
 
-    private async Task Settings()
+    private Window? settingsWindow;
+    private Action? showConnectionSettings;
+    private bool savingSettings;
+
+    private Task Settings() => ShowSettings(false);
+
+    private async Task ShowSettings(bool ai)
     {
-        if (dialogOpen || composing || sourceComposing || !ready) return;
+        if (dialogOpen || composing || sourceComposing || !ready || closing) return;
         var fonts = await InstalledFonts.Families;
-        if (dialogOpen || closed || composing || sourceComposing) return;
-        bool compact = Shell.ActualWidth < 770;
-        var width = Math.Clamp(Shell.ActualWidth - 136, 316, 800);
-        var height = Math.Clamp(Shell.ActualHeight - 248, 210, 500);
-        var surface = new Grid { Width = width, Height = height, ColumnSpacing = 24, RowSpacing = 12 };
-        surface.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(compact ? 0 : 178) });
+        if (dialogOpen || closed || composing || sourceComposing || closing) return;
+        if (settingsWindow is { } existing)
+        {
+            if (ai) showConnectionSettings?.Invoke();
+            if (!IsSmoke) existing.Activate();
+            return;
+        }
+
+        var surface = new Grid { RequestedTheme = prefs.Theme, Background = Themed("CanvasBrush") };
+        surface.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(206) });
         surface.ColumnDefinitions.Add(new ColumnDefinition());
-        surface.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         surface.RowDefinitions.Add(new RowDefinition());
+        surface.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var side = new Grid { Background = Themed("PanelBrush"), BorderBrush = Themed("RuleBrush"),
+            BorderThickness = new(0,0,1,0), Padding = new(12,20,12,14), RowSpacing = 14 };
+        side.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        side.RowDefinitions.Add(new RowDefinition());
+        side.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRowSpan(side, 2);
+        surface.Children.Add(side);
         var search = new TextBox { PlaceholderText = Tr("Search settings"), IsSpellCheckEnabled = false };
         AutomationProperties.SetName(search, Tr("Search settings"));
+        side.Children.Add(search);
         var menu = new ListView { SelectionMode = ListViewSelectionMode.Single };
         AutomationProperties.SetName(menu, Tr("Settings sections"));
-        var picker = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        AutomationProperties.SetName(picker, Tr("Settings sections"));
-        var pages = new StackPanel { Spacing = 18, Padding = new Thickness(0,0,14,12) };
+        Grid.SetRow(menu, 1);
+        side.Children.Add(menu);
+
+        var folderTitle = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        folderTitle.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 15 });
+        folderTitle.Children.Add(new TextBlock { Text = Tr("Settings folder"), TextTrimming = TextTrimming.CharacterEllipsis });
+        var openFolder = ToolButton(folderTitle, Tr("Open settings folder"), async () =>
+        {
+            Directory.CreateDirectory(Preferences.Home);
+            await Windows.System.Launcher.LaunchFolderPathAsync(Preferences.Home);
+        });
+        ToolTipService.SetToolTip(openFolder, Preferences.SettingsFile);
+        Grid.SetRow(openFolder, 2);
+        side.Children.Add(openFolder);
+
+        var pages = new StackPanel { Spacing = 24, Padding = new(28,22,30,24), MaxWidth = 790, HorizontalAlignment = HorizontalAlignment.Stretch };
         var scroll = new ScrollViewer { Content = pages, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        if (compact)
-        {
-            surface.ColumnSpacing = 0;
-            var top = new Grid { ColumnSpacing = 8 };
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(.48, GridUnitType.Star) });
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(.52, GridUnitType.Star) });
-            top.Children.Add(search);
-            Grid.SetColumn(picker, 1);
-            top.Children.Add(picker);
-            Grid.SetColumn(top, 1);
-            surface.Children.Add(top);
-        }
-        else
-        {
-            surface.Children.Add(search);
-            Grid.SetRow(menu, 1);
-            surface.Children.Add(menu);
-            Grid.SetRowSpan(scroll, 2);
-        }
-        Grid.SetRow(scroll, compact ? 1 : 0);
         Grid.SetColumn(scroll, 1);
         surface.Children.Add(scroll);
+
+        var saveButton = new Button { Content = Tr("Save"), MinWidth = 100, Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var cancel = new Button { Content = Tr("Cancel"), MinWidth = 100 };
+        var actions = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, Orientation = Orientation.Horizontal, Spacing = 10 };
+        actions.Children.Add(saveButton);
+        actions.Children.Add(cancel);
+        var error = Label("");
+        error.Visibility = Visibility.Collapsed;
+        var footer = new Border { BorderBrush = Themed("RuleBrush"), BorderThickness = new(0,1,0,0), Padding = new(24,14,28,14),
+            Child = Column(error, actions) };
+        Grid.SetColumn(footer, 1);
+        Grid.SetRow(footer, 1);
+        surface.Children.Add(footer);
         var groups = new List<(string Title, StackPanel Page, List<(string Name, FrameworkElement Row)> Rows)>();
         void Section(string name, string glyph)
         {
@@ -115,9 +139,8 @@ public sealed partial class Workspace
             var item = new ListViewItem { Content = tab };
             AutomationProperties.SetName(item, name);
             menu.Items.Add(item);
-            picker.Items.Add(name);
             var section = new StackPanel { Spacing = 6 };
-            section.Children.Add(new TextBlock { Text = name, FontSize = 19, FontWeight = FontWeights.SemiBold,
+            section.Children.Add(new TextBlock { Text = name, FontSize = 23, FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 2, 0, 8) });
             pages.Children.Add(section);
             groups.Add((name, section, []));
@@ -127,11 +150,11 @@ public sealed partial class Workspace
             var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(0, 6, 0, 6), MinHeight = 44,
                 BorderBrush = Themed("RuleBrush"), BorderThickness = new Thickness(0,0,0,1) };
             row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
             var title = new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(title);
-            control.MaxWidth = Math.Min(222, (width - (compact ? 0 : 202)) * .48);
+            control.MaxWidth = 222;
             control.HorizontalAlignment = HorizontalAlignment.Right;
             control.VerticalAlignment = VerticalAlignment.Center;
             AutomationProperties.SetName(control, name);
@@ -218,6 +241,21 @@ public sealed partial class Workspace
         groups[^1].Page.Children.Add(location);
         groups[^1].Rows.Add((Tr("Vault location"), location));
 
+        var settingsPath = Label(Preferences.SettingsFile);
+        settingsPath.FontSize = 13;
+        var file = Column(Subheading(Tr("Settings file")), settingsPath);
+        groups[^1].Page.Children.Add(file);
+        groups[^1].Rows.Add((Tr("Settings file") + " session.json", file));
+
+        int aiIndex = groups.Count;
+        Section(Tr("AI"), "\uE8BD");
+        var connection = new ConnectionSettings(this);
+        Setting(Tr("AI provider"), connection.Service);
+        groups[^1].Page.Children.Add(connection.View);
+        groups[^1].Rows.Add((string.Join(" ", Tr("AI settings"), Tr("AI provider"), Tr("OpenAI-compatible API"),
+            Tr("Endpoint URL"), Tr("API type"), Tr("API key (optional)"), Tr("Model ID"), Tr("Fetch models"),
+            Tr("Connection"), "endpoint API key model Chat Completions Responses Codex Claude Gemini"), connection.View));
+
         Section(Tr("Keyboard shortcuts"), "\uE765");
         foreach (var command in Commands().Where(c => c.Key != Windows.System.VirtualKey.None))
         {
@@ -228,7 +266,7 @@ public sealed partial class Workspace
         pages.Children.Add(empty);
         void Display()
         {
-            int index = compact ? picker.SelectedIndex : menu.SelectedIndex;
+            int index = menu.SelectedIndex;
             string query = search.Text.Trim();
             bool found = false;
             for (int i = 0; i < groups.Count; i++)
@@ -251,62 +289,160 @@ public sealed partial class Workspace
             empty.Visibility = Visible(!found);
             scroll.ChangeView(null, 0, null, true);
         }
+        void Select(int index)
+        {
+            search.Text = "";
+            menu.SelectedIndex = index;
+            Display();
+        }
         menu.SelectionChanged += (_, _) => { search.Text = ""; Display(); };
-        picker.SelectionChanged += (_, _) => { search.Text = ""; Display(); };
+        menu.IsItemClickEnabled = true;
+        menu.ItemClick += (_, _) => search.Text = "";
         search.TextChanged += (_, _) => Display();
-        menu.SelectedIndex = picker.SelectedIndex = 0;
-        Display();
-        string? folder = null;
-        if (await Ask(Tr("Settings"), surface, Tr("Apply"), init: dialog =>
+        Select(ai ? aiIndex : 0);
+        string folder = "";
+        void Validate()
         {
-            dialog.Resources["ContentDialogMaxWidth"] = width + 56;
-            dialog.Resources["ContentDialogMinWidth"] = width + 48;
-            void Validate()
+            folder = attachments.Text.Trim().TrimEnd('/');
+            bool valid = folder.Length == 0 || folder.Split('/').All(IsValidName);
+            attachments.Description = valid ? null : Tr("Invalid folder name");
+            saveButton.IsEnabled = valid && double.IsFinite(size.Value) && connection.CanSave && !savingSettings;
+        }
+        connection.Changed = Validate;
+        attachments.TextChanged += (_, _) => Validate();
+        size.ValueChanged += (_, _) => Validate();
+        Validate();
+
+        var frame = new Window { Content = surface, Title = Tr("Settings") + "  ·  Sanukite" };
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        frame.Closed += (_, _) =>
+        {
+            settingsWindow = null;
+            showConnectionSettings = null;
+            connection.Close();
+            done.TrySetResult();
+        };
+        frame.AppWindow.Closing += (_, e) => e.Cancel = savingSettings;
+        async Task Commit()
+        {
+            if (savingSettings || !saveButton.IsEnabled || settingsWindow != frame || closed) return;
+            if (dialogOpen || navigating || closing || composing || sourceComposing)
             {
-                folder = attachments.Text.Trim().TrimEnd('/');
-                bool valid = folder.Length == 0 || folder.Split('/').All(IsValidName);
-                dialog.IsPrimaryButtonEnabled = valid && double.IsFinite(size.Value);
-                attachments.Description = valid ? null : Tr("Invalid folder name");
+                error.Text = Tr("Finish editing in the main window first.");
+                error.Visibility = Visibility.Visible;
+                return;
             }
-            attachments.TextChanged += (_, _) => Validate();
-            size.ValueChanged += (_, _) => Validate();
-            Validate();
-        }) != ContentDialogResult.Primary) return;
-        prefs.Language = language.SelectedIndex switch { 1 => "ja", 2 => "en", _ => "system" };
-        prefs.Theme = (ElementTheme)theme.SelectedIndex;
-        prefs.Font = (string)body.SelectedItem;
-        prefs.CodeFont = (string)code.SelectedItem;
-        prefs.FontSize = size.Value;
-        prefs.LimitWidth = readable.IsOn;
-        prefs.ShowStats = stats.IsOn;
-        prefs.ShowTools = toolbar.IsOn;
-        prefs.SpellCheck = spell.IsOn;
-        prefs.TabSize = int.Parse((string)tab.SelectedItem);
-        prefs.ContinueLists = indent.IsOn;
-        prefs.AutoSaveDelay = delays[save.SelectedIndex];
-        prefs.Order = (FileOrder)sort.SelectedIndex;
-        session.NewNoteInFolder = newNote.SelectedIndex == 1;
-        session.AttachmentFolder = folder ?? "";
-        Shell.RequestedTheme = prefs.Theme;
-        string previous = UiText.Language;
-        UiText.Configure(prefs.Language);
-        if (previous != UiText.Language)
+            savingSettings = true;
+            scroll.IsEnabled = saveButton.IsEnabled = cancel.IsEnabled = false;
+            try
+            {
+                if (!await connection.Apply()) { Select(aiIndex); return; }
+                await Apply();
+                savingSettings = false;
+                frame.Close();
+                if (connection.ShowPanel)
+                {
+                    if (UsesApi && SelectedModel == "") AgentModel.Focus(FocusState.Programmatic);
+                    else Prompt.Focus(FocusState.Programmatic);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (IsSmoke) done.TrySetException(ex);
+                error.Text = ex.Message;
+                error.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                savingSettings = false;
+                if (settingsWindow == frame)
+                {
+                    scroll.IsEnabled = cancel.IsEnabled = true;
+                    Validate();
+                }
+            }
+        }
+        cancel.Click += (_, _) => frame.Close();
+        saveButton.Click += (_, _) => Guard(Commit);
+        surface.KeyDown += (_, e) =>
         {
-            Bindings.Update();
-            if (agentConfigured)
+            if (e.Key == Windows.System.VirtualKey.Escape && !savingSettings) frame.Close();
+            else if (e.Key == Windows.System.VirtualKey.S && IsKeyDown(Windows.System.VirtualKey.Control)) Guard(Commit);
+            else if (e.Key == Windows.System.VirtualKey.F && IsKeyDown(Windows.System.VirtualKey.Control)) search.Focus(FocusState.Keyboard);
+            else return;
+            e.Handled = true;
+        };
+        settingsWindow = frame;
+        showConnectionSettings = () => Select(aiIndex);
+        DisplaySettingsWindow(frame);
+        await done.Task;
+        return;
+
+        async Task Apply()
+        {
+            prefs.Language = language.SelectedIndex switch { 1 => "ja", 2 => "en", _ => "system" };
+            prefs.Theme = (ElementTheme)theme.SelectedIndex;
+            prefs.Font = (string)body.SelectedItem;
+            prefs.CodeFont = (string)code.SelectedItem;
+            prefs.FontSize = size.Value;
+            prefs.LimitWidth = readable.IsOn;
+            prefs.ShowStats = stats.IsOn;
+            prefs.ShowTools = toolbar.IsOn;
+            prefs.SpellCheck = spell.IsOn;
+            prefs.TabSize = int.Parse((string)tab.SelectedItem);
+            prefs.ContinueLists = indent.IsOn;
+            prefs.AutoSaveDelay = delays[save.SelectedIndex];
+            bool sortChanged = (int)prefs.Order != sort.SelectedIndex;
+            prefs.Order = (FileOrder)sort.SelectedIndex;
+            session.NewNoteInFolder = newNote.SelectedIndex == 1;
+            session.AttachmentFolder = folder;
+            Shell.RequestedTheme = prefs.Theme;
+            string previous = UiText.Language;
+            UiText.Configure(prefs.Language);
+            if (previous != UiText.Language)
+            {
+                Bindings.Update();
+                syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
+                VaultLabel.Text = vault.Name;
+                ScheduleSync();
+            }
+            if (agentConfigured && (connection.ShowPanel || previous != UiText.Language))
             {
                 LocalizeChoices();
-                if (activeTask == null && !sending) await CheckAgents();
+                if (showAgent && activeTask == null && !sending) await CheckAgents();
             }
-            syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
-            VaultLabel.Text = vault.Name;
-            ScheduleSync();
+            if (connection.ShowPanel)
+            {
+                focused = false;
+                if (!showAgent) await ToggleAgent();
+            }
+            ApplyEditorSettings();
+            if (!IsSmoke) prefs.Persist();
+            UpdateTitle();
+            Layout();
+            if (sortChanged && prefs.Order == FileOrder.Modified) await Refresh();
+            else if (sortChanged || previous != UiText.Language) RefreshTree();
+            await Render();
         }
-        ApplyEditorSettings();
-        if (!IsSmoke) prefs.Persist();
-        UpdateTitle();
-        Layout();
-        await Refresh();
-        await Render();
+    }
+
+    private void DisplaySettingsWindow(Window frame)
+    {
+        var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
+        var bounds = AppWindow.Position;
+        double scale = XamlRoot.RasterizationScale;
+        int w = Math.Min(area.Width, (int)(880 * scale));
+        int h = Math.Min(area.Height, (int)(676 * scale));
+        var presenter = Microsoft.UI.Windowing.OverlappedPresenter.Create();
+        presenter.PreferredMinimumWidth = Math.Min(w, (int)(674 * scale));
+        presenter.PreferredMinimumHeight = Math.Min(h, (int)(456 * scale));
+        frame.AppWindow.SetPresenter(presenter);
+        int x = Math.Clamp(bounds.X + (AppWindow.Size.Width - w) / 2, area.X, area.X + area.Width - w);
+        int y = Math.Clamp(bounds.Y + (AppWindow.Size.Height - h) / 2, area.Y, area.Y + area.Height - h);
+        frame.AppWindow.MoveAndResize(new(x, y, w, h));
+        int dark = Shell.ActualTheme == ElementTheme.Dark ? 1 : 0;
+        _ = DwmSetWindowAttribute(WinRT.Interop.WindowNative.GetWindowHandle(frame), 20, in dark, sizeof(int));
+        if (IsSmoke) { frame.AppWindow.Show(false); frame.AppWindow.Hide(); }
+        else frame.Activate();
     }
 }

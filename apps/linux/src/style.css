@@ -1,4 +1,4 @@
-.rail { background-color:#182322; color:#dbe9e5; padding:12px; min-width:210px; }
+.rail { background-color:#182322; color:#dbe9e5; padding:12px; min-width:156px; }
 .rail list, .rail button { color:#dbe9e5; background:transparent; }
 .rail button:hover, .rail list row:hover { background:#253b36; }
 .rail row { padding:3px 9px; border-radius:7px; }
@@ -9,7 +9,7 @@
 .brand { font-size:21px; font-weight:700; color:#a1f3cd; padding:8px; }
 .toolbar, .status { background:alpha(currentColor,0.045); padding:6px 10px; }
 .section { font-size:12px; font-weight:600; opacity:0.8; padding:14px 7px 6px; }
-.inspector { border-left:1px solid alpha(currentColor,0.12); padding:8px 12px; }
+.inspector { padding:8px 12px; min-width:126px; }
 .inspector button, .toolbar button { padding:5px 8px; }
 .tab.active { background:#ceefdf; border-radius:7px; color:#164c38; }
 .tab.active button { color:#164c38; }

@@ -194,7 +194,7 @@ public sealed partial class Workspace
         public readonly List<(string Path, string Name, Branch? Folder, bool Source)> Items = [];
         public readonly Dictionary<string, Branch> Folders = [];
     }
-    private void RefreshTree(string? select = null)
+    private void RefreshTree(string? select = null, bool reveal = false)
     {
         if (!ready || Query.Text.Trim().Length > 0) return;
         var root = new Branch();
@@ -240,12 +240,17 @@ public sealed partial class Workspace
         bool keepSelection = !returning && treeDocument == ActiveTab;
         treeDocument = ActiveTab;
         if (keepSelection && select == null) select = (FileList.SelectedItem as Row)?.Path;
-        bool changed = UpdateRows(rows, keepScroll: !returning);
-        if (!changed && keepSelection && select == (FileList.SelectedItem as Row)?.Path) return;
+        bool changed = UpdateRows(rows, keepScroll: !returning && !reveal);
+        if (!changed && !reveal && keepSelection && select == (FileList.SelectedItem as Row)?.Path) return;
         int index = visibleRows.IndexOfPath(select);
         if (index < 0) index = visibleRows.IndexOfPath(treeDocument);
         if (FileList.SelectedIndex != index) FileList.SelectedIndex = index;
-        if (returning && treeScroll is double offset) RestoreListScroll(offset);
+        if (reveal && index >= 0)
+        {
+            listRevision++; // A pending search scroll must not undo the explicit reveal.
+            FileList.ScrollIntoView(visibleRows[index]);
+        }
+        else if (returning && treeScroll is double offset) RestoreListScroll(offset);
     }
     private void SelectCurrentFile()
     {

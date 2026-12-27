@@ -344,7 +344,7 @@ impl Ui {
         }
         let ui = self.clone();
         controls.connection.connect_clicked(move |_| {
-            ui.spawn(|ui| async move { ui.edit_connection().await });
+            ui.spawn(|ui| async move { ui.edit_connection(&ui.win).await });
         });
         let ui = self.clone();
         controls.fetch.connect_clicked(move |button| {
@@ -491,7 +491,7 @@ impl Ui {
         Ok(())
     }
 
-    async fn edit_connection(&self) -> Result<()> {
+    pub(crate) async fn edit_connection(&self, parent: &impl IsA<gtk::Window>) -> Result<()> {
         let c = &self.assistant;
         let fields = gtk::Box::new(Vertical, 12);
         let endpoint = gtk::Entry::new();
@@ -523,7 +523,7 @@ impl Ui {
         error.add_css_class("error");
         error.set_visible(false);
         fields.append(&error);
-        let dialog = self.dialog(t("OpenAI-compatible API"), &fields);
+        let dialog = self.dialog_in(parent, t("OpenAI-compatible API"), &fields);
         dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
         dialog.add_button(t("Apply"), gtk::ResponseType::Accept);
         let url = loop {
@@ -562,9 +562,11 @@ impl Ui {
         }
         c.key.replace(secret);
         c.models.borrow_mut().clear();
-        self.reset_chat();
-        c.restore();
-        self.update_agent_controls();
+        if c.settings.borrow().provider == API {
+            self.reset_chat();
+            c.restore();
+            self.update_agent_controls();
+        }
         self.save_options_soon();
         Ok(())
     }

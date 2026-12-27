@@ -65,6 +65,7 @@ public sealed partial class Workspace
         new(TaskListLabel, () => Guard(() => Transform("taskList"))),
         new(Tr("AI panel    Ctrl+`"), () => Guard(ToggleAgent), (VirtualKey)192),
         new(Tr("Settings    Ctrl+,"), () => Guard(Settings), (VirtualKey)188),
+        new(Tr("AI settings"), () => Guard(ConfigureEndpoint)),
         new(Tr("Commands    Ctrl+P"), () => Guard(Palette), VirtualKey.P)
     ];
     private void ConfigureShortcuts()
@@ -77,7 +78,7 @@ public sealed partial class Workspace
                 if (!ready || dialogOpen || composing || composingFind || composingQuery || sourceComposing || closing || navigating) return;
                 if (command.Key is VirtualKey.I or VirtualKey.B && command.Mods == VirtualKeyModifiers.Control &&
                     Editor.FocusState == FocusState.Unfocused) return;
-                if (Prompt != null && Prompt.FocusState != FocusState.Unfocused && (int)command.Key != 192) return;
+                if (Prompt != null && Prompt.FocusState != FocusState.Unfocused && (int)command.Key is not (188 or 192)) return;
                 args.Handled = true;
                 command.Run();
             };
@@ -92,6 +93,17 @@ public sealed partial class Workspace
         var dialog = new ContentDialog {
             XamlRoot = Shell.XamlRoot, RequestedTheme = prefs.Theme, Title = title, Content = content,
             PrimaryButtonText = primary, SecondaryButtonText = alternate, CloseButtonText = close ?? Tr("Cancel")
+        };
+        dialog.Opened += (_, _) =>
+        {
+            // WinUI places the dimmed background in a popup separate from the dialog.
+            foreach (var popup in Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(dialog.XamlRoot))
+            {
+                if (popup.Child is not FrameworkElement { Name: "SmokeLayerBackground" } backdrop) continue;
+                backdrop.IsHitTestVisible = backdrop.IsTapEnabled = true;
+                backdrop.Tapped += (_, e) => { e.Handled = true; dialog.Hide(); };
+                break;
+            }
         };
         dialogOpen = true;
         try { init?.Invoke(dialog); return await dialog.ShowAsync(); }

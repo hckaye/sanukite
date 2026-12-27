@@ -2,6 +2,16 @@
 
 [操作と画面](README.md) ｜ [実装計画](PLAN.md) ｜ [試験結果と測定条件](docs/verification.md) ｜ [合格条件](docs/clients.md) ｜ [CI](docs/ci.md)
 
+## 2026-12-27　検証版 preview.3
+
+[v0.1.0-preview.3](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.3)（`38b691c`）で Windows、macOS、Linux、iOS／iPadOS、Android の Release と Debug を公開した。[起動と再ビルド](docs/releases.md) ｜ [今回の試験](docs/verification.md#preview3) ｜ [前の検証版](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.2)
+
+PC の [AI パネル](docs/clients.md#pc-の-ai-パネル)でモデルと推論量を選び、OpenAI 互換 API の接続先を指定できる。Windows の[設定](docs/images/windows-settings.png)は独立したウィンドウになった。[AI 設定](docs/images/windows-ai-settings.png)で API キーの保存を選ぶと、暗号化して `session.json` とは別に保存する。ツリーでの移動、サイドバーの幅調整、本文の初期幅も見直した。
+
+iPhone・iPad 実機用の IPA は未署名。macOS 版はアドホック署名のみ。Android の Release は preview.2 と同じ検証用の鍵で署名した。**正式版の配布と公式同期の販売は保留**。
+
+[Apple 版のビルドと試験](https://github.com/hckaye/sanukite/actions/runs/52113138415)は 1 回の実行で完了した。iPhone シミュレーターの画像添付は自動再試行で、Windows の HTML アプリ表示は単独の再実行で通った。
+
 ## 2026-12-26　5 OS の検証版
 
 [v0.1.0-preview.2](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.2)（`c0719d6`）で、Windows、macOS、Linux、iOS／iPadOS、Android の Release と Debug を公開した。シミュレーター用アプリとシンボルを含む配布物 14 点と `SHA256SUMS` のサイズ・SHA-256 を GitHub の記録と照合した。[起動と再ビルド](docs/releases.md) ｜ [今回の試験](docs/verification.md#検証版のビルドと起動) ｜ [前の検証版](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.1)

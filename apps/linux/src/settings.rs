@@ -227,6 +227,11 @@ impl Ui {
                     tag.set_foreground(Some(accent));
                 }
             }
+            for (name, on_light, on_dark) in crate::presentation::CODE {
+                if let Some(tag) = self.text.tag_table().lookup(name) {
+                    tag.set_foreground(Some(if dark { on_dark } else { on_light }));
+                }
+            }
         }
         let size = prefs.size.clamp(10, 48);
         let body = css_family(&prefs.body);

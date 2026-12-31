@@ -423,6 +423,27 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testReadingViewColoursCode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = "```js\nlet x = 'a' // 注\n```\n"
+        var markdown = try await Core(root: root, external: false).get(Markdown.self, "parse", ["text": source, "path": "a.md"])
+        markdown.toUTF16(in: source)
+        let storage = NSTextStorage(string: source)
+        let all = NSRange(location: 0, length: storage.length)
+        func colour(_ part: String) -> UIColor? {
+            storage.attribute(.foregroundColor, at: (source as NSString).range(of: part).location, effectiveRange: nil) as? UIColor
+        }
+        _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: true, width: 600)
+        for (part, kind) in [("let", "code-keyword"), ("'a'", "code-string"), ("// 注", "code-comment")] {
+            XCTAssertEqual(colour(part), CodeColors.all[kind])
+        }
+        XCTAssertEqual(colour("x ="), .label)
+        _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: false, width: 600)
+        XCTAssertEqual(colour("let"), .label)
+    }
+
+    @MainActor
     func testReadingViewLinesUpTablesAndKeepsTheSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -167,7 +167,7 @@ class ReadingTest {
         assertEquals(listOf("  続き"), of("continued"))
         assertEquals(listOf("- "), of("hidden"))
         assertEquals(emptyList<String>(), of("strong"))
-        assertEquals(listOf(true, false, false, false), listOf("strong", "item3", "bullet", "block").map(::inlineStyle))
+        assertEquals(listOf(true, false, false, false, false), listOf("strong", "item3", "bullet", "block", "code-name").map(::inlineStyle))
     }
 
     @Test fun everyRowOfATableStaysOnItsLine() {

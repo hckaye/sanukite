@@ -476,7 +476,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             findOpen = false
             writing = value.version.isEmpty()
             unsavedNotice = null
+            liveNotes.clear()
         }
+        vaultAge++
         edit.load(value.text)
         note = value
         cursor = position?.offset?.coerceIn(0, source.length) ?: 0
@@ -946,6 +948,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     build = false
                 } while (generation != inventoryRevision)
                 countChanges()
+                vaultAge++
                 refresh()
             } finally { if (owner === vault) indexing = false }
         }
@@ -1005,16 +1008,64 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val now = mutableMapOf<String, Bitmap>()
         val found = io { db ->
             parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8).mapNotNull { link ->
-                val picture = runCatching {
-                    val item = db.attachment(link.target)
-                    val look = "${item.file.path} ${item.size} ${item.file.lastModified()}"
-                    (before[look] ?: preview(item, 1024))?.also { now[look] = it }
-                }.getOrNull()
-                picture?.let { NotePicture(link, it, pictureWidth(text.substring(link.start, link.end))) }
+                decode(db, link.target, before, now)?.let { NotePicture(link, it, pictureWidth(text.substring(link.start, link.end))) }
             }
         }
         decoded = now
         return found
+    }
+    private fun decode(db: Bridge, target: String, before: Map<String, Bitmap>, now: MutableMap<String, Bitmap>): Bitmap? = runCatching {
+        val item = db.attachment(target)
+        val look = "${item.file.path} ${item.size} ${item.file.lastModified()}"
+        (before[look] ?: preview(item, 1024))?.also { now[look] = it }
+    }.getOrNull()
+    /** What live preview shows in the place of links, by their target, for the main thread. */
+    internal val livePictures = HashMap<String, Loaded<Bitmap>>()
+    internal val liveNotes = HashMap<String, Loaded<NoteText>>()
+    /** Counts the times that files of the vault may have changed. What was loaded before is looked up again. */
+    internal var vaultAge by mutableIntStateOf(0)
+        private set
+    private var loadingBlocks = false
+    private var blocksLoaded = {}
+    /** Loads what the live preview lacks, one request at a time. [loaded] looks at what is there by then and asks for
+     *  what is still missing. */
+    internal fun loadBlocks(wanted: Wanted, loaded: () -> Unit) {
+        if (wanted.empty && !loadingBlocks) return
+        blocksLoaded = loaded
+        if (loadingBlocks) return
+        loadingBlocks = true
+        viewModelScope.launch {
+            val age = vaultAge
+            val path = note.path
+            val more = try {
+                for (part in wanted.notes.chunked(8)) {
+                    val found = io { db -> runCatching { db.noteTexts(path, part) }.getOrDefault(emptyMap()) }
+                    if (note.path == path) for (target in part) liveNotes[target] = Loaded(found[target], age)
+                    blocksLoaded()
+                }
+                val before = decoded
+                for (target in wanted.pictures) {
+                    val now = mutableMapOf<String, Bitmap>()
+                    livePictures[target] = Loaded(io { db -> decode(db, target, before, now) }, age)
+                    decoded = decoded + now
+                    blocksLoaded()
+                }
+                if (livePictures.size > MOST_PICTURES) livePictures.keys.retainAll(wanted.seen)
+                val kept = livePictures.values.mapNotNull { it.item }
+                decoded = decoded.filterValues { picture -> kept.any { it === picture } }
+                keepFormulas(wanted.formulas.toList()) { blocksLoaded() }
+                true
+            } catch (cancel: CancellationException) {
+                // Another vault was opened meanwhile. Its note asks for its own.
+                currentCoroutineContext().ensureActive()
+                true
+            } catch (_: Exception) { false }
+            loadingBlocks = false
+            val show = blocksLoaded
+            // Nothing holds on to the view after the last request.
+            blocksLoaded = {}
+            if (more) show()
+        }
     }
     /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */
     internal val formulas = HashMap<FormulaLook, FormulaPicture?>()
@@ -1024,14 +1075,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         formulaJob?.cancel()
         if (looks.isEmpty()) return
         formulaJob = viewModelScope.launch {
-            for ((room, group) in looks.distinct().groupBy({ it.second }, { it.first })) for (part in group.chunked(40)) {
-                val drawn = try { io { it.formulas(part, room) } }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { return@launch }
-                if (formulas.size > 500) formulas.clear()
-                part.zip(drawn).forEach { (look, picture) -> formulas[look] = picture }
-                shown()
-            }
+            try { keepFormulas(looks, shown) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {}
+        }
+    }
+    private suspend fun keepFormulas(looks: List<Pair<FormulaLook, Int>>, shown: () -> Unit) {
+        for ((room, group) in looks.distinct().groupBy({ it.second }, { it.first })) for (part in group.chunked(40)) {
+            val drawn = io { it.formulas(part, room) }
+            if (formulas.size > 500) formulas.clear()
+            part.zip(drawn).forEach { (look, picture) -> formulas[look] = picture }
+            shown()
         }
     }
     fun search(term: String) = loadPage(term, if (term == query) searchPage else SearchPage.first)
@@ -1937,6 +1991,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         restoreList = null
         folderIssues = emptyList()
         vault = next
+        livePictures.clear()
         vaultName = next.name
         backgroundSync = BackgroundSync.enabled(app, next.name)
         key = PairKey(app, next.name)

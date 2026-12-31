@@ -47,7 +47,8 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
     [System.Text.Json.Serialization.JsonIgnore]
     public Span[] Layout { get; init; } = [];
     internal static bool Inline(Span span) => span.Kind is not
-        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") && !span.Kind.StartsWith("item");
+        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") &&
+        !span.Kind.StartsWith("item") && !span.Kind.StartsWith("code-");
 
     // One stable conversion per parse, before the result reaches the dispatcher.
     // A heading, its emphasis and its links can overlap and share byte boundaries.

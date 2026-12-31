@@ -32,7 +32,7 @@ private fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it < 0) length
 
 /** Kinds of the parser that say how a line is laid out. Live preview shows the source of these. */
 fun inlineStyle(kind: String) = kind != "bullet" && kind != "number" && kind != "rule" && kind != "block" &&
-    kind != "footnote" && kind != "continued" && !kind.startsWith("item")
+    kind != "footnote" && kind != "continued" && !kind.startsWith("item") && !kind.startsWith("code-")
 
 /** Everything the reading view paints outside of tables, with layout given for whole lines. */
 fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<NoteLink>,
@@ -87,8 +87,19 @@ internal class RuleSpan(private val width: () -> Int, private val thickness: Flo
     }
 }
 
+/** The colour of a piece of code on a light or a dark page. Every client uses the same ones. */
+internal fun codeColor(kind: String, dark: Boolean): Int? = when (kind) {
+    "code-keyword" -> if (dark) 0xFFD6A5EF else 0xFF8A2FA8
+    "code-string", "code-added" -> if (dark) 0xFFA3D39C else 0xFF2B6A2B
+    "code-comment" -> if (dark) 0xFF9AA7A1 else 0xFF5C6763
+    "code-number" -> if (dark) 0xFFF0B37E else 0xFF8F4300
+    "code-name" -> if (dark) 0xFF92C1F5 else 0xFF1D5A9E
+    "code-removed" -> if (dark) 0xFFFF9D94 else 0xFFB3261E
+    else -> null
+}?.toInt()
+
 /** What draws a kind that only the reading view knows. */
-internal fun readingSpans(kind: String, accent: Int, density: Float, room: () -> Int): List<Any>? {
+internal fun readingSpans(kind: String, accent: Int, dark: Boolean, density: Float, room: () -> Int): List<Any>? {
     fun dp(value: Int) = (value * density).toInt()
     return when (kind) {
         "hidden" -> listOf(HiddenSpan())
@@ -102,7 +113,7 @@ internal fun readingSpans(kind: String, accent: Int, density: Float, room: () ->
         "continued" -> listOf(LeadingMarginSpan.Standard(dp(14)))
         "inset" -> listOf(LeadingMarginSpan.Standard(dp(16)))
         "item1", "item2", "item3", "item4", "item5", "item6" -> listOf(LeadingMarginSpan.Standard(dp(20)))
-        else -> null
+        else -> codeColor(kind, dark)?.let { listOf(ForegroundColorSpan(it)) }
     }
 }
 

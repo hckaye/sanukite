@@ -28,6 +28,30 @@ final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
     }
 }
 
+/// The colours of code on a light and on a dark page. Every client uses the same ones.
+enum CodeColors {
+    static let all: [String: NoteColor] = [
+        "code-keyword": pair(0x8A2FA8, 0xD6A5EF),
+        "code-string": pair(0x2B6A2B, 0xA3D39C),
+        "code-comment": pair(0x5C6763, 0x9AA7A1),
+        "code-number": pair(0x8F4300, 0xF0B37E),
+        "code-name": pair(0x1D5A9E, 0x92C1F5),
+        "code-added": pair(0x2B6A2B, 0xA3D39C),
+        "code-removed": pair(0xB3261E, 0xFF9D94),
+    ]
+    private static func pair(_ light: Int, _ dark: Int) -> NoteColor {
+        func color(_ value: Int) -> NoteColor {
+            NoteColor(red: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
+                      blue: CGFloat(value & 255) / 255, alpha: 1)
+        }
+        #if os(iOS)
+        return UIColor { color($0.userInterfaceStyle == .dark ? dark : light) }
+        #else
+        return NSColor(name: nil) { color($0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light) }
+        #endif
+    }
+}
+
 /// Lists, quotes, code blocks and tables of the reading view, by attributes alone.
 @MainActor enum ReadingLayout {
     static let kinds: Set<String> = ["item1", "item2", "item3", "item4", "item5", "item6", "continued",

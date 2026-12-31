@@ -17,6 +17,18 @@ pub struct Document {
     pub tables: Vec<Table>,
     /// Formulas outside of tables, in document order.
     pub math: Vec<Formula>,
+    /// What a reading view leaves out for `%%comments%%`, in document order.
+    pub comments: Vec<Range<usize>>,
+    /// The bodies of the callouts that can be folded, in document order.
+    pub folds: Vec<Fold>,
+}
+/// Whole lines, from the one after the title on.
+#[derive(Serialize)]
+pub struct Fold {
+    pub start: usize,
+    pub end: usize,
+    /// Whether it is folded until someone opens it.
+    pub closed: bool,
 }
 #[derive(Serialize)]
 pub struct Formula {
@@ -106,6 +118,7 @@ pub fn target_key(value: &str) -> String {
 }
 
 mod code;
+mod comments;
 mod layout;
 pub mod metadata;
 mod references;

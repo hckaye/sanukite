@@ -333,7 +333,6 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             Text(tr("No matches"), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
         }
     }
-    if (sheet && d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     val folders = d.folderPaths
     val collapsed = d.collapsedFolders
     val rows = if (searching) remember(hits) { hits.map { Entry(it.path, snippet = it.snippet) } }
@@ -398,7 +397,6 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     val rows = remember(paths, query) {
         if (paths.size <= 1 || query.isBlank()) paths else paths.filter { it.contains(query.trim(), ignoreCase = true) }
     }
-    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (rows.isEmpty()) Text(when {
         paths.isNotEmpty() -> tr("No matches")

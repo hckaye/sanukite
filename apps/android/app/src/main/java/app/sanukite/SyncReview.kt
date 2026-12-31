@@ -146,7 +146,6 @@ class SyncDetails(data: JSONObject) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(tr("Checking files…"))
             }
-            if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
             if (failed || result != null) TextButton({
                 d.problem = ""
                 preview = null

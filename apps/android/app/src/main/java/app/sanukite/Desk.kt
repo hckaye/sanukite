@@ -152,7 +152,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     fun toggleReading() { mode = if (mode == Mode.READ) editing else Mode.READ }
     /** Makes the text of notes larger or smaller by some steps, or takes the default for 0. */
-    fun resizeText(steps: Int) = preferences.textSize(if (steps == 0) DEFAULT_SIZE else preferences.size + steps)
+    fun resizeText(steps: Int) {
+        preferences.textSize(if (steps == 0) DEFAULT_SIZE else preferences.size + steps)
+        inform(tr("Text size: {0}", preferences.size))
+    }
     var status by mutableStateOf("Loading")
     var linked by mutableStateOf(key.has())
     var external by mutableStateOf(folders.linked(vault.name))
@@ -178,7 +181,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var syncFailure by mutableStateOf("")
         private set
     var connection by mutableStateOf(if (external) "Device folder" else if (linked) "Checking connection" else "On this device")
-    var problem by mutableStateOf("")
+    /** Something failed or waits for a decision. */
+    var failure by mutableStateOf(Notice(""))
+        private set
+    var problem: String
+        get() = failure.text
+        set(value) { failure = Notice(value) }
+    var news by mutableStateOf<Notice?>(null)
+    private fun inform(text: String, action: String? = null, run: () -> Unit = {}) { news = Notice(text, action, run) }
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
     var ready by mutableStateOf(false)
     var cursor = 0
@@ -1458,8 +1468,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             db.obj("officialHistoryCleanup", "credentials" to secret, "count" to confirmed.count,
                 "bytes" to confirmed.bytes, "through" to confirmed.through)
         }
-        val message = if (result.getLong("count") == 0L) tr("No old versions") else tr("Old versions deleted")
-        android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_LONG).show()
+        inform(if (result.getLong("count") == 0L) tr("No old versions") else tr("Old versions deleted"))
         checkOfficial()
     }
     fun copyRecovery(text: String, draft: String? = null) = task {
@@ -1480,7 +1489,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     it.getString("version") == current.version && it.getString("text") == text }
                     .forEach { db.run("discard", "id" to it.getString("id")) }
             }
-            if (edit.captured(generation)) show(saved) else problem = tr("Saved as {0}", saved.path)
+            if (edit.captured(generation)) show(saved) else inform(tr("Saved as {0}", saved.path))
             refreshLibrary(index = false)
         }
     }
@@ -1495,6 +1504,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun switch(next: Bridge, first: String? = null) {
         check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         if (ready) { persist(); saveTabs() }
+        news = null
         syncing?.cancel()
         syncAgain = false
         syncing = null
@@ -1607,7 +1617,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         connection = if (folderIssues.isEmpty()) "Both versions saved locally" else "Needs review"
         if (path == note.path) show(read(path), current, keepPanel = true)
         refreshLibrary(index = false)
-        problem = tr("Local copy saved as {0}. Compare the entire folder to upload it.", copy)
+        inform(tr("Local copy saved as {0}. Compare the entire folder to upload it.", copy))
     }
     fun restoreFolderFile(issue: FolderIssue) = transition {
         val missing = checkNotNull(issue.missing)
@@ -1642,12 +1652,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     throw cancel
                 } catch (error: Exception) {
                     connection = if (error is SecurityException) "Reconnect folder" else "Needs review"
+                    val known = folderIssues.any { it.path == path }
                     val missing = (error as? MissingOriginal)?.copy
                     val reason = if (error is FolderSizeException || missing != null) error.message else null
                     folderIssues = folderIssues.filterNot { it.path == path } +
                         FolderIssue(path, error is FolderConflict, reason, missing)
                     if (error is SecurityException) error(tr("Local copy kept. Select the same folder again in Sync."))
-                    throw error
+                    // The list of the sync panel has it already. The next save does not repeat it.
+                    if (!known) throw error
                 }
             }
         }
@@ -1666,7 +1678,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             output.use { to -> made.file.inputStream().use { it.copyTo(to) } }
         }
         pdf = null
-        android.widget.Toast.makeText(app, tr("Exported to {0}", made.name), android.widget.Toast.LENGTH_LONG).show()
+        inform(tr("Exported to {0}", made.name))
     }
     fun export(uri: Uri) = transition {
         exporting = true
@@ -1674,7 +1686,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             syncing?.join()
             val name = folderLock.withLock { io { folders.export(uri, it) } }
             problem = ""
-            android.widget.Toast.makeText(app, tr("Exported to {0}", name), android.widget.Toast.LENGTH_LONG).show()
+            inform(tr("Exported to {0}", name))
         } finally {
             exporting = false
             if (syncAgain) { syncAgain = false; sync() }
@@ -1901,6 +1913,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 val state = authenticated { db, secret -> db.obj("sync", "credentials" to secret) }
                 if (!applySyncGate(SyncGate.from(state))) return@task
                 BackgroundSync.authenticated(app, selected.name)
+                if (problem == syncFailure) problem = ""
                 syncFailure = ""
                 connection = when {
                     state.getInt("conflicts") > 0 -> "Needs review"
@@ -1912,15 +1925,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (state.optInt("received") > 0) refreshLibrary(index = false)
                 reloadCurrent()
             } catch (e: Exception) {
-                if (e !is CancellationException && selected === vault) {
-                    connection = when {
-                        !canTransfer -> "Check connection"
-                        e is TemporaryFailure -> "Upload pending · Retry"
-                        else -> "Needs review"
-                    }
-                    syncFailure = e.forDisplay()
+                if (e is CancellationException || selected !== vault) throw e
+                connection = when {
+                    !canTransfer -> "Check connection"
+                    e is TemporaryFailure -> "Upload pending · Retry"
+                    else -> "Needs review"
                 }
-                throw e
+                val known = syncFailure
+                syncFailure = e.forDisplay()
+                // Every save tries again. The state beside the title says so, and the reason is in the
+                // sync panel. Only what needs the person interrupts, and only once.
+                if (e !is TemporaryFailure && syncFailure != known) throw e
             } finally {
                 if (selected === vault && currentCoroutineContext().isActive) {
                     syncing = null

@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -139,7 +140,7 @@ internal fun editorTypeface(key: String): Typeface {
 private fun Section(title: String) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Text(title, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
-        style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
+        style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
 }
 
 @Composable

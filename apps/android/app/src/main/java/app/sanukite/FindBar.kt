@@ -13,7 +13,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -60,7 +62,7 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { selected?.let { from = it.next } }))
             if (query.isNotEmpty()) Text((selected?.number ?: 0).toString() + "/" + count,
-                Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelSmall)
+                Modifier.padding(start = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall)
             IconButton({ selected?.let { from = it.previous } }, enabled = count > 0) {
                 Icon(Icons.Default.KeyboardArrowUp, tr("Previous match"))
             }

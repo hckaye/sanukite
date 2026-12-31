@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -296,6 +297,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val embeds = readingEmbeds(d)
     val pictures = readingPictures(d)
     PdfReady(d)
+    FadeNews(d)
     var renaming by remember(d.vaultName) { mutableStateOf<String?>(null) }
     fun checked(run: () -> Unit) {
         editor.settle()
@@ -386,14 +388,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 }
             }
         }
-        if (d.problem.isNotEmpty()) {
-            Surface(color = color.errorContainer) {
-                Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(d.problem, Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Action(tr("Close"), Icons.Default.Close) { d.problem = "" }
-                }
-            }
-        }
+        // A sheet covers this place and shows them itself.
+        if (d.panel == Panel.CLOSED) Notices(d)
         Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
@@ -432,6 +428,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = color.surface) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp)) {
+                Notices(d)
                 if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
                 else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
                 else if (d.panel == Panel.TAGS) Tags(d)
@@ -467,7 +464,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                         Panel.SOURCES -> Sources(d) { path, open -> Item(path, run = open) }
                         else -> Unit
                     }
-                    if (d.problem.isNotEmpty()) Text(d.problem, color = color.error)
                     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
@@ -494,7 +490,7 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
 
 @Composable internal fun Header(title: String) {
     Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(vertical = 8.dp))
+        modifier = Modifier.padding(vertical = 8.dp).semantics { heading() })
 }
 @Composable internal fun Item(title: String, subtitle: String? = null, run: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = run).padding(vertical = 13.dp)) {
@@ -604,7 +600,6 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
             }
         }
     }
-    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
         Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
@@ -851,7 +846,6 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
             HorizontalDivider()
         }
     }
-    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         val chosen = d.reviewSelected.isNotEmpty() && !d.busy
         Button({ d.processReview(if (history) "undo" else "approve") }, enabled = chosen) {

@@ -455,6 +455,7 @@
   "Template folder": "テンプレートのフォルダ",
   "Text": "テキスト",
   "Text font": "本文のフォント",
+  "Text size: {0}": "文字の大きさ：{0}",
   "The destination changed the file name or contents.": "保存先でファイル名または内容が変更されました",
   "The destination is still loading. Try again later.": "保存先を読み込み中です。後でもう一度お試しください。",
   "The local copy will be renamed. The external file will keep its name.": "端末のコピーを別名で残し、外部ファイルを元の名前で取り込みます。",

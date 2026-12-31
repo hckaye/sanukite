@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -68,7 +69,7 @@ internal class NoteGraph(val nodes: List<GraphNode>, val edges: List<Pair<Int, I
 @Composable
 internal fun PanelTitle(title: String, close: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Action(tr("Close"), Icons.Default.Close, close)
     }
 }
@@ -205,7 +206,7 @@ internal fun GraphPanel(d: Desk) {
                         label = { Text(tr("Unlinked notes")) })
                     else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
                 }
-                if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+                Notices(d)
                 IndexResults(d, query, Triple(center, depth, orphans),
                     load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
                     if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),

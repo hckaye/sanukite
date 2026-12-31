@@ -88,7 +88,6 @@ fun ColumnScope.MissingNotes(d: Desk) {
         finally { loading = false }
     }
     Text(tr("Deleted and moved notes"), style = MaterialTheme.typography.titleLarge)
-    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())

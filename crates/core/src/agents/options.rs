@@ -24,7 +24,8 @@ impl<'a> Selection<'a> {
         Ok(Self { model, effort })
     }
 
-    pub fn apply(&self, cmd: &mut Command) {
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub fn apply(&self, cmd: &mut std::process::Command) {
         if !self.model.is_empty() {
             cmd.args(["--model", self.model]);
         }
@@ -56,8 +57,10 @@ fn levels(agent: Agent, model: &str) -> &'static [&'static str] {
 }
 
 // Use the CLI's local catalog when available. Showing the picker never contacts a provider.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn codex_catalog() -> Option<Value> {
-    let home = env::var_os("CODEX_HOME")
+    use std::io::Read;
+    let home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| directories::BaseDirs::new().map(|b| b.home_dir().join(".codex")))?;
     let path = home.join("models_cache.json");
@@ -77,7 +80,10 @@ pub(crate) fn menu(r: &Value) -> Result<Value> {
     let agent = Agent::parse(field(r, "agent")?)?;
     let selected = r["model"].as_str().unwrap_or_default().trim();
     let mut efforts = levels(agent, selected).to_vec();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let catalog = (agent == Agent::Codex).then(codex_catalog).flatten();
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let catalog: Option<Value> = None;
     let mut models = vec![];
     if let Some(rows) = catalog.as_ref().and_then(|v| v["models"].as_array()) {
         for row in rows {

@@ -251,6 +251,7 @@
   "The sync location changed. Check the connection.": "同期先が変わりました。接続を確認してください。",
   "The versions are gone from Sanukite. Traces may remain in its files until you erase a note again, because the files were in use or the disk is full.": "Sanukite からは消去しました。ファイルが使用中か空き容量が足りないため、データの跡が残っている可能性があります。もう一度ノートを消去すると、跡も消えます。",
   "The words are the same. Only line breaks or the encoding differ.": "文字は同じです。改行や文字コードの印だけが違います。",
+  "This AI service needs a computer. Choose the compatible API.": "この AI サービスはパソコンだけで使えます。互換 API を選んでください。",
   "This command is read-only.": "このコマンドは読み取り専用です。",
   "This file cannot be overwritten or merged. Choose Keep both.": "上書きや統合はできません。「両方を保持」を選択してください。",
   "This file is not part of the app.": "アプリの一覧にないファイルです。",

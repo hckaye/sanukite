@@ -49,6 +49,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val desk by viewModels<Desk>()
@@ -868,11 +869,44 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     SelectionContainer { Text(text, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(10.dp)) }
 }
+/** The marks say which side a line is from, and the colours repeat it. */
+@Composable private fun Differences(compare: JSONObject) {
+    Text(compare.getString("summary"), fontWeight = FontWeight.Bold)
+    val rows = remember(compare) { compare.getJSONArray("rows").objects().map { it.getString("kind") to it.getString("text") } }
+    if (rows.isEmpty()) return
+    Text(compare.getString("legend"), style = MaterialTheme.typography.bodySmall)
+    // The list of conflicts scrolls as a whole, so a long comparison starts folded.
+    var whole by remember(compare) { mutableStateOf(false) }
+    SelectionContainer {
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)) {
+            for ((kind, text) in if (whole) rows else rows.take(60)) {
+                val mark = when (kind) { "local" -> "− "; "remote" -> "+ "; "gap" -> "⋯ "; else -> "   " }
+                val back = when (kind) {
+                    "local" -> Color(0x3CD6781E)
+                    "remote" -> Color(0x3C288CDC)
+                    else -> Color.Transparent
+                }
+                Text(mark + text, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
+                    style = if (kind == "gap") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+    if (!whole && rows.size > 60) TextButton({ whole = true }) { Text(tr("Show all lines ({0})", rows.size)) }
+}
 @Composable private fun Versions(d: Desk) {
     val conflict = d.panel == Panel.CONFLICT
     Header(if (conflict) tr("Sync conflicts") else tr("Drafts and versions"))
     if (!conflict && d.hasSyncHistory) Item(tr("Sanukite Sync history")) { d.panel = Panel.SYNC_HISTORY }
     if (d.records.isEmpty()) Text(tr("No versions"))
+    if (conflict && d.records.size > 1) {
+        var asking by remember { mutableStateOf(false) }
+        val title = tr("Keep both for all ({0})", d.records.size)
+        TextButton({ asking = true }, enabled = !d.busy) { Text(title) }
+        if (asking) AlertDialog(onDismissRequest = { asking = false }, title = { Text(title) },
+            text = { Text(tr("This keeps both versions of every file in the list. This device’s version gets a new name next to the other one.")) },
+            dismissButton = { TextButton({ asking = false }) { Text(tr("Cancel")) } },
+            confirmButton = { TextButton({ asking = false; d.keepAllConflicts() }) { Text(tr("Keep both")) } })
+    }
     val dates = remember(Messages.language) {
         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, Messages.locale)
     }
@@ -881,8 +915,16 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         Text(record.optString("path", d.note.path))
         if (conflict) {
             fun version(key: String) = if (record.isNull(key)) tr("(deleted)") else record.getString(key)
-            Compare(tr("This device"), version("local"))
-            Compare(tr("Remote"), version("remote"))
+            val compare = record.optJSONObject("compare")
+            var full by remember(id) { mutableStateOf(compare == null) }
+            if (compare != null) {
+                Differences(compare)
+                TextButton({ full = !full }) { Text(tr("Full text")) }
+            }
+            if (full) {
+                Compare(tr("This device"), version("local"))
+                Compare(tr("Remote"), version("remote"))
+            }
             val choices = record.getJSONArray("choices").let { items ->
                 List(items.length()) { items.getString(it) }
             }

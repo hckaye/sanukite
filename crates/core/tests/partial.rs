@@ -347,6 +347,57 @@ fn a_file_over_the_size_limit_stays_on_this_device() {
 }
 
 #[test]
+fn conflicts_show_what_differs_and_can_all_keep_both_versions() {
+    let (_net, [a, b]) = connect();
+    let body = |own: &str| format!("# Plan\n\none\ntwo\nthree\n{own}\nfour\nfive\nsix\nseven\n");
+    for path in ["plan.md", "draft.md"] {
+        a.save(path, &body("from A"));
+        b.save(path, &body("from B"));
+    }
+    a.write("photo.png", "A's photo");
+    b.write("photo.png", "B's photo");
+    a.save("gone.md", "will change");
+    a.sync();
+    b.sync();
+    let conflicts = b.call(json!({"op":"conflicts"}));
+    let find = |path: &str| {
+        let rows = conflicts.as_array().unwrap();
+        rows.iter().find(|c| c["path"] == path).unwrap().clone()
+    };
+    assert_eq!(conflicts.as_array().unwrap().len(), 3);
+    assert!(find("photo.png")["compare"].is_null());
+    let compare = &find("plan.md")["compare"];
+    assert_eq!(
+        compare["summary"],
+        "Lines only on this device: 1 · Lines only at the sync destination: 1"
+    );
+    let rows = compare["rows"].as_array().unwrap();
+    assert_eq!(rows[0], json!({"kind":"gap","text":"Same lines: 2"}));
+    assert_eq!(rows[4], json!({"kind":"local","text":"from B"}));
+    assert_eq!(rows[5], json!({"kind":"remote","text":"from A"}));
+
+    // Text that is not saved yet still needs a look.
+    let version = b.call(json!({"op":"read","path":"draft.md"}))["version"].clone();
+    b.call(json!({"op":"draft","path":"draft.md","version":version,"text":"typing"}));
+    let result = b.call(json!({"op":"keepAllConflicts"}));
+    assert_eq!((&result["kept"], &result["left"]), (&json!(2), &json!(1)));
+    assert!(result["note"].as_str().unwrap().ends_with("one by one."));
+    assert_eq!(b.call(json!({"op":"conflicts"}))[0]["path"], "draft.md");
+    assert_eq!(b.text("plan.md"), body("from A"));
+    assert_eq!(b.text("photo.png"), "A's photo");
+    b.sync();
+    a.sync();
+    let copies: Vec<_> = a
+        .list()
+        .into_iter()
+        .filter(|p| p.contains("(local"))
+        .collect();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(a.text(&copies[0]), "B's photo");
+    assert_eq!(a.text(&copies[1]), body("from B"));
+}
+
+#[test]
 fn text_in_another_encoding_arrives_with_its_bytes() {
     let (_net, [a, b]) = connect();
     let body = b"\x93\xfa\x96\x7b\x8c\xea";

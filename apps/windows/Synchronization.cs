@@ -1,5 +1,7 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -566,11 +568,52 @@ public sealed partial class Workspace
         }
     }
 
+    /// <summary>The marks say which side a line is from, and the colours repeat it.</summary>
+    private static UIElement Differences(Comparison compare)
+    {
+        var lines = new StackPanel();
+        foreach (var row in compare.Rows)
+        {
+            var text = new TextBlock
+            {
+                Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + row.Text,
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Padding = new Thickness(6, 1, 6, 1),
+                Opacity = row.Kind == "gap" ? .7 : 1
+            };
+            lines.Children.Add(new Border
+            {
+                Child = text,
+                Background = row.Kind switch
+                {
+                    "local" => new SolidColorBrush(Windows.UI.Color.FromArgb(60, 214, 120, 30)),
+                    "remote" => new SolidColorBrush(Windows.UI.Color.FromArgb(60, 40, 140, 220)),
+                    _ => null
+                }
+            });
+        }
+        var view = new ScrollViewer { Content = lines, MaxHeight = 260 };
+        AutomationProperties.SetName(view, Tr("Differences"));
+        return compare.Rows.Length == 0 ? view : Column(Label(compare.Legend), view);
+    }
+
+    private async Task KeepAllConflicts(string title, Conflict[] entries)
+    {
+        if (!await Confirm(title, Label(Tr("This keeps both versions of every file in the list. This device’s version gets a new name next to the other one.")), Tr("Keep both"))) return;
+        var result = await vault.Call<KeptAll>("keepAllConflicts");
+        if (current is { } shown && entries.Any(c => c.Path == shown.Path)) LoadNote(await vault.Read(shown.Path), Here);
+        Guard(Refresh);
+        ScheduleSync();
+        if (result.Note != null) Message(result.Note);
+    }
+
     private async Task ResolveConflicts()
     {
         var entries = await vault.Call<Conflict[]>("conflicts");
-        var path = await Pick(Tr("Resolve conflicts"), entries.Select(r => r.Path).ToArray());
+        var all = Tr("Keep both for all ({0})", entries.Length);
+        var paths = entries.Select(r => r.Path);
+        var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray());
         if (path == null) return;
+        if (path == all) { await KeepAllConflicts(all, entries); return; }
         var item = entries.First(c => c.Path == path);
         var left = Body(Tr("This device"), item.Local ?? Tr("(deleted)"));
         var right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)"));
@@ -579,7 +622,12 @@ public sealed partial class Workspace
             "both" => Tr("Keep both"), "local" => Tr("Local version"), "remote" => Tr("Remote version"), _ => Tr("Merge manually")
         }).ToArray();
         var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = Tr("Keep") };
-        if (!await Confirm(path, Column(left, right, choices), Tr("Next"))) return;
+        var content = item.Compare is { } compare
+            ? Column(Subheading(compare.Summary), Differences(compare),
+                new Expander { Header = Tr("Full text"), Content = Column(left, right), HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch }, choices)
+            : Column(left, right, choices);
+        if (!await Confirm(path, content, Tr("Next"))) return;
         string choice = item.Choices[choices.SelectedIndex];
         var manual = Body(Tr("Merged text"), item.Local ?? item.Remote ?? "", true);
         if (choice == "manual" && !await Confirm(Tr("Merge manually"), Column(right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;

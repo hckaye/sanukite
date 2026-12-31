@@ -717,6 +717,7 @@ struct Panels: View {
                 if panel == .history && desk.hasSyncHistory {
                     Button(Panel.syncHistory.title) { desk.panel = .syncHistory }
                 }
+                if panel == .conflicts && desk.records.count > 1 { KeepAllButton(desk: desk) }
                 ForEach(desk.records) { record in
                     Section(record.path ?? desk.note.path) {
                         if panel == .conflicts { Conflict(desk: desk, record: record) }
@@ -760,10 +761,10 @@ struct Conflict: View {
         }
     }
     var body: some View {
-        Text(tr("This Device")).font(.headline)
-        Text(record.local ?? tr("(Deleted)")).textSelection(.enabled)
-        Text(tr("Sync Location")).font(.headline)
-        Text(record.remote ?? tr("(Deleted)")).textSelection(.enabled)
+        if let compare = record.compare {
+            Differences(compare: compare)
+            DisclosureGroup(tr("Full Text")) { bodies }
+        } else { bodies }
         Button(tr("Keep Both")) { choose("both") }
             .confirmationDialog(decision, isPresented: Binding(
                 get: { pending != nil }, set: { if !$0 { pending = nil } }
@@ -785,7 +786,68 @@ struct Conflict: View {
             Button(tr("Save Merge")) { pending = "manual" }
         }
     }
+    @ViewBuilder private var bodies: some View {
+        Text(tr("This Device")).font(.headline)
+        Text(record.local ?? tr("(Deleted)")).textSelection(.enabled)
+        Text(tr("Sync Location")).font(.headline)
+        Text(record.remote ?? tr("(Deleted)")).textSelection(.enabled)
+    }
     private func choose(_ choice: String) { desk.settle(record.id, choice: choice, merged: merged) }
+}
+
+/// The marks say which side a line is from, and the colours repeat it.
+private struct Differences: View {
+    let compare: Comparison
+    var body: some View {
+        Text(compare.summary).font(.headline)
+        if !compare.rows.isEmpty {
+            Text(compare.legend).font(.footnote)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(compare.rows.indices, id: \.self) { index in
+                        let row = compare.rows[index]
+                        Text(verbatim: mark(row.kind) + row.text)
+                            .font(row.kind == "gap" ? .footnote : .body)
+                            .foregroundStyle(row.kind == "gap" ? .secondary : .primary)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(colour(row.kind))
+                    }
+                }
+            }
+            .frame(maxHeight: 320)
+        }
+    }
+    private func mark(_ kind: String) -> String {
+        switch kind {
+        case "local": return "− "
+        case "remote": return "+ "
+        case "gap": return "⋯ "
+        default: return "   "
+        }
+    }
+    private func colour(_ kind: String) -> Color {
+        switch kind {
+        case "local": return .orange.opacity(0.22)
+        case "remote": return .blue.opacity(0.2)
+        default: return .clear
+        }
+    }
+}
+
+private struct KeepAllButton: View {
+    @ObservedObject var desk: Desk
+    @State private var asking = false
+    var body: some View {
+        Button(tr("Keep Both for All ({0})", desk.records.count)) { asking = true }
+            .confirmationDialog(tr("Keep Both for All ({0})", desk.records.count), isPresented: $asking, titleVisibility: .visible) {
+                Button(tr("Keep Both")) { desk.keepAllConflicts() }
+                Button(tr("Cancel"), role: .cancel) {}
+            } message: {
+                Text(tr("This keeps both versions of every file in the list. This device’s version gets a new name next to the other one."))
+            }
+    }
 }
 
 struct Connection: View {

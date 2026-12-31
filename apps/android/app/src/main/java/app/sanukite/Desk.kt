@@ -1816,6 +1816,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         records = io { it.list("conflicts").objects() }
         panel = Panel.CONFLICT
     }
+    fun keepAllConflicts() = transition {
+        val listed = records.any { it.optString("path") == note.path }
+        val result = io { it.obj("keepAllConflicts") }
+        panel = Panel.CLOSED
+        if (listed) reloadCurrent(resolving = true)
+        refreshLibrary(index = false)
+        if (!result.isNull("note")) problem = result.getString("note")
+        sync()
+    }
     fun resolveConflict(id: String, choice: String, text: String) = transition {
         val path = records.firstOrNull { it.getString("id") == id }?.getString("path")
         io { it.run("resolveConflict", "id" to id, "choice" to choice, "text" to text) }

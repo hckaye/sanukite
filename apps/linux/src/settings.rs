@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Theme {
     #[default]
@@ -9,7 +9,7 @@ enum Theme {
     Dark,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Preferences {
     language: String,
@@ -336,10 +336,12 @@ impl Ui {
         let appearance = gtk::Box::new(Vertical, 12);
         let editor = gtk::Box::new(Vertical, 12);
         let daily = gtk::Box::new(Vertical, 12);
+        let about = gtk::Box::new(Vertical, 12);
         for (name, title, page) in [
             ("appearance", t("Appearance"), &appearance),
             ("editor", t("Editor"), &editor),
             ("daily", t("Daily notes and templates"), &daily),
+            ("about", t("Help"), &about),
         ] {
             page.add_css_class("preferences");
             pages.add_titled(page, Some(name), title);
@@ -354,6 +356,17 @@ impl Ui {
         let connection = gtk::Button::with_label(t("Connection…"));
         connection.set_sensitive(!self.sending.get());
         row(&general, t("OpenAI-compatible API"), &connection);
+        let help = group(&about);
+        let mut pages_to_open = vec![];
+        for (title, word, name) in [
+            (t("Keyboard shortcuts"), t("Show"), "shortcuts"),
+            (t("Manual"), t("Open in browser"), "help"),
+            (t("About Sanukite"), t("Show"), "about"),
+        ] {
+            let open = gtk::Button::with_label(word);
+            row(&help, title, &open);
+            pages_to_open.push((open, name));
+        }
         let fonts = group(&appearance);
         let body = font_field(t("Text font"));
         let code = font_field(t("Code font"));
@@ -473,6 +486,7 @@ impl Ui {
         let first = pages.page(&appearance);
         let second = pages.page(&editor);
         let third = pages.page(&daily);
+        let fourth = pages.page(&about);
         third.set_visible(!fields.is_empty());
         filter.connect_search_changed(move |field| {
             let query = field.text().trim().to_lowercase();
@@ -484,7 +498,9 @@ impl Ui {
             first.set_visible(look);
             second.set_visible(edit);
             third.set_visible(templates);
-            no_results.set_visible(!look && !edit && !templates);
+            let helps = filter_settings(&help, &query);
+            fourth.set_visible(helps);
+            no_results.set_visible(!look && !edit && !templates && !helps);
         });
 
         let update = || {
@@ -537,45 +553,15 @@ impl Ui {
                 ui.spawn(move |ui| async move { ui.edit_connection(&parent).await });
             }
         });
-        dialog.add_button(t("Reset defaults"), gtk::ResponseType::Apply);
-        dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
-        dialog.add_button(t("Apply"), gtk::ResponseType::Accept);
-        let accepted = loop {
-            match dialog.run_future().await {
-                gtk::ResponseType::Apply => {
-                    populate(&Preferences::default());
-                    folder.set_selected(0);
-                    for field in &fields {
-                        field.control.set_selected(0);
-                    }
-                }
-                gtk::ResponseType::Accept => {
-                    if let Ok(previous) = &options {
-                        let mut next = json!({});
-                        for field in &fields {
-                            next[field.key] =
-                                json!(field.values[field.control.selected() as usize]);
-                        }
-                        if &next != previous {
-                            dialog.set_sensitive(false);
-                            let result = self.call("setNoteOptions", next).await;
-                            dialog.set_sensitive(true);
-                            if let Err(error) = result {
-                                warning.set_text(&error.to_string());
-                                warning.set_visible(true);
-                                continue;
-                            }
-                        }
-                    }
-                    break true;
-                }
-                _ => break false,
-            }
-        };
-        dialog.close();
-        if accepted {
-            let next = Preferences {
-                desktop: self.desktop.get(),
+        // Every change takes effect at once, a short moment after the last one.
+        let fields = Rc::new(fields);
+        let collect = {
+            let (language, theme) = (language.clone(), theme.clone());
+            let (body, code, size) = (body.clone(), code.clone(), size.clone());
+            let (tab, lines, wrap) = (tab.clone(), lines.clone(), wrap.clone());
+            let (readable, lists) = (readable.clone(), lists.clone());
+            move |now: &Preferences| Preferences {
+                desktop: now.desktop,
                 language: match language.selected() {
                     1 => "en",
                     2 => "ja",
@@ -595,14 +581,108 @@ impl Ui {
                 wrap: wrap.is_active(),
                 readable: readable.is_active(),
                 continue_lists: lists.is_active(),
-                sidebar_widths: self.preferences.borrow().sidebar_widths,
-            };
-            Session::save_preferences(next.clone())?;
-            self.preferences.replace(next);
-            self.apply_preferences();
-            self.config.borrow_mut().attachment_folder =
-                folders.get(folder.selected() as usize).cloned().flatten();
-            self.remember()?;
+                sidebar_widths: now.sidebar_widths,
+            }
+        };
+        let kept = Rc::new(RefCell::new(options.ok()));
+        let apply: Rc<dyn Fn(&Ui)> = {
+            let (fields, folder, warning) = (fields.clone(), folder.clone(), warning.clone());
+            Rc::new(move |ui| {
+                let next = collect(&ui.preferences.borrow());
+                if next != *ui.preferences.borrow() {
+                    if let Err(error) = Session::save_preferences(next.clone()) {
+                        warning.set_text(&error.to_string());
+                        warning.set_visible(true);
+                    }
+                    ui.preferences.replace(next);
+                    ui.apply_preferences();
+                }
+                let place = folders.get(folder.selected() as usize).cloned().flatten();
+                if ui.config.borrow().attachment_folder != place {
+                    ui.config.borrow_mut().attachment_folder = place;
+                    if let Err(error) = ui.remember() {
+                        ui.report(&error.to_string());
+                    }
+                }
+                let mut next = json!({});
+                for field in fields.iter() {
+                    next[field.key] = json!(field.values[field.control.selected() as usize]);
+                }
+                if kept.borrow().as_ref().is_none_or(|kept| *kept == next) {
+                    return;
+                }
+                kept.replace(Some(next.clone()));
+                let warning = warning.clone();
+                ui.spawn(move |ui| async move {
+                    let result = ui.call("setNoteOptions", next).await;
+                    warning.set_visible(result.is_err());
+                    if let Err(error) = result {
+                        warning.set_text(&error.to_string());
+                    }
+                    Ok(())
+                });
+            })
+        };
+        let waiting: Rc<RefCell<Option<glib::SourceId>>> = Default::default();
+        let watch = |control: &gtk::Widget, property: &str| {
+            let (ui, apply, waiting) = (self.clone(), apply.clone(), waiting.clone());
+            control.connect_notify_local(Some(property), move |_, _| {
+                if let Some(timer) = waiting.take() {
+                    timer.remove();
+                }
+                let (ui, apply, done) = (ui.clone(), apply.clone(), waiting.clone());
+                waiting.replace(Some(glib::timeout_add_local_once(
+                    Duration::from_millis(150),
+                    move || {
+                        done.take();
+                        apply(&ui);
+                    },
+                )));
+            });
+        };
+        for list in [&language, &theme, &folder]
+            .into_iter()
+            .chain(fields.iter().map(|field| &field.control))
+        {
+            watch(list.upcast_ref(), "selected");
+        }
+        for font in [&body, &code] {
+            watch(font.upcast_ref(), "font-desc");
+        }
+        for number in [&size, &tab] {
+            watch(number.upcast_ref(), "value");
+        }
+        for switch in [&lines, &wrap, &readable, &lists] {
+            watch(switch.upcast_ref(), "active");
+        }
+        for (open, name) in pages_to_open {
+            let (ui, dialog) = (self.clone(), dialog.downgrade());
+            open.connect_clicked(move |_| {
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
+                ui.dispatch(name);
+            });
+        }
+        dialog.add_button(t("Reset defaults"), gtk::ResponseType::Apply);
+        dialog.add_button(t("Close"), gtk::ResponseType::Close);
+        while dialog.run_future().await == gtk::ResponseType::Apply {
+            let question =
+                commands::message(t("All settings on these pages return to their defaults."));
+            let title = t("Reset the settings?");
+            let answer = self.ask_in(&dialog, title, &question, t("Reset"), "");
+            if answer.await == gtk::ResponseType::Accept {
+                populate(&Preferences::default());
+                folder.set_selected(0);
+                for field in fields.iter() {
+                    field.control.set_selected(0);
+                }
+            }
+        }
+        dialog.close();
+        if let Some(timer) = waiting.take() {
+            timer.remove();
+            apply(self);
         }
         Ok(())
     }

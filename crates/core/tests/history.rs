@@ -135,18 +135,14 @@ fn text_that_a_run_removes_stays_in_the_history() {
         d.save(&text);
     }
     let kept: HashSet<_> = d.texts().into_iter().collect();
-    assert!(
-        kept.contains(&full)
-            || kept
-                .iter()
-                .any(|t| full.len() - t.len() <= 64 && full.starts_with(t.as_str()))
-    );
+    // Nothing longer than the limit is lost, neither at the end of the full text nor later.
     let mut lengths: Vec<_> = kept
         .iter()
         .filter(|t| !t.is_empty() && full.starts_with(t.as_str()))
         .map(String::len)
         .collect();
     lengths.sort_unstable();
+    assert!(full.len() - lengths.last().unwrap() <= 64, "{lengths:?}");
     assert!(lengths.windows(2).all(|w| w[1] - w[0] <= 72), "{lengths:?}");
 }
 

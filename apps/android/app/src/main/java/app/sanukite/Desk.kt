@@ -633,6 +633,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val next = if (at < 0) tabs.last() else tabs[(at + step).mod(tabs.size)]
         if (next != note.path) go(next)
     }
+    /** Puts a tab in the place of another. Pinned tabs stay together at the start. */
+    fun moveTab(path: String, to: Int) {
+        val at = tabs.indexOf(path)
+        val other = tabs.getOrNull(to) ?: return
+        if (at < 0 || at == to || (path in pinned) != (other in pinned)) return
+        tabs.add(to, tabs.removeAt(at))
+        saveTabs()
+    }
     fun pinTab(path: String) {
         if (path !in tabs || busy) return
         pinned = if (path in pinned) pinned - path else pinned + path
@@ -1415,6 +1423,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         forgetDeleted(note.path)
         show(untitled(), keepPanel = keepPanel)
     }
+    /** A file action from the keyboard or a menu whose dialog is open. */
+    internal var asking by mutableStateOf<Pair<Entry, FileAction>?>(null)
+    /** Steps through the matches that the keyboard asked for. The find bar takes them one by one. */
+    var findSteps by mutableIntStateOf(0)
+        private set
+    fun findNext(step: Int) { if (findOpen) findSteps += step else findOpen = true }
     /** What waits until the editor can take its links. */
     internal var picked by mutableStateOf(emptyList<Picked>())
         private set
@@ -1770,6 +1784,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         folderPaths = emptyList()
         bookmarks = emptyList()
         collapsedFolders = emptySet()
+        asking = null
         query = ""
         hits = emptyList()
         searchPage = SearchPage.first

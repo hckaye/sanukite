@@ -642,6 +642,32 @@ class DeskTest {
         }
     }
 
+    @Test fun aTabMovesOnlyAmongItsOwnKind() {
+        val folder = "タブ-" + UUID.randomUUID()
+        started { desk ->
+            val place = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            place.mkdirs()
+            val paths = listOf("一", "二", "三").map { "$folder/$it.md" }
+            for (path in paths) {
+                File(place, path.substringAfterLast('/')).writeText("# 本文\n")
+                onMain { desk.go(path) }
+                until(path) { onMain { !desk.busy && desk.note.path == path } }
+            }
+            fun order() = onMain { desk.tabs.filter { it in paths } }
+            assertEquals(paths, order())
+            onMain { desk.moveTab(paths[2], desk.tabs.indexOf(paths[0])) }
+            assertEquals(listOf(paths[2], paths[0], paths[1]), order())
+            onMain { desk.pinTab(paths[0]); desk.moveTab(paths[1], desk.tabs.indexOf(paths[0])) }
+            assertEquals(listOf(paths[0], paths[2], paths[1]), order())
+            onMain { desk.moveTab(paths[1], -1); desk.pinTab(paths[0]) }
+            for (path in paths) {
+                onMain { desk.trash(path) }
+                until("the deletion of $path") { onMain { !desk.busy && path !in desk.tabs } }
+            }
+            place.deleteRecursively()
+        }
+    }
+
     @Test fun theListKeepsTheOrderThatIsChosen() {
         val folder = "順-" + UUID.randomUUID()
         started { desk ->

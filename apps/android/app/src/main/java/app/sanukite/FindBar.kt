@@ -52,6 +52,14 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
         match = hit
         if (hit != null) editor.showMatch(revision, hit.start, hit.start + term.length)
     }
+    var taken by remember(query) { mutableIntStateOf(d.findSteps) }
+    LaunchedEffect(d.findSteps, match) {
+        val found = match ?: return@LaunchedEffect
+        val step = d.findSteps.compareTo(taken)
+        if (step == 0) return@LaunchedEffect
+        taken += step
+        from = if (step > 0) found.next else found.previous
+    }
     val selected = match
     val count = selected?.count ?: 0
     Column(Modifier.padding(start = 10.dp, end = 6.dp, bottom = 6.dp)) {

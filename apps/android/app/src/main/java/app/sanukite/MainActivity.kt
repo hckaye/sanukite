@@ -196,6 +196,12 @@ class MainActivity : ComponentActivity() {
                 desk.findOpen = true
                 desk.replaceOpen = shortcut == Shortcut.REPLACE && desk.mode != Mode.READ
             }
+            Shortcut.NEXT_MATCH -> desk.findNext(1)
+            Shortcut.PREVIOUS_MATCH -> desk.findNext(-1)
+            Shortcut.RENAME -> if (!desk.external) desk.asking = Entry(desk.note.path) to FileAction.RENAME
+            Shortcut.NEW_FOLDER -> if (!desk.external) desk.asking = Entry("", folder = true) to FileAction.FOLDER
+            Shortcut.TAB_LEFT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) - 1)
+            Shortcut.TAB_RIGHT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) + 1)
             Shortcut.SAVE -> desk.checkpoint(false)
             Shortcut.CLOSE_TAB -> desk.closeTab()
             Shortcut.REOPEN_TAB -> if (desk.canReopen) desk.reopenTab()
@@ -297,7 +303,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val pictures = readingPictures(d)
     PdfReady(d)
     FadeNews(d)
-    var renaming by remember(d.vaultName) { mutableStateOf<String?>(null) }
     fun checked(run: () -> Unit) {
         editor.settle()
         editor.snapshot()
@@ -347,7 +352,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             } else checked { d.showNotes(search = false) }
                         }
                         Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
-                            checked { renaming = d.note.path }
+                            checked { d.asking = Entry(d.note.path) to FileAction.RENAME }
                         }) {
                             // The first line names the note when it is finished.
                             val unnamed = d.note.version.isEmpty()
@@ -423,7 +428,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             }
         }
     }
-    renaming?.let { FileDialog(d, Entry(it), FileAction.RENAME) { renaming = null } }
+    d.asking?.let { (entry, action) -> FileDialog(d, entry, action) { d.asking = null } }
     d.missingLink?.let { path ->
         AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
             title = { Text(tr("Create “{0}”?", path)) },

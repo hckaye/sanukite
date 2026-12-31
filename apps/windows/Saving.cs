@@ -39,15 +39,19 @@ public sealed partial class Workspace
         await CheckDrafts();
     }
 
-    /// Saves before the note leaves the screen. Text that cannot be saved stays as a draft, becomes
-    /// another note or goes to a folder that the person chooses, so a full or lost disk holds
-    /// nobody. False when they stay with the note.
-    private async Task<bool> SaveToLeave(string leave)
+    // The note that was left although it could not be saved, and why.
+    private (Vault Owner, Note Note, string Reason)? unsaved;
+
+    /// Saves before the note leaves the screen. Text that cannot be saved stays as a draft, and whoever
+    /// wants to go goes. Only where not even a draft can be kept, they choose a folder for the text.
+    /// False when they stay with the note.
+    private async Task<bool> SaveToLeave()
     {
+        unsaved = null;
         string reason;
         try
         {
-            await Save().WaitAsync(TimeSpan.FromSeconds(10));
+            await Save().WaitAsync(TimeSpan.FromSeconds(5));
             return true;
         }
         catch (Exception error) when (dirty && !composing)
@@ -55,7 +59,7 @@ public sealed partial class Workspace
             reason = error is TimeoutException ? Tr("The storage location did not respond.") : error.Message;
         }
         var note = current!;
-        string text = Source(), title = Tr("The note could not be saved");
+        string text = Source();
         try
         {
             await vault.Run("draft", new() { ["path"] = note.Path, ["version"] = note.Version, ["text"] = text })
@@ -63,17 +67,28 @@ public sealed partial class Workspace
         }
         catch (Exception)
         {
-            if (!await SaveOutside(title, reason, Tr("It could not be kept as a draft either. Choose a folder to save the text in."),
+            if (!await SaveOutside(Tr("The note could not be saved"), reason, Tr("It could not be kept as a draft either. Choose a folder to save the text in."),
                 Path.GetFileName(note.Path), text)) return false;
             dirty = false;
             return true;
         }
-        var answer = await Ask(title, Column(Label(reason),
-            Label(Tr("Your text is kept as a draft on this device. Next time, it is under “Drafts and history”."))), leave, Tr("Save as another note"));
-        if (answer == ContentDialogResult.Secondary) await KeepText();
-        // The reason stays: whoever is still on this note goes on with text that is not saved.
-        else if (answer == ContentDialogResult.Primary) dirty = false;
-        return answer != ContentDialogResult.None;
+        unsaved = (vault, note, reason);
+        dirty = false;
+        return true;
+    }
+    // Says it once they are where they wanted to go.
+    private void TellUnsaved()
+    {
+        if (unsaved is not var (owner, note, reason)) return;
+        unsaved = null;
+        // Whoever is still on this note goes on with text that is not saved.
+        if (ReferenceEquals(current, note)) dirty = true;
+        string words = Tr("Could not save: {0}", reason) + "\n" +
+            Tr("Your text is kept as a draft on this device. It is under “Drafts and history”.");
+        // In another vault its drafts cannot be seen.
+        if (owner == vault) Message(words, InfoBarSeverity.Error, Tr("Review"), Versions);
+        else Message(words, InfoBarSeverity.Error);
+        if (panelsReady) Guard(CheckDrafts);
     }
 
     private async Task<bool> SaveOutside(string title, string reason, string hint, string name, string text)
@@ -131,7 +146,7 @@ public sealed partial class Workspace
             }
             await EndComposition();
             Editor.IsReadOnly = true;
-            if (!await LeaveSheet() || !await SaveToLeave(Tr("Keep the draft and close"))) return;
+            if (!await LeaveSheet() || !await SaveToLeave()) return;
             Remember();
             // Tabs that cannot be written are forgotten. The window still closes.
             try { if (!IsSmoke) prefs.Persist(); }

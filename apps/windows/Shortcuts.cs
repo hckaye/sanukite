@@ -92,7 +92,7 @@ public sealed partial class Workspace
     private async Task ShowTags()
     {
         var owner = vault;
-        await Save();
+        await SaveOrTell(finished: true);
         if (owner != vault || closed) return;
         var tags = await owner.Call<TagCount[]>("tags", new() { ["limit"] = 5000 });
         if (owner != vault || closed) return;

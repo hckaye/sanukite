@@ -358,7 +358,7 @@ public sealed partial class Workspace : UserControl
         try
         {
             Editor.IsReadOnly = true;
-            if (!await SaveToLeave(Tr("Keep the draft and go on"))) return;
+            if (!await SaveToLeave()) return;
             Remember();
             await operation();
         }
@@ -367,6 +367,7 @@ public sealed partial class Workspace : UserControl
             navigating = false;
             // The note is still open, and so is its text that is only a draft.
             if (blockedReason != null) dirty = true;
+            TellUnsaved();
             Editor.IsReadOnly = false;
             if (focusEditor && !inTree && current != null)
             {
@@ -734,7 +735,7 @@ public sealed partial class Workspace : UserControl
         try
         {
             if (composing || !dirty || current == null) return;
-            var note = current with { Text = Snapshot() };
+            var (open, note) = (current, current with { Text = Snapshot() });
             long tick = serial;
             var isNew = note.Version.Length == 0;
             if (isNew || note.Text != current.Text)
@@ -742,6 +743,8 @@ public sealed partial class Workspace : UserControl
                 try
                 {
                     var saved = isNew ? await vault.SaveNew(note, finished) : await vault.Save(note);
+                    // A slow disk can answer after the note was left. That says nothing about the open one.
+                    if (!ReferenceEquals(current, open)) return;
                     if (saved.Version.Length == 0)
                     {
                         bool blank = string.IsNullOrWhiteSpace(note.Text), settled = serial == tick;
@@ -769,6 +772,7 @@ public sealed partial class Workspace : UserControl
                 }
                 catch (Exception error)
                 {
+                    if (!ReferenceEquals(current, open)) return;
                     blockedReason = error.Message;
                     State.Text = Tr("Cannot save");
                     Recovery.Visibility = Visibility.Visible;

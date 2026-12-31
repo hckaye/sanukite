@@ -76,6 +76,31 @@ impl Ui {
                 form.append(&caption(&tr!("Showing first {0}", items.len())));
             }
         }
+        let outside = &state["outside"];
+        if outside["total"].as_u64().is_some_and(|n| n > 0) {
+            let text = |key: &str| outside[key].as_str().unwrap_or_default();
+            let content = gtk::Box::new(Vertical, 6);
+            content.append(&message(text("about")));
+            content.append(&message(text("summary")));
+            content.append(&text_list(
+                text("title"),
+                outside["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|item| {
+                        let path = item["path"].as_str().unwrap_or("—");
+                        (path, item["note"].as_str().unwrap_or_default().to_owned())
+                    }),
+                160,
+            ));
+            form.append(
+                &gtk::Expander::builder()
+                    .label(text("title"))
+                    .child(&content)
+                    .build(),
+            );
+        }
         self.ask(t("Sync status"), &form, primary, t("Settings"))
             .await
     }

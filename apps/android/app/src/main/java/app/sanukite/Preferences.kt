@@ -329,9 +329,9 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
             mapOf("false" to tr("Sort A to Z"), "true" to tr("Sort Z to A"))) { prefs.descending(it.toBoolean()) }
     }
     add("Files", "Daily notes and templates", aliases = NoteLocation.entries.map { it.label } + "Date format") {
-        Item(it, d.vaultName) { noteOptions = true }
+        Item(it, d.title()) { noteOptions = true }
     }
-    add("Storage", "Vaults") { Item(it, d.vaultName) { d.panel = Panel.VAULT } }
+    add("Storage", "Vaults") { Item(it, d.title()) { d.panel = Panel.VAULT } }
     add("Storage", "Sync") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
     if (store.enabled || store.removed) add("Storage", "Remove ads") {
         Item(it, if (store.removed) tr("Purchased") else null) { d.panel = Panel.AD }

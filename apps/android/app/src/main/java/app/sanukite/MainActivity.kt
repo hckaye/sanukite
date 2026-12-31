@@ -49,6 +49,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val desk by viewModels<Desk>()
@@ -498,8 +499,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         d.findOpen = true
         d.closePanel()
     }
-    if (!d.external) command(tr("Rename")) { action = FileAction.RENAME }
-    if (!d.external && d.note.version.isNotEmpty()) command(tr("Move to")) { action = FileAction.MOVE }
+    command(tr("Rename"), !d.external) { action = FileAction.RENAME }
+    if (d.note.version.isNotEmpty()) command(tr("Move to"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
     if (d.mode != Mode.READ) command(tr("Insert attachment")) { d.closePanel(); attach() }
     if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
@@ -512,7 +513,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Outline and links")) { d.panel = Panel.OUTLINE }
     command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("New note")) { d.go() }
-    if (!d.external) command(tr("New folder")) { action = FileAction.FOLDER }
+    command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
     if (d.canGoBack) command(tr("Back")) { d.closePanel(); d.back() }
     if (d.canGoForward) command(tr("Forward")) { d.forward() }
     if (d.tabs.isNotEmpty()) command(tr("Tabs")) { d.panel = Panel.TABS }
@@ -552,7 +553,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Vaults")) { d.panel = Panel.VAULT }
     command(tr("Sync")) { d.panel = Panel.SYNC }
     command(tr("Settings")) { d.panel = Panel.SETTINGS }
-    if (!d.external && d.note.version.isNotEmpty()) command(tr("Delete")) { action = FileAction.DELETE }
+    if (d.note.version.isNotEmpty()) command(tr("Delete"), !d.external) { action = FileAction.DELETE }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }
     LaunchedEffect(Unit) {
@@ -581,6 +582,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     }
     if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
+        Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (commands.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
     LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
@@ -642,7 +646,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     d.vaults.forEach { name ->
         Row(Modifier.fillMaxWidth().clickable { if (name == d.vaultName) d.closePanel() else d.openVault(name) }
             .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text(d.title(name))
+                if (d.opensFolder(name)) Text(tr("Device folder"), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (name == d.vaultName) Icon(Icons.Default.Check, tr("Current vault"))
         }
     }
@@ -700,9 +708,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     var pin by remember(invite) { mutableStateOf("") }
     val context = LocalContext.current
     Header(tr("Sync location"))
-    Text(d.vaultName + " · " + tr(d.connection))
+    Text(d.title() + " · " + tr(d.connection))
     if (d.linked && d.syncFailure.isNotEmpty()) Text(d.syncFailure)
     if (d.external) {
+        Text(tr("To rename, move or delete files here, or to add a folder, use a file manager. This app keeps its copy, and Compare entire folder lists the difference under Needs review."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)
         }
@@ -859,11 +869,44 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     SelectionContainer { Text(text, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(10.dp)) }
 }
+/** The marks say which side a line is from, and the colours repeat it. */
+@Composable private fun Differences(compare: JSONObject) {
+    Text(compare.getString("summary"), fontWeight = FontWeight.Bold)
+    val rows = remember(compare) { compare.getJSONArray("rows").objects().map { it.getString("kind") to it.getString("text") } }
+    if (rows.isEmpty()) return
+    Text(compare.getString("legend"), style = MaterialTheme.typography.bodySmall)
+    // The list of conflicts scrolls as a whole, so a long comparison starts folded.
+    var whole by remember(compare) { mutableStateOf(false) }
+    SelectionContainer {
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)) {
+            for ((kind, text) in if (whole) rows else rows.take(60)) {
+                val mark = when (kind) { "local" -> "− "; "remote" -> "+ "; "gap" -> "⋯ "; else -> "   " }
+                val back = when (kind) {
+                    "local" -> Color(0x3CD6781E)
+                    "remote" -> Color(0x3C288CDC)
+                    else -> Color.Transparent
+                }
+                Text(mark + text, Modifier.fillMaxWidth().background(back).padding(horizontal = 10.dp, vertical = 2.dp),
+                    style = if (kind == "gap") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+    if (!whole && rows.size > 60) TextButton({ whole = true }) { Text(tr("Show all lines ({0})", rows.size)) }
+}
 @Composable private fun Versions(d: Desk) {
     val conflict = d.panel == Panel.CONFLICT
     Header(if (conflict) tr("Sync conflicts") else tr("Drafts and versions"))
     if (!conflict && d.hasSyncHistory) Item(tr("Sanukite Sync history")) { d.panel = Panel.SYNC_HISTORY }
     if (d.records.isEmpty()) Text(tr("No versions"))
+    if (conflict && d.records.size > 1) {
+        var asking by remember { mutableStateOf(false) }
+        val title = tr("Keep both for all ({0})", d.records.size)
+        TextButton({ asking = true }, enabled = !d.busy) { Text(title) }
+        if (asking) AlertDialog(onDismissRequest = { asking = false }, title = { Text(title) },
+            text = { Text(tr("This keeps both versions of every file in the list. This device’s version gets a new name next to the other one.")) },
+            dismissButton = { TextButton({ asking = false }) { Text(tr("Cancel")) } },
+            confirmButton = { TextButton({ asking = false; d.keepAllConflicts() }) { Text(tr("Keep both")) } })
+    }
     val dates = remember(Messages.language) {
         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, Messages.locale)
     }
@@ -872,8 +915,16 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         Text(record.optString("path", d.note.path))
         if (conflict) {
             fun version(key: String) = if (record.isNull(key)) tr("(deleted)") else record.getString(key)
-            Compare(tr("This device"), version("local"))
-            Compare(tr("Remote"), version("remote"))
+            val compare = record.optJSONObject("compare")
+            var full by remember(id) { mutableStateOf(compare == null) }
+            if (compare != null) {
+                Differences(compare)
+                TextButton({ full = !full }) { Text(tr("Full text")) }
+            }
+            if (full) {
+                Compare(tr("This device"), version("local"))
+                Compare(tr("Remote"), version("remote"))
+            }
             val choices = record.getJSONArray("choices").let { items ->
                 List(items.length()) { items.getString(it) }
             }

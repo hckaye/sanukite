@@ -1,6 +1,10 @@
 use super::*;
 use std::collections::HashMap;
 
+/// A staged row of a folder move: the new name, the version, and the old name in place of
+/// the old content. Earlier releases staged both contents as 2.
+const MOVED: i64 = 4;
+
 impl Vault {
     pub(super) fn folder_op(&self, op: &str, request: &Value) -> Result<Value> {
         if op == "folders" {
@@ -90,8 +94,9 @@ impl Vault {
             }
         }
         let preview = self.link_preview(&mapping, None)?;
-        // Record both sides before the filesystem operation. Recovery checks
-        // which names exist after a crash without manufacturing new drafts.
+        // Record both names and the version before the filesystem operation. The files hold
+        // the content all the time, so no copy of it is needed. Recovery checks which names
+        // exist after a crash without manufacturing new drafts.
         let tx = writing(&self.db)?;
         for (old, new) in &mapping {
             if !allowed(old) {
@@ -99,24 +104,99 @@ impl Vault {
             }
             let bytes = self.bytes(old)?.context(t("Source file not found."))?;
             tx.execute(
-                "INSERT INTO staged VALUES(?,?,?,?,NULL,2),(?,?,'',NULL,?,2)",
-                params![old, id(), hash(&bytes), &bytes, new, id(), &bytes],
+                "INSERT INTO staged VALUES(?,?,?,?,NULL,?)",
+                params![new, id(), hash(&bytes), old.as_bytes(), MOVED],
             )?;
         }
         tx.commit()?;
         if let Err(err) = fs::rename(source, &dest) {
-            self.db.execute("DELETE FROM staged WHERE queued=2", [])?;
+            self.db
+                .execute("DELETE FROM staged WHERE queued=?", [MOVED])?;
             return Err(err.into());
         }
         #[cfg(unix)]
         for parent in [source.parent(), dest.parent()].into_iter().flatten() {
             File::open(parent)?.sync_all()?;
         }
-        self.finish(None)?;
+        self.finish_moves()?;
         self.move_shortcuts(path, to)?;
         let _ = self.index_ops("index", &json!({}));
         let mut result = json!({});
         self.suggest_links(&mut result, preview)?;
         Ok(result)
+    }
+
+    /// Take over what is known about the old names of moved files, one file at a time in
+    /// memory. A row whose move did not happen, or whose file has changed since, only goes
+    /// away: the next scan finds both names as they are.
+    pub(super) fn finish_moves(&self) -> Result<()> {
+        let rows = self
+            .db
+            .prepare("SELECT path,id,version,old FROM staged WHERE queued=? ORDER BY path")?
+            .query_map([MOVED], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(String, String, String, Vec<u8>)>>>()?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = writing(&self.db)?;
+        for (new, change, version, old) in rows {
+            let old = String::from_utf8(old)?;
+            if let Ok(Some(body)) = self.bytes(&new)
+                && hash(&body) == version
+                && matches!(self.bytes(&old), Ok(None))
+            {
+                Self::settle_move(&tx, &old, &new, &change, body)?;
+            }
+        }
+        tx.execute("DELETE FROM staged WHERE queued=?", [MOVED])?;
+        tx.commit()?;
+        Ok(())
+    }
+    fn settle_move(
+        tx: &Transaction<'_>,
+        old: &str,
+        new: &str,
+        change: &str,
+        body: Vec<u8>,
+    ) -> Result<()> {
+        // Another note can have had the new name. Its last copy goes to the history first.
+        Self::record_external_change(tx, new, &body)?;
+        // The versions of a note and the run of typing it is in go with it.
+        tx.execute(
+            "UPDATE history SET path=?2 WHERE path=?1",
+            params![old, new],
+        )?;
+        tx.execute(
+            "UPDATE OR REPLACE typing SET path=?2 WHERE path=?1",
+            params![old, new],
+        )?;
+        let linked = tx.prepare("SELECT 1 FROM sync_meta")?.exists([])?;
+        let tracked: Option<Option<Vec<u8>>> = tx
+            .query_row("SELECT body FROM outbox WHERE path=?", [old], |r| r.get(0))
+            .optional()?;
+        if portable(new) && (linked || matches!(&tracked, Some(Some(_)))) {
+            // Without a destination, only a note that already had a copy here keeps one.
+            // The first scan of a new connection finds the others.
+            tx.execute(
+                "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",
+                params![new, change, body],
+            )?;
+        } else {
+            tx.execute("DELETE FROM outbox WHERE path=?", [new])?;
+        }
+        let known = tx
+            .prepare("SELECT 1 FROM shadow WHERE path=? AND body IS NOT NULL")?
+            .exists([old])?;
+        if linked || known {
+            tx.execute(
+                "INSERT OR REPLACE INTO outbox VALUES(?,?,NULL)",
+                params![old, id()],
+            )?;
+        } else {
+            tx.execute("DELETE FROM outbox WHERE path=?", [old])?;
+        }
+        Ok(())
     }
 }

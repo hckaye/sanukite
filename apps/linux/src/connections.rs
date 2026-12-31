@@ -1,5 +1,5 @@
 use super::*;
-use crate::commands::{message, viewer};
+use crate::commands::{differences, message, viewer};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -584,35 +584,81 @@ impl Ui {
         Ok(Some((credential(&binding)?, root.text().trim().to_owned())))
     }
 
+    async fn keep_all_conflicts(&self, title: &str, records: &[Value]) -> Result<()> {
+        if !self
+            .confirm(
+                title,
+                t("This keeps both versions of every file in the list. This device’s version gets a new name next to the other one."),
+                t("Keep both"),
+            )
+            .await
+        {
+            return Ok(());
+        }
+        let result = self.call("keepAllConflicts", json!({})).await?;
+        let path = self.page.borrow().path.clone();
+        if records.iter().any(|c| c["path"] == path) {
+            self.load(self.read(&path).await?, self.text.cursor_position());
+        }
+        self.spawn(|ui| async move {
+            ui.refresh().await?;
+            ui.synchronize().await
+        });
+        if let Some(note) = result["note"].as_str() {
+            self.report(note);
+        }
+        Ok(())
+    }
+
     async fn conflicts(&self) -> Result<()> {
         let data = self.call("conflicts", json!({})).await?;
         let records = data.as_array().unwrap();
-        let Some(i) = self
-            .pick(
-                t("Review conflicts"),
-                records
-                    .iter()
-                    .map(|r| r["path"].as_str().unwrap().into())
-                    .collect(),
-            )
-            .await
-        else {
+        let mut options: Vec<String> = records
+            .iter()
+            .map(|r| r["path"].as_str().unwrap().into())
+            .collect();
+        let all = tr!("Keep both for all ({0})", records.len());
+        if records.len() > 1 {
+            options.push(all.clone());
+        }
+        let Some(i) = self.pick(t("Review conflicts"), options).await else {
             return Ok(());
         };
-        let c = &records[i];
+        let Some(c) = records.get(i) else {
+            return self.keep_all_conflicts(&all, records).await;
+        };
         let layout = gtk::Box::new(Vertical, 6);
-        layout.append(&caption(t("This device")));
-        layout.append(&viewer(
-            t("This device"),
-            c["local"].as_str().unwrap_or(t("(Deleted)")),
-            false,
-        ));
-        layout.append(&caption(t("Sync destination")));
-        layout.append(&viewer(
-            t("Sync destination"),
-            c["remote"].as_str().unwrap_or(t("(Deleted)")),
-            false,
-        ));
+        let full = gtk::Box::new(Vertical, 6);
+        for (title, body) in [
+            (t("This device"), &c["local"]),
+            (t("Sync destination"), &c["remote"]),
+        ] {
+            full.append(&caption(title));
+            full.append(&viewer(
+                title,
+                body.as_str().unwrap_or(t("(Deleted)")),
+                false,
+            ));
+        }
+        let compare = &c["compare"];
+        if compare.is_object() {
+            let summary = caption(compare["summary"].as_str().unwrap_or_default());
+            summary.add_css_class("heading");
+            layout.append(&summary);
+            let rows = compare["rows"].as_array().unwrap();
+            if !rows.is_empty() {
+                layout.append(&caption(compare["legend"].as_str().unwrap_or_default()));
+                layout.append(&differences(rows));
+            }
+            layout.append(
+                &gtk::Expander::builder()
+                    .label(t("Full text"))
+                    .child(&full)
+                    .build(),
+            );
+        } else {
+            layout.append(&full);
+        }
         let choices = choice(t("Version to keep"));
         let options = c["choices"].as_array().unwrap();
         for choice in options {

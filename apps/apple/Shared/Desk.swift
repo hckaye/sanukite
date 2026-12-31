@@ -1725,6 +1725,17 @@ private struct VaultSnapshot {
             self.panel = .conflicts
         }
     }
+    func keepAllConflicts() {
+        transition {
+            let listed = self.records.contains { $0.path == self.note.path }
+            let result = try await self.core.get(KeptAll.self, "keepAllConflicts")
+            self.panel = nil
+            if listed { try await self.reloadCurrent(resolving: true) }
+            self.refreshLibrary(index: false)
+            self.sync()
+            if let note = result.note { throw Failure(note) }
+        }
+    }
     func settle(_ id: String, choice: String, merged: String) {
         transition {
             let path = self.records.first { $0.id == id }?.path

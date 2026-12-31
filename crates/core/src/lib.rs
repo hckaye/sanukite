@@ -116,6 +116,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "disconnect"
         | "conflicts"
         | "resolveConflict"
+        | "keepAllConflicts"
         | "providerPreset"
         | "oauthBegin"
         | "oauthComplete"

@@ -115,6 +115,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
 
     var vaultName by mutableStateOf(vault.name)
     var vaults by mutableStateOf(listOf(vault.name))
+    private var titles by mutableStateOf(folders.titles())
+    /** What the person calls the vault. An opened folder keeps its own name. */
+    fun title(name: String = vaultName) = titles[name] ?: name
+    fun opensFolder(name: String) = folders.linked(name)
     var panel by mutableStateOf(Panel.CLOSED)
     var focusSearch by mutableStateOf(false)
     var focusCommands = false
@@ -271,6 +275,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             show(saved ?: untitled(), if (saved != null) previous else null)
             refreshLibrary()
             vaults = io(::available)
+            titles = io { folders.nameEarlierFolders() }
         }
     }
 
@@ -1387,7 +1392,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(name.matches(Regex("[\\p{L}\\p{N}_ -]{1,64}")) && name.isNotBlank()) {
             tr("Use up to 64 letters, numbers, spaces, hyphens or underscores.")
         }
-        if (create) check(name !in vaults) { tr("A vault with this name already exists.") }
+        if (create) check(name !in vaults && name !in titles.values) { tr("A vault with this name already exists.") }
         switch(Bridge(app, name))
     }
     private fun switch(next: Bridge, first: String? = null) {
@@ -1446,10 +1451,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         start(first)
     }
     fun copyIn(uri: Uri? = folders.last(), live: Boolean = false) = transition {
-        val name = tr("Import-") + UUID.randomUUID().toString().take(8)
         val next = folderLock.withLock {
-            io { folders.copyIn(checkNotNull(uri), name, live) }
+            io { folders.copyIn(checkNotNull(uri), live) }
         }
+        titles = folders.titles()
         hasTree = true
         switch(next.first, next.second)
     }
@@ -1816,6 +1821,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun conflicts() = task {
         records = io { it.list("conflicts").objects() }
         panel = Panel.CONFLICT
+    }
+    fun keepAllConflicts() = transition {
+        val listed = records.any { it.optString("path") == note.path }
+        val result = io { it.obj("keepAllConflicts") }
+        panel = Panel.CLOSED
+        if (listed) reloadCurrent(resolving = true)
+        refreshLibrary(index = false)
+        if (!result.isNull("note")) problem = result.getString("note")
+        sync()
     }
     fun resolveConflict(id: String, choice: String, text: String) = transition {
         val path = records.firstOrNull { it.getString("id") == id }?.getString("path")

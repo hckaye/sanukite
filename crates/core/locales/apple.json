@@ -499,5 +499,8 @@
   "{0}–{1}": "{0}–{1} 件",
   "Delete missing files ({0})…": "見つからないファイルを削除（{0}件）…",
   "These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.": "この端末のフォルダーに見つからないファイルです。同期先とほかの端末からも削除しますか？最後の版はこの端末の履歴に残ります。",
-  "Until {0}": "{0} まで"
+  "Until {0}": "{0} まで",
+  "Keep Both for All ({0})": "すべて両方を保持（{0}）",
+  "This keeps both versions of every file in the list. This device’s version gets a new name next to the other one.": "一覧のすべてのファイルで、両方の版を残します。この端末の版は、同じ場所に別の名前で保存します。",
+  "Full Text": "全文"
 }

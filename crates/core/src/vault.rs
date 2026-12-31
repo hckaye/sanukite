@@ -346,7 +346,7 @@ impl Vault {
         list.unreadable.sort();
         Ok(list)
     }
-    fn shown_path(&self, path: &Path) -> String {
+    pub(crate) fn shown_path(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .unwrap_or(path)
             .to_string_lossy()
@@ -634,40 +634,33 @@ impl Vault {
         if let Some(parent) = p.parent() {
             File::open(parent)?.sync_all()?;
         }
-        self.finish(Some(path))?;
+        self.finish(path)?;
         // Search is disposable. A failed index update must not invalidate a durable save.
         let _ = self.update_index(path, data);
         Ok(())
     }
-    // A directory rename stages all of its old and new file paths together.
-    // A null path finishes that group in a single transaction.
-    fn finish(&self, path: Option<&str>) -> Result<()> {
+    fn finish(&self, path: &str) -> Result<()> {
         let tx = writing(&self.db)?;
         {
             let mut created = tx.prepare(
-                "SELECT path,body FROM staged WHERE (path=?1 OR (?1 IS NULL AND queued=2))
-                 AND old IS NULL AND body IS NOT NULL",
+                "SELECT body FROM staged WHERE path=? AND old IS NULL AND body IS NOT NULL",
             )?;
             let mut rows = created.query([path])?;
             while let Some(row) = rows.next()? {
-                Self::record_external_change(
-                    &tx,
-                    row.get_ref(0)?.as_str()?,
-                    row.get_ref(1)?.as_blob()?,
-                )?;
+                Self::record_external_change(&tx, path, row.get_ref(0)?.as_blob()?)?;
             }
         }
         tx.execute(
             "INSERT OR IGNORE INTO history SELECT id,path,version,old FROM staged
-            WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND old IS NOT NULL AND queued<>3",
+            WHERE path=? AND old IS NOT NULL AND queued<>3",
             [path],
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO outbox SELECT path,id,body FROM staged
-            WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND queued<>0",
+            WHERE path=? AND queued<>0",
             [path],
         )?;
-        if let Some(path) = path.filter(|path| !portable(path)) {
+        if !portable(path) {
             tx.execute("DELETE FROM outbox WHERE path=?", [path])?;
         }
         tx.execute(
@@ -675,14 +668,12 @@ impl Vault {
                 SELECT version FROM staged WHERE path=?1 AND queued IN (1,3) AND body IS NOT NULL)",
             [path],
         )?;
-        tx.execute(
-            "DELETE FROM staged WHERE path=?1 OR (?1 IS NULL AND queued=2)",
-            [path],
-        )?;
+        tx.execute("DELETE FROM staged WHERE path=?", [path])?;
         tx.commit()?;
         Ok(())
     }
     fn recover(&self) -> Result<()> {
+        self.finish_moves()?;
         let mut q = self
             .db
             .prepare("SELECT path,id,version,queued FROM staged")?;
@@ -710,7 +701,7 @@ impl Vault {
                 let _ = fs::remove_file(parent.join(partial(&change)));
             }
             if self.bytes(&path)? == body {
-                self.finish(Some(&path))?;
+                self.finish(&path)?;
             } else {
                 if queued != 2
                     && note_path(&path)

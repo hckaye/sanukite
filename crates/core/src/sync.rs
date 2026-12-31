@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use sanukite_providers as providers;
 use sanukite_transport::{Change, Client, Error};
 use std::fs::File;
+mod compare;
 mod held;
 mod review;
 mod run;
@@ -520,6 +521,10 @@ impl Vault {
     fn resolve_conflict(&self, r: &Value) -> Result<Value> {
         let _sync = self.sync_lock()?;
         let _lock = self.lock()?;
+        self.settle_conflict(r)?;
+        Ok(Value::Null)
+    }
+    fn settle_conflict(&self, r: &Value) -> Result<()> {
         let entry = field(r, "id")?;
         let (path, local, remote) = self.db.query_row(
             "SELECT path,local,remote FROM conflicts WHERE id=?",
@@ -597,7 +602,7 @@ impl Vault {
         }
         tx.execute("DELETE FROM conflicts WHERE id=?", [entry])?;
         tx.commit()?;
-        Ok(Value::Null)
+        Ok(())
     }
     pub fn sync_ops(&self, op: &str, r: &Value) -> Result<Value> {
         // Lazy migration for existing Vaults. The startup/editor path never needs this table.
@@ -784,14 +789,19 @@ impl Vault {
                             crate::tr!("Attachment ({0} bytes)", data.len())
                         })
                     };
+                    let (local, remote): (Body, Body) = (row.get(2)?, row.get(3)?);
+                    let compare = note_path(&path)
+                        .then(|| compare::compare(&local, &remote))
+                        .flatten();
                     Ok(
                         json!({"id":id,"path":path,"choices":conflict_choices(&id,&path),
-                              "local":display(row.get(2)?),"remote":display(row.get(3)?)}),
+                              "compare":compare,"local":display(local),"remote":display(remote)}),
                     )
                 })?;
                 Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
             }
             "resolveConflict" => self.resolve_conflict(r),
+            "keepAllConflicts" => self.keep_all(),
             _ => bail!(crate::t("Unsupported sync action.")),
         }
     }

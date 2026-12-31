@@ -29,6 +29,26 @@ fun conflictCopyName(path: String): String {
         tr("Local copy-") + UUID.randomUUID().toString().take(12) + "." + path.substringAfterLast('.')
 }
 
+private fun String.cut(length: Int) = take(length).trimEnd { it.isHighSurrogate() || it == ' ' }
+/** The first of "name", "name 2", "name 3" that nothing else uses. */
+private fun unused(name: String, taken: Collection<String>): String {
+    val used = taken.map { it.lowercase() }.toSet()
+    if (name.lowercase() !in used) return name
+    return generateSequence(2) { it + 1 }.map { "${name.cut(58)} $it" }.first { it.lowercase() !in used }
+}
+/** What an opened folder is called on screen: its own name. A provider may give none. */
+internal fun folderTitle(name: String?, taken: Collection<String>): String {
+    val line = java.text.Normalizer.normalize(name.orEmpty(), java.text.Normalizer.Form.NFC)
+        .replace(Regex("[\\p{C}\\s]+"), " ").trim()
+    return unused(line.cut(64).ifEmpty { tr("Opened folder") }, taken)
+}
+/** The directory for its working copy, limited to what a vault may be called. */
+internal fun folderVault(title: String, taken: Collection<String>) =
+    unused(title.replace(Regex("[^\\p{L}\\p{N}_ -]+"), " ").replace(Regex(" +"), " ").trim()
+        .ifEmpty { tr("Opened folder") }, taken)
+/** Earlier releases named the vault of an opened folder by a random code. */
+internal fun codedVault(name: String) = name.matches(Regex("(Import|取込)-[0-9a-f]{8}"))
+
 // The vault picker ignores dot directories. Publish only a complete import.
 internal fun importVault(target: File, copy: (File) -> Unit) {
     check(!target.exists()) { tr("A vault with this name already exists.") }

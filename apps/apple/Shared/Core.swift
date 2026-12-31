@@ -38,6 +38,17 @@ struct Version: Decodable, Identifiable {
     let choices: [String]?
     /// When a version of the history was replaced. Versions of earlier releases have no time.
     let until: Double?
+    let compare: Comparison?
+}
+/// What differs between the two versions of a conflict. The core words all of it.
+struct Comparison: Decodable {
+    struct Row: Decodable { let kind, text: String }
+    let summary, legend: String
+    let rows: [Row]
+}
+struct KeptAll: Decodable {
+    let kept, left: Int
+    let note: String?
 }
 struct EraseNotice: Decodable { let warning: String }
 struct Erased: Decodable {
@@ -109,6 +120,14 @@ struct SyncStatus: Decodable {
     // Only syncDetails includes the file list. Startup uses the small status response.
     let items: [Item]?
     let total: Int?
+    let outside: Outside?
+    /// Files that never sync. The core words all of it.
+    struct Outside: Decodable {
+        struct Item: Decodable { let path, note: String }
+        let total: Int
+        let title, summary, about: String
+        let items: [Item]
+    }
 }
 struct SyncPreview: Decodable {
     enum Action: String, Decodable { case create, open, merge }

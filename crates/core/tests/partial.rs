@@ -254,6 +254,73 @@ fn names_that_differ_only_in_case_are_settled_without_losing_either() {
 }
 
 #[test]
+fn files_that_never_sync_are_counted_with_a_reason() {
+    let (_net, [a, b]) = connect();
+    let outside = |d: &Device| d.call(json!({"op":"syncDetails"}))["outside"].clone();
+    assert_eq!(outside(&a)["total"], 0);
+    for path in [
+        "board.canvas",
+        "plan/other.CANVAS",
+        "plan/table.csv",
+        "app/index.html",
+        "Makefile",
+    ] {
+        a.write(path, "x");
+    }
+    // Neither hidden files nor what a system adds by itself concern the person.
+    for path in [
+        ".obsidian/app.json",
+        "plan/.DS_Store",
+        "plan/desktop.ini",
+        "plan/~$table.csv",
+    ] {
+        a.write(path, "x");
+    }
+    a.write("note.md", "note");
+    a.write("photo.png", "photo");
+    a.sync();
+    b.sync();
+    assert_eq!(b.list(), ["note.md", "photo.png"]);
+    let left = outside(&a);
+    assert_eq!(left["total"], 5);
+    assert_eq!(left["title"], "Files that do not sync (5)");
+    assert_eq!(
+        left["summary"],
+        ".canvas 2 · .csv 1 · .html 1 · no file type 1"
+    );
+    let paths: Vec<_> = left["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["path"].clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "Makefile",
+            "app/index.html",
+            "board.canvas",
+            "plan/other.CANVAS",
+            "plan/table.csv"
+        ]
+    );
+    assert_eq!(left["items"][0]["note"], "This type of file does not sync");
+    // They do not make the sync look unfinished.
+    assert_eq!(a.call(json!({"op":"status"}))["held"], 0);
+    assert_eq!(outside(&b)["total"], 0);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(a.root.join("note.md"), a.root.join("link.md")).unwrap();
+        let left = outside(&a);
+        assert_eq!(left["total"], 6);
+        assert_eq!(
+            left["items"][3]["note"],
+            "Links to other places do not sync"
+        );
+    }
+}
+
+#[test]
 fn a_file_over_the_size_limit_stays_on_this_device() {
     let (_net, [a, b]) = connect();
     a.save("a.md", "x");
@@ -277,6 +344,57 @@ fn a_file_over_the_size_limit_stays_on_this_device() {
     assert_eq!(a.sync()["conflicts"], 0);
     assert_eq!(a.text("clip.mp4"), "small");
     assert_eq!(a.held(), held("long.mp4", "size"));
+}
+
+#[test]
+fn conflicts_show_what_differs_and_can_all_keep_both_versions() {
+    let (_net, [a, b]) = connect();
+    let body = |own: &str| format!("# Plan\n\none\ntwo\nthree\n{own}\nfour\nfive\nsix\nseven\n");
+    for path in ["plan.md", "draft.md"] {
+        a.save(path, &body("from A"));
+        b.save(path, &body("from B"));
+    }
+    a.write("photo.png", "A's photo");
+    b.write("photo.png", "B's photo");
+    a.save("gone.md", "will change");
+    a.sync();
+    b.sync();
+    let conflicts = b.call(json!({"op":"conflicts"}));
+    let find = |path: &str| {
+        let rows = conflicts.as_array().unwrap();
+        rows.iter().find(|c| c["path"] == path).unwrap().clone()
+    };
+    assert_eq!(conflicts.as_array().unwrap().len(), 3);
+    assert!(find("photo.png")["compare"].is_null());
+    let compare = &find("plan.md")["compare"];
+    assert_eq!(
+        compare["summary"],
+        "Lines only on this device: 1 · Lines only at the sync destination: 1"
+    );
+    let rows = compare["rows"].as_array().unwrap();
+    assert_eq!(rows[0], json!({"kind":"gap","text":"Same lines: 2"}));
+    assert_eq!(rows[4], json!({"kind":"local","text":"from B"}));
+    assert_eq!(rows[5], json!({"kind":"remote","text":"from A"}));
+
+    // Text that is not saved yet still needs a look.
+    let version = b.call(json!({"op":"read","path":"draft.md"}))["version"].clone();
+    b.call(json!({"op":"draft","path":"draft.md","version":version,"text":"typing"}));
+    let result = b.call(json!({"op":"keepAllConflicts"}));
+    assert_eq!((&result["kept"], &result["left"]), (&json!(2), &json!(1)));
+    assert!(result["note"].as_str().unwrap().ends_with("one by one."));
+    assert_eq!(b.call(json!({"op":"conflicts"}))[0]["path"], "draft.md");
+    assert_eq!(b.text("plan.md"), body("from A"));
+    assert_eq!(b.text("photo.png"), "A's photo");
+    b.sync();
+    a.sync();
+    let copies: Vec<_> = a
+        .list()
+        .into_iter()
+        .filter(|p| p.contains("(local"))
+        .collect();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(a.text(&copies[0]), "B's photo");
+    assert_eq!(a.text(&copies[1]), body("from B"));
 }
 
 #[test]
@@ -365,4 +483,24 @@ fn an_unreadable_folder_hides_only_its_own_files() {
     b.sync();
     assert_eq!(b.list(), ["more.md", "open.md", "shut/in.md"]);
     assert_eq!(a.sync()["held"], 0);
+}
+
+#[test]
+fn a_moved_folder_reaches_the_other_device_with_an_unsent_edit() {
+    let (_net, [a, b]) = connect();
+    let note = a.save("work/note.md", "one");
+    a.write("work/photo.png", "photo");
+    a.sync();
+    b.sync();
+    assert_eq!(b.text("work/note.md"), "one");
+    // An edit that was not sent yet, a move, and a second move before the next sync.
+    a.call(json!({"op":"save","path":"work/note.md","version":note["version"],"text":"one\ntwo"}));
+    a.call(json!({"op":"moveFolder","path":"work","to":"archive"}));
+    a.call(json!({"op":"moveFolder","path":"archive","to":"done"}));
+    a.sync();
+    b.sync();
+    assert_eq!(b.list(), ["done/note.md", "done/photo.png"]);
+    assert_eq!(b.text("done/note.md"), "one\ntwo");
+    assert_eq!(a.call(json!({"op":"status"}))["conflicts"], 0);
+    assert_eq!(b.call(json!({"op":"status"}))["conflicts"], 0);
 }

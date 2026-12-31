@@ -152,6 +152,26 @@ export class Ledger {
       WHERE vault=? AND file=? AND seq<? AND (newest=1 OR created>?)
       ORDER BY seq DESC LIMIT 64`,vault,file,before || Number.MAX_SAFE_INTEGER,now-30*DAY).toArray()
   }
+  historyPreview(vault,keyid,now=Date.now()) {
+    this.access(true,now)
+    this.key(vault,keyid)
+    const {count,bytes}=this.one("SELECT count(*) AS count,coalesce(sum(size),0) AS bytes FROM versions WHERE vault=? AND newest=0",vault)
+    const {through}=this.one("SELECT coalesce(max(seq),0) AS through FROM versions WHERE vault=?",vault)
+    return {count,bytes,through}
+  }
+  clearHistory(vault,keyid,expected,now=Date.now()) {
+    return this.storage.transactionSync(()=>{
+      // Re-read the exact set before detaching any objects. Newly superseded
+      // versions and an intervening expiry both invalidate the confirmation.
+      const current=this.historyPreview(vault,keyid,now)
+      requireThat(current.count>0 && current.count===expected?.count &&
+        current.bytes===expected.bytes && current.through===expected.through,409)
+      const where=" WHERE vault=? AND newest=0 AND seq<=?"
+      this.exec("INSERT INTO purge(blob,backed) SELECT blob,backed FROM versions"+where,vault,current.through)
+      this.exec("DELETE FROM versions"+where,vault,current.through)
+      return current
+    })
+  }
   blob(vault,keyid,seq,limit,now=Date.now(),recoveryLimit=limit) {
     const profile=this.access(false,now)
     this.key(vault,keyid)

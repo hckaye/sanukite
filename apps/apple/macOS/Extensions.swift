@@ -1,11 +1,16 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct Plugin: Identifiable, Codable {
+struct Plugin: Identifiable, Codable {
     struct Action: Identifiable, Codable { let id, title: String }
     let id, version, hash: String
     let permissions: [String]
     let commands: [Action]
+    static func preference(for core: Core) -> String { "permissions." + core.root.path }
+    static func installed(for core: Core) -> [Plugin] {
+        guard let data = UserDefaults.standard.data(forKey: preference(for: core)) else { return [] }
+        return (try? JSONDecoder().decode([Plugin].self, from: data)) ?? []
+    }
     var access: String {
         permissions.contains("selection.propose")
             ? tr("Read selected text and propose changes. Each edit requires approval.")
@@ -16,18 +21,13 @@ private struct Plugin: Identifiable, Codable {
 struct Extensions: View {
     @ObservedObject var desk: Desk
     let session: UUID
+    @Binding var plugins: [Plugin]
     /// Opens the file panel of the sheet for a folder, and hands over what was chosen.
     let chooseFolder: (@escaping (Result<URL, Error>) -> Void) -> Void
-    @State private var plugins: [Plugin] = []
     @State private var working = false
     @State private var review: (plugin: Plugin, directory: URL)?
-    private var preference: String { "permissions." + desk.core.root.path }
     private var current: Bool { desk.panel == .commands && desk.panelSession == session }
     var body: some View {
-        Section(tr("Proposed Changes")) {
-            Button(Panel.changes.title) { desk.panel = .changes }
-        }
-        .onAppear { load() }
         Section(tr("Community Plugins")) {
             ForEach(plugins) { plugin in
                 Text(verbatim: plugin.id + "  " + plugin.version).font(.headline)
@@ -72,7 +72,7 @@ struct Extensions: View {
         }
     }
     private func authorize(_ plugin: Plugin, directory: URL?) {
-        let key = preference
+        let key = Plugin.preference(for: desk.core)
         update { core in
             var saved = plugins.filter { $0.id != plugin.id }
             if let directory {
@@ -86,11 +86,6 @@ struct Extensions: View {
             guard current else { return }
             plugins = saved
             review = nil
-        }
-    }
-    private func load() {
-        if let data = UserDefaults.standard.data(forKey: preference) {
-            plugins = (try? JSONDecoder().decode([Plugin].self, from: data)) ?? []
         }
     }
 }

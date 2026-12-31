@@ -8,6 +8,9 @@ use sanukite_providers as providers;
 use sanukite_transport::{Change, Client, Error};
 use std::fs::File;
 mod review;
+mod run;
+use run::Run;
+pub(crate) use run::cancel;
 const EXTERNAL: &str = "sanukite-provider-v1:";
 
 type Body = Option<Vec<u8>>;
@@ -87,19 +90,20 @@ impl Vault {
         Ok(())
     }
     fn status(&self) -> Result<Value> {
-        let (pending, conflicts, drafts, linked, review) = self.db.query_row(
+        let (pending, conflicts, drafts, linked, review, deletes) = self.db.query_row(
             "SELECT (SELECT count(*) FROM outbox) +
                     (SELECT count(DISTINCT path) FROM drafts WHERE path NOT IN (SELECT path FROM outbox)),
                     (SELECT count(*) FROM conflicts), (SELECT count(DISTINCT path) FROM drafts),
-                    EXISTS(SELECT 1 FROM sync_meta), EXISTS(SELECT 1 FROM sync_review)",
+                    EXISTS(SELECT 1 FROM sync_meta), EXISTS(SELECT 1 FROM sync_review),
+                    (SELECT count(*) FROM outbox WHERE body IS NULL)",
             [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,
-                        r.get::<_,bool>(3)?,r.get::<_,bool>(4)?)))?;
+                        r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,r.get::<_,i64>(5)?)))?;
         Ok(
             json!({"pending":if linked {pending}else{0},"conflicts":conflicts,
-                  "drafts":drafts,"linked":linked,"review":review}),
+                  "drafts":drafts,"linked":linked,"review":review,"pendingDeletes":if linked { deletes } else { 0 }}),
         )
     }
-    fn scan_local(&self) -> Result<()> {
+    fn scan_local(&self, run: &Run) -> Result<()> {
         // Absence during a scan isn't a deletion. Only an explicit delete produces a tombstone.
         let files = self.inventory(false)?;
         self.db.execute_batch(
@@ -125,6 +129,7 @@ impl Vault {
             }
         }
         for chunk in changed.chunks(16) {
+            run.check()?;
             let _lock = self.lock()?;
             let tx = writing(&self.db)?;
             for (path, stamp) in chunk {
@@ -150,6 +155,7 @@ impl Vault {
             tx.commit()?;
         }
         for path in known {
+            run.check()?;
             if !self.db.prepare("SELECT 1 FROM outbox WHERE path=? AND body IS NULL UNION SELECT 1 FROM conflicts WHERE path=?1")?.exists([&path])? {
                 bail!(crate::tr!("Cannot find {0}. Reconnect or restore it.", path));
             }
@@ -258,13 +264,14 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
-    fn sync(&self, client: impl Remote) -> Result<Value> {
+    fn sync(&self, client: impl Remote, run: &Run) -> Result<Value> {
         self.require_binding(client.vault_id())?;
-        self.scan_local()?;
+        self.scan_local(run)?;
         let mut received = 0;
         let mut sent = 0;
         for _round in 0..3 {
             loop {
+                run.check()?;
                 let cursor = self
                     .db
                     .query_row("SELECT cursor FROM sync_meta", [], |r| r.get(0))?;
@@ -273,17 +280,20 @@ impl Vault {
                     break;
                 }
                 for change in page {
+                    run.check_change(change.data.is_none())?;
                     self.receive(change)?;
                     received += 1;
                 }
             }
             let mut stale = false;
             for path in self.pending_paths()? {
+                run.check()?;
                 let Some((change, body, base)) =
                     self.pending_change(&path, sanukite_transport::MAX_FILE)?
                 else {
                     continue;
                 };
+                run.check_change(body.is_none())?;
                 match client.push(&change, &path, base, body.as_deref()) {
                     Ok(seq) => {
                         self.ack(&path, seq, body.as_deref(), &change)?;
@@ -305,9 +315,9 @@ impl Vault {
         status["received"] = json!(received);
         Ok(status)
     }
-    fn provider_sync(&self, credentials: &str) -> Result<Value> {
+    fn provider_sync(&self, credentials: &str, run: &Run) -> Result<Value> {
         use std::collections::BTreeMap;
-        let client = providers::Client::connect(credentials)?;
+        let client = providers::Client::connect(credentials)?.with_budget(run.budget.clone());
         self.db.execute_batch(
             "CREATE TABLE IF NOT EXISTS provider_state(vault TEXT PRIMARY KEY, listing TEXT)",
         )?;
@@ -327,7 +337,7 @@ impl Vault {
         };
         let name = format!("{EXTERNAL}{}", snapshot.id);
         self.require_binding(&name)?;
-        self.scan_local()?;
+        self.scan_local(run)?;
         let mut remote: BTreeMap<String, providers::Entry> = snapshot
             .entries
             .drain(..)
@@ -345,10 +355,12 @@ impl Vault {
             .query_row("SELECT cursor FROM sync_meta", [], |r| r.get::<_, i64>(0))?;
         // Snapshot and change-log providers share the same local version and conflict rules.
         for (path, entry) in &remote {
+            run.check()?;
             if old.remove(path).as_ref() == Some(entry) {
                 continue;
             }
             let data = Some(client.read(entry)?);
+            run.check()?;
             cursor += 1;
             self.receive(Change {
                 seq: cursor,
@@ -359,6 +371,7 @@ impl Vault {
             received += 1;
         }
         for (path, _) in old {
+            run.check_change(true)?;
             // A disappearing folder can mean lost access. Require confirmation per path.
             let _lock = self.lock()?;
             let local = self.bytes(&path)?;
@@ -389,11 +402,13 @@ impl Vault {
         persist(&remote)?;
         let mut pending = self.pending_paths()?.into_iter().peekable();
         while let Some(path) = pending.next() {
+            run.check()?;
             let Some((change, body, _)) =
                 self.pending_change(&path, sanukite_transport::MAX_FILE)?
             else {
                 continue;
             };
+            run.check_change(body.is_none())?;
             if snapshot.id.starts_with("github:") && (body.is_some() || remote.contains_key(&path))
             {
                 // Group small notes into one optimistic commit. Bound both RAM and request sizes.
@@ -405,6 +420,7 @@ impl Vault {
                     else {
                         break;
                     };
+                    run.check_change(data.is_none())?;
                     if data.is_none() && !remote.contains_key(next) {
                         break;
                     }
@@ -435,6 +451,7 @@ impl Vault {
             let saved = match client.write(&path, remote.get(&path), body.as_deref()) {
                 Err(providers::Error::Manual) if remote.contains_key(&path) => {
                     let other = client.read(&remote[&path])?;
+                    run.check()?;
                     self.db.execute(
                         "INSERT OR REPLACE INTO conflicts VALUES(?,?,?,?)",
                         params![format!("copy-{}", id()), path, body, other],
@@ -556,6 +573,16 @@ impl Vault {
         let review = r["review"] == true;
         match op {
             "syncDetails" => self.sync_details(),
+            "officialHistoryPreview" | "officialHistoryCleanup" => {
+                let _sync = self.sync_lock()?;
+                let client = Official::from_credentials(field(r, "credentials")?)?;
+                self.require_binding(client.vault_id())?;
+                ensure!(
+                    self.status()?["review"] != true,
+                    crate::t("Review the files before syncing.")
+                );
+                client.cleanup_history(op == "officialHistoryCleanup", r)
+            }
             "syncPreview" => self.sync_preview(field(r, "credentials")?),
             "approveSync" => self.approve_sync(field(r, "token")?),
             "watch" => {
@@ -667,22 +694,39 @@ impl Vault {
                 Ok(Value::Null)
             }
             "sync" => {
+                let run = Run::start(r)?;
+                run.check()?;
                 let _sync = self.sync_lock()?;
                 let mut status = self.status()?;
                 ensure!(
                     status["linked"] == true,
                     crate::t("No sync service connected.")
                 );
-                if status["review"] == true {
+                if status["review"] == true
+                    || run.background
+                        && ["conflicts", "drafts", "pendingDeletes"]
+                            .iter()
+                            .any(|&key| status[key] != 0)
+                {
+                    if run.background {
+                        status["deferred"] = json!(true);
+                    }
                     status["sent"] = json!(0);
                     status["received"] = json!(0);
                     return Ok(status);
                 }
-                match field(r, "credentials")? {
-                    s if s.starts_with(EXTERNAL) => self.provider_sync(&s[EXTERNAL.len()..]),
-                    s if s.starts_with(cloud::PREFIX) => self.sync(Official::from_credentials(s)?),
-                    s => self.sync(Client::connect(s)?),
-                }
+                let result = match field(r, "credentials")? {
+                    s if s.starts_with(EXTERNAL) => self.provider_sync(&s[EXTERNAL.len()..], &run),
+                    s if s.starts_with(cloud::PREFIX) => self.sync(
+                        Official::from_credentials(s)?.with_budget(run.budget.clone()),
+                        &run,
+                    ),
+                    s => self.sync(Client::connect(s)?.with_budget(run.budget.clone()), &run),
+                };
+                // An upload already accepted by the peer must be acknowledged
+                // locally before a cancellation is reported.
+                run.check()?;
+                result
             }
             "status" => self.status(),
             "conflicts" => {

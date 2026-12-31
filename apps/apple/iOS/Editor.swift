@@ -5,6 +5,7 @@ struct Editor: UIViewRepresentable {
     @ObservedObject var desk: Desk
     @EnvironmentObject private var preferences: EditorPreferences
     @Environment(\.dynamicTypeSize) private var dynamicType
+    var reading: EmbeddedReading? = nil
     func makeCoordinator() -> Coordinator { Coordinator(desk) }
     func makeUIView(context: Context) -> UITextView {
         let editor = UITextView(usingTextLayoutManager: true)
@@ -23,8 +24,13 @@ struct Editor: UIViewRepresentable {
         editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 80, right: 18)
         desk.editor?.capture()
         context.coordinator.view = editor
-        context.coordinator.buffer.observe(editor.textStorage)
-        desk.editor = context.coordinator
+        if reading != nil {
+            editor.isEditable = false
+            desk.reader = context.coordinator
+        } else {
+            context.coordinator.buffer.observe(editor.textStorage)
+            desk.editor = context.coordinator
+        }
         return editor
     }
     static func dismantleUIView(_ editor: UITextView, coordinator: Coordinator) {
@@ -38,22 +44,32 @@ struct Editor: UIViewRepresentable {
         editor.accessibilityLabel = tr("Note Body")
         coordinator.applying = true
         defer { coordinator.applying = false }
-        let fresh = coordinator.document != desk.document
+        let updated = coordinator.reading?.id != reading?.id
+        coordinator.reading = reading
+        let covered = reading == nil && desk.mode == .read && desk.reading != nil
+        let uncovered = coordinator.covered && !covered
+        let fresh = coordinator.document != desk.document || updated || uncovered
+        coordinator.covered = covered
         if fresh {
             coordinator.document = desk.document
-            if coordinator.loaded != desk.textGeneration {
+            if coordinator.loaded != desk.textGeneration || updated {
                 coordinator.loaded = desk.textGeneration
-                editor.text = desk.source
-                editor.undoManager?.removeAllActions()
-                coordinator.buffer.reset(length: editor.textStorage.length)
+                editor.text = reading?.text ?? desk.source
+                if reading == nil {
+                    editor.undoManager?.removeAllActions()
+                    coordinator.buffer.reset(length: editor.textStorage.length)
+                }
             }
-            let selected = desk.selection
+            let selected = reading?.displayRange(desk.selection) ?? desk.selection
             let y = desk.scroll
             editor.selectedRange = selected
-            if y > 0 { editor.setContentOffset(CGPoint(x: 0, y: y), animated: false) }
-            else { editor.scrollRangeToVisible(selected) }
+            let shifted = selected != desk.selection || (uncovered && selected.location > 0)
+            if y > 0 && !shifted {
+                editor.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            } else { editor.scrollRangeToVisible(selected) }
         }
-        if editor.isEditable != desk.editable { editor.isEditable = desk.editable }
+        let editable = reading == nil && desk.editable
+        if editor.isEditable != editable { editor.isEditable = editable }
         if fresh || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint ||
             coordinator.typography != preferences.typography || coordinator.dynamicType != dynamicType {
             coordinator.typography = preferences.typography
@@ -72,11 +88,19 @@ struct Editor: UIViewRepresentable {
         var mode: Editing?
         var typography = NoteTypography()
         var dynamicType: DynamicTypeSize?
+        var reading: EmbeddedReading?
+        var covered = false
         var applying = false
         let buffer = EditorBuffer()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
         init(_ desk: Desk) { self.desk = desk }
+        func textViewDidBeginEditing(_ editor: UITextView) {
+            if desk.editor === self { desk.editorFocused = true }
+        }
+        func textViewDidEndEditing(_ editor: UITextView) {
+            if desk.editor === self { desk.editorFocused = false }
+        }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let view else { return false }
             return desk.mode != .source && view.markedTextRange == nil && view.selectedRange.length == 0 &&
@@ -90,9 +114,12 @@ struct Editor: UIViewRepresentable {
             let point = tap.location(in: view)
             guard let character = view.characterRange(at: point), view.firstRect(for: character).contains(point) else { return }
             let index = view.offset(from: view.beginningOfDocument, to: character.start)
+            let parsed = reading?.markdown ?? desk.structure
             if desk.mode != .source,
-               let link = desk.structure.links.first(where: { $0.start <= index && index < $0.end }) {
+               let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
                 desk.resolve(link.target)
+            } else if desk.mode == .read, let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
+                desk.searchTag(tag)
             } else if desk.mode == .live, view.isEditable,
                       let (range, value) = desk.structure.taskAt(index, in: view.textStorage.mutableString) {
                 let selection = view.selectedRange
@@ -106,19 +133,24 @@ struct Editor: UIViewRepresentable {
         func textView(_ editor: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard text == "\t", !applying, document == desk.document, desk.editor === self,
                   editor.markedTextRange == nil else { return true }
-            return !desk.completeFirst(at: editor.selectedRange)
+            if desk.completeFirst(at: editor.selectedRange) { return false }
+            if editor.selectedRange.length > 0 {
+                desk.editLines(.indent)
+                return false
+            }
+            return true
         }
         func textViewDidChange(_ editor: UITextView) {
-            guard !applying, document == desk.document, desk.editor === self else { return }
+            guard reading == nil, !applying, document == desk.document, desk.editor === self else { return }
             buffer.changed(desk, in: editor.textStorage, marked: editor.markedTextRange != nil)
         }
         func textViewDidChangeSelection(_ editor: UITextView) {
             guard !applying, document == desk.document, desk.editor === self else { return }
-            desk.selection = editor.selectedRange
+            desk.selection = reading?.sourceRange(editor.selectedRange) ?? editor.selectedRange
             if desk.composing && editor.markedTextRange == nil { textViewDidChange(editor) }
         }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard !applying else { return }
+            guard !applying, desk.editor === self else { return }
             desk.scroll = scrollView.contentOffset.y
             guard let view, view.textStorage.length > Markdown.windowThreshold, scrollTask == nil else { return }
             scrollTask = Task { [weak self] in
@@ -133,12 +165,13 @@ struct Editor: UIViewRepresentable {
         }
         func capture() {
             guard let view, !applying, document == desk.document, desk.editor === self else { return }
-            desk.selection = view.selectedRange
+            desk.selection = reading?.sourceRange(view.selectedRange) ?? view.selectedRange
             desk.scroll = view.contentOffset.y
+            guard reading == nil else { return }
             buffer.capture(desk, in: view.textStorage, marked: view.markedTextRange != nil)
         }
         func insert(_ value: String, completion: Bool) {
-            guard let view, view.markedTextRange == nil, desk.editable else { return }
+            guard reading == nil, let view, view.markedTextRange == nil, desk.editable else { return }
             // SwiftUI brings the state of the desk to the view later. An insertion just after the
             // desk stops being busy would find the view still read-only.
             if !view.isEditable { view.isEditable = true }
@@ -150,7 +183,33 @@ struct Editor: UIViewRepresentable {
             view.becomeFirstResponder()
             view.insertText(value)
         }
-        func undo() { view?.undoManager?.undo() }
+        func replace(_ edit: NoteEdit) -> Bool {
+            guard let view, !applying, document == desk.document, desk.editor === self,
+                  desk.editable, view.markedTextRange == nil, NSMaxRange(edit.range) <= view.textStorage.length else { return false }
+            let length = view.textStorage.length
+            applying = true
+            if !view.isEditable { view.isEditable = true }
+            view.selectedRange = edit.range
+            if edit.replacement.isEmpty { view.deleteBackward() }
+            else { view.insertText(edit.replacement) }
+            let applied = edit.applied(to: view.textStorage.mutableString, originalLength: length)
+            if applied {
+                view.selectedRange = edit.selection
+                view.scrollRangeToVisible(edit.selection)
+            }
+            applying = false
+            if applied || !view.textStorage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
+            capture()
+            return applied
+        }
+        func undo() {
+            guard desk.editable, let view, view.markedTextRange == nil else { return }
+            view.undoManager?.undo()
+        }
+        func redo() {
+            guard desk.editable, let view, view.markedTextRange == nil else { return }
+            view.undoManager?.redo()
+        }
         func focus() { view?.becomeFirstResponder() }
         func find(replace: Bool) {
             guard let view, view.markedTextRange == nil else { return }
@@ -170,8 +229,9 @@ struct Editor: UIViewRepresentable {
                 return (offset(CGPoint(x: rect.minX, y: rect.minY)), offset(CGPoint(x: rect.maxX, y: rect.maxY)))
             }
             guard let window = target else { return }
-            let markdown = mode != .source && desk.annotationsReady ? desk.structure : nil
-            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown, reading: mode == .read)
+            let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
+            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
+                                                     reading: mode == .read, embeds: reading?.blocks ?? [])
         }
     }
 }

@@ -2,32 +2,139 @@ use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
 
+const DATE_FORMATS: [&str; 4] = [
+    "YYYY-MM-DD",
+    "YYYYMMDD",
+    "YYYY/MM/YYYY-MM-DD",
+    "YYYY年MM月DD日",
+];
+
 impl Vault {
     // Older vaults already have a private state database. No metadata is added to Markdown.
     pub(super) fn upgrade_state(db: &Connection) -> Result<()> {
-        if db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 2 {
+        if db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 3 {
             db.execute_batch(
                 "BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS bookmarks(path TEXT PRIMARY KEY);
-                 PRAGMA user_version=2;
+                 CREATE TABLE IF NOT EXISTS note_options(name TEXT PRIMARY KEY,value TEXT NOT NULL);
+                 PRAGMA user_version=3;
                  COMMIT;",
             )?;
         }
         Ok(())
     }
 
-    pub(super) fn move_bookmarks(&self, from: &str, to: &str) -> Result<()> {
+    pub(super) fn move_shortcuts(&self, from: &str, to: &str) -> Result<()> {
         // Use a literal prefix, including when a name contains SQL wildcard characters.
-        self.db.execute(
+        let tx = writing(&self.db)?;
+        tx.execute(
             "UPDATE OR REPLACE bookmarks SET path=?2 || substr(path,length(?1)+1)
              WHERE path=?1 OR substr(path,1,length(?1)+1)=?1 || '/'",
             params![from, to],
         )?;
+        tx.execute(
+            "UPDATE note_options SET value=?2 || substr(value,length(?1)+1)
+            WHERE name!='dateFormat' AND (value=?1 OR substr(value,1,length(?1)+1)=?1 || '/')",
+            params![from, to],
+        )?;
+        tx.commit()?;
         Ok(())
+    }
+
+    fn note_options(&self) -> Result<Value> {
+        let mut values = json!({"dailyFolder":"","dailyTemplate":"","templateFolder":"","dateFormat":DATE_FORMATS[0]});
+        let mut get = self.db.prepare("SELECT name,value FROM note_options")?;
+        let mut rows = get.query([])?;
+        while let Some(row) = rows.next()? {
+            let name = row.get_ref(0)?.as_str()?;
+            if values.get(name).is_some() {
+                values[name] = json!(row.get_ref(1)?.as_str()?);
+            }
+        }
+        Ok(values)
+    }
+
+    fn set_note_options(&self, request: &Value) -> Result<Value> {
+        let _lock = self.lock()?;
+        let tx = writing(&self.db)?;
+        for name in [
+            "dailyFolder",
+            "dailyTemplate",
+            "templateFolder",
+            "dateFormat",
+        ] {
+            let value = field(request, name)?;
+            match name {
+                "dateFormat" => ensure!(DATE_FORMATS.contains(&value), t("Invalid date format.")),
+                _ if value.is_empty() => {}
+                "dailyTemplate" => ensure!(
+                    note_path(value) && self.locate(value, false)?.is_file(),
+                    t("Note not found.")
+                ),
+                _ => ensure!(
+                    self.walk_as(value, false, true)?.is_dir(),
+                    t("Folder not found.")
+                ),
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO note_options VALUES(?,?)",
+                params![name, value],
+            )?;
+        }
+        tx.commit()?;
+        self.note_options()
+    }
+
+    fn daily_note(&self, request: &Value, date: &str) -> Result<Value> {
+        let _lock = self.lock()?;
+        let options = self.note_options()?;
+        let folder = field(&options, "dailyFolder")?;
+        let pattern = field(&options, "dateFormat")?;
+        ensure!(DATE_FORMATS.contains(&pattern), t("Invalid date format."));
+        let mut path = format!("{}.md", format_date(pattern, date));
+        if !folder.is_empty() {
+            ensure!(
+                self.walk_as(folder, false, true)?.is_dir(),
+                t("Folder not found.")
+            );
+            path = format!("{folder}/{path}");
+        }
+        if !self.locate(&path, false)?.try_exists()? {
+            ensure!(
+                !self.has_unresolved_changes(&path)?,
+                t("Check drafts or sync conflicts first.")
+            );
+            let template = field(&options, "dailyTemplate")?;
+            let body = if template.is_empty() {
+                String::new()
+            } else {
+                let title = path[..path.len() - 3].rsplit('/').next().unwrap();
+                self.render_template(template, title, date, field(request, "time")?)?
+            };
+            self.commit(&path, "", Some(body.as_bytes()), true)?;
+        }
+        self.note(&path)
+    }
+
+    fn render_template(&self, path: &str, title: &str, date: &str, time: &str) -> Result<String> {
+        ensure!(
+            time.len() == 5
+                && time < "24:00"
+                && self
+                    .db
+                    .query_row("SELECT strftime('%H:%M',?1) IS ?1", [time], |r| r
+                        .get::<_, bool>(0))?,
+            t("Invalid time.")
+        );
+        ensure!(title.len() <= 1024, t("File name too long."));
+        let note = self.note(path)?;
+        expand_template(field(&note, "text")?, title, date, time)
     }
 
     pub(super) fn shortcuts(&self, op: &str, request: &Value) -> Result<Value> {
         match op {
+            "noteOptions" => self.note_options(),
+            "setNoteOptions" => self.set_note_options(request),
             "bookmarks" | "setBookmark" => {
                 if op == "setBookmark" {
                     let _lock = self.lock()?;
@@ -59,6 +166,16 @@ impl Vault {
             }
             "templateList" => {
                 let all = self.files(true)?;
+                let options = self.note_options()?;
+                let root = field(&options, "templateFolder")?;
+                if !root.is_empty() {
+                    let prefix = format!("{root}/");
+                    return Ok(json!(
+                        all.iter()
+                            .filter(|name| name.starts_with(&prefix))
+                            .collect::<Vec<_>>()
+                    ));
+                }
                 let templates = all
                     .iter()
                     .filter(|name| {
@@ -85,36 +202,26 @@ impl Vault {
                     t("Invalid date.")
                 );
                 if op == "dailyNote" {
-                    let path = format!("{date}.md");
-                    let _lock = self.lock()?;
-                    if !self.locate(&path, false)?.try_exists()? {
-                        ensure!(
-                            !self.has_unresolved_changes(&path)?,
-                            t("Check drafts or sync conflicts first.")
-                        );
-                        self.commit(&path, "", Some(&[]), true)?;
-                    }
-                    return self.note(&path);
+                    return self.daily_note(request, date);
                 }
-                let time = field(request, "time")?;
-                ensure!(
-                    time.len() == 5
-                        && time < "24:00"
-                        && self
-                            .db
-                            .query_row("SELECT strftime('%H:%M',?1) IS ?1", [time], |r| r
-                                .get::<_, bool>(0))?,
-                    t("Invalid time.")
-                );
-                let title = field(request, "title")?;
-                ensure!(title.len() <= 1024, t("File name too long."));
-                let note = self.note(field(request, "path")?)?;
-                let text = expand_template(field(&note, "text")?, title, date, time)?;
+                let text = self.render_template(
+                    field(request, "path")?,
+                    field(request, "title")?,
+                    date,
+                    field(request, "time")?,
+                )?;
                 Ok(json!({"text":text}))
             }
             _ => unreachable!(),
         }
     }
+}
+
+fn format_date(pattern: &str, date: &str) -> String {
+    pattern
+        .replace("YYYY", &date[..4])
+        .replace("MM", &date[5..7])
+        .replace("DD", &date[8..])
 }
 
 fn expand_template(source: &str, title: &str, date: &str, time: &str) -> Result<String> {
@@ -133,11 +240,7 @@ fn expand_template(source: &str, title: &str, date: &str, time: &str) -> Result<
             ("date", None) => out.push_str(date),
             ("time", None) => out.push_str(time),
             ("date" | "time", Some(pattern)) => out.push_str(
-                &pattern
-                    .as_str()
-                    .replace("YYYY", &date[..4])
-                    .replace("MM", &date[5..7])
-                    .replace("DD", &date[8..])
+                &format_date(pattern.as_str(), date)
                     .replace("HH", &time[..2])
                     .replace("mm", &time[3..]),
             ),

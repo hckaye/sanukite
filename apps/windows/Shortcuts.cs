@@ -8,13 +8,14 @@ public sealed partial class Workspace
 {
     private HashSet<string> bookmarks = [];
     private static string CalendarDate(DateTime now) => now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static string ClockTime(DateTime now) => now.ToString("HH:mm", CultureInfo.InvariantCulture);
 
     private Task DailyNote() => Navigate(async () =>
     {
-        var path = CalendarDate(DateTime.Now);
-        var note = await vault.Call<Note>("dailyNote", new() { ["date"] = path });
+        var now = DateTime.Now;
+        var note = await vault.Call<Note>("dailyNote", new() { ["date"] = CalendarDate(now), ["time"] = ClockTime(now) });
         if (current?.Path != note.Path) RememberBack();
-        RevealFolder("");
+        RevealFolder(ParentPath(note.Path));
         LoadNote(note);
         if (prefs.Mode == "read") ToggleReading();
         await Refresh();
@@ -39,6 +40,59 @@ public sealed partial class Workspace
         if (owner == vault && path != null) await Open(path);
     }
 
+    private async Task QuickOpen()
+    {
+        var owner = vault;
+        var aliases = await owner.Call<NoteAlias[]>("aliases");
+        if (closed || owner != vault) return;
+        var names = files.ToHashSet();
+        var recent = back.Select(visit => visit.Path).Concat(session.Tabs.AsEnumerable().Reverse())
+            .Where(p => p != current?.Path && names.Contains(p));
+        var paths = recent.Concat(files).Distinct().ToArray();
+        var titles = aliases.ToLookup(a => a.Path, a => a.Title);
+        const StringComparison ignore = StringComparison.CurrentCultureIgnoreCase;
+        string? create = null;
+        int Rank(string path, string filter)
+        {
+            string title = Path.GetFileNameWithoutExtension(path);
+            if (title.Equals(filter, ignore)) return 0;
+            if (title.StartsWith(filter, ignore)) return 1;
+            if (titles[path].Any(a => a.StartsWith(filter, ignore))) return 2;
+            if (title.Contains(filter, ignore)) return 3;
+            if (path.Contains(filter, ignore) || titles[path].Any(a => a.Contains(filter, ignore))) return 4;
+            return 5;
+        }
+        string[] Choices(string filter)
+        {
+            create = null;
+            if (filter.Length == 0) return paths.Take(100).ToArray();
+            var hits = paths.Select(p => (path: p, rank: Rank(p, filter))).Where(x => x.rank < 5)
+                .OrderBy(x => x.rank).Take(100).Select(x => x.path).ToArray();
+            if (hits.Length > 0 || filter.IndexOfAny(['#', '|', '[', ']']) >= 0) return hits;
+            create = filter.EndsWith(".md", ignore) ? filter : filter + ".md";
+            return [Tr("Create “{0}”", create)];
+        }
+        var selected = await FilterList(Tr("Open note"), Tr("Note name or alias"), Choices);
+        if (selected == null || owner != vault) return;
+        if (create != null) await Follow(create);
+        else await Open(selected);
+    }
+
+    private async Task ShowTags()
+    {
+        var owner = vault;
+        await Save();
+        if (owner != vault || closed) return;
+        var tags = await owner.Call<TagCount[]>("tags", new() { ["limit"] = 5000 });
+        if (owner != vault || closed) return;
+        if (tags.Length == 0) { Message(Tr("No tags")); return; }
+        var names = tags.ToDictionary(tag => $"#{tag.Tag}    {tag.Count:N0}", tag => tag.Tag);
+        var selected = await FilterList(Tr("Tags"), Tr("Filter tags"), filter => names
+            .Where(t => t.Value.Contains(filter.TrimStart('#'), StringComparison.CurrentCultureIgnoreCase))
+            .Select(t => t.Key).ToArray());
+        if (selected != null && owner == vault) Find("tag:#" + names[selected]);
+    }
+
     private async Task InsertTemplate()
     {
         if (!CanEdit) return;
@@ -57,7 +111,7 @@ public sealed partial class Workspace
         var template = await owner.Call<JsonElement>("templateText", new JsonObject
         {
             ["path"] = path, ["title"] = Path.GetFileNameWithoutExtension(original.Path),
-            ["date"] = CalendarDate(now), ["time"] = now.ToString("HH:mm", CultureInfo.InvariantCulture)
+            ["date"] = CalendarDate(now), ["time"] = ClockTime(now)
         });
         if (!Valid() || template.GetProperty("text").GetString() is not { Length: >0 } text) return;
         selection.SetRange(start, end);

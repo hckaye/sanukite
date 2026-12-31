@@ -9,7 +9,21 @@ struct Note: Decodable {
 struct Hit: Decodable, Identifiable {
     let path: String
     let snippet: String
+    let matchStart, matchEnd: Int?
+    let matchText: String?
     var id: String { path }
+
+    func selection(in text: String) -> NSRange? {
+        // The index can predate an edit or a sync. Never select unrelated text.
+        let bytes = text.utf8
+        guard let start = matchStart, let end = matchEnd, let matchText,
+              start >= 0, end > start, matchText.utf8.count == end - start,
+              let a = bytes.index(bytes.startIndex, offsetBy: start, limitedBy: bytes.endIndex),
+              let b = bytes.index(a, offsetBy: end - start, limitedBy: bytes.endIndex),
+              bytes[a..<b].elementsEqual(matchText.utf8),
+              let lower = String.Index(a, within: text), let upper = String.Index(b, within: text) else { return nil }
+        return NSRange(lower..<upper, in: text)
+    }
 }
 struct SearchPage: Decodable {
     let items: [Hit]
@@ -70,6 +84,11 @@ struct SyncResult: Decodable {
     let pending, conflicts, drafts, received: Int
     let review: Bool
 }
+struct HistoryCleanup: Decodable {
+    let count: Int
+    let bytes, through: Int64
+    var fields: [String: Any] { ["count": count, "bytes": bytes, "through": through] }
+}
 struct SyncStatus: Decodable {
     struct Item: Decodable {
         let path, operation, reason: String
@@ -77,6 +96,7 @@ struct SyncStatus: Decodable {
     }
     let linked, review: Bool
     let pending, conflicts: Int
+    let pendingDeletes, drafts: Int?
     // Only syncDetails includes the file list. Startup uses the small status response.
     let items: [Item]?
     let total: Int?
@@ -110,7 +130,7 @@ struct NoteLink: Decodable {
 struct NewLinkPath: Decodable {
     let path: String?
 }
-struct TemplateText: Decodable {
+struct TextResult: Decodable {
     let text: String
 }
 struct Markdown: Decodable {
@@ -167,7 +187,11 @@ struct Markdown: Decodable {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
             return NoteLink(target: $0.target, start: a, end: b)
         }
-        guard units > Self.windowThreshold else { return }
+        buildPaintIndex(length: units)
+    }
+    mutating func buildPaintIndex(length: Int) {
+        paintIndex.removeAll()
+        guard length > Self.windowThreshold else { return }
         func index(_ span: Span, into blocks: inout [Int: [Span]]) {
             for n in (span.start / Self.block)...((span.end - 1) / Self.block) {
                 blocks[n, default: []].append(span)
@@ -241,6 +265,12 @@ struct Markdown: Decodable {
         default: return nil
         }
     }
+    func tag(at offset: Int, in text: NSString) -> String? {
+        guard let span = spans.first(where: { $0.kind == "tag" && ($0.start..<$0.end).contains(offset) }),
+              span.start >= 0, span.end <= text.length, span.end > span.start + 1,
+              text.character(at: span.start) == 35 else { return nil }
+        return text.substring(with: NSRange(location: span.start + 1, length: span.end - span.start - 1))
+    }
 }
 
 struct Failure: LocalizedError {
@@ -278,8 +308,14 @@ struct Core {
         #endif
         if !selectedFolder { try fs.createDirectory(at: root, withIntermediateDirectories: true) }
     }
+    func checkFolderSync() throws {
+        if try decoded(SyncStatus.self, "status", [:]).linked {
+            throw Failure(tr("Open this folder as a local folder and disconnect sync first."))
+        }
+    }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = ["parse", "cancelSearch", "inspectInvite", "attachmentTypes", "agentOptions"].contains(operation)
+        let stateless = ["parse", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite",
+                         "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }
         var request = fields
         request["op"] = operation
@@ -310,7 +346,9 @@ struct Core {
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
-        if ["read", "readCurrent", "list", "folders", "search", "searchPage", "index", "history", "backlinks",
+        if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "noteEmbeds",
+            "tags", "graph", "status",
+            "index", "history", "backlinks", "noteOptions",
             "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
             "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote"]
@@ -343,8 +381,23 @@ struct Core {
     func get<T: Decodable>(_ type: T.Type, _ op: String, _ fields: [String: Any] = [:]) async throws -> T {
         try await Task.detached(priority: .userInitiated) { try decoded(type, op, fields) }.value
     }
+    func searchPage(_ op: String, _ fields: [String: Any]) async throws -> SearchPage {
+        let id = UUID().uuidString
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            var request = fields
+            request["searchId"] = id
+            return try await get(SearchPage.self, op, request)
+        } onCancel: {
+            Task.detached { _ = try? self.process("cancelSearch", ["searchId": id]) }
+        }
+    }
     func run(_ op: String, _ fields: [String: Any] = [:]) async throws {
         try await Task.detached(priority: .utility) { _ = try process(op, fields) }.value
+    }
+    func invitationOrigin(_ value: String) async -> String? {
+        let result = try? await get([String: String].self, "inspectInvite", ["invite": value])
+        return result?["origin"]
     }
     /// Whether the folder shows its files and this one is not among them.
     func lacks(_ path: String) -> Bool {

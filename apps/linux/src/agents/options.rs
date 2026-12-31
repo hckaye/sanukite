@@ -103,6 +103,9 @@ pub(crate) struct Controls {
     // Never serialize the credential or a model list returned by the server.
     key: RefCell<String>,
     models: RefCell<Vec<String>>,
+    efforts: RefCell<Vec<String>>,
+    options_ready: Cell<bool>,
+    options_revision: Cell<u64>,
     loading: Cell<bool>,
     ready: Cell<bool>,
     save: RefCell<Option<glib::SourceId>>,
@@ -175,6 +178,9 @@ impl Controls {
             settings: RefCell::new(settings),
             key: RefCell::default(),
             models: RefCell::default(),
+            efforts: RefCell::default(),
+            options_ready: Cell::default(),
+            options_revision: Cell::default(),
             loading: Cell::default(),
             ready: Cell::default(),
             save: RefCell::default(),
@@ -198,6 +204,7 @@ impl Controls {
 
     fn restore(&self) {
         self.loading.set(true);
+        self.options_ready.set(false);
         let settings = self.settings.borrow();
         let api = settings.provider == API;
         self.connection.set_visible(api);
@@ -205,7 +212,7 @@ impl Controls {
         self.fetch.set_sensitive(!settings.endpoint.is_empty());
         self.select_model
             .set_visible(!api || !self.models.borrow().is_empty());
-        self.effort_row.set_visible(settings.provider != "gemini");
+        self.effort_row.set_visible(false);
         self.model
             .set_placeholder_text(Some(if api { t("Model ID") } else { t("Default") }));
         self.model.set_text(settings.model());
@@ -255,7 +262,17 @@ impl Controls {
         };
         request["agent"] = json!(settings.provider);
         request["model"] = json!(settings.model());
-        request["effort"] = json!(settings.effort());
+        let levels = self.efforts.borrow();
+        let effort = if levels.is_empty() {
+            ""
+        } else {
+            settings.effort()
+        };
+        ensure!(
+            effort.is_empty() || levels.iter().any(|v| v == effort),
+            t("Unsupported reasoning effort.")
+        );
+        request["effort"] = json!(effort);
         Ok(request)
     }
 
@@ -298,6 +315,7 @@ impl Ui {
             }
             ui.reset_chat();
             c.settings.borrow_mut().provider = id.to_string();
+            c.models.borrow_mut().clear();
             c.restore();
             ui.save_options_soon();
             ui.update_agent_controls();
@@ -313,6 +331,7 @@ impl Ui {
             c.loading.set(true);
             c.effort.set_text(c.settings.borrow().effort());
             c.loading.set(false);
+            ui.refresh_agent_options(true);
             ui.save_options_soon();
         });
         let ui = self.clone();
@@ -396,11 +415,13 @@ impl Ui {
         c.stop.set_sensitive(!idle);
         self.app_request.set_sensitive(idle);
         self.prompt.set_editable(idle);
-        self.send.set_sensitive(idle && c.ready.get());
+        self.send
+            .set_sensitive(idle && c.ready.get() && c.options_ready.get());
     }
 
     pub(super) async fn check_agents(&self) -> Result<()> {
         let c = &self.assistant;
+        self.refresh_agent_options(false);
         if c.settings.borrow().provider != API {
             let available = self.call("agentAvailability", json!({})).await?;
             let settings = c.settings.borrow();
@@ -418,21 +439,61 @@ impl Ui {
         Ok(())
     }
 
+    fn refresh_agent_options(&self, debounce: bool) {
+        let c = &self.assistant;
+        let revision = c.options_revision.get().wrapping_add(1);
+        c.options_revision.set(revision);
+        c.options_ready.set(false);
+        c.effort_row.set_sensitive(false);
+        self.update_agent_controls();
+        self.spawn(move |ui| async move {
+            if debounce {
+                glib::timeout_future(Duration::from_millis(160)).await;
+            }
+            let c = &ui.assistant;
+            if revision != c.options_revision.get() {
+                return Ok(());
+            }
+            let params = {
+                let settings = c.settings.borrow();
+                json!({"agent": settings.provider, "model": settings.model()})
+            };
+            // This operation only reads the local catalog. Remote lists require a click.
+            let result = ui.call("agentOptions", params).await;
+            if revision != c.options_revision.get() {
+                return Ok(());
+            }
+            let options = result?;
+            if c.settings.borrow().provider != API {
+                c.models
+                    .replace(serde_json::from_value(options["models"].clone())?);
+            }
+            let mut levels: Vec<String> = serde_json::from_value(options["efforts"].clone())?;
+            levels.retain(|level| !level.is_empty());
+            c.effort_row.set_visible(!levels.is_empty());
+            c.effort_row.set_sensitive(true);
+            if !levels
+                .iter()
+                .any(|level| level == c.settings.borrow().effort())
+            {
+                c.effort.set_text("");
+            }
+            c.efforts.replace(levels);
+            c.options_ready.set(true);
+            ui.update_agent_controls();
+            Ok(())
+        });
+    }
+
     async fn select_option(&self, model: bool) -> Result<()> {
         let c = &self.assistant;
-        let selection = || {
-            let settings = c.settings.borrow();
-            json!({"agent": settings.provider, "model": settings.model()})
-        };
-        let params = selection();
-        let remote = model && params["agent"] == API;
-        let mut items: Vec<String> = if remote {
+        let remote = model && c.settings.borrow().provider == API;
+        let mut items: Vec<String> = if model {
             c.models.borrow().clone()
         } else {
-            let result = self.call("agentOptions", params.clone()).await?;
-            serde_json::from_value(result[if model { "models" } else { "efforts" }].clone())?
+            c.efforts.borrow().clone()
         };
-        if self.sending.get() || !self.chat.is_visible() || params != selection() {
+        if self.sending.get() || !self.chat.is_visible() {
             return Ok(());
         }
         let (title, entry) = if model {
@@ -561,11 +622,11 @@ impl Ui {
             settings.protocol = protocol.into();
         }
         c.key.replace(secret);
-        c.models.borrow_mut().clear();
         if c.settings.borrow().provider == API {
+            c.models.borrow_mut().clear();
             self.reset_chat();
             c.restore();
-            self.update_agent_controls();
+            self.refresh_agent_options(false);
         }
         self.save_options_soon();
         Ok(())

@@ -10,8 +10,27 @@ namespace Sanukite.Desktop;
 
 internal record Note(string Path, string Text, string Version);
 internal record Revision(string Id, string Path, string Text, string Version);
-internal record Match(string Path, string Snippet);
+internal record Match(string Path, string Snippet, int? MatchStart = null, int? MatchEnd = null, string? MatchText = null)
+{
+    internal (int Start, int Length)? Selection(string text)
+    {
+        if (MatchText is not { Length: >0 } hit || MatchStart is not int start ||
+            MatchEnd is not int end || start < 0 || end <= start) return null;
+        // The note may have been edited since the search was started.
+        var bytes = Encoding.UTF8.GetBytes(text);
+        if (end > bytes.Length || !bytes.AsSpan(start, end-start).SequenceEqual(Encoding.UTF8.GetBytes(hit))) return null;
+        return (Encoding.UTF8.GetCharCount(bytes, 0, start), hit.Length);
+    }
+}
+internal record TagCount(string Tag, int Count);
+internal record NoteAlias(string Path, string Title);
+internal record NoteProperty(string Name, string Kind, string Value, bool Editable);
+internal record NoteOptions(string DailyFolder, string DailyTemplate, string TemplateFolder, string DateFormat);
+internal record GraphNode(string Path, string Label, double X, double Y, int Degree);
+internal record GraphEdge(int Source, int Target);
+internal record LinkGraph(GraphNode[] Nodes, GraphEdge[] Edges, bool Truncated);
 internal record MatchPage(Match[] Items, string? Next);
+internal record NoteEmbed(string Target, string Path, string Text, bool Truncated);
 internal record Span(string Kind, int Start, int End);
 internal record Heading(string Title, int Level, int Start);
 internal record Link(string Target, int Start, int End);
@@ -60,7 +79,7 @@ internal record Pairing(string Credentials, string Vault, string? Origin);
 internal record Authorization(string Url, string Pending,
     [property: System.Text.Json.Serialization.JsonPropertyName("user_code")] string? UserCode, int? Interval);
 internal record UpdatedKey(string Credentials);
-internal record SyncResult(int Pending, int Conflicts, int Drafts, int Sent, int Received, bool Review);
+internal record SyncResult(int Pending, int Conflicts, int Drafts, int Sent, int Received, bool Review, bool Linked = false);
 internal record SyncPreview(string Token, int LocalCount, long LocalBytes, int RemoteCount, long RemoteBytes,
     int Overlap, string[] Samples, string Action);
 internal record SyncItem(string Path, string Operation, long Bytes, string Reason);
@@ -77,6 +96,7 @@ internal record AttachmentFile(string Path, string Type, long Size, string File)
 public sealed record Row(string Path, string Title, string Detail = "", int Depth = 0,
     bool IsFolder = false, bool Closed = false, bool Source = false, bool Bookmarked = false)
 {
+    internal Match? SearchMatch { get; init; }
     public bool Attachment => !IsFolder && !Source && !Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
     public bool Editable => !Source && !Attachment;
     public string Glyph => Bookmarked ? "\uE735" : Attachment ? "\uE723" : IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
@@ -234,6 +254,7 @@ internal sealed class Preferences
     public int TabSize { get; set; } = 4;
     public int AutoSaveDelay { get; set; } = 450;
     public bool ContinueLists { get; set; } = true;
+    public Dictionary<string, KeyChord> KeyBindings { get; set; } = [];
     public FileOrder Order { get; set; }
     public double FontSize { get; set; } = 17;
     public const int DefaultLeftWidth = 244, DefaultRightWidth = 238;
@@ -249,7 +270,11 @@ internal sealed class Preferences
         try
         {
             if (File.Exists(SettingsFile))
-                return JsonSerializer.Deserialize(File.ReadAllBytes(SettingsFile), WireJson.Default.Preferences) ?? new();
+            {
+                var restored = JsonSerializer.Deserialize(File.ReadAllBytes(SettingsFile), WireJson.Default.Preferences) ?? new();
+                restored.KeyBindings ??= [];
+                return restored;
+            }
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
         return new();

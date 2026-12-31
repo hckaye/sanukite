@@ -1,0 +1,116 @@
+import SwiftUI
+import CoreTransferable
+import UniformTypeIdentifiers
+
+struct VaultDrag: Codable, Transferable {
+    private static let contentType = UTType(exportedAs: "app.sanukite.vault-entry", conformingTo: .data)
+    let session: UUID
+    let path: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(for: Self.self, contentType: contentType).visibility(.ownProcess)
+    }
+
+    @MainActor static var available: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        true
+        #endif
+    }
+
+    @MainActor static func source(_ items: [Self], in desk: Desk) -> VaultEntry? {
+        guard items.count == 1, let item = items.first, item.session == desk.syncID,
+              desk.ready, !desk.busy, !desk.composing else { return nil }
+        if let source = desk.treeRows.first(where: { $0.path == item.path }) {
+            return source.kind == .source ? nil : source
+        }
+        if desk.hits.contains(where: { $0.path == item.path }) { return VaultEntry(path: item.path, kind: .note) }
+        return nil
+    }
+}
+
+struct LinkDrop: ViewModifier {
+    let desk: Desk
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        if VaultDrag.available {
+            content
+                .overlay {
+                    if targeted && desk.editable {
+                        Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+                    }
+                }
+                .dropDestination(for: VaultDrag.self) { items, point in
+                    desk.editor?.capture()
+                    guard let source = VaultDrag.source(items, in: desk), let link = source.link,
+                          desk.editable, desk.panel == nil,
+                          let editor = desk.editor as? Editor.Coordinator, let view = editor.view else { return false }
+                    #if os(macOS)
+                    guard let scroll = view.enclosingScrollView else { return false }
+                    let y = scroll.isFlipped ? point.y : scroll.bounds.height - point.y
+                    let location = view.convert(CGPoint(x: point.x, y: y), from: scroll)
+                    let offset = view.characterIndexForInsertion(at: location)
+                    #else
+                    let location = CGPoint(x: point.x + view.bounds.minX, y: point.y + view.bounds.minY)
+                    guard let position = view.closestPosition(to: location) else { return false }
+                    let offset = view.offset(from: view.beginningOfDocument, to: position)
+                    #endif
+                    guard offset >= 0, offset <= desk.source.utf16.count else { return false }
+                    let edit = NoteEdit(range: NSRange(location: offset, length: 0), replacement: link,
+                                        selection: NSRange(location: offset + link.utf16.count, length: 0))
+                    editor.focus()
+                    return editor.replace(edit)
+                } isTargeted: { targeted = $0 }
+        } else {
+            content
+        }
+    }
+}
+
+struct FolderDrop: ViewModifier {
+    let desk: Desk
+    let folder: String
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(targeted ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .dropDestination(for: VaultDrag.self) { items, _ in
+                guard let source = VaultDrag.source(items, in: desk), source.parent != folder,
+                      source.kind == .note || source.kind == .folder,
+                      folder.isEmpty || desk.tree.destinations(for: source).contains(folder) else { return false }
+                let move = FileAction.move(source)
+                guard let path = move.destination(folder: folder, name: source.name) else { return false }
+                desk.apply(move, to: path)
+                return true
+            } isTargeted: { targeted = $0 }
+    }
+}
+
+extension View {
+    @MainActor @ViewBuilder
+    func vaultDrag(_ entry: VaultEntry, in desk: Desk) -> some View {
+        if VaultDrag.available && entry.kind != .source {
+            let row = self.padding(.horizontal, 5)
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                #else
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                #endif
+                .contentShape(Rectangle())
+                .draggable(VaultDrag(session: desk.syncID, path: entry.path))
+                .listRowInsets(EdgeInsets())
+            if entry.kind == .folder {
+                row.modifier(FolderDrop(desk: desk, folder: entry.path))
+            } else {
+                row
+            }
+        } else {
+            self
+        }
+    }
+}

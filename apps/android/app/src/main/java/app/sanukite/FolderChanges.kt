@@ -8,7 +8,11 @@ import java.security.MessageDigest
 import java.util.UUID
 
 enum class FolderChange { SAME, PULL, PUSH, MISSING, CONFLICT }
-data class FolderIssue(val path: String, val conflict: Boolean, val reason: String? = null)
+data class FolderIssue(val path: String, val conflict: Boolean, val reason: String? = null,
+                       val missing: MissingCopy? = null)
+data class MissingCopy(val external: Boolean, val version: String)
+class MissingOriginal(val copy: MissingCopy) :
+    IllegalStateException(tr("Previous file missing. Check both locations."))
 class FolderConflict : Exception(tr("Both files changed. Choose Keep both in Sync to save both copies."))
 const val MAX_FOLDER_FILE = 50L * 1024 * 1024
 const val MAX_PICKED_ATTACHMENT = 20L * 1024 * 1024
@@ -23,6 +27,27 @@ fun conflictCopyName(path: String): String {
     val parent = path.substringBeforeLast('/', "")
     return (if (parent.isEmpty()) "" else "$parent/") +
         tr("Local copy-") + UUID.randomUUID().toString().take(12) + "." + path.substringAfterLast('.')
+}
+
+// The vault picker ignores dot directories. Publish only a complete import.
+internal fun importVault(target: File, copy: (File) -> Unit) {
+    check(!target.exists()) { tr("A vault with this name already exists.") }
+    val staged = File(checkNotNull(target.parentFile), ".import-" + UUID.randomUUID())
+    check(staged.mkdir())
+    try {
+        copy(staged)
+        check(!target.exists() && staged.renameTo(target)) { tr("Couldn’t import the folder.") }
+    } finally {
+        if (staged.exists()) staged.deleteRecursively()
+    }
+}
+
+internal fun verifiedCopy(length: Long, read: () -> InputStream, write: () -> OutputStream,
+                         readBack: () -> InputStream): String {
+    val sent = read().use { input -> write().use { transferDigest(input, length, it, Long.MAX_VALUE) } }
+    val actual = readBack().use { transferDigest(it, length, limit = Long.MAX_VALUE) }
+    check(sent == actual) { tr("The destination changed the file name or contents.") }
+    return actual
 }
 
 // SAF sizes may be unknown, or change between the listing and the read.
@@ -60,7 +85,15 @@ fun stageAttachment(vault: File, input: InputStream, length: Long, expected: Str
 }
 
 // Rust preserves the local BOM and line endings, so the two verified hashes may differ.
-fun folderChange(last: String?, local: String?, remote: String?): FolderChange {
+fun folderChange(last: String?, local: String?, remote: String?, restore: MissingCopy? = null): FolderChange {
+    // Only an explicit choice can recreate a missing copy. Neither side may have
+    // changed between displaying the choice and confirming it.
+    if (restore != null) {
+        val valid = if (restore.external) remote == null && local == restore.version
+            else local == null && remote == restore.version
+        check(last != null && valid) { tr("Files changed. Compare again.") }
+        return if (restore.external) FolderChange.PUSH else FolderChange.PULL
+    }
     if (local == null && remote == null) return FolderChange.MISSING
     if (local == remote) return FolderChange.SAME
     if (last == null) return when {

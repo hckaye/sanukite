@@ -11,6 +11,7 @@ struct NoteTypography: Equatable, Codable {
     var family = ""
     var size = 17
     var spacing = 4
+    var codeFamily: String?
 
     @MainActor static var families: [String] {
         #if os(iOS)
@@ -35,6 +36,15 @@ struct NoteTypography: Equatable, Codable {
         #endif
     }
 
+    @MainActor var codeFont: NoteFont {
+        guard let codeFamily, !codeFamily.isEmpty else {
+            return .monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+        }
+        var code = self
+        code.family = codeFamily
+        return code.font
+    }
+
     @MainActor private func emphasis(_ base: NoteFont, bold: Bool, scale: CGFloat = 1) -> NoteFont {
         let points = base.pointSize * scale
         #if os(iOS)
@@ -50,7 +60,7 @@ struct NoteTypography: Equatable, Codable {
 
     // Both native editors and the reading pane share the same TextKit attributes.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
-                          reading: Bool) -> [NSAttributedString.Key: Any] {
+                          reading: Bool, embeds: [EmbeddedReading.Block] = []) -> [NSAttributedString.Key: Any] {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
@@ -76,7 +86,7 @@ struct NoteTypography: Equatable, Codable {
                 if fonts[kind] == nil {
                     switch kind {
                     case "italic": fonts[kind] = emphasis(body, bold: false)
-                    case "code": fonts[kind] = .monospacedSystemFont(ofSize: body.pointSize, weight: .regular)
+                    case "code": fonts[kind] = codeFont
                     default:
                         let scale: CGFloat = kind == "heading1" ? 1.65 : kind == "strong" ? 1 : 1.24
                         fonts[kind] = emphasis(body, bold: true, scale: scale)
@@ -97,6 +107,21 @@ struct NoteTypography: Equatable, Codable {
                 .underlineStyle: 0, .strikethroughStyle: 0
             ]
             for range in markers { storage.addAttributes(hidden, range: range) }
+        }
+        if !embeds.isEmpty {
+            let inset = NSMutableParagraphStyle()
+            inset.lineSpacing = paragraph.lineSpacing
+            inset.firstLineHeadIndent = 14
+            inset.headIndent = 14
+            inset.tailIndent = -8
+            var attributes = defaults
+            attributes[.paragraphStyle] = inset
+            attributes[.backgroundColor] = accent.withAlphaComponent(0.09)
+            for block in embeds {
+                let body = NSRange(location: block.range.location + 1, length: block.range.length - 1)
+                let visible = NSIntersectionRange(window, body)
+                if visible.length > 0 { storage.setAttributes(attributes, range: visible) }
+            }
         }
         return defaults
     }
@@ -180,59 +205,145 @@ struct NoteTypography: Equatable, Codable {
 struct EditorSettings: View {
     var desk: Desk? = nil
     @EnvironmentObject private var preferences: EditorPreferences
-    @State private var showFonts = false
+    @State private var fontRole: FontRole?
+    @State private var search = ""
+    private let defaults = NoteTypography()
+
+    private enum FontRole: String, Identifiable {
+        case text = "Text Font", code = "Code Font"
+        var id: String { rawValue }
+        var fallback: String { self == .text ? tr("System Font") : tr("System Monospaced Font") }
+    }
+
+    private func family(_ role: FontRole) -> Binding<String> {
+        if role == .text { return $preferences.typography.family }
+        return Binding(get: { preferences.typography.codeFamily ?? "" },
+                       set: { preferences.typography.codeFamily = $0.isEmpty ? nil : $0 })
+    }
+
+    private func matches(_ keys: String...) -> Bool {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty || keys.contains { $0.localizedCaseInsensitiveContains(term) || tr($0).localizedCaseInsensitiveContains(term) }
+    }
+
     var body: some View {
-        Form {
-            Section(tr("General")) {
-                Picker(tr("Language"), selection: $preferences.language) {
-                    ForEach(AppLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
+        let general = matches("General", "Appearance", "Language")
+        let editor = matches("Editor", "Text Font", "Code Font", "Font Size · {0} pt", "Line Spacing · {0} pt", "Reset Typography")
+        #if os(macOS)
+        let other = matches("AI Panel", "OpenAI-compatible API", "API Settings")
+        #else
+        let other = matches("Vaults", "Manage Vaults", "Sync Settings", "Remove Ads or Restore Purchase")
+        #endif
+        VStack(spacing: 0) {
+            TextField(tr("Search Settings"), text: $search)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .padding(.horizontal).padding(.vertical, 8)
+            Form {
+                if general { generalSection }
+                if editor { editorSection }
+                #if os(macOS)
+                if other { Section(tr("AI Panel")) { APISettingsButton() } }
+                #else
+                if let desk, other {
+                    Section(tr("Vaults")) {
+                        if matches("Vaults", "Manage Vaults") { Button(tr("Manage Vaults")) { desk.present(.vault) } }
+                        if matches("Vaults", "Sync Settings") { Button(tr("Sync Settings")) { desk.present(.sync) } }
+                        if matches("Remove Ads or Restore Purchase") {
+                            Button(tr("Remove Ads or Restore Purchase")) { desk.present(.ads) }
+                        }
+                    }
                 }
-                Picker(tr("Appearance"), selection: $preferences.theme) {
-                    ForEach(EditorPreferences.Theme.allCases, id: \.self) { Text($0.title).tag($0) }
+                #endif
+                if !general && !editor && !other { Text(tr("No results")).foregroundStyle(.secondary) }
+            }.formStyle(.grouped)
+        }
+        .sheet(item: $fontRole) { role in
+            FontPicker(title: tr(role.rawValue), defaultName: role.fallback, family: family(role))
+        }
+    }
+
+    private var generalSection: some View {
+        Section(tr("General")) {
+            if matches("General", "Language") {
+                HStack {
+                    Picker(tr("Language"), selection: $preferences.language) {
+                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    reset(tr("Language"), preferences.language != .system) { preferences.language = .system }
                 }
             }
-            Section(tr("Editor")) {
-                LabeledContent(tr("Text Font")) {
-                    Button(preferences.typography.family.isEmpty ? tr("System Font") : preferences.typography.family) {
-                        showFonts = true
+            if matches("General", "Appearance") {
+                HStack {
+                    Picker(tr("Appearance"), selection: $preferences.theme) {
+                        ForEach(EditorPreferences.Theme.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    .lineLimit(1)
-                    .accessibilityIdentifier("editor.font")
+                    reset(tr("Appearance"), preferences.theme != .system) { preferences.theme = .system }
                 }
-                Stepper(tr("Font Size · {0} pt", preferences.typography.size),
-                        value: $preferences.typography.size, in: 10...40)
-                Stepper(tr("Line Spacing · {0} pt", preferences.typography.spacing),
-                        value: $preferences.typography.spacing, in: 0...18)
+            }
+        }
+    }
+
+    private var editorSection: some View {
+        Section(tr("Editor")) {
+            if matches("Editor", "Text Font") { fontRow(.text) }
+            if matches("Editor", "Code Font") { fontRow(.code) }
+            if matches("Editor", "Font Size · {0} pt") {
+                HStack {
+                    Stepper(tr("Font Size · {0} pt", preferences.typography.size),
+                            value: $preferences.typography.size, in: 10...40)
+                    reset(tr("Font Size"), preferences.typography.size != defaults.size) {
+                        preferences.typography.size = defaults.size
+                    }
+                }
+            }
+            if matches("Editor", "Line Spacing · {0} pt") {
+                HStack {
+                    Stepper(tr("Line Spacing · {0} pt", preferences.typography.spacing),
+                            value: $preferences.typography.spacing, in: 0...18)
+                    reset(tr("Line Spacing"), preferences.typography.spacing != defaults.spacing) {
+                        preferences.typography.spacing = defaults.spacing
+                    }
+                }
+            }
+            VStack(alignment: .leading) {
                 Text(verbatim: tr("Aa Bb Cc · 0123\nThe quick brown fox"))
                     .font(Font(preferences.typography.font))
                     .lineSpacing(CGFloat(preferences.typography.spacing))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6)
-                    .accessibilityLabel(tr("Font Preview"))
-                Button(tr("Reset Typography")) { preferences.typography = NoteTypography() }
-                    .disabled(preferences.typography == NoteTypography())
+                Text(verbatim: "let n = 123").font(Font(preferences.typography.codeFont))
             }
-            #if os(macOS)
-            Section(tr("AI Panel")) { APISettingsButton() }
-            #endif
-            if let desk {
-                Section(tr("Vaults")) {
-                    Button(tr("Manage Vaults")) { desk.present(.vault) }
-                    Button(tr("Sync Settings")) { desk.present(.sync) }
-                }
-                #if os(iOS)
-                Section {
-                    Button(tr("Remove Ads or Restore Purchase")) { desk.present(.ads) }
-                }
-                #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(tr("Font Preview"))
+            if preferences.typography != defaults {
+                Button(tr("Reset Typography")) { preferences.typography = defaults }
             }
         }
-        .formStyle(.grouped)
-        .sheet(isPresented: $showFonts) { FontPicker(family: $preferences.typography.family) }
+    }
+
+    private func fontRow(_ role: FontRole) -> some View {
+        let name = family(role)
+        let title = tr(role.rawValue)
+        return LabeledContent(title) {
+            Button(name.wrappedValue.isEmpty ? role.fallback : name.wrappedValue) { fontRole = role }
+                .buttonStyle(.borderless).lineLimit(1)
+                .accessibilityIdentifier(role == .text ? "editor.font" : "editor.codeFont")
+            reset(title, !name.wrappedValue.isEmpty) { name.wrappedValue = "" }
+        }
+    }
+
+    @ViewBuilder private func reset(_ name: String, _ changed: Bool, _ action: @escaping () -> Void) -> some View {
+        if changed {
+            Button(action: action) { Image(systemName: "arrow.counterclockwise") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(tr("Reset {0}", name)).help(tr("Reset {0}", name))
+        }
     }
 }
 
 private struct FontPicker: View {
+    let title: String
+    let defaultName: String
     @Binding var family: String
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
@@ -244,7 +355,7 @@ private struct FontPicker: View {
                 ForEach(families.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) },
                         id: \.self) { row($0) }
             }
-            .navigationTitle(tr("Text Font"))
+            .navigationTitle(title)
             .searchable(text: $search, prompt: Text(tr("Search Fonts")))
             .onAppear { families = NoteTypography.families }
             .toolbar {
@@ -263,7 +374,7 @@ private struct FontPicker: View {
             dismiss()
         } label: {
             HStack {
-                Text(name.isEmpty ? tr("System Font") : name)
+                Text(name.isEmpty ? defaultName : name)
                 Spacer()
                 if !name.isEmpty { Text(verbatim: "Aa").font(.custom(name, size: 18)) }
                 if name == family { Image(systemName: "checkmark").foregroundStyle(.tint) }

@@ -1605,6 +1605,34 @@ impl Ui {
     pub async fn close_sheets(&self) -> bool {
         self.close_folder_sheets("").await
     }
+    pub async fn save_sources_for_export(&self) -> Result<bool> {
+        let sheets = self.sheets.borrow().clone();
+        for sheet in sheets {
+            if sheet.dirty.get() {
+                let path = sheet.file.borrow().path.clone();
+                if !self
+                    .confirm(
+                        t("Unsaved changes"),
+                        &tr!("Save changes to “{0}”?", path),
+                        t("Save"),
+                    )
+                    .await
+                {
+                    return Ok(false);
+                }
+                sheet.store().await?;
+            }
+        }
+        ensure!(
+            !self
+                .sheets
+                .borrow()
+                .iter()
+                .any(|s| s.dirty.get() || s.saving.get()),
+            t("A source file has unsaved changes.")
+        );
+        Ok(true)
+    }
     pub fn update_source_theme(&self) {
         for sheet in self.sheets.borrow().iter() {
             sheet

@@ -27,6 +27,35 @@ class FolderChangesTest {
         assertEquals(FolderChange.PULL, folderChange(null, null, "c"))
         assertEquals(FolderChange.CONFLICT, folderChange(null, "b", "c"))
     }
+    @Test fun explicitRestoreRequiresTheSameSourceAndAnEmptyDestination() {
+        val outward = MissingCopy(true, "here")
+        val inward = MissingCopy(false, "there")
+        assertEquals(FolderChange.PUSH, folderChange("a|a", "here", null, outward))
+        assertEquals(FolderChange.PULL, folderChange("a|a", null, "there", inward))
+        assertThrows(IllegalStateException::class.java) { folderChange("a|a", "here", "new", outward) }
+        assertThrows(IllegalStateException::class.java) { folderChange("a|a", "new", "there", inward) }
+        assertThrows(IllegalStateException::class.java) { folderChange("a|a", "new", null, outward) }
+        assertThrows(IllegalStateException::class.java) { folderChange("a|a", null, "new", inward) }
+        assertThrows(IllegalStateException::class.java) { folderChange(null, "here", null, outward) }
+    }
+    @Test fun sameLengthCorruptionStopsACopyAndAnIncompleteVaultNeverAppears() {
+        val parent = Files.createTempDirectory("sanukite-vault").toFile()
+        val target = File(parent, "Work")
+        try {
+            assertThrows(IllegalStateException::class.java) {
+                importVault(target) { dir ->
+                    val first = File(dir, "first.md")
+                    verifiedCopy(3, { "abc".byteInputStream() }, first::outputStream, first::inputStream)
+                    verifiedCopy(-1, { "abc".byteInputStream() }, { ByteArrayOutputStream() },
+                        { "abd".byteInputStream() })
+                }
+            }
+            assertTrue(parent.listFiles()!!.isEmpty())
+            importVault(target) { File(it, "first.md").writeText("kept") }
+            assertThrows(IllegalStateException::class.java) { importVault(target) { throw AssertionError() } }
+            assertEquals("kept", File(target, "first.md").readText())
+        } finally { parent.deleteRecursively() }
+    }
     @Test fun filtersUsingRustTypesAndKeepsTheOriginalAttachmentSuffix() {
         val types = setOf("jpg", "pdf", "mkv")
         assertTrue(managedPath("仕事/提出資料.PDF", types))

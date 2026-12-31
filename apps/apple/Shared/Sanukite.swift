@@ -2,11 +2,15 @@ import SwiftUI
 import QuickLook
 import UniformTypeIdentifiers
 #if os(iOS)
+import UIKit
 import VisionKit
 #endif
 
 @main
 struct SanukiteApp: App {
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(SyncAppDelegate.self) private var delegate
+    #endif
     @StateObject private var preferences = EditorPreferences()
     var body: some Scene {
         WindowGroup(id: "notes") {
@@ -25,7 +29,7 @@ struct SanukiteApp: App {
                 .environmentObject(preferences)
                 .environment(\.locale, preferences.locale)
                 .preferredColorScheme(preferences.theme.scheme)
-                .frame(width: 470, height: 490)
+                .frame(width: 490, height: 570)
         }
         #endif
     }
@@ -84,7 +88,7 @@ struct WorkspaceCommands: Commands {
                 .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(desk == nil)
             #endif
             Button(tr("Focus Mode")) { desk?.focusMode.toggle() }
-                .keyboardShortcut("f", modifiers: [.command, .shift]).disabled(sidebar == nil)
+                .keyboardShortcut("f", modifiers: [.command, .control, .shift]).disabled(sidebar == nil)
             Divider()
         }
         CommandGroup(after: .pasteboard) {
@@ -98,6 +102,8 @@ struct WorkspaceCommands: Commands {
                     #if os(macOS)
                     .keyboardShortcut("f", modifiers: [.command, .option])
                     #endif
+                Button(tr("Search Vault")) { desk?.searchVault() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
             }.disabled(desk == nil)
         }
         #if os(macOS)
@@ -123,18 +129,25 @@ struct WorkspaceCommands: Commands {
                 Button(tr("Open Today’s Note")) { desk?.openDailyNote() }
                 Button(Panel.bookmarks.title) { show(.bookmarks) }
                 Button(Panel.templates.title) { show(.templates) }.disabled(desk?.mode == .read)
+                Button(Panel.tags.title) { show(.tags) }
+                Button(Panel.graph.title) { show(.graph) }
+                Button(Panel.properties.title) { show(.properties) }
                 Divider()
             }.disabled(desk == nil)
             Group {
                 Button(tr("Back")) { desk?.back() }.keyboardShortcut("[")
-                Button(tr("Insert Link")) { desk?.insertSnippet("[[") }.keyboardShortcut("k")
-                Button(tr("Insert Task")) { desk?.insertSnippet("- [ ] ") }
+                Button(tr("Insert Link")) { desk?.insertLink() }.keyboardShortcut("k")
+                Button(tr("Insert Task")) { desk?.editLines(.task) }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
                 Button(tr("Commands")) { show(.commands) }.keyboardShortcut("p")
                 Button(Panel.changes.title) { show(.changes) }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 Button(tr("Sync")) { desk?.syncNow() }.keyboardShortcut("r")
+            }.disabled(desk == nil)
+            Group {
+                Button(tr("Indent")) { desk?.editLines(.indent) }
+                Button(tr("Outdent")) { desk?.editLines(.outdent) }
             }.disabled(desk == nil)
         }
     }
@@ -145,8 +158,8 @@ struct WorkspaceCommands: Commands {
     }
     #if os(macOS)
     @MainActor private func toggleSidebar() {
+        let hidden = desk?.focusMode == true || sidebar == NavigationSplitViewVisibility.detailOnly
         desk?.focusMode = false
-        let hidden = sidebar == NavigationSplitViewVisibility.detailOnly
         sidebar = hidden ? NavigationSplitViewVisibility.all : NavigationSplitViewVisibility.detailOnly
     }
     #endif
@@ -156,9 +169,10 @@ struct Workspace: View {
     @StateObject private var desk = Desk()
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var preferences: EditorPreferences
-    @State private var side: NavigationSplitViewVisibility = .automatic
-    @State private var inspector = false
+    @SceneStorage("workspace.sidebarHidden") private var sidebarHidden: Bool?
+    @SceneStorage("workspace.inspector") private var inspector = false
     #if os(macOS)
+    @SceneStorage("workspace.splitPreview") private var splitPreview = false
     @StateObject private var assistant = AssistantPanel()
     #else
     @StateObject private var store = Store()
@@ -173,15 +187,19 @@ struct Workspace: View {
         #endif
     }
     // A compact window has no sidebar column to toggle.
-    private var sidebar: Binding<NavigationSplitViewVisibility>? { compact ? nil : $side }
+    private var sidebar: Binding<NavigationSplitViewVisibility>? { compact ? nil : visibleSidebar }
     private var visibleSidebar: Binding<NavigationSplitViewVisibility> {
-        Binding(get: { desk.focusMode ? .detailOnly : side }, set: { value in
-            if !desk.focusMode { side = value }
+        Binding(get: {
+            if desk.focusMode { return .detailOnly }
+            guard let sidebarHidden else { return .automatic }
+            return sidebarHidden ? .detailOnly : .all
+        }, set: { value in
+            if !desk.focusMode && !compact { sidebarHidden = value == .automatic ? nil : value == .detailOnly }
         })
     }
     private var visibleInspector: Binding<Bool> {
         Binding(get: { inspector && !desk.focusMode }, set: { value in
-            if !desk.focusMode { inspector = value }
+            if !desk.focusMode && !compact { inspector = value }
         })
     }
 
@@ -201,9 +219,7 @@ struct Workspace: View {
                         }
                         .buttonStyle(.plain)
                         .padding()
-                        #if os(macOS)
                         .modifier(FolderDrop(desk: desk, folder: ""))
-                        #endif
                         Library(desk: desk)
                     }
                     .navigationSplitViewColumnWidth(min: 210, ideal: 265, max: 420)
@@ -215,9 +231,16 @@ struct Workspace: View {
             }
         }
         .tint(.teal)
+        #if os(macOS)
+        .onAppear { desk.splitPreview = splitPreview }
+        .onChange(of: desk.splitPreview) { _, value in splitPreview = value }
+        #else
+        .onChange(of: compact) { _, narrow in if narrow { desk.focusMode = false } }
+        #endif
         .focusedSceneValue(\.desk, desk)
         .focusedSceneValue(\.sidebarVisibility, sidebar)
         .modifier(NewLinkPrompt(desk: desk, inPanel: false))
+        .modifier(DeletionPrompt(desk: desk, inPanel: false))
         // An open panel presents the preview itself. Only the frontmost surface may present.
         .quickLookPreview(Binding(get: { desk.panel == nil ? desk.quickLook : nil },
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
@@ -239,6 +262,13 @@ struct Workspace: View {
                 #endif
         }
         .onChange(of: phase) { _, mode in
+            #if os(iOS)
+            if mode == .background { BackgroundSync.shared.schedule() }
+            if mode == .active {
+                BackgroundSync.shared.stop()
+                if !desk.ready { Task { await desk.start() } }
+            }
+            #endif
             guard desk.ready else { return }
             if mode == .active {
                 desk.checkSource()
@@ -250,7 +280,14 @@ struct Workspace: View {
             }
         }
         .onChange(of: preferences.language) { _, _ in desk.objectWillChange.send() }
-        .task { await desk.start() }
+        .task(id: desk.embedRequest) { await desk.loadEmbeds() }
+        .task {
+            #if os(iOS)
+            BackgroundSync.shared.track(desk)
+            guard UIApplication.shared.applicationState != .background else { return }
+            #endif
+            await desk.start()
+        }
         .task(id: phase == .active && desk.ready) {
             guard phase == .active, desk.ready else { return }
             #if os(iOS)
@@ -303,9 +340,9 @@ struct Workspace: View {
             #if os(macOS)
             VSplitView {
                 HSplitView {
-                    Editor(desk: desk).frame(minWidth: 190)
+                    noteBody.frame(minWidth: 190)
                     if desk.splitPreview && !desk.focusMode {
-                        Editor(desk: desk, preview: true).frame(minWidth: 190)
+                        Editor(desk: desk, preview: true, reading: desk.reading).frame(minWidth: 190)
                     }
                 }.frame(minHeight: 180)
                 if assistant.root == desk.core.root {
@@ -322,7 +359,7 @@ struct Workspace: View {
                 if ready { assistant.attach(desk, to: preferences) }
             }
             #else
-            Editor(desk: desk)
+            noteBody
             #endif
             if !desk.matching.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -355,14 +392,15 @@ struct Workspace: View {
                 }.accessibilityLabel(tr("New Note"))
                 Spacer()
                 icon("list.bullet.indent", tr("Outline and Links")) {
+                    if compact { desk.present(.outline) } else { inspector = desk.focusMode || !inspector }
                     desk.focusMode = false
-                    if compact { desk.present(.outline) } else { inspector.toggle() }
                 }
                 Spacer()
                 #if os(macOS)
                 icon("bubble.left.and.bubble.right", tr("AI Panel")) {
+                    if assistant.root == nil { assistant.root = desk.core.root }
+                    else if !desk.focusMode { assistant.close() }
                     desk.focusMode = false
-                    if assistant.root == nil { assistant.root = desk.core.root } else { assistant.close() }
                 }
                 Spacer()
                 #endif
@@ -383,26 +421,52 @@ struct Workspace: View {
         #if os(iOS)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
-                Button("[[") { desk.editor?.insert("[[", completion: false) }.accessibilityLabel(tr("Links"))
-                Spacer()
-                Menu {
-                    Button(tr("Bold")) { desk.wrap("**") }
-                    Button(tr("Italic")) { desk.wrap("*") }
-                    Button(tr("Strikethrough")) { desk.wrap("~~") }
-                    Button(tr("Inline Code")) { desk.wrap("`") }
-                } label: {
-                    Image(systemName: "textformat")
-                }.accessibilityLabel(tr("Format"))
-                Spacer()
-                Button(tr("Task")) { desk.editor?.insert("- [ ] ", completion: false) }
-                Spacer()
-                Button(tr("Indent")) { desk.editor?.insert("    ", completion: false) }
-                Spacer()
-                Button(tr("Undo")) { desk.editor?.undo() }
+                if desk.panel == nil && desk.editable && desk.editorFocused {
+                    Button("[[") { desk.insertLink() }.accessibilityLabel(tr("Links"))
+                    Spacer()
+                    Menu {
+                        Button(tr("Bold")) { desk.wrap("**") }
+                        Button(tr("Italic")) { desk.wrap("*") }
+                        Button(tr("Strikethrough")) { desk.wrap("~~") }
+                        Button(tr("Inline Code")) { desk.wrap("`") }
+                        Button(tr("Search Vault")) { desk.searchVault() }
+                    } label: {
+                        Image(systemName: "textformat")
+                    }.accessibilityLabel(tr("Format"))
+                    Spacer()
+                    Group {
+                        Button { desk.editLines(.task) } label: { Image(systemName: "checklist") }
+                            .accessibilityLabel(tr("Task"))
+                        Spacer()
+                        Button { desk.editLines(.outdent) } label: { Image(systemName: "decrease.indent") }
+                            .accessibilityLabel(tr("Outdent"))
+                        Spacer()
+                        Button { desk.editLines(.indent) } label: { Image(systemName: "increase.indent") }
+                            .accessibilityLabel(tr("Indent"))
+                    }
+                    Spacer()
+                    Button { desk.editor?.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                        .accessibilityLabel(tr("Undo"))
+                    Spacer()
+                    Button { desk.editor?.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                        .accessibilityLabel(tr("Redo"))
+                }
             }
         }
         #endif
     }
+    private var noteBody: some View {
+        let reading = desk.mode == .read ? desk.reading : nil
+        return Editor(desk: desk)
+            .modifier(LinkDrop(desk: desk))
+            .opacity(reading == nil ? 1 : 0)
+            .accessibilityHidden(reading != nil)
+            .allowsHitTesting(reading == nil)
+            .overlay {
+                if let reading { Editor(desk: desk, reading: reading) }
+            }
+    }
+
     private func icon(_ image: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: image).frame(minWidth: 40, minHeight: 40) }
             .accessibilityLabel(label).help(label)
@@ -443,6 +507,9 @@ struct Outline: View {
             }
             Section(tr("Backlinks · ") + String(desk.incoming.count)) {
                 ForEach(desk.incoming, id: \.self) { path in Button(path) { desk.go(path) } }
+                if !desk.note.version.isEmpty {
+                    UnlinkedMentions(desk: desk).id(desk.textGeneration)
+                }
             }
         }
     }
@@ -463,6 +530,29 @@ private struct NewLinkPrompt: ViewModifier {
     }
 }
 
+private struct DeletionPrompt: ViewModifier {
+    @ObservedObject var desk: Desk
+    let inPanel: Bool
+    func body(content: Content) -> some View {
+        let request = (desk.panel != nil) == inPanel ? desk.deletion : nil
+        let presented = Binding(get: { request != nil }, set: { shown in
+            if !shown, request?.id == desk.deletion?.id { desk.deletion = nil }
+        })
+        let untitled = request?.entry.kind == .note && request?.version.isEmpty == true
+        let title = untitled ? tr("Delete this note?") : tr("Delete “{0}”?", request?.entry.path ?? "")
+        content.alert(title, isPresented: presented, presenting: request) { item in
+            Button(tr("Cancel"), role: .cancel) {}
+            Button(tr("Delete"), role: .destructive) { desk.remove(item) }
+        } message: { item in
+            if item.entry.kind == .folder {
+                Text(tr("Only empty folders can be deleted."))
+            } else if !item.version.isEmpty && (desk.linked || desk.core.external) {
+                Text(tr("This note will also be deleted on synced devices."))
+            }
+        }
+    }
+}
+
 /// What the file panel of the system is asked for.
 enum FileChoice: Equatable { case vault(osSync: Bool), export, attachment, plugin }
 
@@ -473,12 +563,10 @@ struct Panels: View {
     #if os(iOS)
     @EnvironmentObject private var store: Store
     #endif
-    @State private var rename = ""
     @State private var name = ""
     @State private var choosing = false
     @State private var choice = FileChoice.vault(osSync: true)
     @State private var pluginChosen: ((Result<URL, Error>) -> Void)?
-    @State private var confirmDelete = false
 
     var body: some View {
         NavigationStack {
@@ -496,6 +584,7 @@ struct Panels: View {
         .quickLookPreview(Binding(get: { desk.panel != nil ? desk.quickLook : nil },
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
         .modifier(NewLinkPrompt(desk: desk, inPanel: true))
+        .modifier(DeletionPrompt(desk: desk, inPanel: true))
         // One file panel serves every request of this sheet. When the sheet attached one for
         // the folder of a Vault, one for an attachment and one for the folder of an
         // extension, only the one for the attachment opened.
@@ -525,6 +614,10 @@ struct Panels: View {
         switch panel {
         case .settings: EditorSettings(desk: desk)
         case .library: Library(desk: desk)
+        case .tags: TagBrowser(desk: desk)
+        case .graph: GraphView(desk: desk)
+        case .properties: PropertyListView(desk: desk)
+        case .noteOptions: NoteOptionsView(desk: desk).id(desk.panelSession)
         case .bookmarks, .templates: NotePicker(desk: desk, panel: panel)
         case .outline: Outline(desk: desk)
         case .sync: Connection(desk: desk).id(desk.syncID)
@@ -551,9 +644,10 @@ struct Panels: View {
                     Button(tr("Open Synced Folder")) { choose(.vault(osSync: true)) }
                     Button(tr("Export Vault")) { choose(.export) }
                     Button(tr("HTML Apps and Sources")) { desk.listSources() }
-                    Button(tr("Sync Settings")) { desk.panel = .sync }
                 }
-                Section {
+                Section(desk.core.name) {
+                    Button(tr("Daily Notes and Templates")) { desk.present(.noteOptions) }
+                    Button(tr("Sync Settings")) { desk.panel = .sync }
                     if supportsMultipleWindows {
                         Button(tr("New Window")) { desk.panel = nil; openWindow(id: "notes") }
                     }
@@ -563,52 +657,10 @@ struct Panels: View {
                 #endif
             }.formStyle(.grouped)
         case .commands:
-            Form {
-                Picker(tr("View"), selection: $desk.mode) {
-                    ForEach(Editing.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented)
-                Section {
-                    Button(tr("Open Today’s Note")) { desk.openDailyNote() }
-                    Button(Panel.bookmarks.title) { desk.present(.bookmarks) }
-                    if !desk.note.version.isEmpty { BookmarkButton(desk: desk, path: desk.note.path) }
-                    Button(Panel.templates.title) { desk.present(.templates) }.disabled(!desk.editable)
-                }.disabled(!desk.ready || desk.busy)
-                Section(tr("Note")) {
-                    TextField(tr("File Name"), text: $rename)
-                    Button(tr("Rename")) { desk.rename(rename) }.disabled(rename.isEmpty)
-                    Button(tr("Insert Attachment")) { choose(.attachment) }.disabled(desk.mode == .read)
-                    Button(tr("Find in Note")) { desk.pendingFind = false; desk.closePanel() }
-                    Button(tr("Replace")) { desk.pendingFind = true; desk.closePanel() }.disabled(desk.mode == .read)
-                    Button(tr("Drafts and History")) { desk.history() }
-                    Button(tr("Restore Deleted or Moved Notes")) { desk.panel = .missing }
-                    if desk.hasSyncHistory { Button(Panel.syncHistory.title) { desk.panel = .syncHistory } }
-                    if desk.dirty { Button(tr("Save a Copy")) { desk.recover(desk.source) } }
-                    if desk.dirty && desk.core.selectedFolder {
-                        Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
-                    }
-                }
-                Section(tr("Built-in Plugins")) {
-                    Button(tr("List Open Tasks in Selection")) { desk.command(action: "taskList") }
-                        .disabled(!desk.canRunCommand)
-                    Button(tr("Convert Bullets to Markdown")) { desk.command() }
-                        .disabled(!desk.canRunCommand)
-                    if desk.lastApproval != nil { Button(tr("Undo Last Approval")) { desk.undoApproval() } }
-                }
-                #if os(macOS)
-                Extensions(desk: desk, session: desk.panelSession) { chosen in
-                    pluginChosen = chosen
-                    choose(.plugin)
-                }.id(desk.panelSession)
-                #else
-                Section(tr("Proposed Changes")) {
-                    Button(Panel.changes.title) { desk.panel = .changes }
-                }
-                #endif
-                Button(tr("Delete Note"), role: .destructive) { confirmDelete = true }
-                    .confirmationDialog(tr("Delete this note?"), isPresented: $confirmDelete) {
-                        Button(tr("Delete"), role: .destructive) { desk.remove() }
-                    }
-            }.formStyle(.grouped).onAppear { rename = desk.note.path }
+            CommandPalette(desk: desk, attach: { choose(.attachment) }) { chosen in
+                pluginChosen = chosen
+                choose(.plugin)
+            }.id(desk.panelSession)
         case .commandList:
             if let list = desk.commandList {
                 List {
@@ -728,8 +780,19 @@ struct Conflict: View {
 
 struct Connection: View {
     @ObservedObject var desk: Desk
-    @State private var origin: String?
+    @State private var inspected: (code: String, origin: String)?
     @State private var invalidInvite = false
+    private var origin: String? {
+        guard let inspected, inspected.code == desk.invite else { return nil }
+        return inspected.origin
+    }
+    private var supportsScanner: Bool {
+        #if os(iOS)
+        DataScannerViewController.isSupported && DataScannerViewController.isAvailable
+        #else
+        true
+        #endif
+    }
     var body: some View {
         Form {
             Section(desk.core.name) { Text(tr(desk.connection)) }
@@ -755,17 +818,17 @@ struct Connection: View {
                     Text(tr("The server administrator may be able to read synced notes and attachments.")).font(.footnote)
                     SecureField(tr("Invitation Link"), text: $desk.invite)
                         .onChange(of: desk.invite) { _, _ in
-                            origin = nil
+                            inspected = nil
                             invalidInvite = false
                             desk.pairingPin = ""
                         }
                         .task(id: desk.invite) {
                             let code = desk.invite
                             guard !code.isEmpty else { return }
-                            let info = try? await desk.core.get([String: String].self, "inspectInvite", ["invite": code])
+                            let server = await desk.core.invitationOrigin(code)
                             guard !Task.isCancelled, desk.invite == code else { return }
-                            origin = info?["origin"]
-                            invalidInvite = origin == nil
+                            inspected = server.map { (code: code, origin: $0) }
+                            invalidInvite = server == nil
                         }
                     if let origin {
                         Text(tr("Server: {0}", origin)).textSelection(.enabled)
@@ -778,12 +841,18 @@ struct Connection: View {
                         #endif
                         .disabled(origin == nil)
                         .onDisappear { desk.pairingPin = "" }
-                    #if os(iOS)
-                    if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+                    if supportsScanner {
                         Button(tr("Scan Invitation Code")) { desk.scanner = true }
-                            .sheet(isPresented: $desk.scanner) { InviteScanner(desk: desk) }
+                            .disabled(desk.busy)
+                            .sheet(isPresented: $desk.scanner) {
+                                VStack {
+                                    InviteScanner(desk: desk)
+                                    Button(tr("Cancel"), role: .cancel) { desk.scanner = false }
+                                        .keyboardShortcut(.cancelAction)
+                                        .padding()
+                                }
+                            }
                     }
-                    #endif
                     Button(tr("Connect")) { desk.pair() }.disabled(origin == nil || desk.busy)
                 }
             }

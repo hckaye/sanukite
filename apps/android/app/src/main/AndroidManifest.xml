@@ -1,11 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application android:label="${appLabel}" android:icon="@drawable/mark"
         android:name=".SanukiteApplication" android:localeConfig="@xml/locales"
         android:theme="@style/AppTheme" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
         <!-- The web view that draws HTML files of a Vault sends no usage statistics or crash reports. -->
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
+        <service android:name=".VaultSyncService" android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">
             <intent-filter>

@@ -48,7 +48,17 @@ public sealed partial class Workspace
             Check((await vault.Read(current!.Path)).Text == "端末に残すメモ", "Offline fallback saved");
             Notice.IsOpen = false;
             folder = Directory.CreateDirectory(Path.Combine(folder, "active")).FullName;
-            await Switch(folder);
+            var linked = prefs.Select(folder);
+            linked.Peer = "Existing connection";
+            bool refused = false;
+            try { await Switch(folder + Path.DirectorySeparatorChar, osFolder: true); }
+            catch (IOException e) when (e.Message == Tr("Another sync service is connected.")) { refused = true; }
+            Check(refused && vault.Root == fallback && !session.OsFolder && !linked.OsFolder,
+                "OS folder selection leaves a connected vault and the open vault unchanged");
+            linked.Peer = null;
+            await Switch(folder, osFolder: true);
+            Check(session.OsFolder && vault.Root == folder, "Only the selected folder uses OS sync");
+            session.OsFolder = false;
             var longText = @"{\rtf1\ansi{\field \par}\object}" + new string('あ', 65535)
                 + "\n\n# 見出し 👨🏽‍💻\n\n- [ ] \t**[[資料]] 🌸**\n\n";
             var original = new Note("長文.md", longText.Replace("🌸", "🌷"), "before");
@@ -238,6 +248,13 @@ public sealed partial class Workspace
                 .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>()).ToArray();
             Check(slots.Length == 1 && slots[0].Child is Microsoft.UI.Xaml.Controls.Image,
                 "Local image decoded, no remote image control");
+            string quote = $"![[./{note.Path}#会議 🌸]]";
+            previewState = default;
+            var beforeQuote = Source();
+            await DrawPreview(quote, await vault.Parse(quote, current.Path));
+            Check(Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>()
+                .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>()).Any(r => r.Text == "\n" + sample.Trim() + "\n")
+                && Source() == beforeQuote, "A note embed displays its section without changing the editor");
             await vault.Run("attach", new() { ["path"] = "添付/動き.gif", ["base64"] = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" });
             await vault.Run("attach", new() { ["path"] = "添付/図.svg", ["base64"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"#2a7\"/></svg>")) });

@@ -108,6 +108,12 @@ node tools/check-cost.mjs tools/cost.low-load.example.json
 4. 別権限の B2 バケットを準備する。`B2_ENDPOINT` は末尾スラッシュのない HTTPS S3 互換エンドポイント。`B2_REGION`、`B2_BUCKET` と書き込み用の `B2_KEY_ID`、`B2_KEY` を設定する。秘密情報は Workers Secret に置く。隠れた旧版の保持も含めて[ライフサイクル](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules) と上限を設定する。旧版を期限内に消去できることを検証する。
 5. ピーク・全員解約・障害時に[隔離復元](backup-recovery.md)を試す。復旧キーは端末側だけで扱う。運営者にはサイズ、時刻、ファイル ID の一致、アカウント、利用量などが見える。自前 Server と公式 Sync の管理者に見える内容は異なる。
 
+## 保管庫の履歴を整理する
+
+アプリで保管庫を選び、同期設定から古い履歴の削除を開くと、対象件数と暗号化したデータの合計サイズを表示する。確認して削除すると、元に戻せない。最新の版と端末に保存した履歴は残る。
+
+`GET /v1/{vault}/history-cleanup` は `count`、`bytes`、`through` を返す。削除時は確認した 3 値と保管庫番号のヘッダー `x-confirm-history` を送る。アカウントと保管庫の鍵を照合し、確認後に対象が変化した場合は `409` を返す。台帳の変更とオブジェクトの削除予約を同じトランザクションで行う。ストレージ上の削除には時間がかかる。
+
 ## 現在の制限
 
 - この台帳が制御するのは、この Worker が開始する R2 PUT と GET の回数。直接の管理操作、別のアプリ、事業者内部の再試行、R2 と B2 の保存量や B2 のリクエスト、Workers、[Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/)、認証、決済、保守の費用は別途制御する。月替わりには設定済みの上限で新たな割当が始まり、資金不足を自動判定しない。

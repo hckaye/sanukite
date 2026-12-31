@@ -3,6 +3,7 @@ package app.sanukite
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import androidx.documentfile.provider.DocumentFile
@@ -21,17 +22,16 @@ class Folders(private val context: Context) {
         check(folder.isDirectory && folder.canRead()) { tr("Reopen the folder.") }
         return folder
     }
-    fun remember(uri: Uri) {
-        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        check(context.getSharedPreferences("trees", Context.MODE_PRIVATE).edit()
-            .putString("last", uri.toString()).commit())
-    }
-    fun last() = context.getSharedPreferences("trees", Context.MODE_PRIVATE)
-        .getString("last", null)?.let { Uri.parse(it) }
-
     private val trees = context.getSharedPreferences("trees", Context.MODE_PRIVATE)
+    fun last() = trees.getString("last", null)?.let { Uri.parse(it) }
     private fun baseline(name: String) = context.getSharedPreferences("versions-$name", Context.MODE_PRIVATE)
     fun linked(name: String) = trees.contains("folder/$name")
+    private fun linkedTree(name: String): Uri {
+        val tree = Uri.parse(checkNotNull(trees.getString("folder/$name", null)))
+        if (resolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission && it.isWritePermission })
+            throw SecurityException()
+        return tree
+    }
     fun detach(name: String) {
         check(trees.edit().remove("folder/$name").commit())
         baseline(name).edit().clear().apply()
@@ -43,20 +43,36 @@ class Folders(private val context: Context) {
             it.getInt(0)
         }
     }
-    private fun connect(uri: Uri) {
-        val tree = selected(uri)
+    private fun requireWritable(tree: DocumentFile) {
         check(flags(tree) and Document.FLAG_DIR_SUPPORTS_CREATE != 0) {
             tr("Read-only folder. Import a copy instead.")
         }
-        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    }
+    private fun sameFolder(previous: Uri, uri: Uri) = previous.authority == uri.authority &&
+        DocumentsContract.getTreeDocumentId(previous) == DocumentsContract.getTreeDocumentId(uri)
+    private fun withinVault(previous: Uri, uri: Uri): Boolean {
+        if (previous.authority != uri.authority) return false
+        if (sameFolder(previous, uri)) return true
+        val childId = DocumentsContract.getTreeDocumentId(uri)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(previous, DocumentsContract.getTreeDocumentId(previous))
+            val child = DocumentsContract.buildDocumentUriUsingTree(uri, childId)
+            return DocumentsContract.isChildDocument(resolver, parent, child)
+        }
+        // Android 9 has no public isChildDocument. SAF IDs are opaque, not file paths.
+        return inventory(previous).any { it.directory && DocumentsContract.getDocumentId(it.uri) == childId }
+    }
+    private fun remember(uri: Uri, live: Boolean) {
+        val write = if (live) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or write)
     }
     fun reconnect(name: String, uri: Uri) {
         val previous = Uri.parse(checkNotNull(trees.getString("folder/$name", null)))
-        check(previous.authority == uri.authority &&
-            DocumentsContract.getTreeDocumentId(previous) == DocumentsContract.getTreeDocumentId(uri)) {
+        check(sameFolder(previous, uri)) {
             tr("Select the same folder. To open a different folder, go to Vaults.")
         }
-        connect(uri)
+        requireWritable(selected(uri))
+        remember(uri, live = true)
         check(trees.edit().putString("folder/$name", uri.toString()).commit())
     }
     private data class Remote(val uri: Uri, val path: String, val length: Long, val directory: Boolean)
@@ -110,31 +126,36 @@ class Folders(private val context: Context) {
         visit(DocumentsContract.getTreeDocumentId(tree), "", 0)
         return files
     }
-    fun copyIn(uri: Uri, bridge: Bridge, live: Boolean = false): String? {
-        if (live) connect(uri) else selected(uri)
-        val versions = baseline(bridge.name).edit()
-        check(bridge.vault.listFiles()?.isEmpty() == true)
+    fun copyIn(uri: Uri, name: String, live: Boolean): Pair<Bridge, String> {
+        val tree = selected(uri)
+        if (live) requireWritable(tree)
+        val parent = vaultHome(context)
+        val target = File(parent, name)
+        check(target.parentFile == parent && !linked(name))
         val files = inventory(uri)
-        check(live || files.isNotEmpty()) { tr("File not found. Check permissions and connection.") }
-        for (file in files) {
-            val dest = File(bridge.vault, file.path)
-            check(dest.canonicalFile == dest.absoluteFile && !dest.exists())
-            if (file.directory) {
-                check(dest.mkdir())
-            } else {
-                val hex = checkNotNull(resolver.openInputStream(file.uri)).use { input ->
-                    dest.outputStream().use { out -> transferDigest(input, file.length, out, Long.MAX_VALUE) }
+        importVault(target) { stage ->
+            val versions = if (live) baseline(name).edit().clear() else null
+            for (file in files) {
+                val dest = File(stage, file.path)
+                check(dest.canonicalFile == dest.absoluteFile && !dest.exists())
+                if (file.directory) {
+                    check(dest.mkdir())
+                } else {
+                    val hex = verifiedCopy(file.length, { checkNotNull(resolver.openInputStream(file.uri)) },
+                        dest::outputStream, dest::inputStream)
+                    versions?.putString(file.path, "$hex|$hex")
                 }
-                if (live) versions.putString(file.path, "$hex|$hex")
             }
+            remember(uri, live)
+            val prefs = trees.edit().putString("last", uri.toString())
+            if (versions != null) {
+                check(versions.commit())
+                prefs.putString("folder/$name", uri.toString())
+            }
+            check(prefs.commit())
         }
-        val first = bridge.list("list").optString(0, "")
-        if (live) {
-            check(versions.commit())
-            check(trees.edit().putString("folder/" + bridge.name, uri.toString()).commit())
-        }
-        remember(uri)
-        return first
+        val bridge = Bridge(context, name)
+        return bridge to bridge.list("list").optString(0, "")
     }
 
     private fun digest(doc: DocumentFile): String {
@@ -193,7 +214,7 @@ class Folders(private val context: Context) {
 
     /** A user-initiated scan. Missing entries are never interpreted as deletions. */
     suspend fun scan(bridge: Bridge, skip: suspend (String) -> Boolean): List<FolderIssue> {
-        val tree = Uri.parse(checkNotNull(trees.getString("folder/" + bridge.name, null)))
+        val tree = linkedTree(bridge.name)
         selected(tree)
         val types = bridge.list("attachmentTypes").strings().toSet()
         val remote = inventory(tree).filter { !it.directory && managedPath(it.path, types) }.associateBy { it.path }
@@ -217,7 +238,10 @@ class Folders(private val context: Context) {
                         if (here == there && last != "$here|$there") remember(bridge, path, checkNotNull(here), checkNotNull(there))
                     }
                     change == FolderChange.CONFLICT -> issues += FolderIssue(path, true)
-                    change == FolderChange.MISSING -> issues += FolderIssue(path, false, tr("Previous file missing. Check both locations."))
+                    change == FolderChange.MISSING -> {
+                        val missing = (here ?: there)?.let { MissingCopy(there == null, it) }
+                        issues += FolderIssue(path, false, tr("Previous file missing. Check both locations."), missing)
+                    }
                     path.endsWith(".md", true) && skip(path) -> issues += FolderIssue(path, false)
                     change == FolderChange.PULL -> {
                         checkNotNull(entry)
@@ -236,33 +260,36 @@ class Folders(private val context: Context) {
 
     /** Compare both sides with the last successfully verified versions. The caller
      * serializes these operations. Rust remains the only writer of local notes. */
-    suspend fun reconcile(bridge: Bridge, path: String, keepBoth: Boolean = false,
+    suspend fun reconcile(bridge: Bridge, path: String, keepBoth: Boolean = false, restore: MissingCopy? = null,
                           skip: suspend (String) -> Boolean = { false }): String? {
-        val uri = trees.getString("folder/" + bridge.name, null) ?: return null
+        val tree = linkedTree(bridge.name)
         val original = File(bridge.vault, path)
         check(original.canonicalFile == original.absoluteFile && original.toPath().startsWith(bridge.vault.toPath()))
-        val localHash = digest(original)
+        val localHash = if (original.exists()) digest(original) else null
         val versions = baseline(bridge.name)
         val last = versions.getString(path, null)
         val name = path.substringAfterLast('/')
-        var folder = selected(Uri.parse(uri)).uri
+        val createParents = localHash != null && if (restore == null) last == null && !keepBoth
+            else last != null && restore.external && localHash == restore.version
+        var folder = selected(tree).uri
         for (part in path.split('/').dropLast(1)) {
             check(part.isNotEmpty() && !part.startsWith('.'))
             val found = child(folder, part)
-            folder = found ?: if (last == null) checkNotNull(DocumentsContract.createDocument(resolver, folder, Document.MIME_TYPE_DIR, part))
+            folder = found ?: if (createParents) checkNotNull(DocumentsContract.createDocument(resolver, folder, Document.MIME_TYPE_DIR, part))
+                else if (last != null && localHash != null && restore == null) throw MissingOriginal(MissingCopy(true, localHash))
                 else error(tr("Destination folder not found."))
             check(document(folder).let { it.isDirectory && it.name == part })
         }
         val existing = child(folder, name)?.let(::document)
         val remoteHash = existing?.let(::digest)
-        val change = folderChange(last, localHash, remoteHash)
+        val change = folderChange(last, localHash, remoteHash, restore)
         fun receive() {
             checkNotNull(existing)
-            pull(bridge, path, localHash, existing.uri, existing.length().takeIf { it > 0 } ?: -1,
+            pull(bridge, path, localHash.orEmpty(), existing.uri, existing.length().takeIf { it > 0 } ?: -1,
                 checkNotNull(remoteHash))
         }
         if (keepBoth) {
-            check(change == FolderChange.CONFLICT) { tr("Files changed. Compare again.") }
+            check(change == FolderChange.CONFLICT && localHash != null) { tr("Files changed. Compare again.") }
             val copy = conflictCopyName(path)
             if (path.endsWith(".md", true)) {
                 val current = bridge.obj("read", "path" to path).note()
@@ -278,13 +305,19 @@ class Folders(private val context: Context) {
             return copy
         }
         when (change) {
-            FolderChange.SAME -> if (localHash == remoteHash && last != "$localHash|$localHash") remember(bridge, path, localHash, localHash)
-            FolderChange.MISSING -> error(tr("Couldn’t verify the destination file. Local copy kept."))
+            FolderChange.SAME -> if (localHash != null && localHash == remoteHash && last != "$localHash|$localHash")
+                remember(bridge, path, localHash, localHash)
+            FolderChange.MISSING -> {
+                if (localHash != null) throw MissingOriginal(MissingCopy(true, localHash))
+                if (remoteHash != null) throw MissingOriginal(MissingCopy(false, remoteHash))
+                error(tr("Previous file missing. Check both locations."))
+            }
             FolderChange.PULL -> {
                 check(!skip(path)) { tr("Import paused while editing.") }
                 receive()
             }
             FolderChange.PUSH -> {
+                checkNotNull(localHash)
                 publish(folder, existing, name, original, localHash, remoteHash)
                 remember(bridge, path, localHash, localHash)
             }
@@ -328,24 +361,38 @@ class Folders(private val context: Context) {
         }
     }
 
-    fun export(uri: Uri, bridge: Bridge) {
+    fun export(uri: Uri, bridge: Bridge): String {
         val tree = selected(uri)
-        check(tree.canWrite()) { tr("No write permission.") }
-        val folder = checkNotNull(tree.createDirectory("Sanukite-" + UUID.randomUUID().toString().take(8)))
+        check(tree.canWrite() && flags(tree) and Document.FLAG_DIR_SUPPORTS_CREATE != 0) { tr("No write permission.") }
+        trees.getString("folder/" + bridge.name, null)?.let {
+            check(!withinVault(Uri.parse(it), uri)) { tr("Choose a folder outside this vault.") }
+        }
+        val name = "Sanukite-" + UUID.randomUUID().toString().take(8)
+        fun directory(parent: DocumentFile, child: String): DocumentFile {
+            val created = checkNotNull(parent.createDirectory(child))
+            check(created.name == child) { tr("The destination changed the file name or contents.") }
+            return created
+        }
         fun copy(dir: File, into: DocumentFile) {
             for (file in checkNotNull(dir.listFiles())) {
                 if (file.name.startsWith('.')) continue
                 check(file.canonicalFile == file.absoluteFile)
-                if (file.isDirectory) copy(file, checkNotNull(into.createDirectory(file.name)))
+                if (file.isDirectory) copy(file, directory(into, file.name))
                 else {
                     val target = checkNotNull(into.createFile("application/octet-stream", file.name))
-                    val count = checkNotNull(resolver.openOutputStream(target.uri, "w")).use { output ->
-                        file.inputStream().use { it.copyTo(output) }
-                    }
-                    check(count == file.length() && target.name == file.name) { tr("The destination changed the file name or contents.") }
+                    check(target.name == file.name) { tr("The destination changed the file name or contents.") }
+                    verifiedCopy(file.length(), file::inputStream,
+                        { checkNotNull(resolver.openOutputStream(target.uri, "w")) },
+                        { checkNotNull(resolver.openInputStream(target.uri)) })
                 }
             }
         }
-        copy(bridge.vault, folder)
+        val folder = directory(tree, name)
+        try {
+            copy(bridge.vault, folder)
+        } catch (error: Exception) {
+            throw IllegalStateException(tr("Export incomplete. Check {0}.", name), error)
+        }
+        return name
     }
 }

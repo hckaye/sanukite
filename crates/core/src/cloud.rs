@@ -174,6 +174,7 @@ impl Keys {
 }
 
 pub struct Official {
+    budget: sanukite_transport::TransferBudget,
     credentials: Credentials,
     http: Http,
     keys: Keys,
@@ -202,6 +203,11 @@ fn send_with_context(request: RequestBuilder, purchase: bool) -> Result<Response
     }
 }
 impl Official {
+    const TIMEOUT: Duration = Duration::from_secs(120);
+    pub(crate) fn with_budget(mut self, budget: sanukite_transport::TransferBudget) -> Self {
+        self.budget = budget;
+        self
+    }
     pub fn account(op: &str, r: &Value) -> Result<Value> {
         let endpoint = field(r, "endpoint")?.trim_end_matches('/');
         let http = Self::http(endpoint)?;
@@ -228,11 +234,20 @@ impl Official {
                 .header("x-confirm-deletion", field(r, "account")?),
             _ => bail!(crate::t("Unsupported action.")),
         };
-        let result: Value = send_with_context(
+        let mut result: Value = send_with_context(
             req.bearer_auth(field(r, "token")?),
             matches!(op, "officialCheckout" | "officialPreflight"),
         )?
         .json()?;
+        if op == "officialAccount" {
+            let used = result["used"]
+                .as_u64()
+                .context(t("Invalid response from the sync service."))?;
+            let capacity = result["capacity"]
+                .as_u64()
+                .context(t("Invalid response from the sync service."))?;
+            result["storageNotice"] = json!(storage_notice(used, capacity));
+        }
         if op == "officialPreflight" {
             ensure!(
                 result["source"] == r["source"]
@@ -261,7 +276,7 @@ impl Official {
         );
         Ok(Http::builder()
             .https_only(true)
-            .timeout(Duration::from_secs(120))
+            .timeout(Self::TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()?)
     }
@@ -283,7 +298,7 @@ impl Official {
         };
         let credentials = format!("{PREFIX}{}", serde_json::to_string(&cred)?);
         let client = Self::from_credentials(&credentials)?;
-        send(client.request("changes?after=0"))
+        send(client.request("changes?after=0")?)
             .context(crate::t("Check the subscription and recovery key."))?;
         Ok((client, credentials))
     }
@@ -302,26 +317,76 @@ impl Official {
         let keys = Keys::derive(&c.key, &c.account, &c.vault)?;
         let identity = format!("{PREFIX}{}/{}/{}", c.endpoint, c.account, c.vault);
         Ok(Self {
+            budget: Default::default(),
             credentials: c,
             http,
             keys,
             identity,
         })
     }
-    fn request(&self, route: &str) -> RequestBuilder {
+    fn request(&self, route: &str) -> Result<RequestBuilder> {
+        self.vault_request(route, route == "push")
+    }
+    fn vault_request(&self, route: &str, post: bool) -> Result<RequestBuilder> {
         let c = &self.credentials;
         let url = format!("{}/v1/{}/{route}", c.endpoint, c.vault);
-        let req = if route == "push" {
+        let req = if post {
             self.http.post(url)
         } else {
             self.http.get(url)
         };
-        req.bearer_auth(&c.token)
+        Ok(req
+            .bearer_auth(&c.token)
             .header("x-vault-key", &self.keys.fingerprint)
+            .timeout(
+                self.budget
+                    .remaining(Self::TIMEOUT)
+                    .context(t("Sync stopped."))?,
+            ))
+    }
+    pub(crate) fn cleanup_history(&self, remove: bool, r: &Value) -> Result<Value> {
+        let mut request = self.vault_request("history-cleanup", remove)?;
+        let preview = |input: &Value| -> Result<Value> {
+            let mut result = json!({});
+            for key in ["count", "bytes", "through"] {
+                let n = input[key]
+                    .as_u64()
+                    .filter(|n| *n < (1_u64 << 53))
+                    .context(t("Invalid history count."))?;
+                result[key] = json!(n);
+            }
+            Ok(result)
+        };
+        let expected = if remove {
+            let confirmed = preview(r)?;
+            ensure!(
+                confirmed["count"] != 0 && confirmed["through"] != 0,
+                t("Invalid history count.")
+            );
+            request = request
+                .header("x-confirm-history", &self.credentials.vault)
+                .json(&confirmed);
+            Some(confirmed)
+        } else {
+            None
+        };
+        let response = send(request).map_err(|e| {
+            if matches!(e.downcast_ref::<Error>(), Some(Error::Conflict(_))) {
+                anyhow::anyhow!(t("History changed. Review the versions again."))
+            } else {
+                e
+            }
+        })?;
+        let result = preview(&serde_json::from_reader(response.take(16384))?)?;
+        ensure!(
+            expected.is_none_or(|v| v == result),
+            t("Invalid response from the sync service.")
+        );
+        Ok(result)
     }
     fn metadata(&self, after: i64) -> Result<Vec<Metadata>> {
         let page: Vec<Metadata> = serde_json::from_reader(
-            send(self.request(&format!("changes?after={after}")))?.take(128 * 1024),
+            send(self.request(&format!("changes?after={after}"))?)?.take(128 * 1024),
         )?;
         ensure!(page.len() <= 64, crate::t("Invalid remote file count."));
         let mut last = after;
@@ -353,7 +418,7 @@ impl Official {
     }
     fn download(&self, entry: Metadata) -> Result<Change> {
         let mut bytes = vec![];
-        send(self.request(&format!("blob/{}", entry.seq)))?
+        send(self.request(&format!("blob/{}", entry.seq))?)?
             .take(entry.size as u64 + 1)
             .read_to_end(&mut bytes)?;
         self.keys.open(entry, &bytes)
@@ -383,7 +448,7 @@ impl Official {
                 .context(crate::t("Invalid history offset."))?,
         };
         let file = self.keys.file_id(path);
-        let res = send(self.request(&format!("history?file={file}&before={before}")))?;
+        let res = send(self.request(&format!("history?file={file}&before={before}"))?)?;
         let page = history_page(res, &file, before)?;
         if let Some(n) = seq {
             let entry = page
@@ -426,7 +491,7 @@ impl Remote for Official {
     fn push(&self, id: &str, path: &str, base: i64, data: Option<&[u8]>) -> Result<i64> {
         let bytes = self.keys.protect(path, id, base, data)?;
         let reply: Value = send(
-            self.request("push")
+            self.request("push")?
                 .header("x-change-id", id)
                 .header("x-file-id", self.keys.file_id(path))
                 .header("x-base", base)
@@ -439,9 +504,27 @@ impl Remote for Official {
             .context(crate::t("Missing version from the sync service."))
     }
 }
+fn storage_notice(used: u64, capacity: u64) -> &'static str {
+    if capacity == 0 || used < capacity - capacity / 5 {
+        ""
+    } else if used >= capacity {
+        t("Sync storage is full. Changes stay on this device until space is available.")
+    } else {
+        t("Sync storage is almost full. Check large attachments and version history.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn storage_notice_tracks_personal_capacity() {
+        assert_eq!(storage_notice(0, 0), "");
+        assert_eq!(storage_notice(799, 1000), "");
+        let warning = storage_notice(800, 1000);
+        assert!(!warning.is_empty());
+        assert_ne!(warning, storage_notice(1000, 1000));
+    }
     #[test]
     fn history_binds_file_cursor_and_limits_before_downloading() {
         let row = |n| json!({"seq":n,"file":"digest","id":"c","base":1,"size":80,"created":1234});

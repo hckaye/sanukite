@@ -50,6 +50,57 @@ struct Link {
     end: i32,
     target: String,
     image: bool,
+    note_embed: bool,
+}
+
+#[derive(Deserialize)]
+struct EmbeddedNote {
+    target: String,
+    path: String,
+    text: String,
+    truncated: bool,
+}
+
+impl EmbeddedNote {
+    fn show(&self, reader: &gtk::TextView, link: &Link, follow: impl Fn(String) + 'static) {
+        let block = gtk::Box::new(Vertical, 3);
+        block.add_css_class("note-embed");
+        let open = button("", &self.path);
+        speak_as(&open, &self.target);
+        let title = caption(&self.target);
+        title.add_css_class("heading");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        title.set_max_width_chars(24);
+        open.set_child(Some(&title));
+        let target = self.target.clone();
+        open.connect_clicked(move |_| follow(target.clone()));
+        block.append(&open);
+        let body = gtk::Label::new(Some(self.text.trim_end()));
+        body.set_max_width_chars(50);
+        body.set_xalign(0.);
+        body.set_wrap(true);
+        body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        body.set_selectable(true);
+        if self.truncated {
+            body.set_text(&format!("{}…", self.text.trim_end()));
+        }
+        block.append(&body);
+        link.preview(&reader.buffer(), |iter| {
+            let anchor = reader.buffer().create_child_anchor(iter);
+            reader.add_child_at_anchor(&block, &anchor);
+        });
+    }
+}
+
+impl Link {
+    // Both kinds of preview replace a single character. Link, task and search
+    // positions in the read-only buffer still refer to the original source.
+    fn preview(&self, buffer: &gtk::TextBuffer, replace: impl FnOnce(&mut gtk::TextIter)) {
+        let mut at = buffer.iter_at_offset(self.start);
+        buffer.delete(&mut at, &mut buffer.iter_at_offset(self.start + 1));
+        replace(&mut at);
+        buffer.apply_tag_by_name("preview-tail", &at, &buffer.iter_at_offset(self.end));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,6 +171,9 @@ impl Presentation {
             .map(|link| Link {
                 start: offsets.at(link.start),
                 end: offsets.at(link.end),
+                note_embed: link.wiki
+                    && source[link.start..link.end].starts_with("![[")
+                    && loader_for(&kind_of(&link.target)).is_none(),
                 target: link.target,
                 image: source[link.start..link.end].starts_with('!'),
             })
@@ -129,7 +183,7 @@ impl Presentation {
         let embedded: Vec<_> = view
             .links
             .iter()
-            .filter(|link| link.image && !matches!(kind_of(&link.target).as_str(), "" | "md"))
+            .filter(|link| link.image)
             .filter(|link| loader_for(&kind_of(&link.target)).is_none())
             .map(|link| (link.start, link.end))
             .collect();
@@ -270,6 +324,9 @@ impl Ui {
             let ui = self.clone();
             pane.vadjustment()
                 .connect_page_size_notify(move |_| ui.schedule_styles());
+            let ui = self.clone();
+            pane.hadjustment()
+                .connect_page_size_notify(move |_| ui.update_margins());
         }
         let ui = self.clone();
         buffer.connect_mark_set(move |_, _, mark| {
@@ -291,7 +348,9 @@ impl Ui {
             let (x, y) =
                 ui.reader
                     .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            if let Some(iter) = ui.reader.iter_at_location(x, y) {
+            if let Some(iter) = ui.reader.iter_at_location(x, y)
+                && iter.child_anchor().is_none()
+            {
                 ui.follow_at(iter.offset());
             }
         });
@@ -313,17 +372,14 @@ impl Ui {
                 ui.activate_line(true);
                 return glib::Propagation::Stop;
             }
-            // While link candidates are shown, Tab inserts the first and Escape dismisses them.
             if modifiers.is_empty() && !ui.composing.get() {
-                if key == gdk::Key::Tab
-                    && let Some(choice) = ui.completion.take()
-                {
-                    ui.hide_suggestions();
-                    if ui.complete(&choice) {
-                        return glib::Propagation::Stop;
-                    }
-                }
-                if key == gdk::Key::Escape && ui.hide_suggestions() {
+                let handled = match key {
+                    gdk::Key::Up | gdk::Key::Down => ui.step_completion(key == gdk::Key::Down),
+                    gdk::Key::Tab | gdk::Key::Return | gdk::Key::KP_Enter => ui.complete(None),
+                    gdk::Key::Escape => ui.hide_suggestions(),
+                    _ => false,
+                };
+                if handled {
                     return glib::Propagation::Stop;
                 }
             }
@@ -476,14 +532,13 @@ impl Ui {
     pub fn follow_at(&self, offset: i32) -> bool {
         if let Some(link) = self.link_at(offset) {
             let target = link.target;
-            if link.image && apps::is_source(&target) {
-                self.spawn(|ui| async move { ui.follow(target).await });
-            } else if link.image && !matches!(kind_of(&target).as_str(), "" | "md") {
+            if link.image
+                && !apps::is_source(&target)
+                && !matches!(kind_of(&target).as_str(), "" | "md")
+            {
                 self.spawn(|ui| async move { ui.open_attachment(target).await });
-            } else if !link.image {
-                self.spawn(|ui| async move { ui.follow(target).await });
             } else {
-                return false;
+                self.spawn(|ui| async move { ui.follow(target).await });
             }
             return true;
         }
@@ -534,11 +589,7 @@ impl Ui {
         self.set_editable(!self.busy.get() && mode != Mode::Read);
         self.source_pane.set_visible(mode != Mode::Read);
         self.read_pane.set_visible(mode.shows_reader());
-        let margin = if mode == Mode::Split { 18 } else { 34 };
-        self.edit.set_left_margin(margin);
-        self.edit.set_right_margin(margin);
-        self.reader.set_left_margin(margin);
-        self.reader.set_right_margin(margin);
+        self.update_margins();
         if previous.shows_reader() != mode.shows_reader() || previous == Mode::Live {
             self.clear_live();
             self.display.borrow_mut().visible = None;
@@ -559,6 +610,8 @@ impl Ui {
         self.clear_live();
         clear(&self.outline);
         clear(&self.links);
+        clear(&self.back_refs);
+        self.clear_mentions();
         self.hide_suggestions();
         self.display.replace(Presentation::default());
         self.reader.buffer().set_text("");
@@ -754,6 +807,45 @@ impl Ui {
         }
     }
 
+    pub fn show_read_selection(&self) {
+        if self.mode.get() == Mode::Read
+            && let Some((a, b)) = self.text.selection_bounds()
+            && self.display.borrow().generation == self.generation.get()
+        {
+            let buffer = self.reader.buffer();
+            let mut start = buffer.iter_at_offset(a.offset());
+            let end = buffer.iter_at_offset(b.offset());
+            buffer.select_range(&end, &start);
+            self.reader.scroll_to_iter(&mut start, 0.2, false, 0., 0.);
+        }
+    }
+
+    pub fn refresh_embeds(&self) {
+        let view = self.display.borrow();
+        if self.mode.get().shows_reader()
+            && view.generation == self.generation.get()
+            && view.links.iter().any(|link| link.note_embed)
+        {
+            self.render_reader(self.snapshot().as_str());
+        }
+    }
+
+    pub fn size_note_previews(&self) {
+        let width =
+            self.reader.width() - self.reader.left_margin() - self.reader.right_margin() - 44;
+        let mut child = self.reader.first_child();
+        while let Some(block) = child {
+            child = block.next_sibling();
+            if block.has_css_class("note-embed")
+                && let Some(body) = block.last_child().and_downcast::<gtk::Label>()
+            {
+                let metrics = body.pango_context().metrics(None, None);
+                let chars = width * gtk::pango::SCALE / metrics.approximate_char_width().max(1);
+                body.set_max_width_chars(chars.clamp(10, 90));
+            }
+        }
+    }
+
     // The read-only buffer shares tags with SourceView, not its undo stack.
     fn render_reader(&self, source: &str) {
         let buffer = self.reader.buffer();
@@ -765,30 +857,62 @@ impl Ui {
             return;
         }
         self.read_pane.vadjustment().set_value(position);
+        self.show_read_selection();
         let ticket = self.preview_ticket.get() + 1;
         self.preview_ticket.set(ticket);
-        let images: Vec<_> = view
-            .links
-            .iter()
-            .filter(|link| link.image)
+        let embeds = view.links.iter().filter(|link| link.image);
+        let notes: Vec<_> = embeds
+            .clone()
+            .filter(|l| l.note_embed)
             .take(8)
             .cloned()
             .collect();
-        if images.is_empty() {
+        let images: Vec<_> = embeds
+            .filter(|l| loader_for(&kind_of(&l.target)).is_some())
+            .take(8)
+            .cloned()
+            .collect();
+        if images.is_empty() && notes.is_empty() {
             return;
         }
+        let path = self.page.borrow().path.clone();
+        let root = self.root();
         self.spawn(move |ui| async move {
             let stale = || {
                 ui.preview_ticket.get() != ticket
                     || generation != ui.generation.get()
+                    || ui.root() != root
+                    || ui.page.borrow().path != path
+                    || !ui.mode.get().shows_reader()
                     || ui.close.get()
             };
+            if stale() {
+                return Ok(());
+            }
+            if !notes.is_empty() {
+                let targets = notes.iter().map(|n| &n.target).collect::<Vec<_>>();
+                let result = ui
+                    .call("noteEmbeds", json!({"path": path, "targets": targets}))
+                    .await;
+                if stale() {
+                    return Ok(());
+                }
+                if let Ok(response) = result {
+                    let resolved: Vec<EmbeddedNote> = serde_json::from_value(response)?;
+                    for link in notes {
+                        if let Some(note) = resolved.iter().find(|n| n.target == link.target) {
+                            let owner = ui.clone();
+                            note.show(&ui.reader, &link, move |target| {
+                                owner.spawn(move |ui| async move { ui.follow(target).await });
+                            });
+                        }
+                    }
+                    ui.size_note_previews();
+                }
+            }
             for image in images {
                 if stale() {
                     break;
-                }
-                if loader_for(&kind_of(&image.target)).is_none() {
-                    continue;
                 }
                 // No URI loader. Only validated Vault-relative paths reach the core.
                 let Ok(data) = ui.call("image", json!({"path":image.target})).await else {
@@ -812,10 +936,7 @@ impl Ui {
                 if stale() {
                     break;
                 }
-                let mut at = buffer.iter_at_offset(image.start);
-                buffer.delete(&mut at, &mut buffer.iter_at_offset(image.start + 1));
-                buffer.insert_paintable(&mut at, &texture);
-                buffer.apply_tag_by_name("preview-tail", &at, &buffer.iter_at_offset(image.end));
+                image.preview(&buffer, |at| buffer.insert_paintable(at, &texture));
             }
             Ok(())
         });
@@ -876,4 +997,59 @@ pub(crate) fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Text
         return None;
     }
     Some(gdk::Texture::for_pixbuf(&loader.pixbuf()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wiki_note_embeds_exclude_images_and_plain_links() {
+        let source = "日記\n![[予定]]\n![[資料#今週]]\n[[参照]]\n![[photo.png]]\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let targets: Vec<_> = view
+            .links
+            .iter()
+            .filter(|l| l.note_embed)
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(targets, ["予定", "資料#今週"]);
+    }
+
+    #[gtk::test]
+    #[ignore = "Requires a GTK display"]
+    fn embedded_text_does_not_shift_other_links_or_expand_nested_embeds() {
+        let source = "📓\n![[資料#今週]]\n[[次]]\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let reader = gtk::TextView::builder().editable(false).build();
+        let buffer = reader.buffer();
+        buffer.create_tag(Some("preview-tail"), &[("invisible", &true)]);
+        buffer.set_text(source);
+        let note = EmbeddedNote {
+            target: "資料#今週".into(),
+            path: "資料.md".into(),
+            text: "本文 <b>文字</b>\n![[予定]]".into(),
+            truncated: true,
+        };
+        note.show(&reader, &view.links[0], |_| {});
+        assert_eq!(buffer.char_count(), source.chars().count() as i32);
+        let anchor = buffer
+            .iter_at_offset(view.links[0].start)
+            .child_anchor()
+            .unwrap();
+        let block = anchor.widgets();
+        let text = block[0].last_child().and_downcast::<gtk::Label>().unwrap();
+        assert_eq!(text.text(), "本文 <b>文字</b>\n![[予定]]…");
+        let next = &view.links[1];
+        assert_eq!(
+            buffer.text(
+                &buffer.iter_at_offset(next.start),
+                &buffer.iter_at_offset(next.end),
+                false
+            ),
+            "[[次]]"
+        );
+        buffer.set_text("別のノート");
+        assert!(anchor.is_deleted());
+    }
 }

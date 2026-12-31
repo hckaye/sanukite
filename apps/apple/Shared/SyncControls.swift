@@ -14,6 +14,9 @@ private extension SyncStatus.Item {
 
 struct SyncControls: View {
     @ObservedObject var desk: Desk
+    #if os(iOS)
+    @ObservedObject var background = BackgroundSync.shared
+    #endif
     let id: UUID
     @State private var details: SyncStatus?
     @State private var loading = true
@@ -43,8 +46,23 @@ struct SyncControls: View {
             Text(tr("Credentials missing. Disconnect and reconnect this device."))
         }
         Section(tr("Sync Status")) {
+            #if os(iOS)
+            if BackgroundSync.localName(desk.core) != nil &&
+                (desk.syncPhase == .active || background.isEnabled(desk.core)) {
+                Toggle(tr("Background Sync"), isOn: Binding(
+                    get: { background.isEnabled(desk.core) },
+                    set: { value in
+                        guard desk.syncID == id, !value || desk.syncPhase == .active else { return }
+                        background.setEnabled(value, for: desk.core)
+                    }))
+                if background.isEnabled(desk.core) && background.unavailable {
+                    Text(tr("Background App Refresh is unavailable.")).font(.footnote)
+                }
+            }
+            #endif
             if desk.syncPhase == .active {
                 Button(tr("Sync Now")) { desk.sync() }.disabled(blocked)
+                if desk.provider == "official" { HistoryCleanupButton(desk: desk, id: id) }
             }
             if loading { ProgressView(tr("Checking status…")) }
             else if let details {
@@ -97,6 +115,41 @@ struct SyncControls: View {
                         : desk.provider.isEmpty ? tr("\nRevoke device access on the server separately.") : ""
                     Text(tr("Pending changes ({0}) will not be sent. Local notes and attachments will remain.", status.pending) + notice)
                 }
+        }
+    }
+}
+
+private struct HistoryCleanupButton: View {
+    @ObservedObject var desk: Desk
+    let id: UUID
+    @State private var preview: HistoryCleanup?
+    @State private var result = ""
+
+    var body: some View {
+        Button(tr("Delete Old Versions…"), role: .destructive) { run() }
+            .disabled(desk.busy || desk.syncing)
+            .alert(tr("Delete old versions from “{0}”?", desk.core.name),
+                   isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }),
+                   presenting: preview) { approved in
+                Button(tr("Cancel"), role: .cancel) {}
+                Button(tr("Delete"), role: .destructive) { run(approved) }
+            } message: { approved in
+                Text(tr("Older versions ({0}) · {1}", approved.count, sizeLabel(approved.bytes)) + "\n" +
+                     tr("Only previous versions in this vault on Sanukite Sync will be deleted. Current files and local history will remain. This cannot be undone."))
+            }
+        if !result.isEmpty { Text(result).font(.footnote) }
+    }
+
+    private func run(_ approved: HistoryCleanup? = nil) {
+        let session = desk.panelSession
+        result = ""
+        desk.perform {
+            guard session == desk.panelSession else { return }
+            let response = try await desk.syncHistoryCleanup(id: id, confirmed: approved)
+            guard session == desk.panelSession, desk.syncID == id else { return }
+            if approved != nil { result = tr("Deleted versions ({0}) · {1}", response.count, sizeLabel(response.bytes)) }
+            else if response.count == 0 { result = tr("No old versions to delete.") }
+            else { preview = response }
         }
     }
 }

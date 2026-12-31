@@ -31,6 +31,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var paintedAccent = 0
     private var paintedSize = 0
     private var paintedSpacing = 0
+    private var embedded = emptyList<NoteEmbed>()
+    private val cards = mutableListOf<NoteEmbedSpan>()
     private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
     private val input by lazy { keyListener }
     private val capture = Runnable { snapshot(immediate = false) }
@@ -67,8 +69,13 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             val offset = getOffsetForPosition(event.x, event.y)
             when (mode) {
                 Mode.READ -> {
-                    val link = parsed.destinations.at(offset) ?: return false
-                    desk.resolve(link.target)
+                    val start = lines.getLineStart(line)
+                    val end = lines.getLineEnd(line)
+                    val card = cards.firstOrNull { it.note.link.start in start until end }
+                    if (card != null) {
+                        val heading = card.note.link.target.substringAfter('#', "").ifBlank { null }
+                        desk.go(card.note.path, heading = heading)
+                    } else desk.resolve(parsed.destinations.at(offset)?.target ?: return false)
                 }
                 Mode.LIVE -> {
                     val (at, value) = parsed.taskAt(text, offset) ?: return false
@@ -110,6 +117,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             scheduleRestyle()
         }
         addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (r - l != oldR - oldL && embedded.isNotEmpty()) applyEmbeds(embedded)
             if (r - l != oldR - oldL || b - t != oldB - oldT) scheduleRestyle()
         }
     }
@@ -148,7 +156,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             desk.cursorEnd = end
         }
     }
-    fun update(foreground: Int, primary: Int, face: Typeface) {
+    internal fun update(foreground: Int, primary: Int, face: Typeface, embeds: List<NoteEmbed>) {
+        val preferences = desk.preferences
+        val repaint = currentTextColor != foreground || accent != primary || typeface != face ||
+            paintedSize != preferences.size || paintedSpacing != preferences.spacing
         if (currentTextColor != foreground) setTextColor(foreground)
         if (accent != primary) {
             accent = primary
@@ -157,7 +168,6 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 textCursorDrawable?.mutate()?.let { it.setTint(primary); textCursorDrawable = it }
             }
         }
-        val preferences = desk.preferences
         if (typeface != face) typeface = face
         if (paintedSize != preferences.size) {
             paintedSize = preferences.size
@@ -180,6 +190,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 setText(desk.source)
                 bufferRevision = desk.revision
                 owned.clear()
+                embedded = emptyList()
+                cards.clear()
                 structure = null
             }
             setSelection(index.coerceIn(0, length()), end.coerceIn(0, length()))
@@ -203,8 +215,23 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             isCursorVisible = paintMode != Mode.READ
             decorate()
         }
+        if (embedded != embeds || repaint && embeds.isNotEmpty()) applyEmbeds(embeds)
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
+    }
+    private fun applyEmbeds(notes: List<NoteEmbed>) {
+        cards.forEach { text.removeSpan(it) }
+        cards.clear()
+        embedded = notes
+        val available = width - totalPaddingLeft - totalPaddingRight
+        if (available <= 0 || paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
+        for (note in notes) {
+            val link = note.link
+            if (link.start < 0 || link.end > length() || link.start >= link.end) continue
+            val card = NoteEmbedSpan(note, available, paint, accent, lineSpacingMultiplier)
+            text.setSpan(card, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            cards.add(card)
+        }
     }
     private fun decorate() {
         if (composing || !desk.ready || bufferRevision != desk.revision) return
@@ -330,6 +357,22 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         text.setSpan(searchHighlight, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         setSelection(start, end)
         bringPointIntoView(start)
+    }
+    internal fun applyProperty(source: PropertySource, change: PropertyEdit): Boolean {
+        if (!source.matches(desk) || shown != desk.display || bufferRevision != source.revision ||
+            length() != source.text.length || !isEnabled || composing || desk.busy ||
+            desk.mode == Mode.READ || desk.panel != Panel.PROPERTIES) return false
+        if (change.start == change.end && change.value.isEmpty()) return true
+        val start = change.map(selectionStart.coerceAtLeast(0))
+        val end = change.map(selectionEnd.coerceAtLeast(0))
+        beginBatchEdit()
+        try {
+            clearMatch()
+            text.replace(change.start, change.end, change.value)
+            setSelection(start.coerceAtMost(length()), end.coerceAtMost(length()))
+        } finally { endBatchEdit() }
+        snapshot()
+        return true
     }
     fun replaceMatch(revision: Long, start: Int, end: Int, value: String): Boolean {
         if (composing || !isEnabled || desk.mode == Mode.READ || !desk.findOpen ||

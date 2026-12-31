@@ -39,6 +39,7 @@ private struct Account: Decodable {
     let expires: Double?
     let active: Bool
     let used: Int
+    let storageNotice: String?
     let source: String?
 }
 
@@ -205,6 +206,10 @@ private actor CloudAccess {
         let path = core.root.path
         try await Task.detached { try Secret.put(path, account.credentials) }.value
     }
+    func refreshStorage(core: Core) async {
+        guard account != nil else { return }
+        try? await verify(core: core)
+    }
     #if os(iOS)
     fileprivate func buy(_ product: Product, desk: Desk) async {
         guard !preparing, let access, let owner = account?.account, account?.active == false else { return }
@@ -353,6 +358,9 @@ struct OfficialView: View {
                 if let account = cloud.account {
                     if account.active {
                         Text(tr("Active · {0} MB / 5 GB", account.used / 1_000_000))
+                        if let notice = account.storageNotice, !notice.isEmpty {
+                            Text(verbatim: notice).font(.callout)
+                        }
                         if let expiry = account.expires {
                             Text(tr("Expires ") + Date(timeIntervalSince1970: expiry / 1000).formatted())
                         }

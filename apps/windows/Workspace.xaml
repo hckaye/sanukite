@@ -94,15 +94,21 @@
                     <FontIcon Glyph="&#xE710;" FontSize="16"/>
                 </Button>
             </Grid>
-            <TextBox Grid.Row="2" x:Name="Query" PlaceholderText="{x:Bind local:UiText.Get('Search')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Search notes  Ctrl+O')}" TextChanged="OnQuery" KeyDown="QueryKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Search notes')}" />
+            <Grid Grid.Row="2" ColumnSpacing="4">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBox x:Name="Query" MinWidth="40" PlaceholderText="{x:Bind local:UiText.Get('Search')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Search notes    Ctrl+Shift+F')}" TextChanged="OnQuery" KeyDown="QueryKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Search notes')}" />
+                <Button Grid.Column="1" Style="{StaticResource Tool}" Click="SearchFilters" AutomationProperties.Name="{x:Bind local:UiText.Get('Search filters')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Search filters')}">
+                    <FontIcon Glyph="&#xE71C;" FontSize="14"/>
+                </Button>
+            </Grid>
             <Grid x:Name="TreeHeader" Grid.Row="3" Padding="8,0,0,0" Background="Transparent" CornerRadius="4">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <TextBlock x:Name="TreeTitle" VerticalAlignment="Center" Foreground="#A4B9B4" FontSize="12" Text="{x:Bind local:UiText.Get('Notes')}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                 <StackPanel x:Name="SearchPages" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed">
-                    <Button x:Name="PreviousPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="{x:Bind local:UiText.Get('Previous results')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Previous results   Ctrl+PageUp')}">
+                    <Button x:Name="PreviousPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="{x:Bind local:UiText.Get('Previous results')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Previous results   Ctrl+Page Up')}">
                         <FontIcon Glyph="&#xE76B;" FontSize="13"/>
                     </Button>
-                    <Button x:Name="NextPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="{x:Bind local:UiText.Get('Next results')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Next results   Ctrl+PageDown')}">
+                    <Button x:Name="NextPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="{x:Bind local:UiText.Get('Next results')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Next results   Ctrl+Page Down')}">
                         <FontIcon Glyph="&#xE76C;" FontSize="13"/>
                     </Button>
                 </StackPanel>
@@ -203,7 +209,11 @@
                             </ToggleButton>
                             <TextBox Grid.Column="1" x:Name="Needle" MinWidth="40" PlaceholderText="{x:Bind local:UiText.Get('Find in note')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Find in note')}" IsSpellCheckEnabled="False" TextChanged="FindChanged"/>
                             <TextBlock Grid.Column="2" x:Name="FindCount" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource MutedBrush}" AutomationProperties.LiveSetting="Polite"/>
-                            <ToggleButton x:Name="MatchCase" Grid.Column="3" Click="CaseChanged" Content="Aa" AutomationProperties.Name="{x:Bind local:UiText.Get('Match case')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Match case')}" Padding="8,5"/>
+                            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="2">
+                                <ToggleButton x:Name="MatchCase" Click="CaseChanged" Content="Aa" AutomationProperties.Name="{x:Bind local:UiText.Get('Match case')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Match case')}" Padding="6,5"/>
+                                <ToggleButton x:Name="WholeWords" Click="CaseChanged" Content="↔" AutomationProperties.Name="{x:Bind local:UiText.Get('Whole words')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Whole words')}" Padding="6,5"/>
+                                <ToggleButton x:Name="UseRegex" Click="CaseChanged" Content=".*" AutomationProperties.Name="{x:Bind local:UiText.Get('Regular expression')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Regular expression')}" Padding="6,5"/>
+                            </StackPanel>
                             <Button Grid.Column="4" Style="{StaticResource Tool}" Click="FindUp" AutomationProperties.Name="{x:Bind local:UiText.Get('Previous match')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Previous match')}"><FontIcon Glyph="&#xE74A;" FontSize="13"/></Button>
                             <Button Grid.Column="5" Style="{StaticResource Tool}" Click="FindDown" AutomationProperties.Name="{x:Bind local:UiText.Get('Next match')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Next match')}"><FontIcon Glyph="&#xE74B;" FontSize="13"/></Button>
                             <Button Grid.Column="6" Style="{StaticResource Tool}" Click="HideFind" AutomationProperties.Name="{x:Bind local:UiText.Get('Close search')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Close search')}"><FontIcon Glyph="&#xE711;" FontSize="13"/></Button>
@@ -248,6 +258,10 @@
                             <StackPanel x:Name="Links" Spacing="2"/>
                             <TextBlock Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="References" Spacing="2"/>
+                            <Expander x:Name="Mentions" Margin="0,14,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      Padding="0,4" Header="{x:Bind local:UiText.Get('Unlinked mentions')}">
+                                <StackPanel x:Name="MentionList" Spacing="2"/>
+                            </Expander>
                         </StackPanel>
                     </ScrollViewer>
                 </Border>

@@ -2,16 +2,17 @@ import SwiftUI
 
 struct Library: View {
     @ObservedObject var desk: Desk
-    @FocusState private var focused: Bool
+    @State private var result: String?
     @State private var selected: String?
     @State private var requested: FileAction?
-    @State private var deleting: VaultEntry?
 
     var body: some View {
         VStack {
             HStack {
-                TextField(tr("Search Notes"), text: $desk.query)
-                    .focused($focused).textFieldStyle(.roundedBorder)
+                ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: desk.hits.map(\.path),
+                             selected: $result, autofocus: desk.panel == .library) { path in
+                    desk.go(path, fromSearch: true)
+                }
                 if desk.indexing || desk.searching { ProgressView().controlSize(.small) }
                 Menu {
                     rootActions
@@ -32,21 +33,8 @@ struct Library: View {
                 pagination
             }
         }
-        .onAppear { if desk.panel == .library { focused = true } }
         .sheet(item: $requested) { request in
             FileActionEditor(desk: desk, action: request)
-        }
-        .alert(tr("Delete “{0}”?", deleting?.name ?? ""),
-               isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-               presenting: deleting) { entry in
-            Button(tr("Cancel"), role: .cancel) {}
-            Button(tr("Delete"), role: .destructive) { desk.remove(entry) }
-        } message: { entry in
-            if entry.kind == .folder {
-                Text(tr("Only empty folders can be deleted."))
-            } else if desk.linked || desk.core.external {
-                Text(tr("This note will also be deleted on synced devices."))
-            }
         }
     }
 
@@ -54,9 +42,7 @@ struct Library: View {
         ScrollViewReader { proxy in
             List(desk.treeRows, selection: $selected) { entry in
                 row(entry)
-                    #if os(macOS)
                     .vaultDrag(entry, in: desk)
-                    #endif
                     .tag(entry.path)
             }
             .listStyle(.sidebar)
@@ -118,6 +104,9 @@ struct Library: View {
     @ViewBuilder private var rootActions: some View {
         createActions(in: "")
         Divider()
+        Button(Panel.tags.title) { desk.present(.tags) }
+        Button(Panel.graph.title) { desk.present(.graph) }
+        Divider()
         Button(tr("Collapse All")) { desk.setFoldersCollapsed(true) }.disabled(desk.tree.folders.isEmpty)
         Button(tr("Expand All")) { desk.setFoldersCollapsed(false) }.disabled(desk.collapsed.isEmpty)
         Button(tr("Refresh")) { desk.refreshLibrary() }
@@ -149,8 +138,8 @@ struct Library: View {
             }
         }
         Divider()
-        if entry.kind != .folder {
-            Button(tr("Copy Link")) { copy("[[" + entry.path + "]]") }
+        if let link = entry.link {
+            Button(tr("Copy Link")) { copy(link) }
         }
         Button(tr("Copy Path")) { copy(entry.path) }
         #if os(macOS)
@@ -158,7 +147,7 @@ struct Library: View {
         #endif
         if entry.kind == .note || entry.kind == .folder {
             Divider()
-            Button(role: .destructive) { deleting = entry } label: { Label(tr("Delete"), systemImage: "trash") }
+            Button(role: .destructive) { desk.requestDeletion(entry) } label: { Label(tr("Delete"), systemImage: "trash") }
         }
     }
     private func copy(_ value: String) {
@@ -186,19 +175,19 @@ struct Library: View {
             List(desk.hits) { hit in
                 let entry = VaultEntry(path: hit.path, kind: .note)
                 Button { desk.openEntry(entry, fromSearch: true) } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(hit.path).font(.body.weight(.medium)).lineLimit(2)
-                        if !hit.snippet.isEmpty { Text(hit.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    SearchHitLabel(hit: hit)
                 }
                 .buttonStyle(.plain)
-                .listRowBackground(desk.note.path == hit.path ? Color.teal.opacity(0.13) : Color.clear)
+                .listRowBackground(result == hit.path ? Color.accentColor.opacity(0.2) :
+                                    desk.note.path == hit.path ? Color.teal.opacity(0.1) : Color.clear)
                 .contextMenu { actions(entry, fromSearch: true) }
+                .vaultDrag(entry, in: desk)
             }
             .id(desk.searchPosition.offset)
+            .onChange(of: result) { _, path in if let path { proxy.scrollTo(path) } }
             .onChange(of: anchor, initial: true) { _, path in
                 if let path {
+                    result = path
                     proxy.scrollTo(path, anchor: .center)
                     desk.resultAnchor = nil
                 }

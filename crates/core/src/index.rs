@@ -4,6 +4,10 @@ use crate::{
     *,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+mod graph;
+mod references;
+mod search;
+mod tags;
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{LazyLock, Mutex},
@@ -58,13 +62,15 @@ CREATE INDEX IF NOT EXISTS targets ON links(target);
 impl Vault {
     fn index_db(&self) -> Result<Connection> {
         let index = db(&self.state.join("search.sqlite"), SCHEMA)?;
-        if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 2 {
+        if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 3 {
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
             let tx = writing(&index)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
                 CREATE INDEX IF NOT EXISTS alias_keys ON aliases(target);
+                CREATE TABLE IF NOT EXISTS tags(path TEXT, name TEXT, label TEXT, PRIMARY KEY(path,name));
+                CREATE INDEX IF NOT EXISTS tag_names ON tags(name,path);
                 UPDATE files SET modified='';
-                PRAGMA user_version=2")?;
+                PRAGMA user_version=3")?;
             tx.commit()?;
         }
         // Only the disposable search index can use relaxed fsync, never drafts or the outbox.
@@ -87,6 +93,7 @@ impl Vault {
             db.execute("DELETE FROM docs WHERE rowid=?", [row])?;
             db.execute("DELETE FROM links WHERE path=?", [path])?;
             db.execute("DELETE FROM aliases WHERE path=?", [path])?;
+            db.execute("DELETE FROM tags WHERE path=?", [path])?;
             db.execute("DELETE FROM files WHERE path=?", [path])?;
         }
         if let Some(data) = data {
@@ -102,10 +109,13 @@ impl Vault {
                 params![db.last_insert_rowid(), path, text],
             )?;
             let mut q = db.prepare_cached("INSERT OR IGNORE INTO links VALUES(?,?)")?;
-            for link in markdown::parse_at(&text, Some(path)).links {
+            let parsed = markdown::parse_at(&text, Some(path));
+            let properties = markdown::metadata::properties(&text);
+            tags::index(db, path, &text, &parsed, &properties)?;
+            for link in parsed.links {
                 q.execute(params![path, target_key(&link.target)])?;
             }
-            for alias in markdown::aliases(&text) {
+            for alias in markdown::metadata::aliases(&properties) {
                 db.execute(
                     "INSERT OR IGNORE INTO aliases VALUES(?,?,?)",
                     params![path, target_key(&alias), alias],
@@ -202,7 +212,9 @@ impl Vault {
     }
 
     fn resolve(&self, db: &Connection, target: &str) -> Result<Vec<String>> {
-        let k = target_key(target);
+        Self::resolve_key(db, &target_key(target))
+    }
+    fn resolve_key(db: &Connection, k: &str) -> Result<Vec<String>> {
         if k.is_empty() {
             return Ok(vec![]);
         }
@@ -210,7 +222,7 @@ impl Vault {
             (full, "SELECT path FROM files WHERE stem=?1 ORDER BY path")
         } else {
             (
-                k.as_str(),
+                k,
                 "SELECT path FROM files WHERE stem=?1 OR title=?1 OR path IN(SELECT path FROM aliases WHERE target=?1) ORDER BY stem=?1 DESC,title=?1 DESC,path",
             )
         };
@@ -511,6 +523,12 @@ impl Vault {
         if op == "linkCandidates" {
             return self.link_candidates(&db, r);
         }
+        if op == "tags" {
+            return tags::list(&db, r);
+        }
+        if op == "graph" {
+            return graph::get(&db, r);
+        }
         if op == "aliases" {
             let mut q = db.prepare("SELECT path,title FROM aliases ORDER BY title,path")?;
             let rows = q.query_map([], |r| {
@@ -527,20 +545,29 @@ impl Vault {
         if op == "backlinks" {
             return Ok(json!(self.inbound(&db, field(r, "path")?)?));
         }
-        let query = field(r, "query")?.trim();
-        ensure!(
-            query.len() <= 4096 && !query.contains('\0'),
-            crate::t("Search term too long.")
-        );
+        if op == "noteEmbeds" {
+            return self.note_embeds(&db, r);
+        }
         let limit = r["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
-        // Rank names before limiting the (potentially much larger) body result set.
-        // In particular a short Japanese query must not sort every note body.
         let _active = r
             .get("searchId")
             .map(|_| ActiveSearch::start(&db, r))
             .transpose()?;
+        let mentions = op == "mentions";
+        let term = if mentions {
+            format!("mentions:{}", field(r, "path")?)
+        } else {
+            field(r, "query")?.trim().to_owned()
+        };
+        let query = term.as_str();
+        ensure!(
+            query.len() <= 4096 && !query.contains('\0'),
+            crate::t("Search term too long.")
+        );
+        // Rank names before limiting the (potentially much larger) body result set.
+        // In particular a short Japanese query must not sort every note body.
         let needle = key(query);
-        let paged = op == "searchPage";
+        let paged = op == "searchPage" || mentions;
         let want = limit + usize::from(paged);
         let mut rank = -1i64;
         let mut name = String::new();
@@ -554,6 +581,17 @@ impl Vault {
             );
             (rank, name, rowid) = (level, path, row);
         }
+        if mentions {
+            let expr = references::mentions(&db, field(r, "path")?)?;
+            return expr.search(&db, query, rowid, limit, true);
+        }
+        if let Some(expr) = search::parse(query)? {
+            return expr.search(&db, query, rowid, limit, paged);
+        }
+        let literal = search::literal(query)?;
+        let result = |path: &str, text: &str| {
+            search::result(path, text, literal.find(text).map(|m| m.range()))
+        };
         // Seek past the last returned name or FTS row. A name can also be a
         // body hit on any later page, so exclude all named hits in SQL.
         const NAMED: &str = "WITH ranked(path,rank) AS (
@@ -586,15 +624,12 @@ impl Vault {
                 name = row.get(0)?;
                 rank = row.get(1)?;
                 let text = row.get_ref(2)?.as_str()?;
-                out.push(json!({"path":name,"snippet":snippet(text,&needle)}));
+                out.push(result(&name, text));
             }
         }
         if out.len() < want && !more {
             let (condition, pattern) = if query.chars().count() >= 3 {
-                (
-                    "docs MATCH ?2",
-                    format!("\"{}\"", query.replace('"', "\"\"")),
-                )
+                ("docs MATCH ?2", search::phrase(query))
             } else {
                 (
                     "(instr(lower(path),lower(?2)) OR instr(lower(body),lower(?2)))",
@@ -616,7 +651,7 @@ impl Vault {
                 rank = 4;
                 name.clear();
                 let text = row.get_ref(2)?.as_str()?;
-                out.push(json!({"path":row.get::<_,String>(1)?,"snippet":snippet(text,&needle)}));
+                out.push(result(row.get_ref(1)?.as_str()?, text));
             }
         }
         tx.commit()?;
@@ -656,23 +691,7 @@ fn headings_of(
     }
 }
 
-fn snippet<'a>(text: &'a str, needle: &str) -> &'a str {
-    let pos = if let Some(p) = text.find(needle) {
-        p
-    } else if needle.chars().any(char::is_lowercase) {
-        // A character can expand when lowercased. Map to a boundary in the original.
-        let folded = text.to_lowercase();
-        let offset = folded.find(needle).unwrap_or(0);
-        let mut count = 0;
-        text.char_indices()
-            .find_map(|(i, c)| {
-                count += c.to_lowercase().map(char::len_utf8).sum::<usize>();
-                (count > offset).then_some(i)
-            })
-            .unwrap_or(0)
-    } else {
-        0
-    };
+fn snippet(text: &str, pos: usize) -> &str {
     let start = text[..pos]
         .char_indices()
         .rev()

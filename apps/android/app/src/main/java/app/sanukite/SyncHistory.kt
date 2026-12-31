@@ -10,11 +10,60 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.text.DateFormat
+import java.text.NumberFormat
 import java.util.Date
 
 data class SyncVersion(val seq: Long, val created: Long, val size: Long)
+internal class HistoryCleanup(val name: String, private val generation: Int, summary: JSONObject) {
+    val count = summary.getLong("count")
+    val bytes = summary.getLong("bytes")
+    val through = summary.getLong("through")
+    init { check(count >= 0 && bytes >= 0 && through >= 0) }
+    fun appliesTo(vault: String, current: Int) = count > 0 && name == vault && generation == current
+}
 private data class Request(val before: Long = 0, val version: SyncVersion? = null)
+
+@Composable
+internal fun ClearSyncHistory(d: Desk, available: Boolean) {
+    val scope = rememberCoroutineScope()
+    var loading by remember(d.vaultName) { mutableStateOf(false) }
+    var preview by remember(d.vaultName) { mutableStateOf<HistoryCleanup?>(null) }
+    TextButton({
+        loading = true
+        d.problem = ""
+        scope.launch {
+            try { preview = d.previewHistoryCleanup() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { d.problem = error.forDisplay() }
+            finally { loading = false }
+        }
+    }, enabled = available && !loading) { Text(tr("Delete old versions…")) }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    val old = preview ?: return
+    val number = NumberFormat.getIntegerInstance(Messages.locale)
+    AlertDialog(onDismissRequest = { preview = null },
+        title = { Text(if (old.count == 0L) tr("No old versions") else tr("Delete old versions?")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(old.name, style = MaterialTheme.typography.titleMedium)
+                if (old.count > 0) {
+                    Text(if (old.count == 1L) tr("1 version ({0} bytes)", number.format(old.bytes))
+                    else tr("{0} versions ({1} bytes)", number.format(old.count), number.format(old.bytes)))
+                    Text(tr("Only older versions stored on the sync server for this vault will be deleted. Current files and local history will remain. This can’t be undone."))
+                }
+            }
+        }, confirmButton = {
+            if (old.count == 0L) TextButton({ preview = null }) { Text(tr("Close")) }
+            else TextButton({ preview = null; d.deleteOldHistory(old) }, enabled = available) {
+                Text(tr("Delete permanently"), color = MaterialTheme.colorScheme.error)
+            }
+        }, dismissButton = {
+            if (old.count > 0) TextButton({ preview = null }) { Text(tr("Cancel")) }
+        })
+}
 
 @Composable
 fun ColumnScope.MissingNotes(d: Desk) {

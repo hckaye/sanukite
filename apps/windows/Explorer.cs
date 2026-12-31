@@ -274,7 +274,7 @@ public sealed partial class Workspace
     private static void MenuAction(MenuFlyout menu, string title, string glyph, Action run, string shortcut = "")
     {
         var item = new MenuFlyoutItem { Text = title, Icon = new FontIcon { Glyph = glyph },
-            KeyboardAcceleratorTextOverride = shortcut };
+            KeyboardAcceleratorTextOverride = UiText.Shortcut(shortcut) };
         item.Click += (_, _) => run();
         menu.Items.Add(item);
     }
@@ -295,6 +295,8 @@ public sealed partial class Workspace
             {
                 menu.Items.Add(new MenuFlyoutSeparator());
                 Command(Tr("Bookmarks"), "\uE734", ShowBookmarks);
+                Command(Tr("Tags"), "\uE8EC", ShowTags);
+                Command(Tr("Graph view"), "\uE8AB", () => ShowGraph(false), "Ctrl+G");
                 Command(Tr("Open today's note"), "\uE787", DailyNote);
                 AddSorting(menu);
                 MenuAction(menu, Tr("Collapse all"), "\uE70E", CollapseAll);

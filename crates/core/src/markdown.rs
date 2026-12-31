@@ -42,78 +42,12 @@ pub fn target_key(value: &str) -> String {
     s.strip_suffix(".md").unwrap_or(&s).to_owned()
 }
 
-// Accept only simple top-level alias fields. Unsupported YAML remains untouched.
+pub mod metadata;
+mod references;
+pub(crate) use references::{excerpt, mention};
+
 pub fn aliases(text: &str) -> Vec<String> {
-    let mut lines = text.lines();
-    if lines.next() != Some("---") {
-        return vec![];
-    }
-    let mut result = vec![];
-    let mut list = false;
-    let mut push = |raw: &str| {
-        let value = raw.trim();
-        let name = if value.starts_with('"') {
-            serde_json::from_str::<String>(value).ok()
-        } else if value.starts_with('\'') {
-            value
-                .strip_prefix('\'')
-                .and_then(|v| v.strip_suffix('\''))
-                .map(|v| v.replace("''", "'"))
-        } else {
-            (!value.starts_with(['#', '[', '{', '&', '*', '!', '>', '|']))
-                .then(|| value.split(" #").next().unwrap().trim().to_owned())
-        };
-        if let Some(name) = name
-            && !name.trim().is_empty()
-            && !name.contains(['#', '|', '/', '\\', '\n', '\r'])
-        {
-            result.push(name)
-        }
-    };
-    for line in lines {
-        if matches!(line.trim_end(), "---" | "...") {
-            return result;
-        }
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        if list && let Some(item) = line.trim_start().strip_prefix("- ") {
-            push(item);
-            continue;
-        }
-        list = false;
-        let Some(raw) = line
-            .strip_prefix("aliases:")
-            .or_else(|| line.strip_prefix("alias:"))
-        else {
-            continue;
-        };
-        let raw = raw.trim();
-        if raw.is_empty() || raw.starts_with('#') {
-            list = true;
-            continue;
-        }
-        if let Some(items) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            let mut quoted = None;
-            let mut start = 0;
-            for (i, c) in items.char_indices() {
-                if quoted == Some(c) {
-                    quoted = None
-                } else if quoted.is_none() && matches!(c, '\'' | '"') {
-                    quoted = Some(c)
-                } else if c == ',' && quoted.is_none() {
-                    push(&items[start..i]);
-                    start = i + 1;
-                }
-            }
-            if quoted.is_none() {
-                push(&items[start..]);
-            }
-        } else {
-            push(raw)
-        }
-    }
-    vec![]
+    metadata::aliases(&metadata::properties(text))
 }
 
 fn directory(path: &str) -> Vec<&str> {
@@ -201,9 +135,19 @@ pub fn task_lines(text: &str) -> Vec<usize> {
     lines
 }
 
-pub fn parse_at(text: &str, origin: Option<&str>) -> Document {
+pub(crate) fn tag_prefix(value: &str) -> Option<&str> {
     static TAG: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(^|[\s(（])(#[-\p{L}\p{M}0-9_/]+)").unwrap());
+        LazyLock::new(|| Regex::new(r"^[-\p{L}\p{M}\p{Nd}\p{So}\p{Sk}\x{200d}_/]+").unwrap());
+    let tag = TAG.find(value)?.as_str().trim_end_matches('/');
+    (tag.len() <= 512
+        && !tag.starts_with('/')
+        && !tag.contains("//")
+        && tag.chars().any(|c| !c.is_numeric())
+        && tag.split('/').count() <= 32)
+        .then_some(tag)
+}
+
+pub fn parse_at(text: &str, origin: Option<&str>) -> Document {
     let mut doc = Document::default();
     let mut literal = false;
     for (event, range) in parser(text).into_offset_iter() {
@@ -222,14 +166,7 @@ pub fn parse_at(text: &str, origin: Option<&str>) -> Document {
             Event::Start(Tag::Heading { level, .. }) => {
                 let level = level as u8;
                 doc.headings.push(Heading {
-                    title: raw
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .trim_matches('#')
-                        .trim()
-                        .to_string(),
+                    title: heading_title(raw).to_owned(),
                     level,
                     start,
                 });
@@ -296,12 +233,24 @@ pub fn parse_at(text: &str, origin: Option<&str>) -> Document {
             Event::Code(_) => "code",
             Event::TaskListMarker(_) => "task",
             Event::Text(_) if !literal && raw.contains('#') => {
-                for capture in TAG.captures_iter(raw) {
-                    let tag = capture.get(2).unwrap();
+                // Markdown can split underscores into adjacent text events. Recognize
+                // the opening hash in prose, then read the whole tag from the source.
+                for (offset, _) in raw.match_indices('#') {
+                    let at = start + offset;
+                    if text[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| !c.is_whitespace() && !"(（「『【、，>*~".contains(c))
+                    {
+                        continue;
+                    }
+                    let Some(tag) = tag_prefix(&text[at + 1..]) else {
+                        continue;
+                    };
                     doc.spans.push(Span {
                         kind: "tag".to_owned(),
-                        start: start + tag.start(),
-                        end: start + tag.end(),
+                        start: at,
+                        end: at + 1 + tag.len(),
                     });
                 }
                 continue;
@@ -315,4 +264,13 @@ pub fn parse_at(text: &str, origin: Option<&str>) -> Document {
         });
     }
     doc
+}
+
+fn heading_title(raw: &str) -> &str {
+    raw.lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('#')
+        .trim()
 }

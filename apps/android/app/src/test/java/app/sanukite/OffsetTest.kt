@@ -4,6 +4,28 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class OffsetTest {
+    @Test fun searchSelectionRequiresTheExactIndexedBytes() {
+        val body = "📎\n香川の旅\n"
+        val hit = Hit("旅.md", matchStart = 5, matchEnd = 11, matchText = "香川")
+        assertEquals(3 until 5, hit.selection(body))
+        assertEquals(null, hit.selection(body.replace("香川", "高知")))
+        assertEquals(null, hit.selection("追記\n$body"))
+        assertEquals(null, hit.copy(matchStart = 6).selection(body))
+        assertEquals(null, hit.copy(matchEnd = 200).selection(body))
+        assertEquals(null, hit.copy(matchText = null).selection(body))
+    }
+
+    @Test fun propertyChangesPreserveTheBodyAndMapTheSelection() {
+        val body = "本文\n\n次の行\r\n"
+        val before = "---\r\n種類: 📌\r\n---\r\n$body"
+        val after = "---\r\n種類: 📅\r\n年: 2026\r\n---\r\n$body"
+        val edit = propertyEdit(before, after)
+        assertEquals("📅\r\n年: 2026", edit.value)
+        assertEquals(after, before.replaceRange(edit.start, edit.end, edit.value))
+        assertEquals(after.indexOf("次の行"), edit.map(before.indexOf("次の行")))
+        assertEquals(0, propertyEdit(after, body).map(after.indexOf(body)))
+        assertEquals(after.length, propertyEdit("", after).map(0))
+    }
     @Test fun nativeAndRustOffsetsSurviveLongJapaneseText() {
         val source = ("題名\r\n👨🏽‍💻 e\u0301 あいうえお\n").repeat(42)
         val offsets = ByteOffsets(source)

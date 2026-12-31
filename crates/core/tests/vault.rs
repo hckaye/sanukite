@@ -36,6 +36,326 @@ impl Device {
 }
 
 #[test]
+fn metadata_keeps_unsupported_fields_comments_and_line_endings() {
+    let text = "\u{feff}---\r\ntitle: '日記'  # keep\r\naliases: [朝, \"昼,夜\"]\r\npeople:\r\n  editor: Bob\r\ntags:\r\n  - Abc\r\n  - 会議/来週\r\n---\r\n📌 本文\r\n";
+    let fields = execute(&json!({"op":"properties","text":text})).unwrap();
+    assert_eq!(fields[0]["value"], "日記");
+    assert_eq!(fields[1]["value"], "朝\n昼,夜");
+    assert_eq!(fields[2]["editable"], false);
+    assert_eq!(fields[3]["value"], "Abc\n会議/来週");
+    let edit = |name: &str, original: &str| {
+        execute(&json!({"op":"setProperty","text":text,
+        "name":name,"originalName":original,"kind":"text","value":"引用: \"午後\""}))
+    };
+    assert_eq!(
+        edit("題名", "title").unwrap()["text"],
+        text.replace("title: '日記'  ", "題名: \"引用: \\\"午後\\\"\" ")
+    );
+    assert!(edit("people", "people").is_err());
+    assert!(edit("Tags", "title").is_err());
+    assert!(edit("bad\nkey", "title").is_err());
+    let remove = execute(
+        &json!({"op":"setProperty","text":text,"originalName":"tags","name":"tags","remove":true}),
+    )
+    .unwrap();
+    assert_eq!(
+        remove["text"],
+        text.replace("tags:\r\n  - Abc\r\n  - 会議/来週\r\n", "")
+    );
+    let add = |text: &str, kind: &str, value: &str| {
+        execute(&json!({"op":"setProperty","text":text,"name":"when","kind":kind,"value":value}))
+    };
+    assert_eq!(
+        add("# Start", "date", "2028-02-29").unwrap()["text"],
+        "---\nwhen: 2028-02-29\n---\n# Start"
+    );
+    for (note, kind, value) in [
+        ("", "date", "2027-02-29"),
+        ("", "number", "nan"),
+        ("", "number", "23\n"),
+        ("", "checkbox", "yes"),
+        ("---\na: b\n", "text", "?"),
+    ] {
+        assert!(add(note, kind, value).is_err());
+    }
+}
+
+#[test]
+fn tags_count_distinct_notes_with_children_and_refresh_after_saves() {
+    let d = Device::new();
+    let source = "---\ntags: [旅/東京, \"#WORK\", 🌻]\n---\n# 見出し\n#旅/東京 #work #次_回 #旅/大阪 #123\n\n    #code\n\n";
+    let first = d.save(
+        &format!(
+            "{}{}{}{}",
+            source, "\u{60}#inline\u{60} ", "\\#escape ", "[[記録#参照]]"
+        ),
+        &json!(""),
+    );
+    fs::write(
+        d.root.join("another.md"),
+        "---\ntags:\n  - 旅\n  - work\n---\n#旅/大阪",
+    )
+    .unwrap();
+    d.call(json!({"op":"index"}));
+    let list = |q: &str| d.call(json!({"op":"tags","query":q}));
+    let tags = list("");
+    assert_eq!(tags.as_array().unwrap().len(), 6, "{tags}");
+    assert_eq!(
+        list("#旅"),
+        json!([{"tag":"旅","count":2},{"tag":"旅/大阪","count":2},{"tag":"旅/東京","count":1}])
+    );
+    assert_eq!(list("work")[0]["count"], 2);
+    assert_eq!(list("次")[0]["tag"], "次_回");
+    assert_eq!(list("🌻")[0]["count"], 1);
+    d.save("no more tags", &first["version"]);
+    assert_eq!(
+        list("旅"),
+        json!([{"tag":"旅","count":1},{"tag":"旅/大阪","count":1}])
+    );
+    assert_eq!(list("🌻"), json!([]));
+}
+
+#[test]
+fn graph_uses_unambiguous_links_and_never_presents_stale_edges() {
+    let d = Device::new();
+    fs::create_dir(d.root.join("other")).unwrap();
+    for (path, body) in [
+        ("A.md", "[[B]] [[B#見出し]] [[同名]] [[A]] [[未作成]]"),
+        ("標題.md", "---\naliases: [B]\n---\n[C](C.md)"),
+        ("C.md", "[[A]]"),
+        ("同名.md", ""),
+        ("other/同名.md", "[A](../A.md)"),
+        ("D.md", "[[C]]"),
+    ] {
+        fs::write(d.root.join(path), body).unwrap();
+    }
+    d.call(json!({"op":"index"}));
+    let whole = d.call(json!({"op":"graph"}));
+    assert_eq!(whole["nodes"].as_array().unwrap().len(), 6);
+    assert_eq!(whole["edges"].as_array().unwrap().len(), 5);
+    let near = d.call(json!({"op":"graph","path":"A.md"}));
+    assert_eq!(near["nodes"].as_array().unwrap().len(), 4);
+    assert_eq!(near["nodes"][0]["path"], "A.md");
+    assert_eq!(near["nodes"][0]["x"], 0.5);
+    assert_eq!(near["nodes"][0]["degree"], 3);
+    for node in near["nodes"].as_array().unwrap() {
+        for axis in ["x", "y"] {
+            assert!((0.0..=1.0).contains(&node[axis].as_f64().unwrap()));
+        }
+    }
+    let limited = d.call(json!({"op":"graph","limit":2,"path":"A.md","depth":2}));
+    assert_eq!(limited["truncated"], true);
+    assert_eq!(limited["nodes"].as_array().unwrap().len(), 2);
+    let filtered = d.call(json!({"op":"graph","query":"同名","orphans":false}));
+    assert_eq!(filtered["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["nodes"][0]["path"], "other/同名.md");
+    fs::remove_file(d.root.join("C.md")).unwrap();
+    d.call(json!({"op":"index"}));
+    let after = d.call(json!({"op":"graph","orphans":false}));
+    assert_eq!(after["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(after["nodes"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn structured_search_matches_terms_in_context_and_reports_original_byte_ranges() {
+    let d = Device::new();
+    fs::create_dir_all(d.root.join("仕事")).unwrap();
+    let note = "---\ntags: [東京/仕事]\nstatus: Draft\npriority: 3\nowner:\n---\n# ページ\n🟠 発売 日\nBlue\n\n- [ ] Call 山田\n- [x] mail 田中\n\n## その後\n進行中 #作業\n\n~~~\n- [ ] 偽タスク\n#偽タグ\n~~~\n";
+    fs::write(d.root.join("仕事/予定.md"), note).unwrap();
+    fs::write(d.root.join("予定.md"), "- [x] Call everyone #東京\n").unwrap();
+    d.call(json!({"op":"index"}));
+    let find = |query: &str| d.call(json!({"op":"search","query":query}));
+    for (query, hit) in [
+        ("tag:#東京 -task-done:call", "東京/仕事"),
+        ("path:仕事/ file:予定 task-todo:(mail OR call)", "Call"),
+        ("tag:作業", "#作業"),
+        (
+            "[status:Draft OR Published] [priority:>=3] [owner:null]",
+            "Draft",
+        ),
+        ("content:\"発売 日\" -file:other", "発売 日"),
+        ("発売 日", "発売 日"),
+        ("section:(発売 Blue)", "発売"),
+        ("task-done:/田./", "田中"),
+        ("task:山田", "山田"),
+        ("task-todo:call", "Call"),
+        ("task-done:MAIL", "mail"),
+        ("content:blue -task-done:call", "Blue"),
+        ("line:(発売 日)", "発売"),
+        ("発売 進行中", "発売"),
+        ("blue", "Blue"),
+    ] {
+        let rows = find(query);
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{query}: {rows}");
+        let first = &rows[0];
+        assert_eq!(first["path"], "仕事/予定.md");
+        let (start, end) = (
+            first["matchStart"].as_u64().unwrap() as usize,
+            first["matchEnd"].as_u64().unwrap() as usize,
+        );
+        assert_eq!(&note[start..end], hit, "{query}");
+        assert_eq!(first["matchText"], hit);
+    }
+    for query in [
+        "line:(発売 Blue)",
+        "task:偽タスク",
+        "tag:東京/私用",
+        "tag:偽タグ",
+        "[priority:<3]",
+        "task-done:山田",
+        "section:(発売 進行中)",
+    ] {
+        assert_eq!(find(query), json!([]), "{query}");
+    }
+    let first = d.call(json!({"op":"searchPage","query":"tag:#東京","limit":1}));
+    let next =
+        d.call(json!({"op":"searchPage","query":"tag:#東京","limit":1,"cursor":first["next"]}));
+    assert_eq!(next["next"], Value::Null);
+    assert_ne!(first["items"][0]["path"], next["items"][0]["path"]);
+    assert!(execute(&d.req(json!({"op":"search","query":"/[invalid/"}))).is_err());
+}
+
+#[test]
+fn vault_export_keeps_original_bytes_and_existing_folders_private() {
+    let d = Device::new();
+    let target = tempdir().unwrap();
+    let text = "\u{FEFF}# 旅行\r\n";
+    fs::create_dir_all(d.root.join("写真/空")).unwrap();
+    fs::write(d.root.join("メモ.md"), text).unwrap();
+    fs::write(d.root.join("写真/画像.png"), [0, 1, 255]).unwrap();
+    fs::write(d.root.join("地図.canvas"), "{}").unwrap();
+    fs::create_dir(d.root.join(".private")).unwrap();
+    fs::write(d.root.join(".private/token"), "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(d.root.join(".private"), d.root.join("linked")).unwrap();
+    let export =
+        |dir: &std::path::Path| execute(&d.req(json!({"op":"exportVault","directory":dir})));
+    assert!(export(&d.root).is_err());
+    assert!(export(&d.root.join("写真")).is_err());
+    let report = export(target.path()).unwrap();
+    assert_eq!(report["files"], 3);
+    let output = target.path().join(report["folder"].as_str().unwrap());
+    assert_eq!(fs::read(output.join("メモ.md")).unwrap(), text.as_bytes());
+    assert!(output.join("写真/空").is_dir());
+    assert_eq!(fs::read(output.join("写真/画像.png")).unwrap(), [0, 1, 255]);
+    assert!(!output.join(".private").exists());
+    assert!(!output.join("linked").exists());
+    assert_ne!(report["folder"], export(target.path()).unwrap()["folder"]);
+}
+
+#[test]
+fn per_vault_daily_templates_follow_moves_and_apply_once() {
+    let d = Device::new();
+    let other = Device::new();
+    fs::create_dir(d.root.join("記録")).unwrap();
+    fs::create_dir(d.root.join("例")).unwrap();
+    let template = d.call(json!({"op":"save","path":"例/朝.md","version":"",
+        "text":"# {{title}}\n{{date}} {{time}}\n- [ ] "}));
+    let settings = json!({"op":"setNoteOptions","dailyFolder":"記録","templateFolder":"例","dailyTemplate":"例/朝.md","dateFormat":"YYYY/MM/YYYY-MM-DD"});
+    d.call(settings.clone());
+    assert_eq!(d.call(json!({"op":"templateList"})), json!(["例/朝.md"]));
+    let daily = json!({"op":"dailyNote","date":"2028-02-29","time":"06:34"});
+    let today = d.call(daily.clone());
+    assert_eq!(today["path"], "記録/2028/02/2028-02-29.md");
+    assert_eq!(today["text"], "# 2028-02-29\n2028-02-29 06:34\n- [ ] ");
+    assert_eq!(other.call(daily.clone())["path"], "2028-02-29.md");
+    let mut invalid = settings;
+    invalid["dateFormat"] = json!("../date");
+    invalid["dailyFolder"] = json!("");
+    assert!(execute(&d.req(invalid)).is_err());
+    d.call(
+        json!({"op":"rename","path":"例/朝.md","version":template["version"],"to":"例/日報.md"}),
+    );
+    d.call(json!({"op":"moveFolder","path":"例","to":"雛形"}));
+    let options = d.call(json!({"op":"noteOptions"}));
+    assert_eq!(options["dailyTemplate"], "雛形/日報.md");
+    assert_eq!(options["templateFolder"], "雛形");
+    assert_eq!(options["dailyFolder"], "記録");
+    fs::remove_file(d.root.join("雛形/日報.md")).unwrap();
+    assert_eq!(d.call(daily), today);
+    let tomorrow = json!({"op":"dailyNote","date":"2028-03-01","time":"08:00"});
+    assert!(execute(&d.req(tomorrow)).is_err());
+    assert!(!d.root.join("記録/2028/03/2028-03-01.md").exists());
+}
+
+#[test]
+fn unlinked_mentions_skip_markup_and_self_and_page_over_aliases() {
+    let d = Device::new();
+    let files = [
+        ("駅前.md", "---\naliases: [Central, 都心]\n---\n駅前"),
+        ("A.md", "🌸 [[駅前]] [都心](https://example.org) 駅前へ"),
+        ("B.md", "Centralized decentralized CENTRAL."),
+        (
+            "C.md",
+            "---\ntitle: 駅前\n---\n`都心` [[駅前|Central]] ![[駅前]]\n\n~~~\n駅前\n~~~",
+        ),
+        ("D.md", "市内から都心へ"),
+        ("Lake.md", "---\naliases: [青い湖]\n---\n"),
+        ("E.md", "青い湖"),
+    ];
+    for (path, text) in files {
+        fs::write(d.root.join(path), text).unwrap();
+    }
+    d.call(json!({"op":"index"}));
+    let mut cursor = Value::Null;
+    let mut found = Vec::new();
+    loop {
+        let page = d.call(json!({"op":"mentions","path":"駅前.md","limit":1,"cursor":cursor}));
+        let item = &page["items"][0];
+        let path = item["path"].as_str().unwrap();
+        let text = fs::read_to_string(d.root.join(path)).unwrap();
+        let at = item["matchStart"].as_u64().unwrap() as usize;
+        let end = item["matchEnd"].as_u64().unwrap() as usize;
+        assert_eq!(&text[at..end], item["matchText"].as_str().unwrap());
+        assert_eq!(at, text.rfind(&text[at..end]).unwrap());
+        found.push((path.to_string(), text[at..end].to_string()));
+        cursor = page["next"].clone();
+        if cursor.is_null() {
+            break;
+        }
+        assert!(found.len() < 4);
+    }
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("A.md".into(), "駅前".into()),
+            ("B.md".into(), "CENTRAL".into()),
+            ("D.md".into(), "都心".into())
+        ]
+    );
+    let indexed = d.call(json!({"op":"mentions","path":"Lake.md"}));
+    assert_eq!(indexed["items"][0]["path"], "E.md");
+}
+
+#[test]
+fn note_embeds_return_only_unambiguous_live_notes_and_the_requested_section() {
+    let d = Device::new();
+    fs::create_dir_all(d.root.join("other")).unwrap();
+    for path in ["A.md", "other/A.md", "self.md", "gone.md"] {
+        fs::write(d.root.join(path), "skip").unwrap();
+    }
+    let source = "---\naliases: [山]\n---\n# 頂上\n1\n## 小見出し\n![[self]]\n# 下山\n散歩 ^walk\n";
+    fs::write(d.root.join("B.md"), source).unwrap();
+    fs::write(d.root.join("long.md"), "🌸".repeat(4097)).unwrap();
+    d.call(json!({"op":"index"}));
+    fs::remove_file(d.root.join("gone.md")).unwrap();
+    let result=d.call(json!({"op":"noteEmbeds","path":"self.md","targets":["A","self","山#頂上","B#無し","gone","B#^walk","B","long"]}));
+    assert_eq!(result.as_array().unwrap().len(), 4);
+    assert_eq!(
+        result[0],
+        json!({"target":"山#頂上","path":"B.md","text":"# 頂上\n1\n## 小見出し\n![[self]]","truncated":false})
+    );
+    assert_eq!(result[1]["text"], "散歩");
+    assert_eq!(
+        result[2]["text"],
+        source.split("---\n").last().unwrap().trim()
+    );
+    assert_eq!(result[3]["text"], "🌸".repeat(4096));
+    assert_eq!(result[3]["truncated"], true);
+}
+
+#[test]
 fn folder_move_keeps_files_and_combines_link_edits_for_review() {
     let d = Device::new();
     let folders = || d.call(json!({"op":"folders"}));
@@ -728,10 +1048,20 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
         })
         .collect();
     let sync = |n: usize| devices[n].0.call(devices[n].1.clone());
+    let background = |n: usize| {
+        let mut request = devices[n].1.clone();
+        request["background"] = json!(true);
+        request["syncId"] = json!(uuid::Uuid::new_v4().to_string());
+        execute(&devices[n].0.req(request))
+    };
     let a = &devices[0].0;
     let b = &devices[1].0;
     let old = a.save("A\nB\nC\n", &json!(""));
-    assert_eq!(sync(0)["sent"], 1);
+    let mut expired = devices[0].1.clone();
+    expired["deadlineMs"] = json!(1);
+    assert!(execute(&a.req(expired)).is_err());
+    assert_eq!(a.call(json!({"op":"status"}))["pending"], 1);
+    assert_eq!(background(0).unwrap()["sent"], 1);
     assert_eq!(
         b.call(json!({"op":"watch","credentials":devices[1].1["credentials"]}))["seq"],
         1
@@ -751,6 +1081,7 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
     b.save("y\nB\nCC\n", &merged["version"]);
     sync(0);
     assert_eq!(sync(1)["conflicts"], 1);
+    assert_eq!(background(1).unwrap()["deferred"], true);
     let entry = &b.call(json!({"op":"conflicts"}))[0];
     assert_eq!(entry["remote"], "x\nB\nCC\n");
     assert_eq!(entry["local"], "y\nB\nCC\n");
@@ -772,6 +1103,7 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
     let current = json!({"op":"readCurrent","path":path});
     let version = b.read()["version"].clone();
     b.call(json!({"op":"draft","path":path,"version":version,"text":"草稿"}));
+    assert_eq!(background(1).unwrap()["deferred"], true);
     let details = b.call(json!({"op":"syncDetails"}));
     assert_eq!(details["drafts"], 1);
     assert_eq!(details["pending"], 1);
@@ -783,7 +1115,12 @@ fn real_tls_four_devices_offline_conflict_and_recovery() {
     let draft = &b.call(json!({"op":"drafts"}))[0];
     b.call(json!({"op":"discard","id":draft["id"]}));
     a.call(json!({"op":"delete","path":path,"version":version}));
+    let blocked = background(0).unwrap();
+    assert_eq!(blocked["deferred"], true);
+    assert_eq!(blocked["pendingDeletes"], 1);
     assert_eq!(sync(0)["sent"], 1);
+    assert!(background(1).is_err());
+    assert_eq!(b.read()["version"], version);
     assert_eq!(sync(1)["conflicts"], 0);
     assert!(b.call(current.clone()).is_null());
     assert!(execute(&b.req(json!({"op":"read","path":path}))).is_err());

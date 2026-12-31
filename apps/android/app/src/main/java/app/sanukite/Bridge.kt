@@ -16,6 +16,8 @@ import org.json.JSONObject
 import uniffi.sanukite.call
 
 data class Note(val path: String, val text: String, val version: String)
+internal data class NoteOptions(val dailyFolder: String = "", val dailyTemplate: String = "",
+                                val templateFolder: String = "", val dateFormat: String = "YYYY-MM-DD")
 enum class BundledCommand(val id: String, private val label: String) {
     MARKDOWN_LIST("markdownList", "Convert bullets to Markdown"),
     TASK_LIST("taskList", "List open tasks");
@@ -30,7 +32,20 @@ class CommandList(data: JSONObject) {
     }.objects().map { Item(it.getString("title"), it.opt("description") as? String) }
 }
 class Unauthorized : Exception(tr("Check your credentials."))
-data class Hit(val path: String, val snippet: String = "")
+data class Hit(val path: String, val snippet: String = "", val matchStart: Int = -1,
+               val matchEnd: Int = -1, val matchText: String? = null) {
+    /** Search offsets describe the indexed UTF-8 file, not necessarily the text just opened. */
+    fun selection(source: String): IntRange? {
+        val expected = matchText?.takeIf { it.isNotEmpty() } ?: return null
+        if (matchStart < 0 || matchEnd <= matchStart) return null
+        val offsets = ByteOffsets(source)
+        return try {
+            val start = offsets[matchStart]
+            val end = offsets[matchEnd]
+            if (end - start == expected.length && source.startsWith(expected, start)) start until end else null
+        } catch (_: IllegalArgumentException) { null }
+    }
+}
 /** A link candidate ranked by the core. [insert] replaces the text typed after "[[". */
 data class Candidate(val insert: String, val label: String, val detail: String)
 /** An attachment the core located and checked inside the Vault. */
@@ -54,6 +69,7 @@ class Proposal(data: JSONObject) {
 }
 data class Span(val kind: String, override val start: Int, override val end: Int) : MarkRange
 data class NoteLink(val target: String, override val start: Int, override val end: Int) : MarkRange
+internal data class NoteEmbed(val link: NoteLink, val path: String, val text: String, val truncated: Boolean)
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
                      val targets: List<NoteLink> = emptyList()) {
     val styles = MarkIndex(spans)
@@ -75,10 +91,20 @@ fun JSONObject.note() = Note(getString("path"), getString("text"), getString("ve
 fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 fun JSONArray.strings() = List(length()) { getString(it) }
 
+// Android may expose the same private directory through /data/user/0 and /data/data.
+// Resolve that prefix once. A link supplied *inside* the vault tree is still rejected.
+internal fun vaultHome(context: Context) = File(context.filesDir.canonicalFile, "vaults")
+
 /** The caller runs on a worker. No invitation, credential, or note leaves the bridge in logs. */
-class Bridge(context: Context, val name: String) {
+class Bridge(context: Context, val name: String, create: Boolean = true) {
     private val state = File(context.noBackupFilesDir, "core").apply { mkdirs() }
-    val vault = File(context.filesDir, "vaults/$name").apply { mkdirs() }
+    val vault = vaultHome(context).let { home ->
+        val directory = File(home, name)
+        check(directory.parentFile == home && directory.canonicalFile == directory.absoluteFile)
+        if (create) directory.mkdirs()
+        check(directory.isDirectory)
+        directory
+    }
 
     fun run(op: String, vararg input: Pair<String, Any>): Any {
         val request = JSONObject().put("op", op).put("stateDir", state.path).put("root", vault.path)
@@ -92,16 +118,48 @@ class Bridge(context: Context, val name: String) {
     fun obj(op: String, vararg input: Pair<String, Any>) = run(op, *input) as JSONObject
     fun list(op: String, vararg input: Pair<String, Any>) = run(op, *input) as JSONArray
 
+    internal fun noteOptions(update: NoteOptions? = null): NoteOptions {
+        val saved = if (update == null) obj("noteOptions") else obj("setNoteOptions",
+            "dailyFolder" to update.dailyFolder, "dailyTemplate" to update.dailyTemplate,
+            "templateFolder" to update.templateFolder, "dateFormat" to update.dateFormat)
+        return NoteOptions(saved.getString("dailyFolder"), saved.getString("dailyTemplate"),
+            saved.getString("templateFolder"), saved.getString("dateFormat"))
+    }
+
     fun command(note: Note, command: BundledCommand, start: Int, end: Int): JSONObject {
         check(start in 0 until end && end <= note.text.length) { tr("Select text first.") }
         return obj("command", "path" to note.path, "version" to note.version, "command" to command.id,
             "start" to utf8Index(note.text, start), "end" to utf8Index(note.text, end))
     }
 
-    fun searchPage(query: String, searchId: String, cursor: String = "", limit: Int = 50): SearchResults {
-        val response = obj("searchPage", "query" to query, "searchId" to searchId, "cursor" to cursor, "limit" to limit)
-        val items = response.getJSONArray("items").objects().map { Hit(it.getString("path"), it.optString("snippet")) }
+    fun searchPage(query: String, searchId: String, cursor: String = "", limit: Int = 50) =
+        searchResults(obj("searchPage", "query" to query, "searchId" to searchId, "cursor" to cursor, "limit" to limit))
+
+    internal fun mentions(path: String, searchId: String, cursor: String = "", limit: Int = 16) =
+        searchResults(obj("mentions", "path" to path, "searchId" to searchId, "cursor" to cursor, "limit" to limit))
+
+    private fun searchResults(response: JSONObject): SearchResults {
+        val items = response.getJSONArray("items").objects().map {
+            Hit(it.getString("path"), it.optString("snippet"), it.optInt("matchStart", -1),
+                it.optInt("matchEnd", -1), it.opt("matchText") as? String)
+        }
         return SearchResults(items, if (response.isNull("next")) null else response.getString("next"))
+    }
+
+    internal fun noteEmbeds(path: String, text: String, parsed: Structure): List<NoteEmbed> {
+        // Use parsed ranges so an example inside code or escaped markup never becomes an embed.
+        val links = parsed.targets.asSequence().filter { link ->
+            text.startsWith("![[", link.start) && text.startsWith("]]", link.end - 2) &&
+                !attachmentLink(link.target) && linkExtension(link.target) !in SOURCE_TYPES
+        }.take(8).toList()
+        if (links.isEmpty()) return emptyList()
+        val targets = JSONArray(links.map { it.target }.distinct())
+        val found = list("noteEmbeds", "path" to path, "targets" to targets)
+            .objects().associateBy { it.getString("target") }
+        return links.mapNotNull { link ->
+            val note = found[link.target] ?: return@mapNotNull null
+            NoteEmbed(link, note.getString("path"), note.getString("text"), note.getBoolean("truncated"))
+        }
     }
 
     /** Notes, aliases and headings for the text typed after "[[". Unsaved [text] supplies own headings. */

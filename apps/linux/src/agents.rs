@@ -30,6 +30,26 @@ impl Ui {
     }
     pub fn wire_agent(&self) {
         self.wire_options();
+        let composing = Rc::new(Cell::new(false));
+        let active = composing.clone();
+        self.prompt
+            .connect_preedit_changed(move |_, text| active.set(!text.is_empty()));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let send = self.send.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && modifiers & gtk::accelerator_get_default_mod_mask()
+                    == gdk::ModifierType::CONTROL_MASK
+                && !composing.get()
+                && send.is_sensitive()
+            {
+                send.emit_clicked();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.prompt.add_controller(keys);
         let ui = self.clone();
         self.send.connect_clicked(move |_| {
             ui.spawn(|ui| async move {

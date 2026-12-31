@@ -13,7 +13,10 @@ pub struct Client {
     http: Http,
     tls: Arc<ClientConfig>,
     identity: Invite,
+    budget: TransferBudget,
 }
+
+const TIMEOUT: Duration = Duration::from_secs(90);
 
 fn read<T: DeserializeOwned>(response: reqwest::Result<Response>, limit: usize) -> Result<T> {
     let response = response.map_err(|_| Error::Connection)?;
@@ -40,6 +43,11 @@ fn read<T: DeserializeOwned>(response: reqwest::Result<Response>, limit: usize) 
 }
 
 impl Client {
+    pub fn with_budget(mut self, budget: TransferBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
     fn from_identity(identity: Invite) -> Result<Self> {
         identity.validate()?;
         let mut roots = RootCertStore::empty();
@@ -68,13 +76,14 @@ impl Client {
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(90))
+            .timeout(TIMEOUT)
             .build()
             .map_err(|_| Error::Connection)?;
         Ok(Self {
             http,
             tls: Arc::new(tls),
             identity,
+            budget: TransferBudget::default(),
         })
     }
 
@@ -139,6 +148,7 @@ impl Client {
                 "{}/v1/changes?after={after}{suffix}",
                 self.origin()
             ))
+            .timeout(self.budget.remaining(TIMEOUT).ok_or(Error::Connection)?)
             .bearer_auth(&self.identity.token)
             .send();
         let page: Vec<Change> = read(response, MAX_MESSAGE)?;
@@ -196,6 +206,7 @@ impl Client {
         let response = self
             .http
             .post(format!("{}/v1/push", self.origin()))
+            .timeout(self.budget.remaining(TIMEOUT).ok_or(Error::Connection)?)
             .bearer_auth(&self.identity.token)
             .body(body)
             .send();

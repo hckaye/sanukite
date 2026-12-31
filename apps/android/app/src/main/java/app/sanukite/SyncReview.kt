@@ -1,6 +1,7 @@
 package app.sanukite
 
 import android.text.format.Formatter
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -170,6 +172,14 @@ class SyncDetails(data: JSONObject) {
         }
     }
     if (d.syncRunning || (state == null && !failed)) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (d.backgroundSync || d.canTransfer && state?.gate == SyncGate.READY) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(d.backgroundSync, role = Role.Switch) { d.changeBackgroundSync(it) },
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Background sync"), Modifier.weight(1f))
+            Switch(d.backgroundSync, onCheckedChange = null)
+        }
+    }
     if (failed) Text(tr("Can’t check sync status."), color = MaterialTheme.colorScheme.error)
     if (state != null) {
         Text(tr("Pending: {0} · Conflicts: {1}", state.pending, state.conflicts))
@@ -196,6 +206,7 @@ class SyncDetails(data: JSONObject) {
     }
     TextButton({ refresh++ }, enabled = available) { Text(tr("Refresh")) }
     if (d.provider.isNotEmpty()) TextButton({ d.refreshOAuth() }, enabled = available) { Text(tr("Refresh sign-in")) }
+    if (d.provider == "official" && d.canTransfer && state?.gate == SyncGate.READY) ClearSyncHistory(d, available)
     TextButton({ disconnect = true }, enabled = available && state != null) { Text(tr("Disconnect")) }
     if (disconnect && state != null) AlertDialog(onDismissRequest = { disconnect = false },
         title = { Text(tr("Disconnect sync?")) },

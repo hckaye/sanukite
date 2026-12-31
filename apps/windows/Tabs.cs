@@ -1,10 +1,14 @@
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace Sanukite.Desktop;
 
 public sealed partial class Workspace
 {
     private readonly Stack<string> recentlyClosed = [];
+    private const string TabFormat = "app.sanukite.tab";
+    private (Vault Owner, string Path)? draggingTab;
     private string? ActiveTab => sheetVisible ? sheet?.Path : current?.Path;
     private Task OpenTab(string path) => IsSource(path) ? OpenSheet(path) : Open(path);
 
@@ -14,6 +18,72 @@ public sealed partial class Workspace
         int index = tabs.FindIndex(path => path == ActiveTab);
         return index < 0 || tabs.Count < 2 ? Task.CompletedTask
             : OpenTab(tabs[(index + direction + tabs.Count) % tabs.Count]);
+    }
+
+    private Task SelectTab(int number)
+    {
+        var index = number == 9 ? session.Tabs.Count - 1 : number - 1;
+        return index < 0 || index >= session.Tabs.Count ? Task.CompletedTask : OpenTab(session.Tabs[index]);
+    }
+
+    private void ReorderTab(string path, int index)
+    {
+        if (navigating || closing || closed) return;
+        var tabs = session.Tabs;
+        int old = tabs.IndexOf(path);
+        if (old < 0) return;
+        int pins = tabs.Count(session.Pinned.Contains);
+        int next = session.Pinned.Contains(path) ? Math.Clamp(index, 0, pins - 1) : Math.Clamp(index, pins, tabs.Count - 1);
+        if (old == next) return;
+        tabs.RemoveAt(old);
+        tabs.Insert(next, path);
+        UpdateTitle();
+        if (!IsSmoke) prefs.Persist();
+    }
+
+    private void MoveActiveTab(int offset)
+    {
+        if (ActiveTab is { } path) ReorderTab(path, session.Tabs.IndexOf(path) + offset);
+    }
+
+    private void EnableTabDrag(StackPanel tab, Button opener, string path)
+    {
+        tab.AllowDrop = true;
+        opener.CanDrag = true;
+        opener.DragStarting += (_, e) =>
+        {
+            if (closed || navigating || !session.Tabs.Contains(path)) { e.Cancel = true; return; }
+            draggingTab = (vault, path);
+            e.Data.RequestedOperation = DataPackageOperation.Move;
+            e.Data.SetData(TabFormat, "");
+        };
+        opener.DropCompleted += (_, _) => draggingTab = null;
+        bool Eligible(DragEventArgs e) => draggingTab is { } drag && drag.Owner == vault && drag.Path != path &&
+            session.Pinned.Contains(drag.Path) == session.Pinned.Contains(path) && e.DataView.Contains(TabFormat);
+        bool Before(DragEventArgs e) => e.GetPosition(tab).X < tab.ActualWidth / 2;
+        void Clear() => tab.BorderThickness = new(0);
+        tab.DragOver += (_, e) =>
+        {
+            if (!Eligible(e)) return;
+            e.AcceptedOperation = DataPackageOperation.Move;
+            e.DragUIOverride.IsCaptionVisible = false;
+            e.Handled = true;
+            tab.BorderBrush = Themed("JadeBrush");
+            tab.BorderThickness = Before(e) ? new(2,0,0,0) : new(0,0,2,0);
+        };
+        tab.DragLeave += (_, _) => Clear();
+        tab.Drop += (_, e) =>
+        {
+            Clear();
+            if (!Eligible(e) || draggingTab is not { } drag) return;
+            int source = session.Tabs.IndexOf(drag.Path), target = session.Tabs.IndexOf(path);
+            if (source < 0 || target < 0) return;
+            int index = target + (Before(e) ? 0 : 1) - (source < target ? 1 : 0);
+            e.AcceptedOperation = DataPackageOperation.Move;
+            e.Handled = true;
+            draggingTab = null;
+            ReorderTab(drag.Path, index);
+        };
     }
 
     private async Task ReopenTab()

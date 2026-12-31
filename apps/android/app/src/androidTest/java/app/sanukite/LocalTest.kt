@@ -29,7 +29,7 @@ class LocalTest {
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "daily-" + UUID.randomUUID())
-        fun today() = db.obj("dailyNote", "date" to "2026-12-26").note()
+        fun today() = db.obj("dailyNote", "date" to "2026-12-26", "time" to "09:30").note()
         val blank = today()
         assertEquals("2026-12-26.md", blank.path)
         assertEquals("", blank.text)
@@ -40,6 +40,20 @@ class LocalTest {
             "date" to "2026-12-26", "time" to "09:30").getString("text")
         assertEquals("# 2026-12-26\n2026-12-26 09:30", body)
         db.obj("save", "path" to blank.path, "version" to blank.version, "text" to body)
+        assertEquals(body, today().text)
+        val chosen = "雛形/朝.md"
+        db.obj("save", "path" to chosen, "version" to "", "text" to "朝 {{time}}")
+        db.run("createFolder", "path" to "日誌")
+        val custom = NoteOptions("日誌", chosen, "雛形", "YYYY/MM/YYYY-MM-DD")
+        assertEquals(custom, db.noteOptions(custom))
+        assertEquals(custom, db.noteOptions())
+        assertEquals(listOf(chosen), db.list("templateList").strings())
+        val diary = today()
+        assertEquals("日誌/2026/12/2026-12-26.md", diary.path)
+        assertEquals("朝 09:30", diary.text)
+        db.obj("save", "path" to diary.path, "version" to diary.version, "text" to "追記")
+        assertEquals("追記", today().text)
+        db.noteOptions(NoteOptions())
         assertEquals(body, today().text)
     }
 
@@ -73,6 +87,20 @@ class LocalTest {
             assertEquals(setOf("讃岐.md", "別名.md", "本文.md"), (first.items + second.items).map { it.path }.toSet())
             assertTrue(second.next == null)
         }
+    }
+
+    @Test fun nestedTagsAndGraphOpenTheSameIndexedNotes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "links-" + UUID.randomUUID())
+        db.obj("save", "path" to "出発.md", "text" to "日程 #旅/東京\n[[東京]]\n", "version" to "")
+        db.obj("save", "path" to "東京.md", "text" to "到着", "version" to "")
+        db.run("index")
+        val tags = db.list("tags", "query" to "旅", "limit" to 500).objects()
+        assertEquals(1, tags.single { it.getString("tag") == "旅" }.getInt("count"))
+        assertEquals(listOf("出発.md"), db.searchPage("tag:#旅", UUID.randomUUID().toString()).items.map { it.path })
+        val graph = NoteGraph.parse(db.obj("graph", "path" to "出発.md", "depth" to 1, "limit" to 100))
+        assertEquals(setOf("出発.md", "東京.md"), graph.nodes.map { it.path }.toSet())
+        assertTrue(graph.edges.isNotEmpty())
     }
 
     @Test fun nativeLibraryLoadsAndEditsOnlyAfterApproval() {

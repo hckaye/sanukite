@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -25,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -109,6 +111,14 @@ class MainActivity : ComponentActivity() {
             desk.completeOAuth(uri.toString())
         }
     }
+    override fun onStart() {
+        super.onStart()
+        BackgroundSync.enter(applicationContext)
+    }
+    override fun onStop() {
+        BackgroundSync.leave()
+        super.onStop()
+    }
     override fun onResume() {
         super.onResume()
         foreground = true
@@ -122,6 +132,15 @@ class MainActivity : ComponentActivity() {
     }
     override fun onDestroy() { store.close(); super.onDestroy() }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.isAltPressed && desk.ready && !desk.busy &&
+            desk.panel == Panel.CLOSED && (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            editor.snapshot()
+            if (!editor.composing) {
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) desk.back() else desk.forward()
+            }
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.CLOSED && desk.ready && !desk.busy &&
             (event.isCtrlPressed || event.isMetaPressed)) {
             editor.snapshot()
@@ -129,17 +148,26 @@ class MainActivity : ComponentActivity() {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_N -> desk.go()
                 KeyEvent.KEYCODE_O -> desk.showNotes(search = true)
-                KeyEvent.KEYCODE_P -> desk.panel = Panel.COMMANDS
+                KeyEvent.KEYCODE_P -> desk.showCommands(focus = true)
                 KeyEvent.KEYCODE_S -> desk.checkpoint(false)
                 KeyEvent.KEYCODE_TAB -> desk.nextTab(if (event.isShiftPressed) -1 else 1)
                 KeyEvent.KEYCODE_PAGE_UP -> desk.nextTab(-1)
                 KeyEvent.KEYCODE_PAGE_DOWN -> desk.nextTab(1)
                 KeyEvent.KEYCODE_W -> desk.closeTab()
+                KeyEvent.KEYCODE_T -> if (event.isShiftPressed) {
+                    if (desk.canReopen) desk.reopenTab()
+                } else desk.go()
+                in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
+                    val at = if (event.keyCode == KeyEvent.KEYCODE_9) desk.tabs.lastIndex else event.keyCode - KeyEvent.KEYCODE_1
+                    desk.tabs.getOrNull(at)?.let { desk.go(it) }
+                }
+                KeyEvent.KEYCODE_G -> desk.showIndex(Panel.GRAPH)
+                KeyEvent.KEYCODE_SEMICOLON -> desk.panel = Panel.PROPERTIES
                 KeyEvent.KEYCODE_E -> desk.mode = if (desk.mode == Mode.READ) Mode.LIVE else Mode.READ
                 KeyEvent.KEYCODE_COMMA -> desk.panel = Panel.SETTINGS
                 KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_H -> {
                     if (event.keyCode == KeyEvent.KEYCODE_F && event.isShiftPressed) {
-                        desk.showNotes(search = true)
+                        desk.showNotes(search = true, term = if (editor.hasFocus()) desk.selectedQuery() else null)
                     } else {
                         desk.findOpen = true
                         desk.replaceOpen = event.keyCode == KeyEvent.KEYCODE_H && desk.mode != Mode.READ
@@ -212,7 +240,9 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val color = MaterialTheme.colorScheme
     val face = editorTypeface(d.preferences.font)
     val list = rememberLazyListState()
-    var sidebar by rememberSaveable { mutableStateOf(true) }
+    val sidebarList = rememberLazyListState()
+    val prefs = d.preferences
+    val embeds = readingEmbeds(d)
     var renaming by remember(d.note.path, d.vaultName) { mutableStateOf(false) }
     fun checked(run: () -> Unit) {
         editor.snapshot()
@@ -229,9 +259,13 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val attachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) d.attach(uri) { editor.replace(it) }
     }
+    val width = LocalConfiguration.current.screenWidthDp
+    val wide = width >= 800
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        BoxWithConstraints(Modifier.weight(1f)) {
-            val wide = maxWidth >= 800.dp
+        Box(Modifier.weight(1f)) {
+            val bothPanes = width >= 1000
+            val outline = wide && prefs.outline
+            val sidebar = wide && prefs.sidebar && (bothPanes || !outline)
             LaunchedEffect(wide, sidebar, d.restoreList) {
                 val restore = d.restoreList
                 if (restore != null && !restore.sheet && (!wide || !sidebar)) {
@@ -240,15 +274,18 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 }
             }
             Row(Modifier.fillMaxSize()) {
-                if (wide && sidebar) {
+                if (sidebar) {
                     Column(Modifier.width(300.dp).fillMaxHeight().background(color.surfaceContainer).padding(14.dp)) {
-                        Notes(d, rememberLazyListState(), false) { path, from -> checked { d.go(path, from) } }
+                        Notes(d, sidebarList, false) { path, from -> checked { d.go(path, from) } }
                     }
                 }
                 Column(Modifier.weight(1f)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Action(if (wide) tr("Toggle sidebar") else tr("Files"), Icons.Default.Menu) {
-                            if (wide) sidebar = !sidebar else checked { d.showNotes(search = false) }
+                            if (wide) {
+                                if (!sidebar && !bothPanes) prefs.showOutline(false)
+                                prefs.showSidebar(!sidebar)
+                            } else checked { d.showNotes(search = false) }
                         }
                         Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
                             checked { renaming = true }
@@ -272,13 +309,20 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                 }
                             }
                         }
-                        Action(tr("Commands"), Icons.Default.MoreVert) { panel(Panel.COMMANDS) }
+                        Action(tr("Commands"), Icons.Default.MoreVert) { checked { d.showCommands() } }
                     }
                     if (wide && d.tabs.size > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
                     if (d.findOpen) FindBar(d, editor)
-                    AndroidView(factory = { editor }, modifier = Modifier.fillMaxWidth().weight(1f)) {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face)
+                    AndroidView(factory = { editor }, modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally)
+                        .then(if (prefs.limitWidth) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxWidth()) {
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds)
+                    }
+                }
+                if (outline) {
+                    Column(Modifier.width(252.dp).fillMaxHeight().background(color.surfaceContainer).padding(12.dp)
+                        .verticalScroll(rememberScrollState())) {
+                        Outline(d, ::checked) { prefs.showOutline(false) }
                     }
                 }
             }
@@ -310,16 +354,21 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 if (WindowInsets.isImeVisible && !d.findOpen && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
-                    EditorToolbar(editor)
+                    if (prefs.toolbar) EditorToolbar(editor)
                 } else if (!WindowInsets.isImeVisible) {
                     Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack) {
                         checked { if (d.canGoBack) d.back() else d.panel = Panel.NOTES }
+                    }
+                    if (d.canGoForward) Action(tr("Forward"), Icons.AutoMirrored.Filled.ArrowForward) {
+                        checked { d.forward() }
                     }
                     Action(tr("Search"), Icons.Default.Search) { checked { d.showNotes(search = true) } }
                     FilledIconButton(onClick = { checked { d.go() } }, modifier = Modifier.padding(4.dp)) {
                         Icon(Icons.Default.Add, tr("New note"))
                     }
-                    Action(tr("Outline and links"), Icons.AutoMirrored.Filled.List) { panel(Panel.OUTLINE) }
+                    Action(tr("Outline and links"), Icons.AutoMirrored.Filled.List) {
+                        if (wide) prefs.showOutline(!prefs.outline) else panel(Panel.OUTLINE)
+                    }
                     Action(tr("Settings"), Icons.Default.Settings) { panel(Panel.SETTINGS) }
                 }
             }
@@ -333,6 +382,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             dismissButton = { TextButton({ d.settleMissingLink(false) }) { Text(tr("Cancel")) } })
     }
     if (d.panel == Panel.APP) HtmlApp(d)
+    else if (d.panel == Panel.GRAPH) GraphPanel(d)
     else if (d.panel != Panel.CLOSED) {
         ModalBottomSheet(onDismissRequest = d::closePanel,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -340,6 +390,9 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp)) {
                 if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
                 else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
+                else if (d.panel == Panel.TAGS) Tags(d)
+                else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
+                else if (d.panel == Panel.COMMANDS) Commands(d, editor) { attachment.launch(arrayOf("*/*")) }
                 else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
                 else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
                 else if (d.panel == Panel.MISSING) MissingNotes(d)
@@ -350,22 +403,10 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 else Column(Modifier.verticalScroll(key(d.panel) { rememberScrollState() }).padding(bottom = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (d.panel) {
-                        Panel.OUTLINE -> {
-                            Header(tr("Outline"))
-                            for ((title, start) in d.structure.outline) Item(title) { d.jump(start) }
-                            if (d.choices.isNotEmpty()) {
-                                Header(tr("Choose link destination"))
-                                d.choices.forEach { Item(it) { d.chooseLink(it) } }
-                            }
-                            Header(tr("Links"))
-                            d.structure.links.forEach { Item(it) { d.resolve(it) } }
-                            Header(tr("Backlinks ({0})", d.backlinks.size))
-                            d.backlinks.forEach { Item(it) { d.go(it) } }
-                        }
+                        Panel.OUTLINE -> Outline(d, ::checked, d::closePanel)
                         Panel.VAULT -> Vault(d, store)
                         Panel.SETTINGS -> Settings(d, store, face)
                         Panel.SYNC -> Sync(d, store)
-                        Panel.COMMANDS -> Commands(d, editor) { attachment.launch(arrayOf("*/*")) }
                         Panel.AD -> Ads(store)
                         Panel.PREVIEW -> {
                             Header(BundledCommand.MARKDOWN_LIST.title)
@@ -390,6 +431,23 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     }
 }
 
+@Composable
+private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
+    PanelTitle(tr("Outline"), close)
+    for ((title, start) in d.structure.outline) Item(title) { checked { d.jump(start) } }
+    if (d.choices.isNotEmpty()) {
+        Header(tr("Choose link destination"))
+        d.choices.forEach { path -> Item(path) { checked { d.chooseLink(path) } } }
+    }
+    Header(tr("Links"))
+    d.structure.links.forEach { link -> Item(link) { checked { d.resolve(link) } } }
+    Header(tr("Backlinks ({0})", d.backlinks.size))
+    d.backlinks.forEach { path -> Item(path) { checked { d.go(path) } } }
+    UnlinkedMentions(d, checked)
+    Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
+    Item(tr("Graph view")) { checked { d.showIndex(Panel.GRAPH) } }
+}
+
 @Composable internal fun Header(title: String) {
     Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(vertical = 8.dp))
@@ -401,23 +459,15 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
-@Composable private fun Commands(d: Desk, editor: NativeEditor, attach: () -> Unit) {
+private class PaletteAction(val label: String, val enabled: Boolean, val run: () -> Unit)
+
+@Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, attach: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var action by remember { mutableStateOf<FileAction?>(null) }
-    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text(tr("Search commands")) }, leadingIcon = { Icon(Icons.Default.Search, null) })
-    if (query.isBlank()) {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            Mode.entries.forEachIndexed { i, mode ->
-                SegmentedButton(selected = d.mode == mode, shape = SegmentedButtonDefaults.itemShape(i, Mode.entries.size),
-                    onClick = { d.mode = mode; d.closePanel() }) { Text(mode.title) }
-            }
-        }
-    }
-    @Composable fun command(label: String, enabled: Boolean = true, run: () -> Unit) {
+    val commands = mutableListOf<PaletteAction>()
+    fun command(label: String, enabled: Boolean = true, run: () -> Unit) {
         if (!label.contains(query.trim(), ignoreCase = true)) return
-        Text(label, Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = run).padding(vertical = 13.dp),
-            color = if (enabled) LocalContentColor.current else LocalContentColor.current.copy(alpha = .38f))
+        commands.add(PaletteAction(label, enabled && !d.busy, run))
     }
     command(if (d.mode == Mode.READ) tr("Find") else tr("Find and replace")) {
         d.replaceOpen = false
@@ -432,6 +482,27 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     command(tr("Open today’s note")) { d.openDailyNote() }
     if (d.note.version.isNotEmpty()) command(d.bookmarkAction(d.note.path)) { d.toggleBookmark(d.note.path) }
     command(tr("Bookmarks")) { d.panel = Panel.BOOKMARKS }
+    command(tr("Properties")) { d.panel = Panel.PROPERTIES }
+    command(tr("Tags")) { d.showIndex(Panel.TAGS) }
+    command(tr("Graph view")) { d.showIndex(Panel.GRAPH) }
+    command(tr("Outline and links")) { d.panel = Panel.OUTLINE }
+    command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
+    command(tr("New note")) { d.go() }
+    if (!d.external) command(tr("New folder")) { action = FileAction.FOLDER }
+    if (d.canGoBack) command(tr("Back")) { d.closePanel(); d.back() }
+    if (d.canGoForward) command(tr("Forward")) { d.forward() }
+    if (d.tabs.isNotEmpty()) command(tr("Tabs")) { d.panel = Panel.TABS }
+    if (d.note.path in d.tabs) {
+        command(if (d.note.path in d.pinned) tr("Unpin tab") else tr("Pin tab")) {
+            d.pinTab(d.note.path)
+            d.closePanel()
+        }
+        if (d.tabs.any { it != d.note.path && it !in d.pinned }) command(tr("Close other tabs")) {
+            d.closeOtherTabs(d.note.path)
+            d.closePanel()
+        }
+    }
+    if (d.canReopen) command(tr("Reopen closed tab")) { d.reopenTab() }
     if (d.note.version.isNotEmpty()) command(tr("Close tab")) { d.closeTab() }
     val (start, end) = remember(d.display) { minOf(d.cursor, d.cursorEnd) to maxOf(d.cursor, d.cursorEnd) }
     val selected = start in 0 until end && end <= d.source.length
@@ -447,7 +518,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         val canRun = !editor.composing && !d.dirty && !d.busy && (d.mode != Mode.READ || item == BundledCommand.TASK_LIST)
         command(item.title, canRun) { d.command(item, start, end) }
     }
-    if (query.isBlank()) HorizontalDivider()
     if (d.lastApproved != null) command(tr("Undo last change")) { d.undoCommand() }
     command(tr("Pending changes")) { d.openReview(false) }
     command(tr("Approval history")) { d.openReview(true) }
@@ -455,11 +525,58 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     command(tr("Restore deleted notes")) { d.panel = Panel.MISSING }
     if (d.hasSyncHistory) command(tr("Sync history")) { d.panel = Panel.SYNC_HISTORY }
     if (d.dirty) command(tr("Save a copy")) { d.copyRecovery(d.source) }
+    command(tr("Vaults")) { d.panel = Panel.VAULT }
+    command(tr("Sync")) { d.panel = Panel.SYNC }
     command(tr("Settings")) { d.panel = Panel.SETTINGS }
-    if (!d.external && d.note.version.isNotEmpty() && tr("Delete").contains(query.trim(), ignoreCase = true)) {
-        TextButton({ action = FileAction.DELETE }) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+    if (!d.external && d.note.version.isNotEmpty()) command(tr("Delete")) { action = FileAction.DELETE }
+    val focus = remember { FocusRequester() }
+    val keyboard = remember { d.focusCommands }
+    LaunchedEffect(Unit) {
+        if (keyboard) focus.requestFocus()
+        d.focusCommands = false
     }
-    action?.let { FileDialog(d, Entry(d.note.path), it) { action = null } }
+    val list = rememberLazyListState()
+    val available = commands.indices.filter { commands[it].enabled }
+    var active by remember(query) { mutableIntStateOf(0) }
+    val index = available.getOrNull(active) ?: available.firstOrNull()
+    LaunchedEffect(index, query) {
+        if (index != null && list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
+    }
+    ResultField(tr("Search commands"), query, { query = it }, focus,
+        step = { if (available.isNotEmpty()) active = (active + it).mod(available.size) },
+        submit = { if (index != null) commands[index].run() }, escape = d::closePanel) {
+        if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { query = "" }
+    }
+    if (query.isBlank()) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            Mode.entries.forEachIndexed { i, mode ->
+                SegmentedButton(selected = d.mode == mode, shape = SegmentedButtonDefaults.itemShape(i, Mode.entries.size),
+                    onClick = { d.mode = mode; d.closePanel() }) { Text(mode.title) }
+            }
+        }
+    }
+    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+    if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (commands.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+    LazyColumn(Modifier.weight(1f), state = list) {
+        itemsIndexed(commands) { i, item ->
+            val highlight = index == i && (keyboard || query.isNotBlank())
+            Text(item.label, Modifier.fillMaxWidth()
+                .background(if (highlight) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                    MaterialTheme.shapes.small)
+                .clickable(enabled = item.enabled, onClick = item.run).padding(horizontal = 8.dp, vertical = 14.dp),
+                color = when {
+                    !item.enabled -> LocalContentColor.current.copy(alpha = .38f)
+                    item.label == tr("Delete") -> MaterialTheme.colorScheme.error
+                    highlight -> MaterialTheme.colorScheme.onPrimaryContainer
+                    else -> LocalContentColor.current
+                })
+        }
+    }
+    action?.let {
+        val target = if (it == FileAction.FOLDER) Entry("", folder = true) else Entry(d.note.path)
+        FileDialog(d, target, it) { action = null }
+    }
 }
 
 @Composable private fun ColumnScope.CommandListPanel(d: Desk) {
@@ -492,6 +609,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.copyIn(it) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.export(it) }
     var creating by remember { mutableStateOf(false) }
+    var choosingFolder by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(tr("Vaults"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
             style = MaterialTheme.typography.titleLarge)
@@ -515,7 +633,12 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             dismissButton = { TextButton({ creating = false }) { Text(tr("Cancel")) } })
     }
     HorizontalDivider()
-    Item(tr("Open folder")) { live.launch(null) }
+    Item(tr("Open folder")) { choosingFolder = true }
+    if (choosingFolder) AlertDialog(onDismissRequest = { choosingFolder = false },
+        title = { Text(tr("Open folder")) },
+        text = { Text(tr("Your storage provider may also sync settings and other files in this folder.")) },
+        confirmButton = { TextButton({ choosingFolder = false; live.launch(null) }) { Text(tr("Choose folder")) } },
+        dismissButton = { TextButton({ choosingFolder = false }) { Text(tr("Cancel")) } })
     Item(tr("Import a copy")) { choose.launch(null) }
     if (d.hasTree) Item(tr("Import last folder again")) { d.copyIn() }
     Item(tr("Export vault")) { export.launch(null) }
@@ -562,11 +685,16 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton({ d.stopScan() }) { Text(tr("Stop comparison")) }
         } else {
-            Button({ d.scanFolder() }) { Text(tr("Compare entire folder")) }
-            TextButton({ d.sync() }) { Text(tr("Compare current note")) }
-            TextButton({ reconnect.launch(null) }) { Text(tr("Reconnect folder")) }
+            if (d.connection != "Reconnect folder") {
+                Button({ d.scanFolder() }, enabled = !d.busy) { Text(tr("Compare entire folder")) }
+                TextButton({ d.sync() }, enabled = !d.busy && !d.dirty && d.note.version.isNotEmpty()) {
+                    Text(tr("Compare current note"))
+                }
+            }
+            TextButton({ reconnect.launch(null) }, enabled = !d.busy) { Text(tr("Reconnect folder")) }
         }
-        if (d.folderIssues.isNotEmpty()) {
+        if (d.folderIssues.isNotEmpty() && d.connection != "Reconnect folder") {
+            var restoring by remember(d.vaultName, d.folderIssues) { mutableStateOf<FolderIssue?>(null) }
             var page by remember(d.folderIssues) { mutableIntStateOf(0) }
             val pageSize = 20
             Header(tr("Needs review ({0})", d.folderIssues.size))
@@ -579,10 +707,25 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 if (issue.conflict) {
                     Text(tr("The local copy will be renamed. The external file will keep its name."))
                     TextButton({ d.keepBoth(issue.path) }, enabled = !d.scanningFolder && !d.busy) { Text(tr("Keep both")) }
+                } else if (issue.missing != null) {
+                    TextButton({ restoring = issue }, enabled = !d.scanningFolder && !d.busy) {
+                        Text(if (issue.missing.external) tr("Restore to external folder") else tr("Restore on this device"))
+                    }
                 } else Text(issue.reason ?: tr("Check the destination and finish editing before comparing again."))
             }
+            restoring?.let { issue ->
+                AlertDialog(onDismissRequest = { restoring = null },
+                    title = { Text(if (issue.missing?.external == true)
+                        tr("Restore “{0}” in the external folder?", issue.path)
+                    else tr("Restore “{0}” on this device?", issue.path)) },
+                    confirmButton = { TextButton({
+                        restoring = null
+                        d.restoreFolderFile(issue)
+                    }, enabled = !d.busy && !d.scanningFolder) { Text(tr("Restore")) } },
+                    dismissButton = { TextButton({ restoring = null }) { Text(tr("Cancel")) } })
+            }
         }
-        TextButton({ d.detachTree() }) { Text(tr("Disconnect and keep local copy")) }
+        TextButton({ d.detachTree() }, enabled = !d.scanningFolder && !d.busy) { Text(tr("Disconnect and keep local copy")) }
         return
     }
     if (d.linked) SyncSummary(d)

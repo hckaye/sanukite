@@ -36,7 +36,10 @@ pub(crate) struct Desktop {
     pub outline: gtk::Box,
     pub links: gtk::Box,
     pub back_refs: gtk::Box,
+    pub mentions: search::Mentions,
     pub stats: gtk::Label,
+    pub export_status: gtk::Box,
+    pub exporting: Cell<bool>,
     pub state: gtk::Button,
     pub banner: gtk::Label,
     pub suggestions: gtk::Box,
@@ -52,6 +55,8 @@ pub(crate) struct Desktop {
     pub typography: gtk::CssProvider,
     pub page: RefCell<Page>,
     pub previous: RefCell<Vec<ReturnPoint>>,
+    pub forward: RefCell<Vec<ReturnPoint>>,
+    pub closed: RefCell<Vec<ClosedTab>>,
     pub return_result: RefCell<Option<String>>,
     pub activate_query: Cell<bool>,
     pub filenames: RefCell<Vec<String>>,
@@ -294,7 +299,11 @@ pub(crate) fn start(app: &gtk::Application) {
     folder.add_css_class("flat");
     folder.set_tooltip_text(Some(t("New folder   Ctrl+Shift+N")));
     let section = gtk::Box::new(Horizontal, 4);
+    let tags = button("#", t("Tags"));
+    let graph = button("◎", t("Graph view"));
     section.append(&label);
+    section.append(&tags);
+    section.append(&graph);
     section.append(&folder);
     rail.append(&section);
     let results = gtk::StringList::new(&[]);
@@ -318,6 +327,7 @@ pub(crate) fn start(app: &gtk::Application) {
     toolbar.add_css_class("toolbar");
     let left = button("☰", t("Sidebar"));
     let back = button("←", t("Back   Alt+←"));
+    let forward = button("→", t("Forward   Alt+→"));
     let right = button("☷", t("Outline and links"));
     // DejaVu Sans has this square. It has no U+26F6, the square with four corners that stood
     // here, and a system with no other font for that character drew a box with its number.
@@ -344,6 +354,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .build();
     toolbar.append(&left);
     toolbar.append(&back);
+    toolbar.append(&forward);
     toolbar.append(&strip);
     toolbar.append(&mode);
     toolbar.append(&focus);
@@ -401,6 +412,7 @@ pub(crate) fn start(app: &gtk::Application) {
     notes.append(Some(t("Open today's note")), Some("win.daily-note"));
     notes.append(Some(t("Bookmarks")), Some("win.bookmarks"));
     notes.append(Some(t("Insert template…")), Some("win.template"));
+    notes.append(Some(t("Properties")), Some("win.properties"));
     extra.append_section(None, &notes);
     edit.set_extra_menu(Some(&extra));
     let find = find::FindBar::new(&text);
@@ -458,6 +470,8 @@ pub(crate) fn start(app: &gtk::Application) {
         sections.append(&l);
         sections.append(block);
     }
+    let mentions = search::Mentions::new();
+    sections.append(&mentions.expander);
     summary.append(&scroll(&sections));
     let panes = with_sidebar(&summary, &page, false);
     main.append(&panes);
@@ -471,6 +485,12 @@ pub(crate) fn start(app: &gtk::Application) {
         .height_request(160)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    let upper = Cell::new(0.0);
+    screen.vadjustment().connect_upper_notify(move |scroll| {
+        if upper.replace(scroll.upper()) <= scroll.value() + scroll.page_size() + 4.0 {
+            scroll.set_value(scroll.upper() - scroll.page_size());
+        }
+    });
     let composer = gtk::Box::new(Horizontal, 6);
     let prompt = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -489,7 +509,7 @@ pub(crate) fn start(app: &gtk::Application) {
     app_request.set_tooltip_text(Some(t("Review files before saving.")));
     app_request.set_valign(gtk::Align::End);
     composer.append(&app_request);
-    let send = button(t("Send"), t("Send to AI"));
+    let send = button(t("Send"), t("Send   Ctrl+Enter"));
     send.add_css_class("suggested-action");
     composer.append(&send);
     chat.append(&screen);
@@ -501,9 +521,12 @@ pub(crate) fn start(app: &gtk::Application) {
     speak_as(&ai, t("AI assistant"));
     let stats = caption("");
     stats.set_hexpand(true);
+    let export_status = gtk::Box::new(Horizontal, 4);
+    export_status.set_visible(false);
     let state = button(t("Starting"), t("Save and sync"));
     status_bar.append(&ai);
     status_bar.append(&stats);
+    status_bar.append(&export_status);
     status_bar.append(&state);
     main.append(&status_bar);
     let layout = with_sidebar(&rail, &main, true);
@@ -535,7 +558,10 @@ pub(crate) fn start(app: &gtk::Application) {
         outline,
         links,
         back_refs,
+        mentions,
         stats,
+        export_status,
+        exporting: Cell::new(false),
         state,
         banner,
         suggestions,
@@ -551,6 +577,8 @@ pub(crate) fn start(app: &gtk::Application) {
         typography,
         page: Default::default(),
         previous: Default::default(),
+        forward: Default::default(),
+        closed: Default::default(),
         return_result: Default::default(),
         activate_query: Default::default(),
         filenames: Default::default(),
@@ -653,6 +681,8 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&preferences_button, "settings");
     ui.wire(&create, "new");
     ui.wire(&folder, "new-folder");
+    ui.wire(&tags, "tags");
+    ui.wire(&graph, "graph");
     ui.wire(&palette, "commands");
     ui.wire(&changes, "changes");
     ui.wire(&drafts, "recovery");
@@ -660,6 +690,7 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&right, "details");
     ui.wire(&focus, "focus");
     ui.wire(&back, "back");
+    ui.wire(&forward, "forward");
     ui.wire(&link, "link");
     ui.wire(&attach, "attach");
     ui.wire(&task, "task");

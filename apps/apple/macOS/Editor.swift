@@ -24,6 +24,7 @@ struct Editor: NSViewRepresentable {
     @ObservedObject var desk: Desk
     @EnvironmentObject private var preferences: EditorPreferences
     var preview = false
+    var reading: EmbeddedReading? = nil
     func makeCoordinator() -> Coordinator { Coordinator(desk, preview: preview) }
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -34,8 +35,8 @@ struct Editor: NSViewRepresentable {
             coordinator?.activate(at: index, command: command) ?? false
         }
         editor.isRichText = false
-        editor.isEditable = !preview
-        editor.allowsUndo = !preview
+        editor.isEditable = !preview && reading == nil
+        editor.allowsUndo = !preview && reading == nil
         editor.usesFindBar = true
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
@@ -54,8 +55,11 @@ struct Editor: NSViewRepresentable {
         context.coordinator.view = editor
         if !preview {
             desk.editor?.capture()
-            if let storage = editor.textStorage { context.coordinator.buffer.observe(storage) }
-            desk.editor = context.coordinator
+            if reading != nil { desk.reader = context.coordinator }
+            else {
+                if let storage = editor.textStorage { context.coordinator.buffer.observe(storage) }
+                desk.editor = context.coordinator
+            }
         }
         return scroll
     }
@@ -71,9 +75,11 @@ struct Editor: NSViewRepresentable {
         view.setAccessibilityLabel(preview ? tr("Preview") : tr("Note Body"))
         c.applying = true
         defer { c.applying = false }
+        let updated = c.reading?.id != reading?.id
         if preview {
             guard !desk.composing, !desk.needsSnapshot else { return }
-            if c.document != desk.document || c.lastPaint != desk.paint || c.typography != preferences.typography {
+            if updated || c.document != desk.document || c.lastPaint != desk.paint || c.typography != preferences.typography {
+                c.reading = reading
                 let switched = c.loaded != desk.textGeneration
                 c.document = desk.document
                 c.loaded = desk.textGeneration
@@ -81,27 +87,38 @@ struct Editor: NSViewRepresentable {
                 c.typography = preferences.typography
                 c.mode = .read
                 let y = switched ? desk.scroll : view.visibleRect.minY
-                if switched || view.string != desk.source { view.string = desk.source }
+                let content = reading?.text ?? desk.source
+                if switched || updated || view.string != content { view.string = content }
                 c.decorate()
                 scroll.contentView.scroll(to: CGPoint(x: 0, y: y))
             }
             return
         }
-        let fresh = c.document != desk.document
+        c.reading = reading
+        let covered = reading == nil && desk.mode == .read && desk.reading != nil
+        let uncovered = c.covered && !covered
+        let fresh = c.document != desk.document || updated || uncovered
+        c.covered = covered
         if fresh {
             c.document = desk.document
-            if c.loaded != desk.textGeneration {
+            if c.loaded != desk.textGeneration || updated {
                 c.loaded = desk.textGeneration
-                view.string = desk.source
-                view.undoManager?.removeAllActions()
-                c.buffer.reset(length: view.textStorage?.length ?? 0)
+                view.string = reading?.text ?? desk.source
+                if reading == nil {
+                    view.undoManager?.removeAllActions()
+                    c.buffer.reset(length: view.textStorage?.length ?? 0)
+                }
             }
-            view.setSelectedRange(desk.selection)
-            if desk.scroll > 0 { scroll.contentView.scroll(to: CGPoint(x: 0, y: desk.scroll)) }
-            else { view.scrollRangeToVisible(desk.selection) }
-            if desk.ready { view.window?.makeFirstResponder(view) }
+            let selected = reading?.displayRange(desk.selection) ?? desk.selection
+            view.setSelectedRange(selected)
+            let shifted = selected != desk.selection || (uncovered && selected.location > 0)
+            if desk.scroll > 0 && !shifted {
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: desk.scroll))
+            } else { view.scrollRangeToVisible(selected) }
+            if desk.ready && !covered { view.window?.makeFirstResponder(view) }
         }
-        if view.isEditable != desk.editable { view.isEditable = desk.editable }
+        let editable = reading == nil && desk.editable
+        if view.isEditable != editable { view.isEditable = editable }
         if fresh || c.lastPaint != desk.paint || desk.mode != c.mode || c.typography != preferences.typography {
             c.typography = preferences.typography
             c.lastPaint = desk.paint
@@ -118,30 +135,40 @@ struct Editor: NSViewRepresentable {
         var loaded = -1
         var lastPaint = -1
         var mode: Editing?
+        var reading: EmbeddedReading?
+        var covered = false
         var applying = false
         let buffer = EditorBuffer()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
         init(_ desk: Desk, preview: Bool) { self.desk = desk; self.preview = preview }
         func textDidChange(_ notification: Notification) {
-            guard let view, let storage = view.textStorage, !applying, document == desk.document,
+            guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,
                   desk.editor === self else { return }
             buffer.changed(desk, in: storage, marked: view.hasMarkedText())
         }
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let view, !applying, document == desk.document, desk.editor === self else { return }
-            desk.selection = view.selectedRange()
+            desk.selection = reading?.sourceRange(view.selectedRange()) ?? view.selectedRange()
             if desk.composing && !view.hasMarkedText() { textDidChange(notification) }
         }
         // Tab accepts the first link candidate. Otherwise the text view inserts the tab itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            guard commandSelector == #selector(NSResponder.insertTab(_:)), !applying, document == desk.document,
-                  desk.editor === self, !textView.hasMarkedText() else { return false }
-            return desk.completeFirst(at: textView.selectedRange())
+            guard !applying, document == desk.document, desk.editor === self, desk.editable,
+                  !textView.hasMarkedText() else { return false }
+            if commandSelector == #selector(NSStandardKeyBindingResponding.insertBacktab(_:)) {
+                desk.editLines(.outdent)
+                return true
+            }
+            guard commandSelector == #selector(NSStandardKeyBindingResponding.insertTab(_:)) else { return false }
+            if desk.completeFirst(at: textView.selectedRange()) { return true }
+            guard textView.selectedRange().length > 0 else { return false }
+            desk.editLines(.indent)
+            return true
         }
         @objc func scrolled(_ notification: Notification) {
             guard let view, !applying else { return }
-            if !preview { desk.scroll = view.visibleRect.minY }
+            if !preview && desk.editor === self { desk.scroll = view.visibleRect.minY }
             guard let storage = view.textStorage, storage.length > Markdown.windowThreshold, scrollTask == nil else { return }
             scrollTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(45))
@@ -156,12 +183,13 @@ struct Editor: NSViewRepresentable {
         func capture() {
             guard let view, let storage = view.textStorage, !applying, document == desk.document,
                   desk.editor === self else { return }
-            desk.selection = view.selectedRange()
+            desk.selection = reading?.sourceRange(view.selectedRange()) ?? view.selectedRange()
             desk.scroll = view.visibleRect.minY
+            guard reading == nil else { return }
             buffer.capture(desk, in: storage, marked: view.hasMarkedText())
         }
         func insert(_ value: String, completion: Bool) {
-            guard let view, !view.hasMarkedText(), desk.editable else { return }
+            guard reading == nil, let view, !view.hasMarkedText(), desk.editable else { return }
             // SwiftUI brings the state of the desk to the view later, and a text view that is not
             // editable refuses every change. An insertion just after the desk stops being busy
             // would find the view still read-only.
@@ -175,7 +203,28 @@ struct Editor: NSViewRepresentable {
             }
             view.insertText(value, replacementRange: selection)
         }
+        func replace(_ edit: NoteEdit) -> Bool {
+            guard let view, let storage = view.textStorage, !applying, document == desk.document,
+                  desk.editor === self, desk.editable, !view.hasMarkedText(),
+                  NSMaxRange(edit.range) <= storage.length else { return false }
+            let length = storage.length
+            applying = true
+            if !view.isEditable { view.isEditable = true }
+            view.breakUndoCoalescing()
+            view.insertText(edit.replacement, replacementRange: edit.range)
+            view.breakUndoCoalescing()
+            let applied = edit.applied(to: storage.mutableString, originalLength: length)
+            if applied {
+                view.setSelectedRange(edit.selection)
+                view.scrollRangeToVisible(edit.selection)
+            }
+            applying = false
+            if applied || !storage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
+            capture()
+            return applied
+        }
         func undo() { view?.undoManager?.undo() }
+        func redo() { view?.undoManager?.redo() }
         func focus() {
             if let view { view.window?.makeFirstResponder(view) }
         }
@@ -183,7 +232,12 @@ struct Editor: NSViewRepresentable {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
                   desk.annotationsReady, !view.hasMarkedText() else { return false }
             if preview || desk.mode == .read || command {
-                guard let link = desk.structure.links.first(where: { $0.start <= index && index < $0.end })
+                let parsed = reading?.markdown ?? desk.structure
+                if let storage = view.textStorage, let tag = parsed.tag(at: index, in: storage.mutableString) {
+                    desk.searchTag(tag)
+                    return true
+                }
+                guard let link = parsed.links.first(where: { $0.start <= index && index < $0.end })
                 else { return false }
                 desk.resolve(link.target)
                 return true
@@ -213,8 +267,9 @@ struct Editor: NSViewRepresentable {
                         view.characterIndexForInsertion(at: NSPoint(x: rect.maxX, y: rect.maxY)))
             }
             guard let window = target else { return }
-            let markdown = mode != .source && desk.annotationsReady ? desk.structure : nil
-            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown, reading: mode == .read)
+            let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
+            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
+                                                     reading: mode == .read, embeds: reading?.blocks ?? [])
         }
     }
 }

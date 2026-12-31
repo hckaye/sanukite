@@ -1,6 +1,34 @@
 use super::*;
+use std::collections::HashMap;
 
 const LIMIT: usize = 50;
+
+#[derive(Clone, Deserialize)]
+struct Tag {
+    tag: String,
+    count: usize,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchHit {
+    match_start: usize,
+    match_end: usize,
+    match_text: String,
+}
+
+impl SearchHit {
+    fn range(&self, source: &str) -> Option<(i32, i32)> {
+        // The index may be older than the file in the editor.
+        if self.match_text.is_empty()
+            || source.get(self.match_start..self.match_end)? != self.match_text
+        {
+            return None;
+        }
+        let start = source[..self.match_start].chars().count() as i32;
+        Some((start, start + self.match_text.chars().count() as i32))
+    }
+}
 
 // Store opaque cursors rather than note bodies. Back navigation and multiple
 // notes opened from a page share the same trail of preceding cursors.
@@ -11,9 +39,41 @@ pub(crate) struct Position {
     offset: usize,
 }
 
+impl Position {
+    fn after(&self, cursor: String, count: usize) -> Self {
+        Self {
+            cursor,
+            offset: self.offset + count,
+            previous: Some(Rc::new(self.clone())),
+        }
+    }
+}
+
+pub(crate) struct Mentions {
+    pub expander: gtk::Expander,
+    rows: gtk::Box,
+    pending: RefCell<Option<String>>,
+}
+
+impl Mentions {
+    pub fn new() -> Self {
+        let expander = gtk::Expander::new(Some(t("Unlinked mentions")));
+        expander.set_margin_top(12);
+        expander.set_visible(false);
+        let rows = gtk::Box::new(Vertical, 4);
+        expander.set_child(Some(&rows));
+        Self {
+            expander,
+            rows,
+            pending: Default::default(),
+        }
+    }
+}
+
 pub(crate) struct Pager {
     pub position: RefCell<Position>,
     pub scroller: gtk::ScrolledWindow,
+    hits: RefCell<HashMap<String, SearchHit>>,
     next: RefCell<Option<String>>,
     queued: Cell<bool>,
     epoch: Cell<u64>,
@@ -41,6 +101,7 @@ impl Pager {
         rail.append(&row);
         Self {
             scroller,
+            hits: Default::default(),
             row,
             range,
             prev_button,
@@ -61,7 +122,70 @@ impl Pager {
 }
 
 impl Ui {
+    pub fn show_search(&self, initial: Option<&str>) {
+        self.rail.set_visible(true);
+        if let Some(text) = initial {
+            self.query.set_text(text);
+        }
+        self.query.grab_focus();
+        self.query.select_region(0, -1);
+    }
+
+    pub fn search_selection(&self) {
+        let buffer = if self.mode.get() == Mode::Read || self.reader.has_focus() {
+            self.reader.buffer()
+        } else {
+            self.text.clone().upcast::<gtk::TextBuffer>()
+        };
+        let selected = buffer.selection_bounds().and_then(|(a, b)| {
+            (b.offset() - a.offset() <= 4096).then(|| buffer.text(&a, &b, false))
+        });
+        self.show_search(
+            selected
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains(['\n', '\r'])),
+        );
+    }
+
+    pub async fn browse_tags(&self) -> Result<()> {
+        let root = self.root();
+        let tags: Vec<Tag> =
+            serde_json::from_value(self.call("tags", json!({"limit":500})).await?)?;
+        if root != self.root() {
+            return Ok(());
+        }
+        if tags.is_empty() {
+            self.report(t("No tags."));
+        } else {
+            let labels = tags
+                .iter()
+                .map(|tag| format!("#{}    {}", tag.tag, tag.count))
+                .collect();
+            if let Some(index) = self.pick(t("Tags"), labels).await
+                && root == self.root()
+            {
+                self.show_search(Some(&format!("tag:#{}", tags[index].tag)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn search_match(&self, query: &str, page: &Page) -> Option<(i32, i32)> {
+        if query.trim().is_empty() || query != self.query.text().as_str() {
+            return None;
+        }
+        self.pager.hits.borrow().get(&page.path)?.range(&page.text)
+    }
+
     pub fn wire_search(&self) {
+        let ui = self.clone();
+        self.mentions
+            .expander
+            .connect_expanded_notify(move |_| ui.refresh_mentions());
+        let ui = self.clone();
+        self.summary
+            .connect_visible_notify(move |_| ui.refresh_mentions());
         let ui = self.clone();
         self.query.connect_changed(move |entry| {
             ui.reset_results(Position::default());
@@ -99,6 +223,11 @@ impl Ui {
         let ui = self.clone();
         self.query.connect_next_match(move |_| ui.step_result(1));
         let ui = self.clone();
+        self.query.connect_stop_search(move |field| {
+            field.set_text("");
+            ui.focus_document();
+        });
+        let ui = self.clone();
         self.query
             .connect_previous_match(move |_| ui.step_result(-1));
         let ui = self.clone();
@@ -127,7 +256,7 @@ impl Ui {
     }
 
     pub fn reset_results(&self, position: Position) {
-        self.cancel_search();
+        self.cancel_search(&self.search_id);
         self.pager.queued.set(false);
         self.pager.epoch.set(self.pager.epoch.get().wrapping_add(1));
         self.pager.position.replace(position);
@@ -138,6 +267,7 @@ impl Ui {
         self.pager.controls(t("Searching…"), true);
         self.activate_query.set(false);
         self.return_result.take();
+        self.pager.hits.borrow_mut().clear();
         self.paths.borrow_mut().clear();
         self.results.splice(0, self.results.n_items(), &[]);
         self.pager.scroller.vadjustment().set_value(0.0);
@@ -152,11 +282,7 @@ impl Ui {
             let Some(cursor) = self.pager.next.take() else {
                 return;
             };
-            Position {
-                cursor,
-                offset: current.offset + self.paths.borrow().len(),
-                previous: Some(Rc::new(current)),
-            }
+            current.after(cursor, self.paths.borrow().len())
         } else if let Some(previous) = current.previous {
             (*previous).clone()
         } else {
@@ -228,8 +354,8 @@ impl Ui {
         });
     }
 
-    fn cancel_search(&self) {
-        if let Some(id) = self.search_id.take() {
+    fn cancel_search(&self, active: &RefCell<Option<String>>) {
+        if let Some(id) = active.take() {
             self.spawn(move |ui| async move {
                 ui.call("cancelSearch", json!({"searchId":id})).await?;
                 Ok(())
@@ -237,9 +363,110 @@ impl Ui {
         }
     }
 
+    pub fn clear_mentions(&self) {
+        self.cancel_search(&self.mentions.pending);
+        clear(&self.mentions.rows);
+    }
+
+    pub fn refresh_mentions(&self) {
+        self.request_mentions(Position::default());
+    }
+
+    fn request_mentions(&self, position: Position) {
+        self.clear_mentions();
+        if !self.summary.is_visible()
+            || !self.mentions.expander.is_expanded()
+            || self.page.borrow().version.is_empty()
+        {
+            return;
+        }
+        let path = self.page.borrow().path.clone();
+        let root = self.root();
+        let id = glib::uuid_string_random().to_string();
+        self.mentions.pending.replace(Some(id.clone()));
+        self.mentions.rows.append(&caption(t("Searching…")));
+        self.spawn(move |ui| async move {
+            let result = Self::call_at(
+                &root,
+                "mentions",
+                json!({
+                    "path":path, "limit": 10, "cursor":position.cursor, "searchId":id
+                }),
+            )
+            .await;
+            if ui.mentions.pending.borrow().as_ref() != Some(&id)
+                || ui.root() != root
+                || ui.page.borrow().path != path
+                || ui.close.get()
+            {
+                return Ok(());
+            }
+            ui.mentions.pending.take();
+            let rows = &ui.mentions.rows;
+            clear(rows);
+            let answer = result?;
+            let items = answer["items"]
+                .as_array()
+                .context(t("Could not load search results."))?;
+            if items.is_empty() {
+                rows.append(&caption(t("No matches")));
+            }
+            for item in items {
+                let Some(note) = item["path"].as_str() else {
+                    continue;
+                };
+                let hit = serde_json::from_value::<SearchHit>(item.clone()).ok();
+                let snippet = item["snippet"].as_str().unwrap_or("").replace('\n', " ");
+                let row = button("", &format!("{note}\n{snippet}"));
+                let labels = gtk::Box::new(Vertical, 3);
+                let name = caption(note);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                labels.append(&name);
+                let context = caption(&snippet);
+                context.set_wrap(true);
+                context.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                context.set_lines(3);
+                context.add_css_class("dim-label");
+                labels.append(&context);
+                row.set_child(Some(&labels));
+                let target = note.to_string();
+                let owner = ui.clone();
+                row.connect_clicked(move |_| {
+                    let note = target.clone();
+                    let hit = hit.clone();
+                    owner.transition(move |ui| async move {
+                        let page = ui.read(&note).await?;
+                        let selection = hit.and_then(|hit| hit.range(&page.text));
+                        ui.navigate_to(page, "", None, selection).await
+                    });
+                });
+                rows.append(&row);
+            }
+            let next = answer["next"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(|c| position.after(c.to_owned(), items.len()));
+            let previous = position.previous.map(|p| (*p).clone());
+            if previous.is_some() || next.is_some() {
+                let controls = gtk::Box::new(Horizontal, 4);
+                for (label, target) in [(t("Previous"), previous), (t("Next"), next)] {
+                    let control = button(label, label);
+                    control.set_sensitive(target.is_some());
+                    if let Some(target) = target {
+                        let owner = ui.clone();
+                        control.connect_clicked(move |_| owner.request_mentions(target.clone()));
+                    }
+                    controls.append(&control);
+                }
+                rows.append(&controls);
+            }
+            Ok(())
+        });
+    }
+
     pub async fn search(&self) -> Result<()> {
         self.pager.queued.set(false);
-        self.cancel_search();
+        self.cancel_search(&self.search_id);
         let query = self.query.text();
         if query.trim().is_empty() {
             self.show_filenames();
@@ -269,12 +496,16 @@ impl Ui {
         })?;
         let mut items = vec![];
         let mut paths = vec![];
+        let mut hits = HashMap::new();
         for item in response["items"]
             .as_array()
             .context(t("Could not load search results."))?
         {
             let path = item["path"].as_str().context(t("Missing note path."))?;
             paths.push(path.to_string());
+            if let Ok(hit) = serde_json::from_value::<SearchHit>(item.clone()) {
+                hits.insert(path.to_owned(), hit);
+            }
             items.push(format!(
                 "{path}\n{}",
                 item["snippet"].as_str().unwrap_or("").replace('\n', " ")
@@ -284,6 +515,7 @@ impl Ui {
             .selected_path()
             .or_else(|| self.return_result.borrow().clone());
         let count = paths.len();
+        self.pager.hits.replace(hits);
         self.paths.replace(paths);
         self.results.splice(
             0,
@@ -317,5 +549,22 @@ impl Ui {
             self.open_result();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_ranges_use_gtk_offsets_and_reject_stale_or_invalid_text() {
+        let hit: SearchHit = serde_json::from_value(json!({
+            "matchStart": 7, "matchEnd": 13, "matchText": "会議"
+        }))
+        .unwrap();
+        assert_eq!(hit.range("前🥞会議室"), Some((2, 4)));
+        assert_eq!(hit.range("前🥞仕事中"), None);
+        assert_eq!(hit.range("前🥞🥞会議"), None);
+        assert_eq!(hit.range("短文"), None);
     }
 }

@@ -64,6 +64,32 @@ test("an in-flight put reserves quota; a concurrent stale put cannot commit",()=
   db.exec("UPDATE pending SET size=?",CAPACITY-110)
   assert.throws(()=>db.reserve({...b,base:seq},5),{status:413})
 })
+test("history cleanup binds the preview to old versions and preserves live files in both vaults",()=>{
+  const db=new Ledger(storage())
+  db.record(receipt)
+  const put=(vault,base=0)=>{
+    const c={...newChange(),vault,base}
+    const {blob}=db.reserve(c,20)
+    return {seq:db.commit(c,blob),blob,key:c.keyid}
+  }
+  const a=put(1),b=put(2),c=put(1,a.seq),d=put(2,b.seq)
+  const preview=db.historyPreview(1,a.key)
+  assert.deepEqual(preview,{count:1,bytes:100,through:c.seq})
+  assert.throws(()=>db.clearHistory(1,"f".repeat(64),preview),{status:409})
+  assert.throws(()=>db.clearHistory(1,a.key,preview,expiry+1),{status:402})
+  const current=put(1,c.seq)
+  assert.throws(()=>db.clearHistory(1,a.key,preview),{status:409})
+  db.exec("UPDATE versions SET backed=1 WHERE seq=?",c.seq)
+  const updated=db.historyPreview(1,a.key)
+  assert.deepEqual(db.clearHistory(1,a.key,updated),{count:2,bytes:200,through:current.seq})
+  assert.equal(db.publicProfile().used,300)
+  assert.equal(db.changes(1,a.key,0)[0].seq,current.seq)
+  assert.equal(db.changes(2,b.key,0)[0].seq,d.seq)
+  assert.equal(db.historyPreview(2,b.key).count,1)
+  assert.equal(db.one("SELECT backed FROM purge WHERE blob=?",a.blob).backed,0)
+  assert.equal(db.one("SELECT backed FROM purge WHERE blob=?",c.blob).backed,1)
+  assert.throws(()=>db.clearHistory(1,a.key,updated),{status:409})
+})
 test("recoverable history, operation budgets and read-only grace",()=>{
   const db=new Ledger(storage())
   db.record(receipt)

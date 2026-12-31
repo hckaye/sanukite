@@ -33,7 +33,11 @@ PC 版の配置例。左右のサイドバーは境界をドラッグして幅�
 | 書体の変更 | [Obsidian の外観設定](https://obsidian.md/help/settings) | 設定で本文のフォントと文字サイズを変更する。Windows ではコード用の書体を別に選べる。 |
 | 設定の検索と復元 | [VS Code の設定](https://code.visualstudio.com/docs/configure/settings) | [Windows の設定画面](images/windows-settings.png)で「フォント」などの項目名を検索できる。既定値に戻すボタンは変更した項目の横に表示する。 |
 | 本文の検索と置換 | [VS Code の検索と置換](https://code.visualstudio.com/docs/editing/codebasics) | Windows と Linux では Ctrl+F で本文を検索し、Ctrl+H で置換する。保管庫全体の検索とは別に開く。 |
-| 毎日の記録 | Obsidian の[デイリーノート](https://obsidian.md/help/plugins/daily-notes)、[テンプレート](https://obsidian.md/help/plugins/templates)、[ブックマーク](https://obsidian.md/help/Plugins/Bookmarks) | 「今日のノートを開く」で保管庫直下の日付ファイルを開く。ひな形は「テンプレートを挿入」から選ぶ。ブックマークは保管庫ごとに端末内に保存する。 |
+| 毎日の記録 | Obsidian の[デイリーノート](https://obsidian.md/help/plugins/daily-notes)、[テンプレート](https://obsidian.md/help/plugins/templates)、[ブックマーク](https://obsidian.md/help/Plugins/Bookmarks) | 保存先と日付の書式を設定できる。ひな形はその日のノートを作るときだけ使う。ブックマークと設定は端末内に保管庫ごとに保存する。 |
+| ノートを開く | [Obsidian のクイックスイッチャー](https://obsidian.md/help/plugins/quick-switcher) | Windows では Ctrl+O でファイル名や別名を探し、Ctrl+Shift+F で本文も検索する。 |
+| 検索・絞り込み | Obsidian の[検索](https://obsidian.md/help/plugins/search)、[タグ](https://obsidian.md/help/plugins/tags)、[プロパティ](https://obsidian.md/help/properties) | フォルダー、タグ、プロパティ、未完了のタスクを組み合わせて絞り込める。結果を開くと本文の該当箇所へ移動する。 |
+| ノートのつながり | Obsidian の[グラフ](https://obsidian.md/help/plugins/graph)、[バックリンク](https://obsidian.md/help/plugins/backlinks)、[埋め込み](https://obsidian.md/help/embeds) | 保管庫全体と、現在のノートを起点としたグラフを表示する。バックリンク欄ではリンクにしていない言及も探せる。閲覧時に別のノートの本文、見出し以下、指定ブロックを表示できる。 |
+| タブとキーの割り当て | [Obsidian のタブ](https://obsidian.md/help/tabs)、[VS Code のキーボードショートカット](https://code.visualstudio.com/docs/configure/keybindings) | Windows ではドラッグとキーでタブを並べ替えられる。設定画面でキーを割り当て、競合を確認したり既定値に戻したりできる。 |
 
 Windows では本文とプレビューにペインの幅を使う。「設定」→「エディター」→「行の幅を制限」をオンにすると、広い画面では本文を中央に寄せる。既定値はオフ。保存済みの設定は引き継ぐ。
 

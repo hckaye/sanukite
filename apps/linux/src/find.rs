@@ -8,6 +8,7 @@ pub(crate) struct FindBar {
     expand: gtk::ToggleButton,
     case: gtk::ToggleButton,
     words: gtk::ToggleButton,
+    regex: gtk::ToggleButton,
     previous: gtk::Button,
     next: gtk::Button,
     replace: gtk::Button,
@@ -44,6 +45,7 @@ impl FindBar {
         counter.add_css_class("counter");
         let case = toggle("Aa", t("Match case"));
         let words = toggle("↔", t("Whole words"));
+        let regex = toggle(".*", t("Regular expression"));
         let previous = button("↑", t("Previous match   Shift+Enter"));
         let next = button("↓", t("Next match   Enter"));
         let close = button("×", t("Close   Esc"));
@@ -52,6 +54,7 @@ impl FindBar {
         row.append(&counter);
         row.append(&case);
         row.append(&words);
+        row.append(&regex);
         row.append(&previous);
         row.append(&next);
         row.append(&close);
@@ -77,6 +80,7 @@ impl FindBar {
             expand,
             case,
             words,
+            regex,
             previous,
             next,
             replace,
@@ -102,7 +106,7 @@ impl Ui {
         f.query.connect_changed(move |_| ui.find_changed());
         let ui = self.clone();
         f.query.connect_activate(move |_| ui.find_next(true));
-        for option in [&f.case, &f.words] {
+        for option in [&f.case, &f.words, &f.regex] {
             let ui = self.clone();
             option.connect_toggled(move |_| ui.find_changed());
         }
@@ -234,6 +238,7 @@ impl Ui {
         let settings = f.context.settings();
         settings.set_case_sensitive(f.case.is_active());
         settings.set_at_word_boundaries(f.words.is_active());
+        settings.set_regex_enabled(f.regex.is_active());
         settings.set_search_text((!query.is_empty()).then_some(query.as_str()));
         if !query.is_empty() {
             self.select_match(true, true);
@@ -248,10 +253,13 @@ impl Ui {
         }
         let count = f.context.occurrences_count();
         let empty = f.query.text().is_empty();
+        let invalid = f.regex.is_active() && !empty && f.context.regex_error().is_some();
         for b in [&f.previous, &f.next, &f.replace, &f.all] {
-            b.set_sensitive(!empty && count != 0);
+            b.set_sensitive(!invalid && !empty && count != 0);
         }
-        if empty || count < 0 {
+        if invalid {
+            f.counter.set_text(t("Invalid regex"));
+        } else if empty || count < 0 {
             f.counter.set_text("");
         } else if count == 0 {
             f.counter.set_text(t("No matches"));
@@ -274,6 +282,9 @@ impl Ui {
 
     fn select_match(&self, forward: bool, include_current: bool) {
         let context = &self.find.context;
+        if context.regex_error().is_some() {
+            return;
+        }
         let at = match self.text.selection_bounds() {
             Some((_, b)) if forward && !include_current => b,
             Some((a, _)) => a,
@@ -287,20 +298,14 @@ impl Ui {
         if let Some((mut a, b, _)) = found {
             self.text.select_range(&b, &a);
             self.edit.scroll_to_iter(&mut a, 0.2, false, 0., 0.);
-            if self.mode.get() == Mode::Read {
-                let buffer = self.reader.buffer();
-                let mut start = buffer.iter_at_offset(a.offset().min(buffer.char_count()));
-                let end = buffer.iter_at_offset(b.offset().min(buffer.char_count()));
-                buffer.select_range(&end, &start);
-                self.reader.scroll_to_iter(&mut start, 0.2, false, 0., 0.);
-            }
+            self.show_read_selection();
         }
         self.update_matches();
     }
 
     fn replace_match(&self, all: bool) {
         let f = &self.find;
-        if !self.can_edit() || f.query.text().is_empty() {
+        if !self.can_edit() || f.query.text().is_empty() || f.context.regex_error().is_some() {
             return;
         }
         let replacement = f.replacement.text();

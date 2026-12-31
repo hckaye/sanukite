@@ -51,6 +51,12 @@ fn dispatch(r: &Value) -> Result<Value> {
     let op = field(r, "op")?;
     match op {
         "messages" => return i18n::messages(r),
+        "properties" => {
+            return Ok(serde_json::to_value(markdown::metadata::properties(
+                field(r, "text")?,
+            ))?);
+        }
+        "setProperty" => return markdown::metadata::edit(r),
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "agentOptions" => return agents::menu(r),
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),
@@ -59,6 +65,7 @@ fn dispatch(r: &Value) -> Result<Value> {
             return Ok(json!({"origin": invite.origin()}));
         }
         "cancelSearch" => return index::cancel(r),
+        "cancelSync" => return sync::cancel(r),
         "appAsset" => return apps::asset(r),
         "appClose" => return apps::close(r),
         "officialKey" => return cloud::new_key(),
@@ -98,11 +105,26 @@ fn dispatch(r: &Value) -> Result<Value> {
     match op {
         "command" | "proposals" | "appliedProposals" | "approve" | "reject" | "undo"
         | "install" | "grant" | "revoke" => v.proposals(op, r),
-        "sync" | "watch" | "pair" | "status" | "syncDetails" | "syncPreview" | "approveSync"
-        | "disconnect" | "conflicts" | "resolveConflict" | "providerPreset" | "oauthBegin"
-        | "oauthComplete" | "refresh" | "officialConnect" => v.sync_ops(op, r),
-        "index" | "backlinks" | "resolve" | "newLinkPath" | "search" | "searchPage" | "aliases"
-        | "renamePreview" | "linkCandidates" => v.index_ops(op, r),
+        "sync"
+        | "watch"
+        | "pair"
+        | "status"
+        | "syncDetails"
+        | "syncPreview"
+        | "approveSync"
+        | "disconnect"
+        | "conflicts"
+        | "resolveConflict"
+        | "providerPreset"
+        | "oauthBegin"
+        | "oauthComplete"
+        | "refresh"
+        | "officialConnect"
+        | "officialHistoryPreview"
+        | "officialHistoryCleanup" => v.sync_ops(op, r),
+        "index" | "backlinks" | "mentions" | "noteEmbeds" | "resolve" | "newLinkPath"
+        | "search" | "searchPage" | "aliases" | "renamePreview" | "linkCandidates" | "tags"
+        | "graph" => v.index_ops(op, r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),
         _ => v.local_ops(op, r),

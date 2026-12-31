@@ -57,6 +57,8 @@
 
 公式 Sync の使用量は設定から確認できる。80% 到達で整理方法を示し、上限時は増加分の送信だけを保留する。受信、書き出し、履歴の整理、切替、ローカル保存は継続する。未送信分は容量が空き次第、基準版を照合して再開する。自動の有料増量や現行ファイルの削除はしない。
 
+公式同期の古い履歴は件数と容量を確認してから保管庫単位で削除できる。確認中に対象が変わった場合は再確認が必要。端末内の履歴とサーバー上の最新版は残る。
+
 運営側の[クラウド利用枠](official-sync.md)が原因で同期できない場合は「サービス側で同期を保留中」と表示し、利用者に容量の整理を促さない。ローカル保存と未送信キューを維持し、復旧後に自動再開する。初期構成では運営者の自宅サーバーが停止していても同期できる。
 
 ## 3. 同期でノートを失わないための設計
@@ -117,7 +119,8 @@ Sanukite が送受信するのは、Vault に保存された Markdown と指定�
 
 - **エディタは Server の起動や応答を待たない。** 保存済みのノートは端末から開き、接続と再送は入力可能になってから非同期で進める。サーバー停止中もローカル編集と保存を続け、未送信分を保持する。
 - WebSocket で更新を知らせ、HTTPS で未受信分を取る。両端が前景、安定した同一 LAN、10 KiB のノート 1 件で保存から相手の画面反映まで p95 で 2 秒以内を仮目標とする。第三者 API の反映時間とは別に計測する。
-- [iOS のバックグラウンド処理](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app) と [Android WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work) は OS の実行機会を使う。前景復帰、保存、手動更新で必ず未処理を確認し、休止中の常時接続を前提としない。
+- 保管庫ごとに初回同期を承認し、「バックグラウンド同期」をオンにすると、端末内の保管庫をアプリが前面にないときにも同期できる。既定はオフ。[iOS のバックグラウンド更新](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app)と [Android の JobScheduler](https://developer.android.com/reference/android/app/job/JobInfo.Builder) を使う。Android はネットワーク接続を条件に 30 分間隔で登録する。両 OS とも実行時刻は OS が決める。
+- 初回確認前、下書き、競合、未送信の削除があるときはバックグラウンドでの転送を見送る。期限切れや OS の中止通知を受けたら次の転送を止める。通信中の処理は完了またはタイムアウトを待つ場合がある。
 
 **データの見え方**　P2 の自前 Server は HTTPS で転送し、管理者が保存内容を読める可能性がある。P4 の [公式 Sync](official-sync.md) では端末側のエンドツーエンド暗号化を提供開始条件とする。接続先ごとの保護範囲と、同期は誤削除も伝えることを接続前に示す。
 

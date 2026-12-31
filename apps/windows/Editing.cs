@@ -118,7 +118,8 @@ public sealed partial class Workspace
         if (key == VirtualKey.Escape && Finding) { HideFind(); return true; }
         if (ctrl && !shift && key is VirtualKey.B or VirtualKey.I)
         {
-            FormatSelection(key == VirtualKey.B ? "**" : "*");
+            // RichEdit would otherwise create a rich-text style outside Markdown.
+            if (shortcuts.TryGetValue(new(key, VirtualKeyModifiers.Control), out var command)) command.Run();
             return true;
         }
         return false;

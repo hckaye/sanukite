@@ -453,6 +453,9 @@ impl Ui {
         }
         clipboard.push(("reveal", t("Show in file manager")));
         section(&clipboard);
+        if root {
+            section(&[("export-vault", t("Export vault…"))]);
+        }
         if note || (folder && !root) {
             section(&[("delete", t("Delete…"))]);
         }
@@ -486,13 +489,10 @@ impl Ui {
             "bookmark" => self.transition(move |ui| async move { ui.toggle_bookmark(&path).await }),
             "link" => self.win.clipboard().set_text(&wiki_link(&path)),
             "copy" => self.win.clipboard().set_text(&path),
+            "export-vault" => self.dispatch(id),
             "reveal" => {
                 let dir = if folder { &path } else { split(&path).0 };
-                let uri = gio::File::for_path(self.root().join(dir)).uri();
-                if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err()
-                {
-                    self.report(t("Could not open the file manager."));
-                }
+                self.show_folder(&self.root().join(dir));
             }
             "collapse" | "expand" => {
                 self.config.borrow_mut().collapsed = if id == "collapse" {
@@ -504,6 +504,13 @@ impl Ui {
             }
             _ => self
                 .transition(move |ui| async move { ui.edit_entry(id, &path, folder, None).await }),
+        }
+    }
+
+    pub fn show_folder(&self, path: &Path) {
+        let uri = gio::File::for_path(path).uri();
+        if gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE).is_err() {
+            self.report(t("Could not open the file manager."));
         }
     }
 
@@ -653,7 +660,11 @@ impl Ui {
                     return Ok(());
                 }
                 self.call("deleteFolder", json!({"path":path})).await?;
-                self.config.borrow_mut().collapsed.remove(path);
+                let mut cfg = self.config.borrow_mut();
+                cfg.collapsed.remove(path);
+                if cfg.attachment_folder.as_deref() == Some(path) {
+                    cfg.attachment_folder = None;
+                }
             } else {
                 if !version.is_empty() {
                     let title = if self.config.borrow().peer.is_some() {
@@ -667,7 +678,7 @@ impl Ui {
                     self.call("delete", json!({"path":path,"version":version}))
                         .await?;
                 }
-                self.close_tab(path).await?;
+                self.close_tab(path, false).await?;
             }
             self.reload_entries(None);
             return self.remember();
@@ -745,6 +756,9 @@ impl Ui {
 
     fn relocate(&self, path: &str, to: &str) {
         let mut cfg = self.config.borrow_mut();
+        if let Some(folder) = cfg.attachment_folder.as_mut() {
+            relocate(folder, path, to);
+        }
         for tab in &mut cfg.tabs {
             relocate(tab, path, to);
         }
@@ -762,7 +776,15 @@ impl Ui {
                 name
             })
             .collect();
-        for point in self.previous.borrow_mut().iter_mut() {
+        for tab in self.closed.borrow_mut().iter_mut() {
+            relocate(&mut tab.path, path, to);
+        }
+        for point in self
+            .previous
+            .borrow_mut()
+            .iter_mut()
+            .chain(self.forward.borrow_mut().iter_mut())
+        {
             relocate(&mut point.path, path, to);
             if let Some(result) = &mut point.result {
                 relocate(result, path, to);

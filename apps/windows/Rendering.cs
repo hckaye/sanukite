@@ -146,8 +146,10 @@ public sealed partial class Workspace
             referencesFor = (owner, path);
             displayedBacklinks = [];
             References.Children.Clear();
+            ClearMentions();
         }
         if (path == null) return;
+        if (Mentions.IsExpanded && Inspector.Visibility == Visibility.Visible) Guard(() => LoadMentions());
         var refs = await owner.Call<string[]>("backlinks", new() { ["path"] = path });
         if (ticket != backlinksTicket || vault != owner || current?.Path != path) return;
         var links = refs.Take(100);
@@ -155,6 +157,56 @@ public sealed partial class Workspace
         if (displayedBacklinks.Length > 0) References.Children.Clear();
         displayedBacklinks = links.ToArray();
         foreach (var entry in displayedBacklinks) LinkButton(References, entry, () => Open(entry));
+    }
+
+    private CancellationTokenSource? mentionToken;
+    private Match[] displayedMentions = [];
+    private void ClearMentions()
+    {
+        mentionToken?.Cancel();
+        displayedMentions = [];
+        MentionList.Children.Clear();
+    }
+
+    private async Task LoadMentions(string[]? starts = null)
+    {
+        if (current is not { Version.Length: > 0 } note) return;
+        var owner = vault;
+        starts ??= [""];
+        mentionToken?.Cancel();
+        using var cancel = mentionToken = new();
+        try
+        {
+            var page = await ReadMatches(owner, "mentions", note.Path, starts[^1], 20, cancel.Token);
+            if (closed || cancel.IsCancellationRequested || owner != vault || current?.Path != note.Path) return;
+            if (displayedMentions.SequenceEqual(page.Items) && page.Next == null && starts.Length == 1 &&
+                MentionList.Children.Count == Math.Max(1, page.Items.Length)) return;
+            displayedMentions = page.Items;
+            MentionList.Children.Clear();
+            if (page.Items.Length == 0) MentionList.Children.Add(Label(Tr("No results")));
+            foreach (var hit in page.Items)
+            {
+                var row = SearchRow(hit, Path.GetFileNameWithoutExtension(note.Path));
+                var body = new StackPanel { Spacing = 2 };
+                body.Children.Add(new TextBlock { Text = row.Title, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
+                body.Children.Add(new TextBlock { Text = row.Detail, FontSize = 12, Foreground = Themed("MutedBrush"),
+                    TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
+                var button = ToolButton(body, hit.Path + "\n" + hit.Snippet, () => Open(hit.Path, query: hit.MatchText, hit: hit));
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                MentionList.Children.Add(button);
+            }
+            if (starts.Length > 1 || page.Next != null)
+            {
+                var pages = new StackPanel { Orientation = Orientation.Horizontal };
+                if (starts.Length > 1) pages.Children.Add(ToolButton("←", Tr("Previous results"), () => LoadMentions(starts[..^1])));
+                if (page.Next != null) pages.Children.Add(ToolButton("→", Tr("Next results"), () => LoadMentions([.. starts, page.Next])));
+                MentionList.Children.Add(pages);
+            }
+        }
+        catch (IOException) when (cancel.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        finally { if (mentionToken == cancel) mentionToken = null; }
     }
 
     private async Task Render()
@@ -390,6 +442,7 @@ public sealed partial class Workspace
         var accent = Themed("JadeBrush");
         int offset = 0;
         var images = new List<(string path, InlineUIContainer slot)>();
+        var embeds = new List<(string target, Run body)>();
         var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
         foreach (var span in doc.Spans.Take(2500))
         {
@@ -418,7 +471,19 @@ public sealed partial class Workspace
                         attachment.Click += (_, _) => Guard(() => IsSource(TargetName(target)) ? Follow(target) : OpenAttachment(target));
                         rich.Inlines.Add(attachment);
                     }
-                    else rich.Inlines.Add(new Run { Text = raw });
+                    else
+                    {
+                        var link = new Hyperlink { Foreground = accent };
+                        link.Inlines.Add(new Run { Text = LinkLabel(raw) });
+                        link.Click += (_, _) => Guard(() => Follow(target));
+                        rich.Inlines.Add(link);
+                        if (embeds.Count < 8)
+                        {
+                            var body = new Run { Foreground = Themed("MutedBrush") };
+                            embeds.Add((target, body));
+                            rich.Inlines.Add(body);
+                        }
+                    }
                 }
                 else
                 {
@@ -428,6 +493,13 @@ public sealed partial class Workspace
                     rich.Inlines.Add(hyperlink);
                 }
             }
+            else if (span.Kind == "tag")
+            {
+                var tag = new Hyperlink { Foreground = accent };
+                tag.Inlines.Add(new Run { Text = raw });
+                tag.Click += (_, _) => Find("tag:" + raw);
+                rich.Inlines.Add(tag);
+            }
             else rich.Inlines.Add(MarkdownRun(span.Kind, raw, accent, inline: false));
             offset = end;
         }
@@ -435,6 +507,15 @@ public sealed partial class Workspace
         Preview.Blocks.Add(rich);
         // Decode sequentially and stop when the rendered document is no longer visible.
         bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != rich;
+        if (embeds.Count > 0 && current != null)
+        {
+            var targets = new JsonArray(embeds.Select(e => (JsonNode?)e.target).ToArray());
+            var notes = await vault.Call<NoteEmbed[]>("noteEmbeds", new() { ["path"] = current.Path, ["targets"] = targets });
+            if (Stale()) return;
+            foreach (var (target, body) in embeds)
+                if (notes.FirstOrDefault(n => n.Target == target) is { Text.Length: > 0 } note)
+                    body.Text = "\n" + note.Text + (note.Truncated ? "…" : "") + "\n";
+        }
         foreach (var (path, slot) in images)
         {
             if (Stale()) break;
@@ -641,6 +722,12 @@ public sealed partial class Workspace
         var point = e.GetCurrentPoint(Editor);
         if (!point.Properties.IsLeftButtonPressed) return;
         int at = CharacterAt(point.Position);
+        if (parsed.Spans.FirstOrDefault(s => s.Kind == "tag" && s.Start <= at && at < s.End) is { } tag)
+        {
+            e.Handled = true;
+            Find("tag:" + Snapshot()[tag.Start..tag.End]);
+            return;
+        }
         if (parsed.Links.FirstOrDefault(link => link.Start <= at && at < link.End) is not { } target) return;
         e.Handled = true;
         Guard(() => Follow(target.Target));

@@ -23,6 +23,7 @@ $libraries = [ordered]@{
     'libgio-2.0.so.0' = 'libglib2.0-0 (>= 2.74)'
     'libgdk_pixbuf-2.0.so.0' = 'libgdk-pixbuf-2.0-0 (>= 2.42)'
     'libgraphene-1.0.so.0' = 'libgraphene-1.0-0 (>= 1.10)'
+    'libcairo.so.2' = 'libcairo2 (>= 1.16)'
     'libpango-1.0.so.0' = 'libpango-1.0-0 (>= 1.50)'
     'libgtk-4.so.1' = 'libgtk-4-1 (>= 4.8)'
     'libgtksourceview-5.so.0' = 'libgtksourceview-5-0 (>= 5.6)'

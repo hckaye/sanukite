@@ -9,7 +9,7 @@ public sealed partial class Workspace
 {
     private const string Official = "Sanukite Sync";
     internal sealed record Managed(string Credentials, string Endpoint, string Key, string Slot, string Refresh, string Token);
-    internal sealed record Profile(string Account, long Expires, bool Active, long Used, string? Source, long Capacity, long? ReadUntil);
+    internal sealed record Profile(string Account, long Expires, bool Active, long Used, string? Source, long Capacity, long? ReadUntil, string? StorageNotice);
     internal sealed record PaymentUrl(string Url, string? Reference);
     internal sealed record CloudKey(string Key);
     private sealed record Token(string Access, string Refresh)
@@ -38,7 +38,7 @@ public sealed partial class Workspace
     private void ConfigureSync() => syncTimer.Tick += (_, _) => { syncTimer.Stop(); Guard(Synchronize); };
     private void ScheduleSync(int delay = 800)
     {
-        if (ready && !closed && !IsSmoke && !awaitingReview && session.Peer != null) Schedule(syncTimer, delay);
+        if (ready && !closed && !IsSmoke && !awaitingReview && !session.OsFolder && session.Peer != null) Schedule(syncTimer, delay);
     }
     private void SyncClick(object sender, RoutedEventArgs e) => Guard(SyncPanel);
 
@@ -62,10 +62,7 @@ public sealed partial class Workspace
                 if (await Confirm(Tr("OS sync folder"), Label(Tr("Open a local copy of a folder managed by your sync provider.")), Tr("Select")) &&
                     await PickFolder() is { } path)
                 {
-                    await Navigate(() => Switch(path));
-                    if (session.Peer != null) throw new IOException(Tr("Another sync service is connected."));
-                    session.OsFolder = true;
-                    prefs.Persist();
+                    await Navigate(() => Switch(path, osFolder: true));
                 }
             }
             else if (selected == Official)
@@ -146,8 +143,15 @@ public sealed partial class Workspace
         awaitingReview = status.Review;
         if (session.Provider == Official && vault.GetCredentials() is string managed)
         {
-            var menu = await Pick(Official, [Tr("Storage and sync"), Tr("Subscription and storage")]);
+            var actions = new List<string> { Tr("Storage and sync"), Tr("Subscription and storage") };
+            if (!status.Review) actions.Add(Tr("Delete older versions…"));
+            var menu = await Pick(Official, [.. actions]);
             if (menu == null) return;
+            if (menu == Tr("Delete older versions…"))
+            {
+                await CleanUpCloudHistory(selectedVault);
+                return;
+            }
             if (menu == Tr("Subscription and storage"))
             {
                 var data = JsonSerializer.Deserialize(managed, WireJson.Default.Managed)!;
@@ -294,6 +298,7 @@ public sealed partial class Workspace
         string expiry = profile.Expires > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(profile.Expires).ToLocalTime().ToString("d") : Tr("No subscription");
         string details = Tr("{0}  ·  {1}  ·  Expires {2}\nStorage  {3} / {4} bytes\n{5}",
             profile.Active ? Tr("Active") : Tr("No subscription"), profile.Source, expiry, profile.Used.ToString("N0"), profile.Capacity.ToString("N0"), profile.Account);
+        if (!string.IsNullOrEmpty(profile.StorageNotice)) details += "\n" + profile.StorageNotice;
         if (profile.ReadUntil is long until && until > 0) details += Tr("\nExport by {0}", (DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime()).ToString("d"));
         if (!await Confirm(Official, Column(Label(details),options), Tr("Next"))) return false;
         switch ((string)options.SelectedItem)
@@ -471,6 +476,25 @@ public sealed partial class Workspace
         }
     }
 
+    internal sealed record HistorySize(long Count, long Bytes, long Through);
+    private async Task CleanUpCloudHistory(Vault owner)
+    {
+        if (owner != vault || closed || syncing || session.Provider != Official) return;
+        var credentials = SyncKey();
+        bool Valid() => owner == vault && !closed && !closing && !syncing && session.Provider == Official && credentials == SyncKey();
+        var plan = await owner.Call<HistorySize>("officialHistoryPreview", new() { ["credentials"] = credentials });
+        if (!Valid()) return;
+        if (plan.Count == 0) { Message(Tr("No older versions")); return; }
+        if (!await Confirm(Tr("Delete older versions?"), Label(Tr(
+            "Delete {0} older versions ({1} bytes) from “{2}” in Sanukite Sync? Current files and local history will be kept. This cannot be undone.",
+            plan.Count.ToString("N0"), plan.Bytes.ToString("N0"), owner.Name)), Tr("Delete")) || !Valid()) return;
+        var result = await owner.Call<HistorySize>("officialHistoryCleanup", new()
+        {
+            ["credentials"] = credentials, ["count"] = plan.Count, ["bytes"] = plan.Bytes, ["through"] = plan.Through
+        });
+        if (owner == vault) Message(Tr("Deleted {0} older versions", result.Count.ToString("N0")), InfoBarSeverity.Success);
+    }
+
     private string SavedCredentials() => vault.GetCredentials() ?? throw new IOException(Tr("Check your credentials."));
     private string SyncKey() => session.Provider == Official
         ? JsonSerializer.Deserialize(SavedCredentials(), WireJson.Default.Managed)!.Credentials : SavedCredentials();
@@ -491,7 +515,7 @@ public sealed partial class Workspace
 
     private async Task Synchronize()
     {
-        if (syncing || awaitingReview || session.Peer == null || closed || closing) return;
+        if (syncing || awaitingReview || session.Peer == null || session.OsFolder || closed || closing) return;
         if (composing || navigating || dialogOpen || dirty) { ScheduleSync(1500); return; }
         syncing = true;
         State.Text = Tr("Syncing…");

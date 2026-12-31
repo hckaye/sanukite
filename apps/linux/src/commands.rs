@@ -8,9 +8,14 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("bookmarks", "Bookmarks", ""),
     ("bookmark", "Add bookmark", ""),
     ("template", "Insert template…", ""),
+    ("properties", "Properties", "<Ctrl>semicolon"),
     ("next-tab", "Next tab", "<Ctrl>Tab"),
     ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
     ("search", "Search", "<Ctrl>o"),
+    ("search-selection", "Search vault", "<Ctrl><Shift>f"),
+    ("tags", "Tags", ""),
+    ("graph", "Graph view", ""),
+    ("mentions", "Unlinked mentions", ""),
     ("find", "Find in note", "<Ctrl>f"),
     ("replace", "Find and replace", "<Ctrl>h"),
     ("find-next", "Next match", "F3"),
@@ -21,7 +26,9 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("inline-code", "Inline code", ""),
     ("save", "Save", "<Ctrl>s"),
     ("close-tab", "Close tab", "<Ctrl>w"),
+    ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
     ("vault", "Open folder", "<Ctrl><Shift>o"),
+    ("export-vault", "Export vault…", ""),
     ("rename", "Rename or move a note", "F2"),
     ("delete", "Delete", ""),
     ("attach", "Attach file", ""),
@@ -30,6 +37,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("task", "Insert task", ""),
     ("toggle-task", "Toggle task   Ctrl+Enter", ""),
     ("back", "Back", "<Alt>Left"),
+    ("forward", "Forward", "<Alt>Right"),
     ("focus", "Focus mode", "F11"),
     ("mode", "Toggle reading view", "<Ctrl>e"),
     ("source", "Edit source", ""),
@@ -62,7 +70,9 @@ fn key_label(keys: &str) -> String {
     let key = match key {
         "grave" => "`".to_owned(),
         "comma" => ",".to_owned(),
+        "semicolon" => ";".to_owned(),
         "Left" => "←".to_owned(),
+        "Right" => "→".to_owned(),
         key if key.chars().count() == 1 => key.to_uppercase(),
         key => key.to_owned(),
     };
@@ -125,11 +135,22 @@ impl Ui {
                     });
                 }
             }
-            "search" => {
-                self.rail.set_visible(true);
-                self.query.grab_focus();
-                self.query.select_region(0, -1);
+            "search" => self.show_search(None),
+            "search-selection" => self.search_selection(),
+            "tags" => self.spawn(|ui| async move { ui.browse_tags().await }),
+            "mentions" if self.page.borrow().version.is_empty() => {
+                self.report(t("Save the note first."))
             }
+            "mentions" => {
+                self.summary.set_visible(true);
+                if self.mentions.expander.is_expanded() {
+                    self.refresh_mentions();
+                } else {
+                    self.mentions.expander.set_expanded(true);
+                }
+                self.mentions.expander.grab_focus();
+            }
+            "properties" => self.properties(),
             "link" if self.text.has_selection() => self.toggle_format("[["),
             "link" => self.insert("[["),
             "find" | "replace" => self.show_find(name == "replace"),
@@ -473,16 +494,12 @@ impl Ui {
                 d.response(gtk::ResponseType::Accept);
             }
         });
-        // The filter takes Escape for itself and tells of it here, so the dialog never sees the key.
-        let target = dialog.downgrade();
-        query.connect_stop_search(move |_| {
-            if let Some(d) = target.upgrade() {
-                d.response(gtk::ResponseType::Cancel);
-            }
-        });
-        let list = menu.clone();
+        dismiss_filter(&dialog, &query);
+        let list = menu.downgrade();
         query.connect_activate(move |_| {
-            if let Some(row) = list.first_child().and_downcast::<gtk::ListBoxRow>() {
+            if let Some(list) = list.upgrade()
+                && let Some(row) = list.first_child().and_downcast::<gtk::ListBoxRow>()
+            {
                 let mut next = Some(row);
                 while let Some(r) = next {
                     if r.is_child_visible() {
@@ -499,15 +516,18 @@ impl Ui {
         answer.get()
     }
     async fn choose(&self, folder: bool) -> Option<PathBuf> {
+        self.choose_path(folder, t("Open"), t("Open")).await
+    }
+    async fn choose_path(&self, folder: bool, title: &str, accept: &str) -> Option<PathBuf> {
         let dlg = gtk::FileChooserNative::new(
-            Some(t("Open")),
+            Some(title),
             Some(&self.win),
             if folder {
                 gtk::FileChooserAction::SelectFolder
             } else {
                 gtk::FileChooserAction::Open
             },
-            Some(t("Open")),
+            Some(accept),
             Some(t("Cancel")),
         );
         if dlg.run_future().await == gtk::ResponseType::Accept {
@@ -516,17 +536,81 @@ impl Ui {
             None
         }
     }
+
+    async fn export_vault(&self) -> Result<()> {
+        ensure!(!self.exporting.get(), t("Export in progress."));
+        let Some(directory) = self
+            .choose_path(true, t("Export vault…"), t("Export"))
+            .await
+        else {
+            return Ok(());
+        };
+        let args = json!({"directory": directory.to_str().context(t("Invalid path."))?});
+        if !self.save_sources_for_export().await? {
+            return Ok(());
+        }
+        let root = self.root();
+        self.exporting.set(true);
+        clear(&self.export_status);
+        let spinner = gtk::Spinner::new();
+        spinner.start();
+        self.export_status.append(&spinner);
+        self.export_status.append(&caption(t("Exporting…")));
+        self.export_status.set_visible(true);
+        // The chooser and saves use the editor gate. The copy runs after it is released.
+        self.spawn(move |ui| async move {
+            let reply = Self::call_at(&root, "exportVault", args).await;
+            ui.exporting.set(false);
+            ui.export_status.set_visible(false);
+            clear(&ui.export_status);
+            let result = reply?;
+            let folder = directory.join(result["folder"].as_str().context(t("Invalid path."))?);
+            let summary = tr!(
+                "Exported {0} files to {1}",
+                result["files"],
+                folder.display()
+            );
+            let show = button("", &summary);
+            let label = caption(&summary);
+            label.set_max_width_chars(40);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            show.set_child(Some(&label));
+            let view = ui.clone();
+            show.connect_clicked(move |_| view.show_folder(&folder));
+            let close = button("×", t("Close"));
+            let status = ui.export_status.downgrade();
+            close.connect_clicked(move |_| {
+                if let Some(status) = status.upgrade() {
+                    status.set_visible(false);
+                    clear(&status);
+                }
+            });
+            ui.export_status.append(&show);
+            ui.export_status.append(&close);
+            ui.export_status.set_visible(true);
+            Ok(())
+        });
+        Ok(())
+    }
+
     async fn command(&self, name: &str) -> Result<()> {
         let path = self.page.borrow().path.clone();
         match name {
+            "graph" => self.show_graph().await?,
             "new" => {
-                self.set_mode(Mode::Live);
+                self.set_mode(self.edit_mode.get());
                 self.load(Page::blank(), 0);
             }
             "daily-note" => {
-                let today = glib::DateTime::now_local()?.format("%Y-%m-%d")?;
+                let now = glib::DateTime::now_local()?;
                 let note = self
-                    .call("dailyNote", json!({"date":today.as_str()}))
+                    .call(
+                        "dailyNote",
+                        json!({
+                            "date":now.format("%Y-%m-%d")?.as_str(),
+                            "time":now.format("%H:%M")?.as_str()
+                        }),
+                    )
                     .await?;
                 let page: Page = serde_json::from_value(note)?;
                 let reveal = page.path.clone();
@@ -579,6 +663,7 @@ impl Ui {
                 }
             }
             "close" => {
+                ensure!(!self.exporting.get(), t("Export in progress."));
                 ensure!(
                     self.close_sheets().await,
                     t("A source file has unsaved changes.")
@@ -588,40 +673,42 @@ impl Ui {
                 self.close.set(true);
                 self.win.close();
             }
-            "vault" => {
+            "export-vault" => self.export_vault().await?,
+            "vault" | "synced-folder" => {
                 if let Some(path) = self.choose(true).await {
-                    self.open_root(path).await?;
+                    self.open_root(path, name == "synced-folder").await?;
                 }
             }
-            "back" => self.go_back().await?,
+            "back" | "forward" => self.go_history(name == "forward").await?,
             "refresh" => self.refresh().await?,
             "new-folder" => self.edit_entry(name, "", true, None).await?,
             "rename" | "delete" => self.edit_entry(name, &path, false, None).await?,
-            "close-tab" => self.close_tab(&path).await?,
+            "close-tab" => self.close_tab(&path, true).await?,
+            "reopen-tab" => self.reopen_tab().await?,
             "next-tab" | "previous-tab" => self.switch_tab(name == "next-tab").await?,
             "attach" if self.mode.get() == Mode::Read => {
                 self.report(t("Switch to edit mode to attach a file."))
             }
             "attach" => {
-                if let Some(path) = self.choose(false).await {
-                    let filename = path
+                if let Some(file) = self.choose(false).await {
+                    let filename = file
                         .file_name()
                         .context(t("Missing file name."))?
                         .to_string_lossy()
                         .to_string();
                     let body = gio::spawn_blocking(move || -> Result<String> {
                         ensure!(
-                            path.metadata()?.len() <= 50 * 1024 * 1024,
+                            file.metadata()?.len() <= 50 * 1024 * 1024,
                             t("Files must be 50 MiB or smaller.")
                         );
-                        Ok(base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?))
+                        Ok(base64::engine::general_purpose::STANDARD.encode(std::fs::read(file)?))
                     })
                     .await
                     .map_err(|_| anyhow::anyhow!(t("Could not read the attachment.")))??;
-                    let dest = tr!("Attachments/{0}", filename);
+                    let dest = self.config.borrow().attachment_path(&path, &filename);
                     self.call("attach", json!({"path":dest,"base64":body}))
                         .await?;
-                    self.text.insert_at_cursor(&format!("![[{dest}]]"));
+                    self.replace_selection(&format!("![[{dest}]]"));
                 }
             }
             "recovery" => self.recovery().await?,
@@ -834,6 +921,16 @@ impl Ui {
         }
         self.review_changes(false, Some(item)).await
     }
+}
+
+// GtkSearchEntry consumes Escape before the dialog can see it.
+pub(crate) fn dismiss_filter(dialog: &gtk::Dialog, query: &gtk::SearchEntry) {
+    let target = dialog.downgrade();
+    query.connect_stop_search(move |_| {
+        if let Some(dialog) = target.upgrade() {
+            dialog.response(gtk::ResponseType::Cancel);
+        }
+    });
 }
 
 // Render external titles and descriptions as selectable plain text. No markup,

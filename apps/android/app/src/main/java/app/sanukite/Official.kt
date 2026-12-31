@@ -21,7 +21,8 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.util.UUID
 
-data class Account(val uuid: String, val active: Boolean, val used: Long, val expires: Long, val source: String)
+data class Account(val uuid: String, val active: Boolean, val used: Long, val expires: Long, val source: String,
+                   val storageNotice: String)
 
 /** No cloud endpoint is enabled without the operator's bundled deployment configuration. */
 class Official(private val context: Context) {
@@ -45,6 +46,11 @@ class Official(private val context: Context) {
     private val endpoint get() = checkNotNull(config).getString("endpoint")
     val awaitingCallback get() = login != null
     fun hasSession() = enabled && accountKey.has()
+    internal fun matchesSession(name: String): Boolean {
+        if (!hasSession() || !vaultKey(name).has()) return false
+        val owner = JSONObject(vaultKey(name).read()).getString("account")
+        return owner.isNotBlank() && owner == JSONObject(accountKey.read()).getString("account")
+    }
 
     private fun settings() = JSONObject(checkNotNull(config).getJSONObject("oidc").toString())
         .put("redirect_uri", OAuthRedirect)
@@ -91,7 +97,7 @@ class Official(private val context: Context) {
             else core.obj("officialSubscription", *auth, "source" to "play", "reference" to reference)
         } catch (_: Unauthorized) { return null }
         return Account(UUID.fromString(data.getString("account")).toString(), data.getBoolean("active"),
-            data.getLong("used"), data.optLong("expires"), data.optString("source"))
+            data.getLong("used"), data.optLong("expires"), data.optString("source"), data.optString("storageNotice"))
     }
     private val lock = kotlinx.coroutines.sync.Mutex()
     suspend fun verify(core: Bridge, reference: String? = null): Account {
@@ -233,6 +239,7 @@ class Official(private val context: Context) {
         if (cloud.hasSession()) TextButton({ d.checkOfficial() }) { Text(tr("Check subscription")) }
     } else if (account?.active == true) {
         Text(tr("Active · {0} MB / 5 GB", account.used / 1_000_000))
+        if (account.storageNotice.isNotBlank()) Text(account.storageNotice)
         val date = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, Messages.locale)
         Text(tr("Subscription ends {0}", date.format(java.util.Date(account.expires))))
         if (account.source == "play") {

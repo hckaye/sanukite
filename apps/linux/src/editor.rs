@@ -11,6 +11,9 @@ pub(crate) struct Session {
     pub tabs: Vec<String>,
     pub positions: std::collections::BTreeMap<String, TabPosition>,
     pub collapsed: std::collections::BTreeSet<String>,
+    pub attachment_folder: Option<String>,
+    pub edit_mode: String,
+    pub os_folder: bool,
     pub peer: Option<String>,
     pub peer_target: String,
     pub extensions: Vec<Value>,
@@ -21,6 +24,13 @@ pub(crate) struct TabPosition {
     caret: i32,
     anchor: i32,
     offset: f64,
+}
+
+#[derive(Clone)]
+pub(crate) struct ClosedTab {
+    pub path: String,
+    index: usize,
+    position: Option<TabPosition>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -85,6 +95,18 @@ pub(crate) struct ReturnPoint {
 }
 
 impl Session {
+    pub fn attachment_path(&self, note: &str, filename: &str) -> String {
+        let folder = match self.attachment_folder.as_deref() {
+            Some(".") => note.rsplit_once('/').map_or("", |(parent, _)| parent),
+            Some(folder) => folder,
+            None => t("Attachments"),
+        };
+        if folder.is_empty() {
+            filename.to_string()
+        } else {
+            format!("{folder}/{filename}")
+        }
+    }
     fn path() -> Result<PathBuf> {
         Ok(sanukite::state_home()?.join("desktop.json"))
     }
@@ -152,14 +174,28 @@ impl Ui {
             path = glib::home_dir().join("Sanukite");
             fs::create_dir_all(&path)?;
         }
-        self.open_root(path).await
+        self.open_root(path, false).await
     }
-    pub async fn open_root(&self, path: PathBuf) -> Result<()> {
+    pub async fn open_root(&self, path: PathBuf, os_folder: bool) -> Result<()> {
         ensure!(!self.syncing.get(), t("Sync is in progress."));
         ensure!(
             !self.sending.get(),
             t("Stop the assistant before switching vaults.")
         );
+        let root = path.canonicalize()?;
+        let next = if root == self.root() {
+            self.config.borrow().clone()
+        } else {
+            Session::select(root.clone())
+        };
+        // Check the local sync record before tearing down the current session.
+        if os_folder {
+            ensure!(
+                next.peer.is_none()
+                    && Self::call_at(&root, "status", json!({})).await?["linked"] == false,
+                t("Disconnect this vault from its sync service first.")
+            );
+        }
         self.stop_agent().await?;
         ensure!(!self.syncing.get(), t("Sync is in progress."));
         // Pages, grants in use and note references belong to the Vault they were opened in.
@@ -174,10 +210,10 @@ impl Ui {
         self.reset_chat();
         self.prompt.buffer().set_text("");
         self.chat.set_visible(false);
-        let root = path.canonicalize()?;
-        if root != self.root() {
-            *self.config.borrow_mut() = Session::select(root.clone());
-        }
+        self.config.replace(Session {
+            os_folder: os_folder || next.os_folder,
+            ..next
+        });
         let vault_name = caption(&format!(
             "{}  ▾",
             root.file_name().unwrap_or_default().to_string_lossy()
@@ -185,10 +221,14 @@ impl Ui {
         vault_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         self.vault_button.set_child(Some(&vault_name));
         self.previous.borrow_mut().clear();
+        self.forward.borrow_mut().clear();
+        self.closed.borrow_mut().clear();
         self.query.set_text("");
         self.reset_results(search::Position::default());
         self.filenames.borrow_mut().clear();
-        *self.status.borrow_mut() = if self.config.borrow().peer.is_some() {
+        *self.status.borrow_mut() = if self.config.borrow().os_folder {
+            t("Saved · OS sync folder")
+        } else if self.config.borrow().peer.is_some() {
             t("Checking sync")
         } else {
             t("Saved")
@@ -210,6 +250,10 @@ impl Ui {
             }
         };
         self.load(page, pos);
+        let mode = Mode::for_action(&self.config.borrow().edit_mode)
+            .filter(|mode| *mode != Mode::Read)
+            .unwrap_or(Mode::Live);
+        self.set_mode(mode);
         self.set_editable(self.mode.get() != Mode::Read);
         self.focus_document();
         self.restore_scroll(offset);
@@ -240,6 +284,7 @@ impl Ui {
     pub fn remember(&self) -> Result<()> {
         let mut cfg = self.config.borrow_mut();
         let page = self.page.borrow();
+        cfg.edit_mode = self.edit_mode.get().action().to_string();
         cfg.active = if page.version.is_empty() {
             String::new()
         } else {
@@ -302,8 +347,12 @@ impl Ui {
         }
     }
     fn remember_location(&self, result: Option<String>) {
+        self.forward.borrow_mut().clear();
+        self.previous.borrow_mut().push(self.location(result));
+    }
+    fn location(&self, result: Option<String>) -> ReturnPoint {
         let here = self.page.borrow();
-        self.previous.borrow_mut().push(ReturnPoint {
+        ReturnPoint {
             path: here.path.clone(),
             blank: here.version.is_empty() && !self.dirty.get(),
             caret: self.text.cursor_position(),
@@ -312,7 +361,7 @@ impl Ui {
             position: self.pager.position.borrow().clone(),
             list_scroll: self.pager.scroller.vadjustment().value(),
             result: result.or_else(|| self.selected_path()),
-        });
+        }
     }
     pub fn outline_jump(&self, pos: i32) {
         if self.text.cursor_position() != pos {
@@ -322,6 +371,16 @@ impl Ui {
     }
     pub async fn navigate(&self, path: &str, query: &str, heading: Option<&str>) -> Result<()> {
         let page = self.read(path).await?;
+        let matched = self.search_match(query, &page);
+        self.navigate_to(page, query, heading, matched).await
+    }
+    pub async fn navigate_to(
+        &self,
+        page: Page,
+        query: &str,
+        heading: Option<&str>,
+        matched: Option<(i32, i32)>,
+    ) -> Result<()> {
         let (page, pos) = if let Some(heading) = heading {
             let key = sanukite::markdown::key(heading);
             gio::spawn_blocking(move || {
@@ -336,17 +395,17 @@ impl Ui {
             .await
             .map_err(|_| anyhow::anyhow!(t("Could not read the heading.")))?
         } else {
-            (page, Some(0))
+            (page, Some(matched.map_or(0, |(start, _)| start)))
         };
         let same = *self.page.borrow() == page;
         if (!same && !self.page.borrow().version.is_empty())
             || !query.is_empty()
             || heading.is_some()
         {
-            self.remember_location((!query.is_empty()).then(|| path.to_owned()));
+            self.remember_location((!query.is_empty()).then(|| page.path.clone()));
         }
         self.return_result.take();
-        if heading.is_none() && query.is_empty() {
+        if heading.is_none() && query.is_empty() && matched.is_none() {
             if !same {
                 self.restore_tab(page);
             }
@@ -360,15 +419,12 @@ impl Ui {
         if pos.is_none() {
             self.report(t("Heading not found."));
         }
-        if !query.trim().is_empty()
-            && let Some((start, end)) = self.text.start_iter().forward_search(
-                query.trim(),
-                gtk::TextSearchFlags::CASE_INSENSITIVE,
-                None,
-            )
-        {
-            self.jump(start.offset());
-            self.text.select_range(&start, &end);
+        if let Some((start, end)) = matched {
+            self.text.select_range(
+                &self.text.iter_at_offset(start),
+                &self.text.iter_at_offset(end),
+            );
+            self.show_read_selection();
         }
         self.remember()
     }
@@ -403,7 +459,7 @@ impl Ui {
         };
         self.navigate(&path, "", None).await
     }
-    pub async fn close_tab(&self, path: &str) -> Result<()> {
+    pub async fn close_tab(&self, path: &str, remember: bool) -> Result<()> {
         let candidates = {
             let mut cfg = self.config.borrow_mut();
             let i = cfg
@@ -411,8 +467,20 @@ impl Ui {
                 .iter()
                 .position(|p| p == path)
                 .unwrap_or(cfg.tabs.len());
+            let mut closed = self.closed.borrow_mut();
+            closed.retain(|tab| tab.path != path);
+            let position = cfg.positions.remove(path);
+            if remember && i < cfg.tabs.len() {
+                if closed.len() >= 20 {
+                    closed.remove(0);
+                }
+                closed.push(ClosedTab {
+                    path: path.to_owned(),
+                    index: i,
+                    position,
+                });
+            }
             cfg.tabs.retain(|p| p != path);
-            cfg.positions.remove(path);
             let (before, after) = cfg.tabs.split_at(i);
             after
                 .iter()
@@ -432,6 +500,32 @@ impl Ui {
         }
         self.load(Page::blank(), 0);
         Ok(())
+    }
+    pub async fn reopen_tab(&self) -> Result<()> {
+        loop {
+            let Some(tab) = self.closed.borrow().last().cloned() else {
+                return Ok(());
+            };
+            let opened = self.config.borrow().tabs.contains(&tab.path);
+            if opened || self.lacks(&tab.path).await {
+                self.closed.borrow_mut().pop();
+                continue;
+            }
+            let page = self.read(&tab.path).await?;
+            self.closed.borrow_mut().pop();
+            if !self.page.borrow().version.is_empty() {
+                self.remember_location(None);
+            }
+            let mut cfg = self.config.borrow_mut();
+            let index = tab.index.min(cfg.tabs.len());
+            cfg.tabs.insert(index, tab.path.clone());
+            if let Some(position) = tab.position {
+                cfg.positions.insert(tab.path, position);
+            }
+            drop(cfg);
+            self.restore_tab(page);
+            return Ok(());
+        }
     }
     fn scroll_position(&self) -> gtk::Adjustment {
         if self.mode.get() == Mode::Read {
@@ -460,21 +554,26 @@ impl Ui {
         .await
         .unwrap_or(false)
     }
-    pub async fn go_back(&self) -> Result<()> {
-        if self.previous.borrow().is_empty() {
+    pub async fn go_history(&self, forward: bool) -> Result<()> {
+        let (from, to) = if forward {
+            (&self.forward, &self.previous)
+        } else {
+            (&self.previous, &self.forward)
+        };
+        if from.borrow().is_empty() {
             return Ok(());
         }
         let point = loop {
-            let last = self.previous.borrow().last().cloned();
+            let last = from.borrow().last().cloned();
             let Some(point) = last else {
-                self.report(t("Previous note deleted."));
+                self.report(t("Note deleted."));
                 return Ok(());
             };
             // Another program or device may have deleted a note since.
             if point.blank || !self.lacks(&point.path).await {
                 break point;
             }
-            self.previous.borrow_mut().pop();
+            from.borrow_mut().pop();
         };
         let page = if point.blank {
             Page {
@@ -484,7 +583,8 @@ impl Ui {
         } else {
             self.read(&point.path).await?
         };
-        self.previous.borrow_mut().pop();
+        from.borrow_mut().pop();
+        to.borrow_mut().push(self.location(None));
         self.query.set_text(&point.query);
         self.reset_results(point.position);
         self.return_result.replace(point.result);
@@ -561,6 +661,10 @@ impl Ui {
     }
     pub fn update_tabs(&self) {
         let page = self.page.borrow();
+        if page.version.is_empty() {
+            self.mentions.expander.set_expanded(false);
+        }
+        self.mentions.expander.set_visible(!page.version.is_empty());
         let title = if page.version.is_empty() {
             t("Untitled")
         } else {
@@ -607,7 +711,7 @@ impl Ui {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 let path = to_close.clone();
                 ui.transition(move |ui| async move {
-                    ui.close_tab(&path).await?;
+                    ui.close_tab(&path, true).await?;
                     ui.remember()
                 });
             });
@@ -844,6 +948,7 @@ impl Ui {
         self.update_tabs();
         self.call("index", json!({})).await?;
         if root == self.root() {
+            self.refresh_embeds();
             if !self.query.text().trim().is_empty() {
                 self.search().await?;
             }
@@ -865,6 +970,7 @@ impl Ui {
         }
     }
     pub fn replace_selection(&self, value: &str) {
+        self.set_editable(true);
         self.text.begin_user_action();
         self.text.delete_selection(true, true);
         self.text.insert_at_cursor(value);
@@ -992,13 +1098,15 @@ impl Ui {
         panel.append(&b);
     }
     pub async fn backlinks(&self) -> Result<()> {
+        let root = self.root();
+        self.refresh_mentions();
         clear(&self.back_refs);
         let path = self.page.borrow().path.clone();
         if path.is_empty() {
             return Ok(());
         }
         let links = self.call("backlinks", json!({"path":path})).await?;
-        if self.page.borrow().path != path {
+        if self.root() != root || self.page.borrow().path != path {
             return Ok(());
         }
         clear(&self.back_refs);
@@ -1048,7 +1156,10 @@ impl Ui {
         let Some((_, value)) = prefix.rsplit_once("[[") else {
             return Ok(());
         };
-        if self.mode.get() == Mode::Read || value.contains([']', '[', '\n', '|']) {
+        if self.mode.get() == Mode::Read
+            || self.text.has_selection()
+            || value.contains([']', '[', '\n', '|'])
+        {
             return Ok(());
         }
         let source = self.snapshot();
@@ -1061,11 +1172,19 @@ impl Ui {
         if self.generation.get() != generation
             || self.text.cursor_position() != caret
             || self.composing.get()
+            || self.text.has_selection()
+            || self.mode.get() == Mode::Read
         {
             return Ok(());
         }
         clear(&self.suggestions);
-        let typed = value.chars().count() as i32;
+        let mut choices = Completion {
+            generation,
+            caret,
+            typed: value.chars().count() as i32,
+            entries: Vec::new(),
+            selected: 0,
+        };
         for item in found.as_array().into_iter().flatten() {
             let (Some(insert), Some(label)) = (item["insert"].as_str(), item["label"].as_str())
             else {
@@ -1075,51 +1194,79 @@ impl Ui {
                 Some(detail) if !detail.is_empty() => format!("{label}    ·    {detail}"),
                 _ => label.to_owned(),
             };
-            let choice = Completion {
-                generation,
-                caret,
-                typed,
-                insert: insert.to_owned(),
-            };
-            let first = self.suggestions.first_child().is_none();
-            let b = button(
-                &format!("{title:.60}"),
-                if first { t("Insert with Tab") } else { insert },
-            );
+            let index = choices.entries.len();
+            let b = button(&format!("{title:.60}"), insert);
             b.set_halign(gtk::Align::Start);
-            if first {
-                self.completion.replace(Some(choice.clone()));
-            }
             let ui = self.clone();
             b.connect_clicked(move |_| {
-                ui.complete(&choice);
+                ui.complete(Some(index));
             });
             self.suggestions.append(&b);
+            choices.entries.push((b, insert.to_string()));
+        }
+        if let Some((first, _)) = choices.entries.first() {
+            first.add_css_class("completion-active");
+            self.completion.replace(Some(choices));
         }
         Ok(())
     }
+
+    pub fn step_completion(&self, down: bool) -> bool {
+        let mut selection = self.completion.borrow_mut();
+        let Some(choices) = selection.as_mut().filter(|c| c.current(self)) else {
+            return false;
+        };
+        choices.entries[choices.selected]
+            .0
+            .remove_css_class("completion-active");
+        let len = choices.entries.len();
+        choices.selected = (choices.selected + if down { 1 } else { len - 1 }) % len;
+        choices.entries[choices.selected]
+            .0
+            .add_css_class("completion-active");
+        true
+    }
     // False when the text or the caret moved after the candidates were computed.
-    pub fn complete(&self, choice: &Completion) -> bool {
-        if self.generation.get() != choice.generation
-            || self.text.cursor_position() != choice.caret
-            || !self.can_edit()
-        {
+    pub fn complete(&self, index: Option<usize>) -> bool {
+        let Some(choice) = self.completion.take() else {
+            return false;
+        };
+        clear(&self.suggestions);
+        if !choice.current(self) {
             return false;
         }
-        self.text.select_range(
-            &self.text.iter_at_offset(choice.caret - choice.typed),
-            &self.text.iter_at_offset(choice.caret),
-        );
-        self.insert(&format!("{}]]", choice.insert));
+        let insert = &choice.entries[index.unwrap_or(choice.selected)].1;
+        let mut end = self.text.iter_at_offset(choice.caret);
+        let suffix = if matches!(end.char(), '|' | '#') {
+            ""
+        } else {
+            for _ in 0..2 {
+                if end.char() == ']' {
+                    end.forward_char();
+                }
+            }
+            "]]"
+        };
+        self.text
+            .select_range(&self.text.iter_at_offset(choice.caret - choice.typed), &end);
+        self.insert(&format!("{insert}{suffix}"));
         true
     }
 }
 
-// The first candidate of the suggestion row, accepted with Tab while it is still current.
-#[derive(Clone)]
 pub(crate) struct Completion {
     generation: u64,
     caret: i32,
     typed: i32,
-    insert: String,
+    entries: Vec<(gtk::Button, String)>,
+    selected: usize,
+}
+
+impl Completion {
+    fn current(&self, ui: &Ui) -> bool {
+        ui.generation.get() == self.generation
+            && ui.text.cursor_position() == self.caret
+            && !ui.text.has_selection()
+            && ui.can_edit()
+    }
 }

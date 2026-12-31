@@ -126,19 +126,139 @@ class DeskTest {
             onMain { desk.toggleBookmark("$folder/朝.md") }
             until("bookmark added") { onMain { "$folder/朝.md" in desk.bookmarks } }
             action { desk.createNote("$folder/昼", "$folder/朝.md") }
+            action { desk.pinTab("$folder/朝.md") }
             action { desk.rename(renamed, folder, folder = true) }
             until("bookmark moved") { onMain { "$renamed/朝.md" in desk.bookmarks } }
             assertEquals("$renamed/昼.md", onMain { desk.note.path })
             assertEquals(listOf("$renamed/朝.md", "$renamed/昼.md"), onMain { desk.tabs.filter { it.startsWith(renamed) } })
+            assertTrue(onMain { "$renamed/朝.md" in desk.pinned })
             action { desk.back() }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
+            action { desk.forward() }
+            assertEquals("$renamed/昼.md", onMain { desk.note.path })
+            action { desk.back() }
+            action { desk.closeTab("$renamed/昼.md") }
+            assertTrue(onMain { desk.canReopen && "$renamed/昼.md" !in desk.tabs })
+            action { desk.reopenTab() }
+            assertEquals("$renamed/昼.md", onMain { desk.note.path })
+            assertTrue(onMain { !desk.canGoForward })
+            action { desk.back() }
             action { desk.trash("$renamed/昼.md") }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
             action { desk.trash() }
+            assertTrue(onMain { "$renamed/朝.md" !in desk.pinned })
             action { desk.deleteFolder(renamed) }
             until("folder and bookmark removed") { onMain {
                 desk.folderPaths.none { it.startsWith(folder) } && desk.bookmarks.none { it.startsWith(folder) }
             } }
+        }
+    }
+
+    @Test fun openTabsAndPinsSurviveARestart() {
+        val first = "固定-" + UUID.randomUUID() + ".md"
+        val second = "作業-" + UUID.randomUUID() + ".md"
+        started { desk ->
+            onMain { desk.createNote(first) }
+            until("first tab") { onMain { !desk.busy && desk.note.path == first } }
+            onMain { desk.pinTab(first); desk.createNote(second) }
+            until("second tab") { onMain { !desk.busy && desk.note.path == second } }
+        }
+        started { desk ->
+            assertEquals(second, onMain { desk.note.path })
+            assertTrue(onMain { first in desk.pinned && first in desk.tabs && second in desk.tabs })
+            onMain { desk.trash(first) }
+            until("remove pinned tab") { onMain { !desk.busy && first !in desk.tabs } }
+            onMain { desk.trash(second) }
+            until("remove second tab") { onMain { !desk.busy && second !in desk.tabs } }
+        }
+    }
+
+    @Test fun readingEmbedsAreInlineAndUnlinkedAliasesOpenAtTheMatch() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("editor") { onMain { desk.ready && !desk.busy && root.descendants.any { it is NativeEditor } } }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            val db = Bridge(instrumentation.targetContext, onMain { desk.vaultName })
+            val id = UUID.randomUUID().toString().take(8)
+            val title = "資料$id"
+            val alias = "別名$id"
+            val reference = "$title.md"
+            val page = "本文$id.md"
+            val other = "言及$id.md"
+            val original = "🌸\n![[$title]]\n![[$title#概要]]\n![[未作成$id]]\n"
+            fun save(path: String, text: String) = db.obj("save", "path" to path, "version" to "", "text" to text)
+            save(reference, "---\naliases: [$alias]\n---\n# 概要\n要点\n# 続き\n![[本文$id]]")
+            save(page, original)
+            save(other, "🌸 今日の $alias を調べる")
+            db.run("index")
+            onMain { desk.go(page) }
+            until("page") { onMain { !desk.busy && desk.note.path == page } }
+            onMain { desk.mode = Mode.READ }
+            fun previews() = editor.text.getSpans(0, editor.length(), NoteEmbedSpan::class.java)
+            until("two resolved notes") { onMain { previews().size == 2 } }
+            onMain {
+                val cards = previews().map { it.note }.sortedBy { it.link.start }
+                assertEquals("# 概要\n要点", cards[1].text)
+                assertTrue(cards[0].text.contains("![[本文$id]]"))
+                assertEquals(original, editor.text.toString())
+                assertTrue(!desk.dirty)
+                desk.mode = Mode.RAW
+            }
+            until("original Markdown") { onMain { previews().isEmpty() && editor.text.toString() == original } }
+            onMain { desk.go(reference) }
+            until("linked note") { onMain { desk.note.path == reference && !desk.busy } }
+            val hit = runBlocking { desk.mentions(reference, SearchPage.first) }.items.single { it.path == other }
+            assertTrue(hit.snippet.contains(alias))
+            onMain { desk.go(hit.path, mention = hit) }
+            until("alias selection") { onMain {
+                desk.note.path == other && !desk.busy && editor.text.toString() == desk.source &&
+                    editor.selectionStart >= 0 && editor.selectionEnd >= editor.selectionStart &&
+                    editor.text.substring(editor.selectionStart, editor.selectionEnd) == alias
+            } }
+            for (path in listOf(other, reference, page)) {
+                onMain { desk.trash(path) }
+                until("remove test note") { onMain { !desk.busy && path !in desk.tabs } }
+            }
+        }
+    }
+
+    @Test fun propertyChangeIsOneNativeUndoAndRejectsStaleEdits() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            val path = "属性-" + UUID.randomUUID() + ".md"
+            val text = "📌 本文\n"
+            until("editor") { onMain { desk.ready && !desk.busy } }
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path).writeText(text)
+            onMain { desk.go(path) }
+            until("editable note") { onMain { !desk.busy && root.descendants.filterIsInstance<NativeEditor>()
+                .any { it.isEnabled && it.text.toString() == text } } }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            val before = onMain {
+                desk.panel = Panel.PROPERTIES
+                editor.setSelection(text.length)
+                PropertySource(desk)
+            }
+            val change = runBlocking { desk.changeProperty(before, NoteProperty("種類", "text", "旅"), null, false) }
+            assertTrue(onMain { editor.applyProperty(before, change) })
+            val after = onMain { editor.text.toString() }
+            assertTrue(after.endsWith(text))
+            assertEquals("旅", runBlocking { desk.properties(after).single { it.name == "種類" }.value })
+            assertTrue(onMain { editor.onTextContextMenuItem(android.R.id.undo) })
+            onMain { editor.snapshot() }
+            assertEquals(text, onMain { desk.source })
+            assertTrue(onMain { !editor.applyProperty(before, change) })
+            onMain { desk.closePanel(); desk.trash() }
+            until("clean up properties") { onMain { !desk.busy && path !in desk.tabs } }
         }
     }
 

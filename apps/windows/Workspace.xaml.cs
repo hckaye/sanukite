@@ -183,7 +183,12 @@ public sealed partial class Workspace : UserControl
         var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
         if (left && right && width < 870) left = false;
         if (Rail != null) Rail.Visibility = Visible(left);
-        if (Inspector != null) Inspector.Visibility = Visible(right);
+        if (Inspector != null && Inspector.Visibility != Visible(right))
+        {
+            Inspector.Visibility = Visible(right);
+            if (right && Mentions.IsExpanded) Guard(() => LoadMentions());
+            else if (!right) mentionToken?.Cancel();
+        }
         LeftDivider.Visibility = Visible(left);
         RightDivider.Visibility = Visible(right);
         var space = width - MinimumPageWidth;
@@ -295,6 +300,7 @@ public sealed partial class Workspace : UserControl
                     timer.Stop();
                 closed = true;
                 settingsWindow?.Close();
+                graphWindow?.Close();
                 window.Close();
             }
             finally
@@ -324,12 +330,21 @@ public sealed partial class Workspace : UserControl
         }
     }
 
-    private async Task Switch(string root)
+    private async Task Switch(string root, bool osFolder = false)
     {
+        if (savingSettings) throw new IOException(Tr("Saving settings…"));
         if (syncing) throw new IOException(Tr("Wait for sync to finish."));
-        if (!await LeaveSheet()) return;
         var next = new Vault(root);
         var prev = prefs.Vaults.FirstOrDefault(v => v.Root == next.Root);
+        if (osFolder)
+        {
+            // Check the canonical vault state too, even when there is no local session entry.
+            if (prefs.Vaults.Any(v => v.Peer != null &&
+                    Path.TrimEndingDirectorySeparator(v.Root).Equals(Path.TrimEndingDirectorySeparator(next.Root), StringComparison.OrdinalIgnoreCase)) ||
+                (await next.Call<SyncResult>("status")).Linked)
+                throw new IOException(Tr("Another sync service is connected."));
+        }
+        if (!await LeaveSheet()) return;
         Note? initial = null;
         try { initial = await next.FirstNote(prev?.Active).WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (TimeoutException) { throw new IOException(Tr("The storage location did not respond.")); }
@@ -337,16 +352,19 @@ public sealed partial class Workspace : UserControl
         {
             Message(e.Message, InfoBarSeverity.Warning);
         }
-        if (!closed && !closing) await ActivateVault(next, initial);
+        if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder);
     }
-    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false)
+    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false, bool osFolder = false)
     {
         settingsWindow?.Close();
+        graphWindow?.Close();
         await EndAgent();
         watcher?.Dispose();
         ready = false;
+        syncTimer.Stop();
         vault = next;
         session = prefs.Select(vault.Root);
+        if (osFolder) session.OsFolder = true;
         approvals.Clear();
         if (Notice != null) Notice.IsOpen = false;
         back.Clear();
@@ -411,12 +429,15 @@ public sealed partial class Workspace : UserControl
         FindName(nameof(EditingTools));
         FindName(nameof(Rail));
         FindName(nameof(Inspector));
+        Mentions.Expanding += (_, _) => Guard(() => LoadMentions());
+        Mentions.Collapsed += (_, _) => ClearMentions();
         FindName(nameof(StatusBar));
         panelsReady = true;
         ApplyEditorSettings();
         ConfigureSearch();
         ConfigureExplorer();
         ConfigureShortcuts();
+        if (prefs.KeyBindings.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;
         ApplyMode();
         UpdateTitle();
@@ -474,18 +495,24 @@ public sealed partial class Workspace : UserControl
         doc.SetText(TextSetOptions.None, text);
     }
 
-    // A sync or an approved edit often changes only one paragraph. Importing
-    // the entire file into RichEdit can take seconds for long Japanese notes.
-    private bool TryUpdateDocument(string before, string after)
+    private static (int Start, int End, int Next) ChangedRange(string before, string after)
     {
-        const int patchLimit = 16_384;
-        if (after.Length < patchLimit || Math.Abs(after.Length - before.Length) > patchLimit) return false;
         int start = before.AsSpan().CommonPrefixLength(after.AsSpan());
         // RichEdit ranges count UTF-16 units. Keep both halves of a changed emoji.
         if (start > 0 && start < before.Length && char.IsLowSurrogate(before[start])) start--;
         int end = before.Length, next = after.Length;
         while (end > start && next > start && before[end - 1] == after[next - 1]) { end--; next--; }
         if (end < before.Length && char.IsLowSurrogate(before[end])) { end++; next++; }
+        return (start, end, next);
+    }
+
+    // A sync or an approved edit often changes only one paragraph. Importing
+    // the entire file into RichEdit can take seconds for long Japanese notes.
+    private bool TryUpdateDocument(string before, string after)
+    {
+        const int patchLimit = 16_384;
+        if (after.Length < patchLimit || Math.Abs(after.Length - before.Length) > patchLimit) return false;
+        var (start, end, next) = ChangedRange(before, after);
         if (next - start > patchLimit || end - start > patchLimit) return false;
         try
         {

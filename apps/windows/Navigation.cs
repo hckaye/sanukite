@@ -106,9 +106,10 @@ public sealed partial class Workspace
     }
     private bool PageKey(KeyRoutedEventArgs e)
     {
-        if (e.Key is not (VirtualKey.PageDown or VirtualKey.PageUp) || !IsKeyDown(VirtualKey.Control)) return false;
+        if (!shortcuts.TryGetValue(PressedKey(e.Key), out var action) ||
+            action.Key is not (VirtualKey.PageDown or VirtualKey.PageUp) || action.Mods != VirtualKeyModifiers.Control) return false;
         e.Handled = true;
-        Guard(() => MovePage(e.Key == VirtualKey.PageDown));
+        action.Run();
         return true;
     }
     private Task Search() => activeLookup = SearchAt(null);
@@ -128,7 +129,7 @@ public sealed partial class Workspace
         int slash = match.Path.LastIndexOf('/');
         if (slash > 0) title += "  ·  " + match.Path[..slash];
         string detail = match.Snippet.ReplaceLineEndings(" ");
-        int at = detail.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+        int at = detail.IndexOf(match.MatchText ?? query, StringComparison.OrdinalIgnoreCase);
         // Keep the match visible even in a narrow rail. Cut at a text element
         // boundary so an emoji or a combining sequence cannot be split in two.
         if (at > 6)
@@ -138,7 +139,18 @@ public sealed partial class Workspace
             if (hit < 0) hit = ~hit - 1;
             if (hit > 4) detail = "…" + detail[starts[hit - 4]..];
         }
-        return new Row(match.Path, title, detail);
+        return new Row(match.Path, title, detail) { SearchMatch = match };
+    }
+
+    private async Task<MatchPage> ReadMatches(Vault owner, string op, string value, string cursor, int limit, CancellationToken cancel)
+    {
+        var id = Guid.NewGuid().ToString();
+        using var registration = cancel.Register(() =>
+            Guard(() => owner.Run("cancelSearch", new() { ["searchId"] = id })));
+        return await owner.Call<MatchPage>(op, new()
+        {
+            ["searchId"] = id, [op == "mentions" ? "path" : "query"] = value, ["limit"] = limit, ["cursor"] = cursor
+        }, cancel);
     }
 
     private async Task SearchAt(string[]? requested)
@@ -151,14 +163,10 @@ public sealed partial class Workspace
         if (q == "") { returningTo = null; ResetPages(); RefreshTree(); return; }
         var starts = requested ?? (returningTo?.Query.Trim() == q ? returningTo.PageStarts :
             displayedQuery == q ? pageStarts : [""]);
-        var id = Guid.NewGuid().ToString();
         using var cancel = searchToken = new();
-        using var registration = cancel.Token.Register(() =>
-            Guard(() => owner.Run("cancelSearch", new() { ["searchId"] = id })));
         try
         {
-            var page = await owner.Call<MatchPage>("searchPage",
-                new() { ["searchId"] = id, ["query"] = q, ["limit"] = PageSize, ["cursor"] = starts[^1] }, cancel.Token);
+            var page = await ReadMatches(owner, "searchPage", q, starts[^1], PageSize, cancel.Token);
             if (closed || owner != vault || q != Query.Text.Trim() || cancel.IsCancellationRequested) return;
             var found = page.Items.Select(m => SearchRow(m, q)).ToArray();
             bool newPage = displayedQuery != q || !starts.SequenceEqual(pageStarts);
@@ -268,7 +276,7 @@ public sealed partial class Workspace
         }
         else if (row.Source) Guard(() => OpenSheet(row.Path));
         else if (row.Attachment) Guard(() => OpenAttachment(row.Path));
-        else Guard(() => Open(row.Path, query: Query.Text.Trim()));
+        else Guard(() => Open(row.Path, query: Query.Text.Trim(), hit: row.SearchMatch));
     }
     private void OpenItem(object sender, ItemClickEventArgs e) => SelectRow((Row)e.ClickedItem);
     private void QueryKey(object sender, KeyRoutedEventArgs e)
@@ -299,9 +307,14 @@ public sealed partial class Workspace
         if (e.Key == VirtualKey.Escape) { Query.Focus(FocusState.Keyboard); e.Handled = true; }
         var row = RowAt(e.OriginalSource) ?? FileList.SelectedItem as Row;
         if (row == null || displayedQuery != Query.Text.Trim()) return;
-        if (e.Key == VirtualKey.F2 && row.Editable) { e.Handled = true; Guard(() => RenameEntry(row)); }
+        if (row.Editable && shortcuts.TryGetValue(PressedKey(e.Key), out var action) && action.Key == VirtualKey.F2)
+        {
+            e.Handled = true;
+            Guard(() => RenameEntry(row));
+            return;
+        }
         if (e.Key == VirtualKey.Delete && row.Editable) { e.Handled = true; Guard(() => DeleteEntry(row)); }
-        if (e.Key is VirtualKey.Left or VirtualKey.Right && !IsKeyDown(VirtualKey.Menu))
+        if (e.Key is VirtualKey.Left or VirtualKey.Right && PressedKey(e.Key).Modifiers == VirtualKeyModifiers.None)
         {
             e.Handled = true;
             bool right = e.Key == VirtualKey.Right;
@@ -348,14 +361,65 @@ public sealed partial class Workspace
         if (term.Length == 0 || term.EnumerateRunes().Take(3).Count() == 3) Guard(CommitSearch);
         else Schedule(lookup, 35);
     }
-    private void Find()
+    private void SearchFilters(object sender, RoutedEventArgs e)
+    {
+        if (composingQuery) return;
+        var menu = new MenuFlyout();
+        void Add(string label, string prefix, string suffix = "")
+        {
+            Item(menu, label, () =>
+            {
+                var existing = Query.Text.Trim();
+                var term = prefix + suffix;
+                Find(existing.Length == 0 ? term : existing + " " + term);
+                Query.Select(Query.Text.Length - suffix.Length, 0);
+            });
+        }
+        Add(Tr("File name"), "file:");
+        Add(Tr("Path"), "path:");
+        Add(Tr("Note text"), "content:");
+        Add(Tr("Tag"), "tag:#");
+        Add(Tr("Property"), "[", "]");
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add(Tr("Open tasks"), "task-todo:");
+        Add(Tr("Completed tasks"), "task-done:");
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add(Tr("Exact phrase"), "\"", "\"");
+        Add(Tr("Regular expression"), "/", "/");
+        Item(menu, Tr("Clear search"), () => Find(""));
+        menu.ShowAt((FrameworkElement)sender);
+    }
+    private void SearchSelection()
+    {
+        string selected = "";
+        if (!sheetVisible && current != null)
+        {
+            var range = Editor.TextDocument.Selection;
+            if (prefs.Mode == "read") selected = Preview.SelectedText;
+            else if (range.EndPosition > range.StartPosition)
+            {
+                var text = Snapshot();
+                selected = text[Math.Min(range.StartPosition,text.Length)..Math.Min(range.EndPosition,text.Length)];
+            }
+        }
+        selected = selected.Trim();
+        if (selected.Length is > 0 and <= 1000 && !selected.Contains('\n'))
+        {
+            if (selected.Any(char.IsWhiteSpace) || selected.IndexOfAny([':', '"', '(', '[', '/', '\\']) >= 0 || selected.StartsWith('-'))
+                selected = "\"" + selected.Replace("\\","\\\\").Replace("\"","\\\"") + "\"";
+            Find(selected);
+        }
+        else Find();
+    }
+    private void Find(string? query = null)
     {
         if (Rail.Visibility != Visibility.Visible) ToggleLeft();
+        if (query != null) Query.Text = query;
         Query.Focus(FocusState.Keyboard);
         Query.SelectAll();
     }
 
-    private Task Open(string path, string? heading = null, string? query = null) => Navigate(async () =>
+    private Task Open(string path, string? heading = null, string? query = null, Match? hit = null) => Navigate(async () =>
     {
         if (current?.Path != path || current.Version == "")
         {
@@ -370,8 +434,9 @@ public sealed partial class Workspace
         }
         if (!string.IsNullOrEmpty(query) && current != null)
         {
-            int p = current.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
-            if (p >= 0) Jump(p, query.Length);
+            if (hit?.Selection(current.Text) is { } point) Jump(point.Start, point.Length);
+            else if (hit == null && current.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) is int p && p >= 0)
+                Jump(p, query.Length);
         }
         if (!string.IsNullOrEmpty(heading) && current != null)
         {
@@ -446,6 +511,7 @@ public sealed partial class Workspace
             var open = ToolButton(label, path, () => OpenTab(path));
             if (session.Pinned.Contains(path)) tab.Children.Add(new FontIcon { Glyph = "\uE718", FontSize = 11 });
             SetTabMenu(tab, path);
+            EnableTabDrag(tab, open, path);
             if (active) open.Foreground = Themed("JadeBrush");
             tab.Children.Add(open);
             tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close tab"), () => CloseTab(path)));
@@ -503,10 +569,28 @@ public sealed partial class Workspace
     {
         if (await PickFolder() is { } root) await Navigate(() => Switch(root));
     }
+    private async Task ExportVault()
+    {
+        var owner = vault;
+        if (await PickFolder() is not { } folder || closed || vault != owner) return;
+        await Navigate(async () =>
+        {
+            if (sheetVisible && sheet is { Dirty: true } source)
+            {
+                await SaveSource();
+                if (source.Dirty || source.Saving) return;
+            }
+            Message(Tr("Exporting vault…"));
+            var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
+            if (!closed && owner == vault)
+                Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
+        });
+    }
     private void VaultMenu(object sender, RoutedEventArgs e)
     {
         var menu = new MenuFlyout();
         Item(menu, Tr("Open folder…"), () => Guard(OpenVault));
+        Item(menu, Tr("Export vault…"), () => Guard(ExportVault));
         menu.Items.Add(new MenuFlyoutSeparator());
         foreach (var entry in prefs.Vaults)
             Item(menu, entry.Root, () => Guard(() => Navigate(() => Switch(entry.Root))));
@@ -521,6 +605,8 @@ public sealed partial class Workspace
         Item(menu, Tr("Open today's note"), () => Guard(DailyNote));
         Item(menu, Tr("Save                Ctrl+S"), () => Guard(Save));
         Item(menu, Tr("Insert template"), () => Guard(InsertTemplate));
+        Item(menu, Tr("Properties"), () => Guard(EditProperties));
+        Item(menu, Tr("Local graph"), () => Guard(() => ShowGraph(true)));
         Item(menu, Tr("Rename      F2"), () => Rename());
         if (current is { Version.Length: > 0 } note)
         {

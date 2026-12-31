@@ -9,6 +9,15 @@ struct VaultEntry: Identifiable, Equatable {
     var parent: String { (path as NSString).deletingLastPathComponent }
     var title: String { kind == .note ? String(name.dropLast(3)) : name }
     var depth: Int { path.lazy.filter { $0 == "/" }.count }
+    var link: String? {
+        guard path.rangeOfCharacter(from: CharacterSet(charactersIn: "#|[]\r\n")) == nil else { return nil }
+        switch kind {
+        case .note: return "[[./" + String(path.dropLast(3)) + "]]"
+        case .attachment: return "![[" + path + "]]"
+        case .source: return "[[" + path + "]]"
+        case .folder: return nil
+        }
+    }
 }
 
 struct VaultTree {
@@ -55,6 +64,15 @@ struct VaultTree {
 struct FolderMove: Decodable {
     let proposals: [Proposal]
     let skipped: [String]
+}
+
+struct PendingDeletion: Identifiable {
+    let id = UUID()
+    let entry: VaultEntry
+    let version: String
+    let vault: UUID
+    let session: UUID
+    let document: Int
 }
 
 enum FileAction: Identifiable {

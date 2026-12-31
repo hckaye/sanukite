@@ -13,6 +13,9 @@
 .inspector button, .toolbar button { padding:5px 8px; }
 .tab.active { background:#ceefdf; border-radius:7px; color:#164c38; }
 .tab.active button { color:#164c38; }
+.completion-active { background:#ceefdf; color:#164c38; }
+.note-embed { border-left:3px solid #438d7e; background:alpha(currentColor,0.045); padding:8px 12px; margin:5px 0; }
+.note-embed button { padding:2px 0; }
 .breadcrumb { padding:12px 22px 4px 36px; }
 .find { padding:3px 14px 8px; }
 .find button { min-width:18px; padding:4px 7px; }

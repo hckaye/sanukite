@@ -777,6 +777,62 @@ xdotool key ctrl+Tab
 await focused '^books/first\.md .*Sanukite'
 xdotool key ctrl+w
 await focused '^Note .*\.md .*Sanukite'
+echo 'Reopening a tab and returning by history'
+xdotool key ctrl+shift+t
+await focused '^books/first\.md .*Sanukite'
+xdotool key alt+Left
+await focused '^Note .*\.md .*Sanukite'
+xdotool key alt+Right
+await focused '^books/first\.md .*Sanukite'
+xdotool key ctrl+w
+await focused '^Note .*\.md .*Sanukite'
+echo 'Filtering settings and opening graph view'
+xdotool key ctrl+comma
+await focused '^Settings$'
+sleep 1
+xdotool type --delay 70 'attachment'
+sleep 1
+xdotool key Escape
+await focused '^Note .*\.md .*Sanukite'
+palette graph Commands
+await focused '^Graph view$'
+sleep 2
+xdotool type --delay 70 first
+sleep 1
+xdotool key Escape
+await focused '^Note .*\.md .*Sanukite'
+echo 'Editing note properties and undoing the change'
+doc=$(grep -Flx 'second' editor/*.md)
+cp "$doc" before-property.md
+xdotool key ctrl+semicolon
+await focused '^Add property$'
+sleep 1
+xdotool type --delay 70 status
+xdotool key --delay 100 Tab Tab
+xdotool type --delay 70 draft
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+await focused '^Note .*\.md .*Sanukite'
+await grep -q 'status.*draft' "$doc"
+sleep 1
+xdotool key ctrl+z
+await cmp -s before-property.md "$doc"
+echo 'Searching the vault using hierarchical tags'
+printf '#places/weekend\n' > editor/tagged.md
+xdotool key F5
+sleep 2
+palette tags Commands
+await focused '^Tags$'
+sleep 1
+xdotool key Return
+await focused '^Note .*\.md .*Sanukite'
+sleep 1
+xdotool key Return
+await focused '^tagged\.md .*Sanukite'
+xdotool key alt+Left
+await focused '^Note .*\.md .*Sanukite'
+xdotool key --delay 100 ctrl+o Escape
+sleep 1
 echo 'Following an unresolved internal link only creates a file after confirmation'
 xdotool key --delay 100 ctrl+End Return
 xdotool type --delay 70 '[[later]]'
@@ -813,6 +869,32 @@ await focused '^Bookmarks$'
 sleep 1
 xdotool key Return
 await focused '^Note .*\.md .*Sanukite'
+echo 'Finding an unlinked alias, then reading embeds without changing Markdown'
+printf '%s\n' '---' 'aliases: [Dispatch]' '---' '# Agenda' 'Minutes body' > editor/minutes.md
+printf 'Start Dispatch end\n' > editor/context.md
+printf '![[minutes]]\n![[minutes#Agenda]]\n![[missing]]\n' > editor/view.md
+cp editor/view.md before-view.md
+xdotool key F5
+sleep 2
+xdotool key ctrl+o
+xdotool type --delay 60 'file:minutes.md'
+xdotool key Return
+await focused '^minutes\.md .*Sanukite'
+palette 'unlinked' Commands
+sleep 1
+xdotool key --delay 120 Tab Return
+await focused '^context\.md .*Sanukite'
+xdotool type --delay 60 meeting
+await grep -Fxq 'Start meeting end' editor/context.md
+xdotool key ctrl+o
+xdotool type --delay 60 'file:view.md'
+xdotool key Return
+await focused '^view\.md .*Sanukite'
+xdotool key ctrl+e
+sleep 1
+xdotool key --delay 200 ctrl+shift+e ctrl+e
+sleep 1
+cmp -s before-view.md editor/view.md
 kill "$client"
 wait "$client" 2>/dev/null || :
 client=

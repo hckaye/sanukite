@@ -25,6 +25,68 @@ fn payment_browser(url: &Value) -> Result<()> {
 }
 
 impl Ui {
+    pub async fn cleanup_history(&self) -> Result<()> {
+        let root = self.root();
+        let current = || {
+            self.root() == root
+                && self.config.borrow().peer.as_deref() == Some(OFFICIAL)
+                && !self.close.get()
+        };
+        let credentials = self.sync_credentials().await?;
+        ensure!(current(), t("Vault changed."));
+        let preview = Self::call_at(
+            &root,
+            "officialHistoryPreview",
+            json!({"credentials": credentials}),
+        )
+        .await?;
+        ensure!(current(), t("Vault changed."));
+        let number = |key: &str| {
+            preview[key]
+                .as_u64()
+                .context(t("Could not read version history."))
+        };
+        let count = number("count")?;
+        if count == 0 {
+            self.report(t("No earlier versions."));
+            return Ok(());
+        }
+        let bytes = number("bytes")?;
+        let through = number("through")?;
+        let text = tr!(
+            "{0}\n{1} versions · {2} bytes\n\nOnly older versions of this vault on Sanukite Sync will be deleted. Current files and local history will be kept. This cannot be undone.",
+            root.display(),
+            count,
+            bytes
+        );
+        let dialog = self.dialog(t("Delete old versions?"), &message(&text));
+        let cancel = dialog.add_button(t("Cancel"), gtk::ResponseType::Cancel);
+        dialog
+            .add_button(t("Delete"), gtk::ResponseType::Accept)
+            .add_css_class("destructive-action");
+        gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&cancel));
+        let answer = dialog.run_future().await;
+        dialog.close();
+        if answer != gtk::ResponseType::Accept {
+            return Ok(());
+        }
+        ensure!(current(), t("Vault changed."));
+        let deleted = Self::call_at(
+            &root,
+            "officialHistoryCleanup",
+            json!({
+                "credentials": credentials, "count": count, "bytes": bytes, "through": through
+            }),
+        )
+        .await?;
+        ensure!(current(), t("Vault changed."));
+        let count = deleted["count"]
+            .as_u64()
+            .context(t("Could not read version history."))?;
+        self.report(&tr!("Deleted versions: {0}", count));
+        Ok(())
+    }
+
     pub async fn managed_revision(&self, path: &str) -> Result<Option<Value>> {
         let credentials = self.sync_credentials().await?;
         let mut before = 0;
@@ -274,8 +336,11 @@ impl Ui {
             date("readUntil"),
             p["used"],
             p["capacity"],
-            p["account"]
+            p["account"].as_str().unwrap_or("—")
         )));
+        if let Some(notice) = p["storageNotice"].as_str().filter(|s| !s.is_empty()) {
+            form.append(&message(notice));
+        }
         let menu = choice(t("Action"));
         for (_, name) in &choices {
             menu.append_text(name)

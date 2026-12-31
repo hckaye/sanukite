@@ -9,70 +9,95 @@ namespace Sanukite.Desktop;
 
 public sealed partial class Workspace
 {
-    private record ActionItem(string Label, Action Run, VirtualKey Key = VirtualKey.None,
-        VirtualKeyModifiers Mods = VirtualKeyModifiers.Control);
+    private record ActionItem(string Caption, Action Run, VirtualKey Key = VirtualKey.None,
+        VirtualKeyModifiers Mods = VirtualKeyModifiers.Control)
+    {
+        public string Id => Key == VirtualKey.None ? Caption : Caption.Split("  ", 2, StringSplitOptions.TrimEntries)[0];
+        public string Title => Key == VirtualKey.None ? Get(Caption) : Get(Caption).Split("  ", 2, StringSplitOptions.TrimEntries)[0];
+        public KeyChord Default => Key == VirtualKey.None ? default : new(Key, Mods);
+    }
 
     private ActionItem[] Commands() => [
-        new(Tr("New note    Ctrl+N"), () => NewNote(), VirtualKey.N),
-        new(Tr("Open today's note"), () => Guard(DailyNote)),
-        new(Tr("Bookmarks"), () => Guard(ShowBookmarks)),
-        .. (current is { Version.Length: >0 } note && !sheetVisible
-            ? new[] { new ActionItem(BookmarkLabel(note.Path), () => Guard(() => ToggleBookmark(note.Path))) }
-            : Array.Empty<ActionItem>()),
-        new(Tr("Insert template"), () => Guard(InsertTemplate)),
-        new(Tr("New folder    Ctrl+Shift+N"), () => Guard(() => NewFolder("")), VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new(Tr("Open note    Ctrl+O"), Find, VirtualKey.O),
-        new(Tr("Search notes    Ctrl+Shift+F"), Find, VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new(Tr("New tab    Ctrl+T"), () => NewNote(), VirtualKey.T),
-        new(Tr("Next tab    Ctrl+Tab"), () => Guard(() => CycleTab(1)), VirtualKey.Tab),
-        new(Tr("Previous tab    Ctrl+Shift+Tab"), () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new(Tr("Reopen closed tab    Ctrl+Shift+T"), () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new(Tr("Find in note    Ctrl+F"), () => ShowFind(false), VirtualKey.F),
-        new(Tr("Replace    Ctrl+H"), () => ShowFind(true), VirtualKey.H),
-        new(Tr("Next match    F3"), () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None),
-        new(Tr("Previous match    Shift+F3"), () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift),
-        new(Tr("Bold    Ctrl+B"), () => FormatSelection("**"), VirtualKey.B),
-        new(Tr("Italic    Ctrl+I"), () => FormatSelection("*"), VirtualKey.I),
-        new(Tr("Strikethrough    Ctrl+Shift+X"), () => FormatSelection("~~"), VirtualKey.X, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new(Tr("Inline code"), () => FormatSelection(((char)96).ToString())),
-        new(Tr("Save    Ctrl+S"), () => Guard(sheetVisible ? SaveSource : Save), VirtualKey.S),
-        new(Tr("Close tab    Ctrl+W"), () =>
+        new("New note    Ctrl+N", () => NewNote(), VirtualKey.N),
+        new("Open today's note", () => Guard(DailyNote)),
+        new("Bookmarks", () => Guard(ShowBookmarks)),
+        new("Tags", () => Guard(ShowTags)),
+        new("Properties", () => Guard(EditProperties)),
+        new("Graph view    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
+        new("Local graph", () => Guard(() => ShowGraph(true))),
+        new("Toggle bookmark", () =>
+        {
+            if (current is { Version.Length: >0 } note && !sheetVisible) Guard(() => ToggleBookmark(note.Path));
+        }),
+        new("Insert template", () => Guard(InsertTemplate)),
+        new("New folder    Ctrl+Shift+N", () => Guard(() => NewFolder("")), VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Open note    Ctrl+O", () => Guard(QuickOpen), VirtualKey.O),
+        new("Search notes    Ctrl+Shift+F", SearchSelection, VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Previous results   Ctrl+Page Up", () => Guard(() => MovePage(false)), VirtualKey.PageUp),
+        new("Next results   Ctrl+Page Down", () => Guard(() => MovePage(true)), VirtualKey.PageDown),
+        new("New tab    Ctrl+T", () => NewNote(), VirtualKey.T),
+        new("Next tab    Ctrl+Tab", () => Guard(() => CycleTab(1)), VirtualKey.Tab),
+        new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Move tab left    Ctrl+Shift+Page Up", () => MoveActiveTab(-1), VirtualKey.PageUp, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Move tab right    Ctrl+Shift+Page Down", () => MoveActiveTab(1), VirtualKey.PageDown, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Reopen closed tab    Ctrl+Shift+T", () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F),
+        new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H),
+        new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None),
+        new("Previous match    Shift+F3", () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift),
+        new("Bold    Ctrl+B", () => FormatSelection("**"), VirtualKey.B),
+        new("Italic    Ctrl+I", () => FormatSelection("*"), VirtualKey.I),
+        new("Strikethrough    Ctrl+Shift+X", () => FormatSelection("~~"), VirtualKey.X, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Inline code", () => FormatSelection(((char)96).ToString())),
+        new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : Save), VirtualKey.S),
+        new("Close tab    Ctrl+W", () =>
         {
             if ((sheetVisible ? sheet?.Path : current?.Path) is { } path) Guard(() => CloseTab(path));
         }, VirtualKey.W),
-        new(Tr("Rename    F2"), () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None),
-        new(Tr("Back    Alt+←"), () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
-        new(Tr("Forward    Alt+→"), () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
-        new(Tr("Insert link    Ctrl+K"), () => AddLink(), VirtualKey.K),
-        new(Tr("Insert checklist"), () => Insert("- [ ] ")),
-        new(Tr("Toggle reading view    Ctrl+E"), ToggleReading, VirtualKey.E),
-        new(Tr("Live preview"), () => SelectMode("live")),
-        new(Tr("Split preview    Ctrl+Shift+E"), () => SelectMode("split"), VirtualKey.E,
+        new("Rename    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None),
+        new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
+        new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
+        new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
+        new("Insert checklist", () => Insert("- [ ] ")),
+        new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
+        new("Live preview", () => SelectMode("live")),
+        new("Split preview    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E,
             VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new(Tr("Focus mode    F11"), () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
-        new(Tr("Sidebar    Ctrl+Shift+B"), () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new(Tr("Outline and links"), () => ToggleRight()),
-        new(Tr("HTML apps and source"), () => Guard(ChooseSheet)),
-        new(Tr("Open folder"), () => Guard(OpenVault)),
-        new(Tr("Sync and conflicts"), () => Guard(SyncPanel)),
-        new(Tr("Version history"), () => Guard(sheetVisible ? SourceHistory : History)),
-        new(MissingTitle, () => Guard(MissingNotes)),
-        new(Tr("Drafts"), () => Guard(Drafts)),
-        new(Tr("Review suggestions"), () => Guard(Changes)),
-        new(Tr("Approval history"), () => Guard(UndoApproval)),
-        new(Tr("JavaScript plugins"), () => Guard(Plugins)),
-        new(Tr("Convert bullets to a Markdown list"), () => Guard(() => Transform("markdownList"))),
-        new(TaskListLabel, () => Guard(() => Transform("taskList"))),
-        new(Tr("AI panel    Ctrl+`"), () => Guard(ToggleAgent), (VirtualKey)192),
-        new(Tr("Settings    Ctrl+,"), () => Guard(Settings), (VirtualKey)188),
-        new(Tr("AI settings"), () => Guard(ConfigureEndpoint)),
-        new(Tr("Commands    Ctrl+P"), () => Guard(Palette), VirtualKey.P)
+        new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
+        new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Outline and links", () => ToggleRight()),
+        new("HTML apps and source", () => Guard(ChooseSheet)),
+        new("Open folder", () => Guard(OpenVault)),
+        new("Export vault…", () => Guard(ExportVault)),
+        new("Sync and conflicts", () => Guard(SyncPanel)),
+        new("Version history", () => Guard(sheetVisible ? SourceHistory : History)),
+        new("Recover deleted notes", () => Guard(MissingNotes)),
+        new("Drafts", () => Guard(Drafts)),
+        new("Review suggestions", () => Guard(Changes)),
+        new("Approval history", () => Guard(UndoApproval)),
+        new("JavaScript plugins", () => Guard(Plugins)),
+        new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
+        new("Open tasks in selection", () => Guard(() => Transform("taskList"))),
+        new("AI panel    Ctrl+`", () => Guard(ToggleAgent), (VirtualKey)192),
+        new("Settings    Ctrl+,", () => Guard(Settings), (VirtualKey)188),
+        new("AI settings", () => Guard(ConfigureEndpoint)),
+        new("Commands    Ctrl+P", () => Guard(Palette), VirtualKey.P)
     ];
     private void ConfigureShortcuts()
     {
-        foreach (var command in Commands().Where(c => c.Key != VirtualKey.None))
+        shortcuts.Clear();
+        Shell.KeyboardAccelerators.Clear();
+        var hints = new Dictionary<string,string>();
+        var numbered = Enumerable.Range(1, 9).Select(number =>
+            new ActionItem(number.ToString(), () => Guard(() => SelectTab(number)), (VirtualKey)((int)VirtualKey.Number0 + number)));
+        foreach (var command in numbered.Concat(Commands()))
         {
-            var accel = new KeyboardAccelerator { Key = command.Key, Modifiers = command.Mods };
+            KeyChord key = prefs.KeyBindings.GetValueOrDefault(command.Id, command.Default);
+            if (key != command.Default && !key.CanAssign()) key = command.Default;
+            if (key != command.Default && command.Key != VirtualKey.None)
+                hints[command.Default.Display()] = key.Display();
+            if (key == default || !shortcuts.TryAdd(key, command)) continue;
+            var accel = new KeyboardAccelerator { Key = key.Key, Modifiers = key.Modifiers };
             accel.Invoked += (_, args) =>
             {
                 if (!ready || dialogOpen || composing || composingFind || composingQuery || sourceComposing || closing || navigating) return;
@@ -84,6 +109,7 @@ public sealed partial class Workspace
             };
             Shell.KeyboardAccelerators.Add(accel);
         }
+        UiText.Hints = hints;
     }
 
     private async Task<ContentDialogResult> Ask(string title, UIElement content, string primary,
@@ -120,24 +146,43 @@ public sealed partial class Workspace
     private async Task<string?> Pick(string title, string[] options)
     {
         if (options.Length == 0) { Message(Tr("No items.")); return null; }
-        var field = new TextBox { PlaceholderText = Tr("Filter") };
-        var choices = new ListView { ItemsSource = options, SelectedIndex = 0, MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true };
+        return await FilterList(title, Tr("Filter"), filter => options
+            .Where(s => s.Contains(filter, StringComparison.CurrentCultureIgnoreCase)).ToArray());
+    }
+
+    private async Task<string?> FilterList(string title, string hint, Func<string,string[]> load)
+    {
+        var field = new TextBox { PlaceholderText = hint, IsSpellCheckEnabled = false };
+        var choices = new ListView { MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true };
+        AutomationProperties.SetName(field, hint);
         AutomationProperties.SetName(choices, title);
-        field.TextChanged += (_, _) =>
-        {
-            choices.ItemsSource = options.Where(s => s.Contains(field.Text, StringComparison.CurrentCultureIgnoreCase)).ToArray();
-            choices.SelectedIndex = choices.Items.Count > 0 ? 0 : -1;
-        };
         string? chosen = null;
+        bool typing = false;
         var result = await Ask(title, Column(field, choices), Tr("Select"), init: dialog =>
         {
+            void Update()
+            {
+                if (typing) return;
+                choices.ItemsSource = load(field.Text.Trim());
+                choices.SelectedIndex = choices.Items.Count > 0 ? 0 : -1;
+                dialog.IsPrimaryButtonEnabled = choices.SelectedIndex >= 0;
+                if (choices.SelectedItem != null) choices.ScrollIntoView(choices.SelectedItem);
+            }
+            field.TextChanged += (_, _) => Update();
+            field.TextCompositionStarted += (_, _) => { typing = true; dialog.IsPrimaryButtonEnabled = false; };
+            field.TextCompositionEnded += (_, _) => { typing = false; Update(); };
             dialog.DefaultButton = ContentDialogButton.Primary;
             dialog.Opened += (_, _) => field.Focus(FocusState.Keyboard);
             field.KeyDown += (_, e) =>
             {
-                if (e.Key == VirtualKey.Down) { choices.Focus(FocusState.Keyboard); e.Handled = true; }
+                if (typing || choices.Items.Count == 0 || e.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
+                int delta = e.Key == VirtualKey.Down ? 1 : -1;
+                choices.SelectedIndex = (choices.SelectedIndex + delta + choices.Items.Count) % choices.Items.Count;
+                choices.ScrollIntoView(choices.SelectedItem);
+                e.Handled = true;
             };
             choices.ItemClick += (_, e) => { chosen = (string)e.ClickedItem; dialog.Hide(); };
+            Update();
         });
         return chosen ?? (result == ContentDialogResult.Primary ? (string?)choices.SelectedItem : null);
     }
@@ -148,8 +193,13 @@ public sealed partial class Workspace
         foreach (var plugin in session.Plugins.Values)
             foreach (var item in plugin.Commands)
                 commands.Add(new($"{plugin.Id}   /   {item.Title}", () => Guard(() => Transform(item.Id, plugin.Id))));
-        string? selected = await Pick(Tr("Commands"), commands.Select(c => c.Label).ToArray());
-        commands.FirstOrDefault(c => c.Label == selected)?.Run();
+        string LabelFor(ActionItem command)
+        {
+            var key = prefs.KeyBindings.GetValueOrDefault(command.Id, command.Default);
+            return key == default ? command.Title : command.Title + "    " + key.Display();
+        }
+        string? selected = await Pick(Tr("Commands"), commands.Select(LabelFor).ToArray());
+        commands.FirstOrDefault(c => LabelFor(c) == selected)?.Run();
     }
     private void PreferencesClick(object sender, RoutedEventArgs e) => Guard(Settings);
     private static TextBox Body(string title, string text, bool edit = false) => new()

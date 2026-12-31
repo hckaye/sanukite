@@ -20,7 +20,17 @@ public static class UiText
         Language = language;
     }
 
-    public static string Get(string message) => messages.GetValueOrDefault(message, message);
+    internal static Dictionary<string,string> Hints { get; set; } = [];
+    internal static string Shortcut(string key) => Hints.GetValueOrDefault(key, key);
+
+    public static string Get(string message)
+    {
+        string translated = messages.GetValueOrDefault(message, message);
+        if (Hints.Count == 0) return translated;
+        int at = translated.LastIndexOf("  ", StringComparison.Ordinal);
+        if (at < 0 || !Hints.TryGetValue(translated[(at+2)..], out var updated)) return translated;
+        return updated.Length == 0 ? translated[..at].TrimEnd() : translated[..(at+2)] + updated;
+    }
     internal static string Tr(string message, params object?[] args) => args.Length == 0
         ? Get(message) : string.Format(CultureInfo.CurrentCulture, Get(message), args);
 }

@@ -7,7 +7,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "3"
+    CURRENT_PROJECT_VERSION: "4"
     GENERATE_INFOPLIST_FILE: YES
     CODE_SIGN_STYLE: Automatic
     PRODUCT_NAME: Sanukite
@@ -22,11 +22,13 @@ targets:
     platform: iOS
     sources:
       - Shared
-      - iOS
+      - path: iOS
+        excludes: [Info.plist]
       - generated/sanukite.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.sanukite
+        INFOPLIST_FILE: iOS/Info.plist
         PRODUCT_MODULE_NAME: Sanukite
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_CFBundleDisplayName: Sanukite
@@ -41,7 +43,8 @@ targets:
     platform: macOS
     sources:
       - Shared
-      - macOS
+      - path: macOS
+        excludes: [Info.plist]
       - generated/sanukite.swift
     postBuildScripts:
       - name: Bundle isolated JS host
@@ -58,9 +61,12 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.sanukite.desktop
+        INFOPLIST_FILE: macOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: macOS/Sanukite.entitlements
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSCameraUsageDescription: "Scan a Sanukite Server invitation code."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Sync notes with your Sanukite Server."
   SanukiteTests:
     type: bundle.unit-test

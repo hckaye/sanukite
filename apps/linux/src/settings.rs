@@ -20,6 +20,7 @@ pub(crate) struct Preferences {
     tab_width: u32,
     line_numbers: bool,
     wrap: bool,
+    readable: bool,
     pub sidebar_widths: [i32; 2],
 }
 impl Default for Preferences {
@@ -33,6 +34,7 @@ impl Default for Preferences {
             tab_width: 4,
             line_numbers: false,
             wrap: true,
+            readable: false,
             sidebar_widths: [246, 220],
         }
     }
@@ -73,7 +75,7 @@ fn group(page: &gtk::Box) -> gtk::Box {
     group
 }
 
-pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) {
+pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
     let row = gtk::Box::new(Horizontal, 16);
     let label = gtk::Label::new(Some(title));
     label.set_xalign(0.0);
@@ -84,6 +86,76 @@ pub(crate) fn row(group: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>
     row.append(&label);
     row.append(control);
     group.append(&row);
+    row
+}
+
+fn setting<T: IsA<gtk::Widget> + Clone>(
+    group: &gtk::Box,
+    title: &str,
+    control: &T,
+    restore: impl Fn(&T) + 'static,
+) {
+    let item = row(group, title, control);
+    let hint = tr!("Reset {0}", title);
+    let reset = named(gtk::Button::from_icon_name("edit-undo-symbolic"), &hint);
+    reset.set_tooltip_text(Some(&hint));
+    reset.add_css_class("flat");
+    let control = control.clone();
+    reset.connect_clicked(move |_| restore(&control));
+    item.append(&reset);
+}
+
+fn filter_settings(group: &gtk::Box, query: &str) -> bool {
+    let mut row = group.first_child();
+    let mut any = false;
+    while let Some(item) = row {
+        let matches = query.is_empty()
+            || item
+                .first_child()
+                .and_then(|w| w.downcast::<gtk::Label>().ok())
+                .is_some_and(|l| l.text().to_lowercase().contains(query));
+        item.set_visible(matches);
+        any |= matches;
+        row = item.next_sibling();
+    }
+    group.set_visible(any);
+    any
+}
+
+struct NoteOption {
+    key: &'static str,
+    values: Vec<String>,
+    control: gtk::DropDown,
+}
+
+impl NoteOption {
+    fn new(
+        group: &gtk::Box,
+        options: &Value,
+        key: &'static str,
+        title: &str,
+        default_label: &str,
+        mut values: Vec<String>,
+    ) -> Self {
+        let current = options[key].as_str().unwrap_or_default();
+        let index = values.iter().position(|v| v == current).unwrap_or_else(|| {
+            values.push(current.to_string());
+            values.len() - 1
+        });
+        let mut labels = values.iter().map(String::as_str).collect::<Vec<_>>();
+        if labels[0].is_empty() {
+            labels[0] = default_label;
+        }
+        let control = gtk::DropDown::from_strings(&labels);
+        control.set_enable_search(labels.len() > 8);
+        control.set_selected(index as u32);
+        setting(group, title, &control, |w| w.set_selected(0));
+        Self {
+            key,
+            values,
+            control,
+        }
+    }
 }
 
 // Allow font names such as "Source Sans 3" without interpreting digits as a size.
@@ -106,6 +178,26 @@ fn css_family(name: &str) -> String {
 }
 
 impl Ui {
+    pub fn update_margins(&self) {
+        let prefs = self.preferences.borrow();
+        let base = if self.mode.get() == Mode::Split {
+            18
+        } else {
+            34
+        };
+        let width = prefs.size.clamp(10, 48) * 38;
+        for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
+            let margin = if prefs.readable {
+                ((view.width() - width) / 2).max(base)
+            } else {
+                base
+            };
+            view.set_left_margin(margin);
+            view.set_right_margin(margin);
+        }
+        self.size_note_previews();
+    }
+
     pub fn apply_preferences(&self) {
         let prefs = self.preferences.borrow();
         if let Some(settings) = gtk::Settings::default() {
@@ -154,10 +246,20 @@ impl Ui {
         } else {
             gtk::PolicyType::Automatic
         });
+        self.update_margins();
     }
 
     pub async fn preferences_dialog(&self) -> Result<()> {
+        let root = self.root();
+        let options = self.call("noteOptions", json!({})).await;
+        if root != self.root() || self.close.get() || self.busy.get() {
+            return Ok(());
+        }
         let content = gtk::Box::new(Vertical, 4);
+        let filter = named(gtk::SearchEntry::new(), t("Search settings"));
+        filter.set_placeholder_text(Some(t("Search settings")));
+        filter.set_margin_bottom(8);
+        content.append(&filter);
         let pages = gtk::Stack::new();
         let switcher = gtk::StackSwitcher::builder()
             .stack(&pages)
@@ -165,20 +267,32 @@ impl Ui {
             .build();
         content.append(&switcher);
         content.append(&pages);
+        let no_results = caption(t("No matches"));
+        no_results.set_visible(false);
+        content.append(&no_results);
+        let warning = gtk::Label::new(None);
+        warning.set_wrap(true);
+        warning.add_css_class("error");
+        warning.set_visible(false);
+        content.append(&warning);
         let appearance = gtk::Box::new(Vertical, 12);
         let editor = gtk::Box::new(Vertical, 12);
+        let daily = gtk::Box::new(Vertical, 12);
         for (name, title, page) in [
             ("appearance", t("Appearance"), &appearance),
             ("editor", t("Editor"), &editor),
+            ("daily", t("Daily notes and templates"), &daily),
         ] {
             page.add_css_class("preferences");
             pages.add_titled(page, Some(name), title);
         }
         let general = group(&appearance);
         let language = gtk::DropDown::from_strings(&[t("System default"), "English", "日本語"]);
-        row(&general, t("Language (after restart)"), &language);
+        setting(&general, t("Language (after restart)"), &language, |w| {
+            w.set_selected(0)
+        });
         let theme = gtk::DropDown::from_strings(&[t("System default"), t("Light"), t("Dark")]);
-        row(&general, t("Theme"), &theme);
+        setting(&general, t("Theme"), &theme, |w| w.set_selected(0));
         let connection = gtk::Button::with_label(t("Connection…"));
         connection.set_sensitive(!self.sending.get());
         row(&general, t("OpenAI-compatible API"), &connection);
@@ -186,9 +300,16 @@ impl Ui {
         let body = font_field(t("Text font"));
         let code = font_field(t("Code font"));
         let size = gtk::SpinButton::with_range(10.0, 48.0, 1.0);
-        row(&fonts, t("Text font"), &body);
-        row(&fonts, t("Code font"), &code);
-        row(&fonts, t("Font size (px)"), &size);
+        let defaults = Preferences::default();
+        setting(&fonts, t("Text font"), &body, move |w| {
+            w.set_font_desc(&description(&defaults.body, defaults.size))
+        });
+        setting(&fonts, t("Code font"), &code, move |w| {
+            w.set_font_desc(&description(&defaults.code, defaults.size))
+        });
+        setting(&fonts, t("Font size (px)"), &size, move |w| {
+            w.set_value(f64::from(defaults.size))
+        });
         let preview = group(&appearance);
         let prose = caption(t("Aa Bb Cc · 0123456789"));
         let mono = caption("0O iIl1  ( ) [ ] { } < >");
@@ -200,10 +321,109 @@ impl Ui {
         let layout = group(&editor);
         let lines = gtk::Switch::new();
         let wrap = gtk::Switch::new();
+        let readable = gtk::Switch::new();
         let tab = gtk::SpinButton::with_range(2.0, 8.0, 1.0);
-        row(&layout, t("Line numbers"), &lines);
-        row(&layout, t("Wrap long lines"), &wrap);
-        row(&layout, t("Tab width"), &tab);
+        setting(&layout, t("Line numbers"), &lines, move |w| {
+            w.set_active(defaults.line_numbers)
+        });
+        setting(&layout, t("Wrap long lines"), &wrap, move |w| {
+            w.set_active(defaults.wrap)
+        });
+        setting(&layout, t("Readable line length"), &readable, move |w| {
+            w.set_active(defaults.readable)
+        });
+        setting(&layout, t("Tab width"), &tab, move |w| {
+            w.set_value(f64::from(defaults.tab_width))
+        });
+        let files = group(&editor);
+        let current = self.config.borrow().attachment_folder.clone();
+        let mut folders = vec![None, Some(String::new()), Some(".".into())];
+        folders.extend(
+            self.directories
+                .borrow()
+                .iter()
+                .filter(|p| p.as_str() != t("Attachments"))
+                .cloned()
+                .map(Some),
+        );
+        if !folders.contains(&current) {
+            folders.push(current.clone());
+        }
+        let mut names = vec![t("Attachments"), t("Vault root"), t("Same folder as note")];
+        names.extend(folders.iter().skip(3).filter_map(Option::as_deref));
+        let folder = gtk::DropDown::from_strings(&names);
+        folder.set_enable_search(true);
+        setting(&files, t("Attachment folder"), &folder, |w| {
+            w.set_selected(0)
+        });
+
+        let notes = group(&daily);
+        let fields = match &options {
+            Ok(values) => {
+                let folders: Vec<_> = std::iter::once(String::new())
+                    .chain(self.directories.borrow().iter().cloned())
+                    .collect();
+                let templates = std::iter::once(String::new())
+                    .chain(self.filenames.borrow().iter().cloned())
+                    .collect();
+                let formats = [
+                    "YYYY-MM-DD",
+                    "YYYYMMDD",
+                    "YYYY/MM/YYYY-MM-DD",
+                    "YYYY年MM月DD日",
+                ]
+                .map(String::from)
+                .to_vec();
+                vec![
+                    NoteOption::new(
+                        &notes,
+                        values,
+                        "dailyFolder",
+                        t("Daily note folder"),
+                        t("Vault root"),
+                        folders.clone(),
+                    ),
+                    NoteOption::new(&notes, values, "dateFormat", t("Date format"), "", formats),
+                    NoteOption::new(
+                        &notes,
+                        values,
+                        "dailyTemplate",
+                        t("Daily note template"),
+                        t("None selected"),
+                        templates,
+                    ),
+                    NoteOption::new(
+                        &notes,
+                        values,
+                        "templateFolder",
+                        t("Template folder"),
+                        t("Default"),
+                        folders,
+                    ),
+                ]
+            }
+            Err(e) => {
+                warning.set_text(&e.to_string());
+                warning.set_visible(true);
+                Vec::new()
+            }
+        };
+        let first = pages.page(&appearance);
+        let second = pages.page(&editor);
+        let third = pages.page(&daily);
+        third.set_visible(!fields.is_empty());
+        filter.connect_search_changed(move |field| {
+            let query = field.text().trim().to_lowercase();
+            let typography = filter_settings(&fonts, &query);
+            preview.set_visible(typography);
+            let look = filter_settings(&general, &query) || typography;
+            let edit = filter_settings(&layout, &query) | filter_settings(&files, &query);
+            let templates = filter_settings(&notes, &query);
+            first.set_visible(look);
+            second.set_visible(edit);
+            third.set_visible(templates);
+            no_results.set_visible(!look && !edit && !templates);
+        });
 
         let update = || {
             let (body, code, size) = (body.downgrade(), code.downgrade(), size.downgrade());
@@ -219,7 +439,7 @@ impl Ui {
         };
         for button in [&body, &code] {
             let refresh = update();
-            button.connect_font_set(move |_| refresh());
+            button.connect_notify_local(Some("font-desc"), move |_, _| refresh());
         }
         let refresh = update();
         size.connect_value_changed(move |_| refresh());
@@ -240,10 +460,13 @@ impl Ui {
             tab.set_value(f64::from(prefs.tab_width));
             lines.set_active(prefs.line_numbers);
             wrap.set_active(prefs.wrap);
+            readable.set_active(prefs.readable);
             update()();
         };
         populate(&self.preferences.borrow());
+        folder.set_selected(folders.iter().position(|p| p == &current).unwrap_or(0) as u32);
         let dialog = self.dialog(t("Settings"), &content);
+        commands::dismiss_filter(&dialog, &filter);
         let parent = dialog.downgrade();
         let ui = self.clone();
         connection.connect_clicked(move |_| {
@@ -256,8 +479,34 @@ impl Ui {
         dialog.add_button(t("Apply"), gtk::ResponseType::Accept);
         let accepted = loop {
             match dialog.run_future().await {
-                gtk::ResponseType::Apply => populate(&Preferences::default()),
-                other => break other == gtk::ResponseType::Accept,
+                gtk::ResponseType::Apply => {
+                    populate(&Preferences::default());
+                    folder.set_selected(0);
+                    for field in &fields {
+                        field.control.set_selected(0);
+                    }
+                }
+                gtk::ResponseType::Accept => {
+                    if let Ok(previous) = &options {
+                        let mut next = json!({});
+                        for field in &fields {
+                            next[field.key] =
+                                json!(field.values[field.control.selected() as usize]);
+                        }
+                        if &next != previous {
+                            dialog.set_sensitive(false);
+                            let result = self.call("setNoteOptions", next).await;
+                            dialog.set_sensitive(true);
+                            if let Err(error) = result {
+                                warning.set_text(&error.to_string());
+                                warning.set_visible(true);
+                                continue;
+                            }
+                        }
+                    }
+                    break true;
+                }
+                _ => break false,
             }
         };
         dialog.close();
@@ -280,11 +529,15 @@ impl Ui {
                 tab_width: tab.value_as_int() as u32,
                 line_numbers: lines.is_active(),
                 wrap: wrap.is_active(),
+                readable: readable.is_active(),
                 sidebar_widths: self.preferences.borrow().sidebar_widths,
             };
             Session::save_preferences(next.clone())?;
             self.preferences.replace(next);
             self.apply_preferences();
+            self.config.borrow_mut().attachment_folder =
+                folders.get(folder.selected() as usize).cloned().flatten();
+            self.remember()?;
         }
         Ok(())
     }

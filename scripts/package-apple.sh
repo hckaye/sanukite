@@ -31,8 +31,10 @@ build() {
 }
 
 sign() {
-  codesign --force --sign - --timestamp=none "$1"
-  codesign --verify --strict --verbose "$1"
+  local target="$1"
+  shift
+  codesign --force --sign - --timestamp=none "$@" "$target"
+  codesign --verify --strict --verbose "$target"
 }
 
 archive() {
@@ -48,7 +50,7 @@ for program in Sanukite sanukite-plugin; do
   lipo "$mac/Contents/MacOS/$program" -verify_arch arm64 x86_64
 done
 sign "$mac/Contents/MacOS/sanukite-plugin"
-sign "$mac"
+sign "$mac" --entitlements apps/apple/macOS/Sanukite.entitlements
 archive "$mac" "Sanukite-macOS-universal-$config.zip"
 
 build iOS iOS arm64 "$work/device"

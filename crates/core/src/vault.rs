@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 use walkdir::WalkDir;
+mod export;
 mod folders;
 mod shortcuts;
 
@@ -661,10 +662,10 @@ impl Vault {
         let p = || field(r, "path");
         let version = || field(r, "version");
         match op {
+            "exportVault" => self.export(field(r, "directory")?),
             "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
-            "bookmarks" | "setBookmark" | "dailyNote" | "templateList" | "templateText" => {
-                self.shortcuts(op, r)
-            }
+            "bookmarks" | "setBookmark" | "dailyNote" | "templateList" | "templateText"
+            | "noteOptions" | "setNoteOptions" => self.shortcuts(op, r),
             "folders" | "createFolder" | "deleteFolder" | "moveFolder" => self.folder_op(op, r),
             "read" => self.note(p()?),
             "readCurrent" => {
@@ -742,7 +743,7 @@ impl Vault {
                     return self.note(to);
                 }
                 self.commit(p()?, version()?, None, true)?;
-                self.move_bookmarks(p()?, to)?;
+                self.move_shortcuts(p()?, to)?;
                 let mut renamed = self.note(to)?;
                 if suggest {
                     self.suggest_links(&mut renamed, preview)?;

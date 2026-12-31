@@ -89,7 +89,8 @@ impl Ui {
     }
 
     pub async fn synchronize(&self) -> Result<()> {
-        if self.config.borrow().peer.is_none()
+        if self.config.borrow().os_folder
+            || self.config.borrow().peer.is_none()
             || self.composing.get()
             || self.dirty.get()
             || self.syncing.replace(true)
@@ -198,6 +199,9 @@ impl Ui {
             }
             if peer == managed::OFFICIAL {
                 actions.push(t("Plan, storage and account").into());
+                if state["linked"] == true && state["review"] != true {
+                    actions.push(t("Delete old versions…").into());
+                }
             }
             match self.pick(t("Sync settings"), actions).await {
                 Some(0) => self.transition(|ui| async move { ui.conflicts().await }),
@@ -214,7 +218,8 @@ impl Ui {
                     let response = self.call("refresh", json!({"credentials":key})).await?;
                     secret(root, Secret::Store(credential(&response)?)).await?;
                 }
-                Some(4) => self.manage_existing().await?,
+                Some(4) if peer == managed::OFFICIAL => self.manage_existing().await?,
+                Some(5) if peer == managed::OFFICIAL => self.cleanup_history().await?,
                 _ => (),
             }
             return Ok(false);
@@ -244,12 +249,34 @@ impl Ui {
             return Ok(false);
         };
         if i == 0 {
+            let os_folder = self.config.borrow().os_folder;
+            if os_folder
+                && self.confirm(
+                    t("This device only"),
+                    t("This does not turn off OS sync. Disable it in the operating system before connecting another service."),
+                    t("Continue"),
+                ).await
+            {
+                self.config.borrow_mut().os_folder = false;
+                self.set_sync_status(t("Saved"));
+                self.remember()?;
+            }
             return Ok(false);
         }
         if i == 1 {
-            self.dispatch("vault");
+            if self.confirm(
+                t("Open a system-synced folder"),
+                t("Choose a folder downloaded to this device. Your sync provider may also copy settings and hidden files."),
+                t("Continue"),
+            ).await {
+                self.dispatch("synced-folder");
+            }
             return Ok(false);
         }
+        ensure!(
+            !self.config.borrow().os_folder,
+            t("Turn off OS sync and select “This device only” first.")
+        );
         let root = self.root();
         ensure!(
             Path::new("/usr/bin/secret-tool").is_file(),

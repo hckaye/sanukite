@@ -1,9 +1,12 @@
 import Foundation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app, missing, settings, bookmarks, templates
+    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -25,6 +28,10 @@ enum Panel: String, Identifiable {
         case .settings: return tr("Settings")
         case .bookmarks: return tr("Bookmarks")
         case .templates: return tr("Insert Template")
+        case .noteOptions: return tr("Daily Notes and Templates")
+        case .tags: return tr("Tags")
+        case .graph: return tr("Graph View")
+        case .properties: return tr("Properties")
         }
     }
 }
@@ -78,6 +85,7 @@ private struct VaultSnapshot {
     init(_ core: Core, defaults: UserDefaults, automatic: Bool) throws {
         self.core = core
         bookmark = core.selectedFolder ? try core.bookmark() : nil
+        if core.external { try core.checkFolderSync() }
         let saved = defaults.data(forKey: "position." + core.root.path).flatMap {
             try? JSONDecoder().decode(Position.self, from: $0)
         }
@@ -97,7 +105,9 @@ private struct VaultSnapshot {
 @MainActor protocol EditorLink: AnyObject {
     func capture()
     func insert(_ value: String, completion: Bool)
+    @discardableResult func replace(_ edit: NoteEdit) -> Bool
     func undo()
+    func redo()
     func focus()
     func find(replace: Bool)
 }
@@ -128,8 +138,10 @@ private struct VaultSnapshot {
             if oldValue != panel {
                 panelSession = UUID()
                 missingLink = nil
+                deletion = nil
                 if oldValue == .commandList { commandList = nil }
                 if oldValue == .app { endSource() }
+                if oldValue == .sync { scanner = false }
                 // A preview belongs to the surface that opened it.
                 closeQuickLook()
             }
@@ -147,6 +159,7 @@ private struct VaultSnapshot {
     private(set) var textGeneration = 0
     @Published var paint = 0
     @Published var structure = Markdown()
+    @Published var reading: EmbeddedReading?
     @Published private(set) var searchPosition = SearchPosition(query: "")
     @Published private(set) var searching = false
     @Published private var nextCursor: String?
@@ -159,6 +172,7 @@ private struct VaultSnapshot {
     @Published var incoming: [String] = []
     @Published var choices: [String] = []
     @Published var missingLink: String?
+    @Published var deletion: PendingDeletion?
     private var choiceHeading: String?
     @Published private(set) var matching: [LinkCandidate] = []
     private var matchingCaret = 0
@@ -197,7 +211,18 @@ private struct VaultSnapshot {
     var scroll = 0.0
     var source = ""
     var composing = false
-    weak var editor: EditorLink?
+    #if os(iOS)
+    @Published var editorFocused = false
+    #endif
+    private weak var sourceEditor: EditorLink?
+    weak var reader: EditorLink?
+    var editor: EditorLink? {
+        get {
+            if mode == .read, reading != nil, let reader { return reader }
+            return sourceEditor
+        }
+        set { sourceEditor = newValue }
+    }
     private var revision = 0
     private var capturedRevision = 0
     var needsSnapshot: Bool { revision != capturedRevision }
@@ -295,26 +320,31 @@ private struct VaultSnapshot {
         splitPreview = focusMode || !splitPreview
         focusMode = false
     }
-    func insertSnippet(_ text: String) {
-        guard ready, !busy, panel == nil else { return }
-        editor?.insert(text, completion: false)
-    }
     func find(replace: Bool = false) {
         editor?.capture()
         guard ready, !busy, !composing, panel == nil else { return }
         editor?.find(replace: replace && mode != .read)
     }
+    func searchVault() {
+        editor?.capture()
+        guard ready, !busy, !composing, panel == nil || panel == .commands else { return }
+        if selection.length > 0, let range = Range(selection, in: source) {
+            query = String(source[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        panel = .library
+    }
+    func searchTag(_ tag: String) {
+        guard !tag.isEmpty, !busy, !composing else { return }
+        query = "tag:#" + tag
+        panel = .library
+    }
     func wrap(_ delimiter: String) {
         editor?.capture()
         guard editable, !composing, panel == nil, let range = Range(selection, in: source),
               let editor else { return }
-        let before = selection
-        editor.insert(delimiter + String(source[range]) + delimiter, completion: false)
-        editor.capture()
-        let offset = before.location + delimiter.utf16.count
-        guard !needsSnapshot, offset + before.length <= source.utf16.count else { return }
-        selection = NSRange(location: offset, length: before.length)
-        document += 1
+        let target = NSRange(location: selection.location + delimiter.utf16.count, length: selection.length)
+        editor.replace(NoteEdit(range: selection, replacement: delimiter + String(source[range]) + delimiter,
+                                selection: target))
     }
     func syncNow() {
         if syncPhase == .active { sync() }
@@ -403,8 +433,12 @@ private struct VaultSnapshot {
         query = ""
         hits = []
         syncID = UUID()
-        provider = defaults.string(forKey: "provider." + next.root.path) ?? ""
-        destination = defaults.string(forKey: "destination." + next.root.path) ?? ""
+        invite = ""
+        pairingPin = ""
+        records = []
+        proposal = nil
+        provider = next.external ? "" : defaults.string(forKey: "provider." + next.root.path) ?? ""
+        destination = next.external ? "" : defaults.string(forKey: "destination." + next.root.path) ?? ""
         syncPhase = next.external || next.isScratch ? .unlinked : .checking
         lastApproval = nil
         connection = core.external ? "Synced Folder" : "On Device"
@@ -480,8 +514,8 @@ private struct VaultSnapshot {
     func openDailyNote(now: Date = Date()) {
         guard ready else { return }
         transition {
-            let date = Self.localTime(now).date
-            let daily = try await self.core.get(Note.self, "dailyNote", ["date": date])
+            let clock = Self.localTime(now)
+            let daily = try await self.core.get(Note.self, "dailyNote", ["date": clock.date, "time": clock.time])
             self.openInTab(daily)
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
@@ -504,7 +538,7 @@ private struct VaultSnapshot {
             guard self.panelSession == session, self.document == generation else { return }
             let title = VaultEntry(path: self.note.path, kind: .note).title
             let clock = Self.localTime(now)
-            let result = try await self.core.get(TemplateText.self, "templateText",
+            let result = try await self.core.get(TextResult.self, "templateText",
                 ["path": path, "title": title, "date": clock.date, "time": clock.time])
             guard self.panelSession == session, self.document == generation, let editor = self.editor,
                   !self.composing, self.mode != .read else { return }
@@ -530,6 +564,8 @@ private struct VaultSnapshot {
         matching = []
         choices = []
         missingLink = nil
+        deletion = nil
+        reading = nil
         structure = Markdown()
         document += 1
         status = value.version.isEmpty ? "New Note" : "Saved"
@@ -577,8 +613,10 @@ private struct VaultSnapshot {
             self.show(self.untitled())
         }
     }
-    func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil, replaceTab: Bool = false) {
+    func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil,
+            replaceTab: Bool = false, matching: Hit? = nil) {
         let selectedSearch = fromSearch ? searchPosition : nil
+        let hit = fromSearch ? hits.first(where: { $0.path == path }) : matching
         let reopen = panel == .library
         transition {
             let from = BackEntry(position: self.position, blank: self.note.version.isEmpty,
@@ -587,11 +625,9 @@ private struct VaultSnapshot {
             if let path { destination = try await self.core.get(Note.self, "read", ["path": path]) }
             else { destination = self.untitled() }
             var selected: Position?
-            if let term = from.search?.term, !term.isEmpty {
-                let range = await Task.detached {
-                    (destination.text as NSString).range(of: term, options: .caseInsensitive)
-                }.value
-                if range.location != NSNotFound {
+            if let hit, hit.path == destination.path {
+                let range = await Task.detached { hit.selection(in: destination.text) }.value
+                if let range {
                     selected = Position(path: destination.path, index: range.location, scroll: 0, length: range.length)
                 }
             }
@@ -636,6 +672,7 @@ private struct VaultSnapshot {
     func changed() {
         idle?.cancel()
         analysis?.cancel()
+        if reading != nil { reading = nil }
         revision += 1
         if !dirty { dirty = true }
         if !matching.isEmpty { matching = [] }
@@ -880,15 +917,9 @@ private struct VaultSnapshot {
             defer { if !Task.isCancelled { searching = false } }
             do {
                 try await Task.sleep(for: .milliseconds(45))
-                let id = UUID().uuidString
-                let page = try await withTaskCancellationHandler {
-                    try Task.checkCancellation()
-                    var request: [String: Any] = ["query": term, "searchId": id, "limit": 50]
-                    if let cursor = position.pages.last?.cursor { request["cursor"] = cursor }
-                    return try await current.get(SearchPage.self, "searchPage", request)
-                } onCancel: {
-                    Task.detached { _ = try? current.process("cancelSearch", ["searchId": id]) }
-                }
+                var request: [String: Any] = ["query": term, "limit": 50]
+                if let cursor = position.pages.last?.cursor { request["cursor"] = cursor }
+                let page = try await current.searchPage("searchPage", request)
                 try Task.checkCancellation()
                 guard current.root == core.root, position == searchPosition else { return }
                 // Rust ranks and deduplicates names, aliases and body matches across pages.
@@ -1037,16 +1068,34 @@ private struct VaultSnapshot {
             if self.linked { self.sync() }
         }
     }
-    func remove(_ target: VaultEntry? = nil) {
+    func requestDeletion(_ target: VaultEntry? = nil) {
         let entry = target ?? VaultEntry(path: note.path, kind: .note)
+        guard ready, deletion == nil, entry.kind == .note || entry.kind == .folder else { return }
+        let vault = syncID, session = panelSession, generation = document
         transition {
+            let version: String
+            if entry.kind == .folder { version = "" }
+            else { version = try await self.read(entry.path).version }
+            guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
+            self.deletion = PendingDeletion(entry: entry, version: version, vault: vault,
+                                            session: session, document: generation)
+        }
+    }
+    func remove(_ request: PendingDeletion) {
+        guard syncID == request.vault, panelSession == request.session, document == request.document else { return }
+        deletion = nil
+        let entry = request.entry
+        transition {
+            guard self.syncID == request.vault, self.panelSession == request.session,
+                  self.document == request.document else { return }
             if entry.kind == .folder {
                 try await self.core.run("deleteFolder", ["path": entry.path])
                 self.collapsed.remove(entry.path)
             } else {
-                let old = try await self.read(entry.path)
-                if !old.version.isEmpty {
-                    try await self.core.run("delete", ["path": old.path, "version": old.version])
+                if !request.version.isEmpty {
+                    try await self.core.run("delete", ["path": entry.path, "version": request.version])
+                } else {
+                    guard self.note.path == entry.path, self.note.version.isEmpty else { return }
                 }
                 if entry.path == self.note.path { self.closeDeleted() }
                 else {
@@ -1206,9 +1255,11 @@ private struct VaultSnapshot {
         }
     }
     func history() {
+        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
         perform {
-            let drafts = try await self.core.get([Version].self, "drafts")
-            let history = try await self.core.get([Version].self, "history", ["path": self.note.path])
+            let drafts = try await current.get([Version].self, "drafts")
+            let history = try await current.get([Version].self, "history", ["path": file])
+            guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
             self.records = drafts + history
             self.panel = .history
         }
@@ -1250,6 +1301,8 @@ private struct VaultSnapshot {
     }
     func recover(_ text: String, draft: String? = nil) {
         guard !busy else { return }
+        editor?.capture()
+        guard !composing, !needsSnapshot else { problem = tr("Finish text input first."); return }
         busy = true
         idle?.cancel()
         perform {
@@ -1263,9 +1316,10 @@ private struct VaultSnapshot {
                 ["path": self.untitled().path, "version": "", "text": text])
             // The text is a note now. A draft of it would hold back the sync of the note it was made for.
             if let draft { try await self.core.run("discard", ["id": draft]) }
-            if unsaved && body == text {
+            if unsaved && body.utf8.elementsEqual(text.utf8) {
                 let drafts = try await self.core.get([Version].self, "drafts")
-                for same in drafts where same.path == old.path && same.version == old.version && same.text == text {
+                for same in drafts where same.path == old.path && same.version == old.version &&
+                    same.text?.utf8.elementsEqual(text.utf8) == true {
                     try await self.core.run("discard", ["id": same.id])
                 }
             }
@@ -1275,10 +1329,17 @@ private struct VaultSnapshot {
     }
     func resumeSync() {
         guard ready, !busy, !syncing, syncPhase != .checking else { return }
+        #if os(iOS)
+        if BackgroundSync.shared.isEnabled(core) {
+            refreshLibrary(index: false)
+            perform { try await self.reloadCurrent() }
+        }
+        #endif
         if syncPhase == .unlinked { sync() }
         else { restoreSync() }
     }
     private func restoreSync() {
+        guard !core.external, !core.isScratch else { return }
         let current = core, id = syncID, name = core.root.path
         syncPhase = .checking
         connection = "Checking…"
@@ -1316,6 +1377,22 @@ private struct VaultSnapshot {
         connection = "Review sync"
         syncAgain = false
     }
+    // Scanning only fills in an invitation. Pairing still requires the Connect button.
+    func readInvitation(_ code: String?, session: UUID) async {
+        let valid: Bool
+        if let code { valid = await core.invitationOrigin(code) != nil }
+        else { valid = false }
+        guard !Task.isCancelled, scanner, panel == .sync, panelSession == session else { return }
+        scanner = false
+        guard let code else {
+            problem = tr("Camera unavailable. Enter the invitation link instead.")
+            return
+        }
+        guard valid else { problem = tr("Invalid invitation link."); return }
+        pairingPin = ""
+        invite = code
+        problem = ""
+    }
     func pair() {
         let code = invite.trimmingCharacters(in: .whitespacesAndNewlines)
         let pin = pairingPin
@@ -1333,6 +1410,9 @@ private struct VaultSnapshot {
             guard self.syncID == id, self.panel == .sync else { return }
             let account = try await setup(current)
             guard self.syncID == id else { return }
+            #if os(iOS)
+            BackgroundSync.shared.setEnabled(false, for: current)
+            #endif
             self.provider = provider
             self.destination = destination ?? account.serverDestination
             self.defaults.set(provider, forKey: "provider." + name)
@@ -1364,6 +1444,20 @@ private struct VaultSnapshot {
         try Task.checkCancellation()
         guard syncID == id, panel == .sync, syncPhase == .review else { throw CancellationError() }
         return preview
+    }
+    func syncHistoryCleanup(id: UUID, confirmed: HistoryCleanup?) async throws -> HistoryCleanup {
+        guard panel == .sync, syncID == id, provider == "official", syncPhase == .active,
+              !busy, !syncing else { throw CancellationError() }
+        if let confirmed, confirmed.count <= 0 || confirmed.through <= 0 { throw CancellationError() }
+        let session = panelSession, current = core
+        busy = true
+        defer { busy = false }
+        let operation = confirmed == nil ? "officialHistoryPreview" : "officialHistoryCleanup"
+        let result = try await authenticated(HistoryCleanup.self, operation, current,
+                                             fields: confirmed?.fields ?? [:], retry: confirmed == nil)
+        guard panelSession == session, syncID == id else { throw CancellationError() }
+        if confirmed != nil { await cloud.refreshStorage(core: current) }
+        return result
     }
     func approveSync(_ preview: SyncPreview, id: UUID) {
         transition {
@@ -1412,6 +1506,9 @@ private struct VaultSnapshot {
             self.syncPhase = .checking
             do { try await self.core.run("disconnect") }
             catch { self.syncPhase = phase; throw error }
+            #if os(iOS)
+            BackgroundSync.shared.setEnabled(false, for: self.core)
+            #endif
             let name = self.core.root.path
             let official = self.provider == "official"
             self.syncID = UUID()
@@ -1504,6 +1601,10 @@ private struct VaultSnapshot {
         }
     }
     func sync() {
+        #if os(iOS)
+        // A wake for app refresh must use only the explicitly enabled vaults.
+        guard UIApplication.shared.applicationState != .background else { return }
+        #endif
         if core.selectedFolder && syncPhase == .unlinked && ready {
             let rev = revision
             let current = core, selected = note

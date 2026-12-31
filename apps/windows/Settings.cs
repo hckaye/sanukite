@@ -72,8 +72,15 @@ public sealed partial class Workspace
     private async Task ShowSettings(bool ai)
     {
         if (dialogOpen || composing || sourceComposing || !ready || closing) return;
+        var owner = vault;
         var fonts = await InstalledFonts.Families;
-        if (dialogOpen || closed || composing || sourceComposing || closing) return;
+        NoteOptions? options = null;
+        if (settingsWindow == null && owner == vault)
+        {
+            try { options = await owner.Call<NoteOptions>("noteOptions"); }
+            catch (IOException ex) { Warn(ex); }
+        }
+        if (vault != owner || dialogOpen || closed || composing || sourceComposing || closing) return;
         if (settingsWindow is { } existing)
         {
             if (ai) showConnectionSettings?.Invoke();
@@ -170,6 +177,8 @@ public sealed partial class Workspace
                     case ComboBox input: input.SelectionChanged += (_, _) => RefreshReset(); break;
                     case ToggleSwitch input: input.Toggled += (_, _) => RefreshReset(); break;
                     case TextBox input: input.TextChanged += (_, _) => RefreshReset(); break;
+                    case AutoSuggestBox input: input.TextChanged += (_, _) => RefreshReset(); break;
+                    case Button input: input.RegisterPropertyChangedCallback(ContentControl.ContentProperty, (_, _) => RefreshReset()); break;
                     case NumberBox input: input.ValueChanged += (_, _) => RefreshReset(); break;
                 }
                 RefreshReset();
@@ -247,6 +256,34 @@ public sealed partial class Workspace
         groups[^1].Page.Children.Add(file);
         groups[^1].Rows.Add((Tr("Settings file") + " session.json", file));
 
+        Func<NoteOptions>? readOptions = null;
+        if (options != null)
+        {
+            Section(Tr("Daily notes and templates"), "\uE787");
+            AutoSuggestBox PathField(string name, string value, string hint, Func<string[]> paths)
+            {
+                var field = new AutoSuggestBox { Text = value, PlaceholderText = hint, Width = 222 };
+                void UpdatePaths() => field.ItemsSource = paths()
+                    .Where(p => p.Contains(field.Text.Trim(), StringComparison.CurrentCultureIgnoreCase))
+                    .Take(60).ToArray();
+                field.GotFocus += (_, _) => { UpdatePaths(); field.IsSuggestionListOpen = true; };
+                field.TextChanged += (_, e) =>
+                {
+                    if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput) UpdatePaths();
+                };
+                field.SuggestionChosen += (_, e) => field.Text = (string)e.SelectedItem;
+                Setting(name, field, () => field.Text = "", () => field.Text.Length != 0);
+                return field;
+            }
+            var dates = new[] { "YYYY-MM-DD", "YYYYMMDD", "YYYY/MM/YYYY-MM-DD", "YYYY年MM月DD日" };
+            var dailyFolder = PathField(Tr("Daily notes folder"), options.DailyFolder, Tr("Vault root"), () => folders);
+            var format = Choice(Tr("Date format"), dates, Array.IndexOf(dates, options.DateFormat), 0);
+            var dailyTemplate = PathField(Tr("Daily note template"), options.DailyTemplate, Tr("None"), () => files);
+            var templateFolder = PathField(Tr("Templates folder"), options.TemplateFolder, Tr("Automatic"), () => folders);
+            readOptions = () => new(dailyFolder.Text.Trim().TrimEnd('/'), dailyTemplate.Text.Trim(),
+                templateFolder.Text.Trim().TrimEnd('/'), (string)format.SelectedItem);
+        }
+
         int aiIndex = groups.Count;
         Section(Tr("AI"), "\uE8BD");
         var connection = new ConnectionSettings(this);
@@ -257,10 +294,12 @@ public sealed partial class Workspace
             Tr("Connection"), "endpoint API key model Chat Completions Responses Codex Claude Gemini"), connection.View));
 
         Section(Tr("Keyboard shortcuts"), "\uE765");
-        foreach (var command in Commands().Where(c => c.Key != Windows.System.VirtualKey.None))
+        var commands = Commands();
+        var keyEditor = new ShortcutEditor(commands, prefs, error);
+        foreach (var command in commands)
         {
-            var parts = command.Label.Split("  ", 2, StringSplitOptions.TrimEntries);
-            Setting(parts[0], new TextBlock { Text = parts.ElementAtOrDefault(1) ?? "", Foreground = Themed("MutedBrush") });
+            var button = keyEditor.EditorFor(command);
+            Setting(command.Title, button, () => keyEditor.Reset(command, button), () => keyEditor.Customized(command));
         }
         var empty = new TextBlock { Text = Tr("No results"), Foreground = Themed("MutedBrush") };
         pages.Children.Add(empty);
@@ -325,7 +364,7 @@ public sealed partial class Workspace
         frame.AppWindow.Closing += (_, e) => e.Cancel = savingSettings;
         async Task Commit()
         {
-            if (savingSettings || !saveButton.IsEnabled || settingsWindow != frame || closed) return;
+            if (savingSettings || !saveButton.IsEnabled || settingsWindow != frame || closed || owner != vault) return;
             if (dialogOpen || navigating || closing || composing || sourceComposing)
             {
                 error.Text = Tr("Finish editing in the main window first.");
@@ -336,6 +375,15 @@ public sealed partial class Workspace
             scroll.IsEnabled = saveButton.IsEnabled = cancel.IsEnabled = false;
             try
             {
+                if (readOptions?.Invoke() is { } changed && changed != options)
+                {
+                    options = await owner.Call<NoteOptions>("setNoteOptions", new()
+                    {
+                        ["dailyFolder"] = changed.DailyFolder, ["dailyTemplate"] = changed.DailyTemplate,
+                        ["templateFolder"] = changed.TemplateFolder, ["dateFormat"] = changed.DateFormat
+                    });
+                    if (closed || owner != vault || settingsWindow != frame) return;
+                }
                 if (!await connection.Apply()) { Select(aiIndex); return; }
                 await Apply();
                 savingSettings = false;
@@ -374,7 +422,7 @@ public sealed partial class Workspace
         };
         settingsWindow = frame;
         showConnectionSettings = () => Select(aiIndex);
-        DisplaySettingsWindow(frame);
+        DisplayToolWindow(frame);
         await done.Task;
         return;
 
@@ -399,9 +447,11 @@ public sealed partial class Workspace
             Shell.RequestedTheme = prefs.Theme;
             string previous = UiText.Language;
             UiText.Configure(prefs.Language);
+            prefs.KeyBindings = keyEditor.Changes;
+            ConfigureShortcuts();
+            Bindings.Update();
             if (previous != UiText.Language)
             {
-                Bindings.Update();
                 syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
                 VaultLabel.Text = vault.Name;
                 ScheduleSync();
@@ -426,7 +476,7 @@ public sealed partial class Workspace
         }
     }
 
-    private void DisplaySettingsWindow(Window frame)
+    private void DisplayToolWindow(Window frame)
     {
         var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
         var bounds = AppWindow.Position;

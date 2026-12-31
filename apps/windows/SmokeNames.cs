@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
 
 namespace Sanukite.Desktop;
 
@@ -161,19 +162,24 @@ public sealed partial class Workspace
         check(apiKey == "" && AgentModel.SelectedIndex == 0 && SelectedEffort == "", "API credentials and model stay with their provider");
     }
 
+    private static IEnumerable<DependencyObject> Inside(DependencyObject node) =>
+        Enumerable.Range(0, VisualTreeHelper.GetChildrenCount(node))
+            .Select(i => VisualTreeHelper.GetChild(node, i)).SelectMany(child => Inside(child).Prepend(child));
+
+    private async Task<ContentDialog> Opened(string title)
+    {
+        ContentDialog? dialog = null;
+        await Until(() =>
+        {
+            dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Select(popup => popup.Child)
+                .OfType<ContentDialog>().FirstOrDefault(shown => shown.Title as string == title);
+            return Task.FromResult(dialog != null && Hear(dialog).Any(item => item.Keyboard));
+        }, title);
+        return dialog!;
+    }
+
     private async Task CheckSpoken(Action<bool, string> check)
     {
-        async Task<ContentDialog> Opened(string title)
-        {
-            ContentDialog? dialog = null;
-            await Until(() =>
-            {
-                dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Select(popup => popup.Child)
-                    .OfType<ContentDialog>().FirstOrDefault(shown => shown.Title as string == title);
-                return Task.FromResult(dialog != null && Hear(dialog).Any(item => item.Keyboard));
-            }, title);
-            return dialog!;
-        }
         async Task Dialog(string title, Func<Task> open, params string[] expected)
         {
             var running = open();
@@ -205,8 +211,6 @@ public sealed partial class Workspace
         var connecting = SyncPanel();
         var places = await Opened("同期先を選択");
         CheckNames("同期先を選択", places, check, "同期先を選択", "この端末のみ", "Sanukite Server");
-        IEnumerable<DependencyObject> Inside(DependencyObject node) => Enumerable.Range(0, VisualTreeHelper.GetChildrenCount(node))
-            .Select(i => VisualTreeHelper.GetChild(node, i)).SelectMany(child => Inside(child).Prepend(child));
         Inside(places).OfType<ListView>().Single().SelectedIndex = 2;
         var select = Inside(places).OfType<Button>().Single(button => button.Content as string == "選択");
         ((IInvokeProvider)new ButtonAutomationPeer(select)).Invoke();
@@ -222,6 +226,25 @@ public sealed partial class Workspace
         await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "対象ファイル", "読み上げ.md", "表示内容");
         await vault.Run("reject", new() { ["id"] = proposal.Id });
 
+        var commands = Commands();
+        var graph = commands.Single(c => c.Id == "Graph view");
+        var shortcutsError = new TextBlock();
+        var keyEditor = new ShortcutEditor(commands, prefs, shortcutsError);
+        var shortcutButton = keyEditor.EditorFor(graph);
+        keyEditor.Set(graph, shortcutButton, new KeyChord(VirtualKey.N, VirtualKeyModifiers.Control));
+        check(!keyEditor.Customized(graph) && shortcutsError.Visibility == Visibility.Visible,
+            "A shortcut already used for New note cannot replace another assignment");
+        var alternate = new KeyChord(VirtualKey.G, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift);
+        keyEditor.Set(graph, shortcutButton, alternate);
+        prefs.KeyBindings = keyEditor.Changes;
+        ConfigureShortcuts();
+        check(shortcuts[alternate].Id == graph.Id && !shortcuts.ContainsKey(graph.Default) &&
+            Tr("Graph view    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
+        keyEditor.Reset(graph, shortcutButton);
+        ConfigureShortcuts();
+        check(shortcuts.ContainsKey(graph.Default) && !shortcuts.ContainsKey(alternate) &&
+            new ActionItem("Tools   /   Count", () => { }).Title == "Tools   /   Count", "Reset restores the binding and plugin labels keep the command name");
+
         async Task CheckPreferences(bool english)
         {
             var opening = Settings();
@@ -233,6 +256,9 @@ public sealed partial class Workspace
             var font = Named<ComboBox>("Text font");
             var language = Named<ComboBox>("Language");
             var size = Named<NumberBox>("Font size");
+            var dateFormat = Named<ComboBox>("Date format");
+            check(dateFormat.SelectedIndex == (english ? 0 : 1), "Daily note format persists for this vault");
+            dateFormat.SelectedIndex = english ? 1 : 0;
             var limitWidth = Named<ToggleSwitch>("Limit line width");
             check(limitWidth.IsOn == !english && (english ? double.IsPositiveInfinity(Editor.MaxWidth) : Editor.MaxWidth == 880),
                 "Editor starts at full width and honors the optional line length limit");
@@ -399,6 +425,24 @@ public sealed partial class Workspace
         HideFind();
         doc.Undo();
         check(Snapshot() == note.Text, "One Undo restores every replacement");
+        ShowFind(true);
+        WholeWords.IsChecked = true;
+        Needle.Text = "記";
+        Locate(0);
+        check(!ReplaceAllButton.IsEnabled, "A word search skips part of a Japanese word");
+        WholeWords.IsChecked = false;
+        UseRegex.IsChecked = true;
+        Needle.Text = "[";
+        Locate(0);
+        check(!ReplaceAllButton.IsEnabled && FindCount.Text == Tr("Invalid regex"), "Invalid patterns cannot replace text");
+        Needle.Text = @"\[(.)\] (記録)";
+        Replacement.Text = "$2 ($1)";
+        ReplaceMatches(true);
+        check(Snapshot() == "- 記録 (x) 🌸\n記録", "Regex replacement uses the selected capture groups");
+        UseRegex.IsChecked = false;
+        HideFind();
+        doc.Undo();
+        check(Snapshot() == note.Text, "Regex replacement is a single undo step");
         int at = note.Text.IndexOf('\n');
         doc.Selection.SetRange(at, at);
         check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n- [ ] \n記録", "Enter continues completed tasks as unchecked tasks");
@@ -412,5 +456,65 @@ public sealed partial class Workspace
         Insert("今日の予定");
         await DailyNote();
         check(current.Path == today && Source() == "今日の予定", "Opening today's note twice keeps the first entry");
+        await CheckOrganization(check);
+    }
+
+    private async Task CheckOrganization(Action<bool, string> check)
+    {
+        var original = session.Tabs.ToArray();
+        MoveActiveTab(-1);
+        check(session.Tabs.IndexOf(ActiveTab!) == original.Length - 2, "Move the active tab to the left");
+        MoveActiveTab(1);
+        check(session.Tabs.SequenceEqual(original), "Moving the tab back restores the original order");
+        await SelectTab(1);
+        check(ActiveTab == original[0], "Numbered tab switch");
+        await SelectTab(9);
+        check(ActiveTab == original[^1], "The last tab has its own shortcut");
+        var note = await vault.Save(new("旅行.md", "---\naliases: [家族のお出かけ]\n---\n[[文書]] 🌸 #旅/大阪\n- [ ] 切符を買う", ""));
+        await Refresh();
+        var opening = QuickOpen();
+        var dialog = await Opened(Tr("Open note"));
+        Inside(dialog).OfType<TextBox>().Single().Text = "家族";
+        await Until(() => Task.FromResult(Inside(dialog).OfType<ListView>().Single().SelectedItem as string == note.Path),
+            "Quick switcher matches aliases");
+        var select = Inside(dialog).OfType<Button>().Single(button => button.Content as string == Tr("Select"));
+        ((IInvokeProvider)new ButtonAutomationPeer(select)).Invoke();
+        await opening;
+        check(current?.Path == note.Path && Snapshot() == note.Text, "Open a note by its alias");
+        var doc = Editor.TextDocument;
+        doc.Selection.SetRange(note.Text.Length, note.Text.Length);
+        string updated = await PropertyChange(vault, note.Text, "人数", "number", "3", null);
+        ApplyPropertyChange(note.Text, updated);
+        check(Snapshot() == updated && doc.Selection.StartPosition == updated.Length, "Property edits keep the cursor in the body");
+        var fields = await vault.Call<NoteProperty[]>("properties", new() { ["text"] = Snapshot() });
+        check(fields.Any(p => p.Name == "人数" && p.Kind == "number" && p.Value == "3"), "Read typed note properties");
+        doc.Undo();
+        ApplyPropertyChange(updated, updated + "stale");
+        check(Snapshot() == note.Text, "One undo reverts the property and a stale form cannot apply");
+        await Save();
+        var tags = await vault.Call<TagCount[]>("tags");
+        var results = await vault.Call<Match[]>("search", new() { ["query"] = "task-todo:切符 tag:#旅" });
+        check(tags.Any(t => t.Tag == "旅" && t.Count == 1) && results.Length == 1 && results[0].Path == note.Path &&
+            results[0].Selection(note.Text) == (note.Text.IndexOf("切符", StringComparison.Ordinal), 2),
+            "Nested tags and task search select text after an emoji");
+        await ShowGraph(true);
+        Button? target = null;
+        await Until(() =>
+        {
+            if (graphWindow?.Content is Grid panel)
+                target = Inside(panel).OfType<Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "文書.md");
+            return Task.FromResult(target != null);
+        }, "Local graph shows the linked note");
+        ((IInvokeProvider)new ButtonAutomationPeer(target!)).Invoke();
+        await Until(() => Task.FromResult(!navigating && current?.Path == "文書.md"), "Open a linked note from the graph");
+        graphWindow!.Close();
+        await ReturnToPrevious();
+        await vault.Save(new("夏休み.md", "🌸 [[旅行]] 家族のお出かけ", ""));
+        await LoadMentions();
+        var mention = MentionList.Children.OfType<Button>().Single();
+        ((IInvokeProvider)new ButtonAutomationPeer(mention)).Invoke();
+        await Until(() => Task.FromResult(!navigating && current?.Path == "夏休み.md"), "Open an unlinked mention");
+        doc.Selection.GetText(Microsoft.UI.Text.TextGetOptions.None, out var selected);
+        check(selected == "家族のお出かけ", "Select the alias in prose, skipping the preceding link and emoji");
     }
 }

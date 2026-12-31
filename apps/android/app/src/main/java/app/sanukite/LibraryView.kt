@@ -31,10 +31,31 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class FileAction(val label: String) {
     NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move to"), DELETE("Delete")
+}
+
+@Composable
+internal fun PathPicker(title: String, paths: List<String>, default: String, close: () -> Unit,
+                        notes: Boolean = false, choose: (String) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val choices = remember(paths, default, query) {
+        paths.filter { it.ifEmpty { default }.contains(query.trim(), ignoreCase = true) }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
+        Column {
+            SearchBox(if (notes) tr("Search notes") else tr("Search folders"), query) { query = it }
+            if (choices.isEmpty()) Text(if (notes) tr("No matches") else tr("No folders"), Modifier.padding(vertical = 16.dp))
+            LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                items(choices, key = { it }) { path ->
+                    Item(path.ifEmpty { default }) { choose(path); close() }
+                }
+            }
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
 }
 
 @Composable
@@ -56,28 +77,14 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
         return
     }
     if (action == FileAction.MOVE) {
-        var query by remember { mutableStateOf("") }
-        val root = tr("Vault root")
-        val choices = remember(d.folderPaths, entry, query, root) {
+        val choices = remember(d.folderPaths, entry) {
             (listOf("") + d.folderPaths).filter { folder ->
-                folder != parent && (!entry.folder || folder != entry.path && !folder.startsWith(entry.path + "/")) &&
-                    folder.ifEmpty { root }.contains(query.trim(), ignoreCase = true)
+                folder != parent && (!entry.folder || folder != entry.path && !folder.startsWith(entry.path + "/"))
             }
         }
-        AlertDialog(onDismissRequest = close, title = { Text(tr("Move “{0}”", entry.name)) }, text = {
-            Column {
-                OutlinedTextField(query, { query = it }, singleLine = true, label = { Text(tr("Search folders")) })
-                if (choices.isEmpty()) Text(tr("No folders"), Modifier.padding(vertical = 16.dp))
-                LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                    items(choices, key = { it }) { folder ->
-                        Item(folder.ifEmpty { root }) {
-                            d.rename(childPath(folder, entry.name), entry.path, entry.folder)
-                            close()
-                        }
-                    }
-                }
-            }
-        }, confirmButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+        PathPicker(tr("Move “{0}”", entry.name), choices, tr("Vault root"), close) { folder ->
+            d.rename(childPath(folder, entry.name), entry.path, entry.folder)
+        }
         return
     }
     var input by rememberSaveable(entry.path, action, stateSaver = TextFieldValue.Saver) {
@@ -156,9 +163,10 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
 }
 
 @Composable
-private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, open: () -> Unit, request: (FileAction) -> Unit) {
+private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boolean,
+                     open: () -> Unit, request: (FileAction) -> Unit) {
     val color = MaterialTheme.colorScheme
-    val selected = !entry.folder && d.note.path == entry.path
+    val selected = if (searching) suggested else !entry.folder && d.note.path == entry.path
     val collapsed = entry.path in d.collapsedFolders
     val depth = if (searching) 0 else entry.path.count { it == '/' }.coerceAtMost(5)
     var menu by remember(entry.path) { mutableStateOf(false) }
@@ -217,6 +225,32 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, open: () -> Unit
 }
 
 @Composable
+internal fun ResultField(label: String, value: String, change: (String) -> Unit, focus: FocusRequester,
+                         step: (Int) -> Unit, submit: () -> Unit, escape: () -> Unit,
+                         trailing: @Composable () -> Unit = {}) {
+    var edit by remember { mutableStateOf(TextFieldValue(value, TextRange(0, value.length))) }
+    val field = if (edit.text == value) edit else TextFieldValue(value, TextRange(0, value.length))
+    OutlinedTextField(field, {
+        edit = it
+        if (it.text != value) change(it.text)
+    }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent {
+        val event = it.nativeKeyEvent
+        if (event.action != KeyEvent.ACTION_DOWN || edit.composition != null) return@onPreviewKeyEvent false
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> step(1)
+            KeyEvent.KEYCODE_DPAD_UP -> step(-1)
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> submit()
+            KeyEvent.KEYCODE_ESCAPE -> escape()
+            else -> return@onPreviewKeyEvent false
+        }
+        true
+    }, shape = MaterialTheme.shapes.medium,
+        label = { Text(label) }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = trailing,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { if (edit.composition == null) submit() }))
+}
+
+@Composable
 internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, SearchPosition) -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(sheet) {
@@ -227,7 +261,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     }
     var request by remember(d.vaultName) { mutableStateOf<Pair<Entry, FileAction>?>(null) }
     val root = Entry("", folder = true)
-    var reverse by rememberSaveable { mutableStateOf(false) }
+    val reverse = d.preferences.reverse
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
             Text(d.vaultName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
@@ -245,9 +279,13 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                     onClick = { expanded = false; d.openDailyNote() })
                 DropdownMenuItem(text = { Text(tr("Bookmarks")) },
                     onClick = { expanded = false; d.panel = Panel.BOOKMARKS })
+                DropdownMenuItem(text = { Text(tr("Tags")) },
+                    onClick = { expanded = false; d.showIndex(Panel.TAGS) })
+                DropdownMenuItem(text = { Text(tr("Graph view")) },
+                    onClick = { expanded = false; d.showIndex(Panel.GRAPH) })
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text(if (reverse) tr("Sort A to Z") else tr("Sort Z to A")) },
-                    onClick = { expanded = false; reverse = !reverse })
+                    onClick = { expanded = false; d.preferences.descending(!reverse) })
                 val collapse = d.collapsedFolders.isEmpty()
                 DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
                     onClick = { expanded = false; d.collapseAll(collapse) })
@@ -261,13 +299,21 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     val hits = d.hits
     val next = d.nextPage
     val searching = query.isNotBlank()
-    OutlinedTextField(value = query, onValueChange = d::search, singleLine = true,
-        modifier = Modifier.fillMaxWidth().focusRequester(focus), shape = MaterialTheme.shapes.medium,
-        label = { Text(tr("Search notes")) }, leadingIcon = { Icon(Icons.Default.Search, null) },
-        trailingIcon = {
+    var selected by remember(query, page) { mutableIntStateOf(0) }
+    var accept by remember(d.vaultName) { mutableStateOf<Pair<String, SearchPage>?>(null) }
+    val navigation = rememberCoroutineScope()
+    ResultField(tr("Search notes"), query, d::search, focus, step = { direction ->
+        if (searching && hits.isNotEmpty()) {
+            selected = (selected + direction).mod(hits.size)
+            if (list.layoutInfo.visibleItemsInfo.none { it.index == selected }) {
+                navigation.launch { list.scrollToItem(selected) }
+            }
+        }
+    }, submit = { if (d.query.isNotBlank()) accept = d.query to d.searchPage },
+        escape = { if (sheet) d.closePanel() else d.search("") }) {
             if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
             else IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
-        })
+    }
     if (d.indexing || d.searchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (searching) {
         val error = d.searchError
@@ -289,8 +335,8 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     val folders = d.folderPaths
     val collapsed = d.collapsedFolders
     val rows = if (searching) remember(hits) { hits.map { Entry(it.path, snippet = it.snippet) } }
-    else key(hits, folders, reverse) {
-        val library by produceState<Library?>(null) {
+    else key(d.vaultName) {
+        val library by produceState<Library?>(null, hits, folders, reverse) {
             value = withContext(Dispatchers.Default) { Library(hits, folders, reverse) }
         }
         val visible by produceState<List<Entry>>(emptyList(), library, collapsed) {
@@ -310,15 +356,26 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         } else if (previous.first != query || previous.second !== page) list.scrollToItem(0)
         previous = query to page
     }
+    fun choose(row: Entry) {
+        val top = list.firstVisibleItemIndex
+        if (d.query == query && d.searchPage === page) {
+            open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
+                rows.getOrNull(top)?.path))
+        }
+    }
+    // Enter may arrive before a short query finishes. Wait only for this query and page.
+    LaunchedEffect(accept, d.searchLoading, d.indexing, rows, page, query) {
+        val requested = accept ?: return@LaunchedEffect
+        if (d.searchLoading || d.indexing) return@LaunchedEffect
+        accept = null
+        if (d.searchError == null && requested.first == query && requested.second === page) {
+            rows.getOrNull(selected)?.let(::choose)
+        }
+    }
     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list) {
         items(rows, key = { it.path }) { row ->
-            EntryRow(d, row, searching, open = {
-                val top = list.firstVisibleItemIndex
-                if (d.query == query && d.searchPage === page) {
-                    open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
-                        rows.getOrNull(top)?.path))
-                }
-            }, request = { request = row to it })
+            EntryRow(d, row, searching, suggested = searching && rows.getOrNull(selected) == row,
+                open = { choose(row) }, request = { request = row to it })
         }
     }
     request?.let { (entry, action) -> FileDialog(d, entry, action) { request = null } }
@@ -372,16 +429,34 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
         items(tabs, key = { it }) { path ->
             val active = d.note.path == path
             val color = MaterialTheme.colorScheme
+            var menu by remember { mutableStateOf(false) }
+            val pinned = path in d.pinned
             Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp))
                 .background(if (active) color.primary.copy(alpha = .12f) else Color.Transparent, MaterialTheme.shapes.small),
                 verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f, fill = vertical).clickable {
+                if (pinned) Icon(painterResource(R.drawable.pin), tr("Pinned"),
+                    Modifier.padding(start = 8.dp).size(16.dp), tint = color.primary)
+                Column(Modifier.weight(1f, fill = vertical).combinedClickable(
+                    onLongClickLabel = tr("Options for {0}", path), onLongClick = { menu = true }, onClick = {
                     if (active) d.closePanel() else d.go(path)
-                }.semantics { selected = active }.padding(start = 12.dp, top = 12.dp, bottom = 12.dp)) {
+                }).semantics { selected = active }.padding(start = 12.dp, top = 12.dp, bottom = 12.dp)) {
                     Text(path.substringAfterLast('/').dropLast(3), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (active) color.primary else color.onSurface, fontWeight = FontWeight.Medium)
                     if (vertical && '/' in path) Text(path.substringBeforeLast('/'),
                         style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
+                }
+                Box {
+                    if (vertical) Action(tr("Options for {0}", path), Icons.Default.MoreVert) { menu = true }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text(if (pinned) tr("Unpin tab") else tr("Pin tab")) },
+                            onClick = { menu = false; d.pinTab(path) })
+                        if (tabs.any { it != path && it !in d.pinned }) {
+                            DropdownMenuItem(text = { Text(tr("Close other tabs")) },
+                                onClick = { menu = false; d.closeOtherTabs(path) })
+                        }
+                        if (d.canReopen) DropdownMenuItem(text = { Text(tr("Reopen closed tab")) },
+                            onClick = { menu = false; d.reopenTab() })
+                    }
                 }
                 IconButton(onClick = { d.closeTab(path) }) {
                     Icon(Icons.Default.Close, tr("Close {0}", path), Modifier.size(18.dp))

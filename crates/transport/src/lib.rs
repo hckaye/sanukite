@@ -14,6 +14,34 @@ pub const MAX_FILE: usize = 50 * 1024 * 1024;
 pub const MAX_MESSAGE: usize = MAX_FILE + 64 * 1024;
 pub const PAGE_SIZE: usize = 128;
 
+/// All requests in a single background transfer share its remaining runtime.
+#[derive(Clone, Default)]
+pub struct TransferBudget {
+    deadline: Option<std::time::Instant>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl TransferBudget {
+    pub fn until(deadline: Option<std::time::Instant>) -> Self {
+        Self {
+            deadline,
+            ..Default::default()
+        }
+    }
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release)
+    }
+    pub fn remaining(&self, limit: std::time::Duration) -> Option<std::time::Duration> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let time = self.deadline.map_or(limit, |at| {
+            limit.min(at.saturating_duration_since(std::time::Instant::now()))
+        });
+        (!time.is_zero()).then_some(time)
+    }
+}
+
 /// The same name must be safe in each supported native filesystem.
 pub fn safe_component(name: &str) -> bool {
     let device = name

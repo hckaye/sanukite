@@ -203,9 +203,17 @@ export class Account {
       await this.schedule(1000)
       return respond({deleting:true},202)
     }
-    const match=/^\/v1\/([123])\/(changes|history|push|blob\/(\d+))$/.exec(pathname)
+    const match=/^\/v1\/([123])\/(changes|history|history-cleanup|push|blob\/(\d+))$/.exec(pathname)
     requireThat(match,404)
     const vault=Number(match[1]),keyid=req.headers.get("x-vault-key")
+    if(match[2]==="history-cleanup"){
+      if(req.method==="GET")return respond(db.historyPreview(vault,keyid))
+      requireThat(req.method==="POST" && req.headers.get("x-confirm-history")===String(vault),405)
+      const preview=await readJson(req)
+      await this.schedule(1000)
+      requireThat(this.ledger===db,410)
+      return respond(db.clearHistory(vault,keyid,preview))
+    }
     if(match[2]==="history" && req.method==="GET"){
       return respond(db.history(vault,keyid,searchParams.get("file"),Number(searchParams.get("before"))))
     }

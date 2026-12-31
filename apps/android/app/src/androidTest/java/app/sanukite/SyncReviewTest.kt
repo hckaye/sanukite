@@ -2,10 +2,35 @@ package app.sanukite
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyncReviewTest {
+    @Test fun oldVersionsCanOnlyBeDeletedForTheConnectionThatProducedThePreview() {
+        val summary = JSONObject("""{"count":3,"bytes":5100000000,"through":11}""")
+        val preview = HistoryCleanup("仕事", 5, summary)
+        assertEquals(5100000000L, preview.bytes)
+        assertTrue(preview.appliesTo("仕事", 5))
+        assertFalse(preview.appliesTo("仕事", 6))
+        assertFalse(preview.appliesTo("私用", 5))
+        assertFalse(HistoryCleanup("仕事", 5, summary.put("count", 0)).appliesTo("仕事", 5))
+    }
+
+    @Test fun backgroundTransferRequiresApprovalAndLeavesDeletionDraftsAndConflictsForTheForeground() {
+        val status = JSONObject("""{"linked":true,"review":false,"pending":2,
+            "pendingDeletes":0,"conflicts":0,"drafts":0}""")
+        assertTrue(BackgroundSync.ready(status))
+        for (field in listOf("pendingDeletes", "conflicts", "drafts")) {
+            assertFalse(BackgroundSync.ready(status.put(field, 1)))
+            status.remove(field)
+            assertFalse(BackgroundSync.ready(status))
+            status.put(field, 0)
+        }
+        assertFalse(BackgroundSync.ready(status.put("review", true)))
+        assertFalse(BackgroundSync.ready(status.put("review", false).put("linked", false)))
+    }
+
     @Test fun aCredentialOrAnIncompleteStatusCannotAuthorizeTransfer() {
         val status = JSONObject().put("linked", true)
         assertEquals(SyncGate.CHECKING, SyncGate.from(status))

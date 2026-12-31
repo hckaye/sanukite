@@ -96,6 +96,17 @@ final class FilePanelTests: XCTestCase {
         closePanel()
     }
 
+    func test8SearchForACommandByItsEnglishName() {
+        launch()
+        tap(app.buttons["コマンドを開く"], "the command palette")
+        let search = app.textFields["commands.search"]
+        tap(search, "command search")
+        search.typeText("tags")
+        tap(app.buttons["タグ"], "the tags command")
+        expect(app.navigationBars["タグ"], "the tag list")
+        closePanel()
+    }
+
     private func launch() {
         print("Launched the app at \(utc(Date()))")
         app.launch()

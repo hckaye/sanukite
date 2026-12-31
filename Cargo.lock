@@ -2231,6 +2231,7 @@ dependencies = [
  "rqrr",
  "rquickjs",
  "rusqlite",
+ "same-file",
  "sandboxrs-windows",
  "sanukite-providers",
  "sanukite-server",

@@ -9,7 +9,7 @@
     <UseWinUI>true</UseWinUI>
     <!-- CsWinRT needs unsafe code generation for the collections bound to ItemsSource in Native AOT. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <CsWinRTAotOptimizerEnabled>Auto</CsWinRTAotOptimizerEnabled>
+    <CsWinRTAotOptimizerEnabled>true</CsWinRTAotOptimizerEnabled>
     <WindowsPackageType>None</WindowsPackageType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

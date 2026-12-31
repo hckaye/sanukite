@@ -121,18 +121,21 @@ impl Response {
 
 struct Network {
     http: Http,
+    budget: sanukite_transport::TransferBudget,
     #[cfg(test)]
     mock: Option<Box<dyn Fn(reqwest::blocking::Request) -> Result<Response>>>,
 }
 
 impl Network {
+    const TIMEOUT: Duration = Duration::from_secs(120);
     fn new() -> Result<Self> {
         Ok(Self {
+            budget: Default::default(),
             http: Http::builder()
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(120))
+                .timeout(Self::TIMEOUT)
                 .user_agent("Sanukite/0.1")
                 .build()
                 .map_err(|_| Error::Network)?,
@@ -141,7 +144,11 @@ impl Network {
         })
     }
     fn send(&self, request: RequestBuilder) -> Result<Response> {
-        let req = request.build().map_err(|_| Error::Invalid)?;
+        let timeout = self.budget.remaining(Self::TIMEOUT).ok_or(Error::Network)?;
+        let req = request
+            .timeout(timeout)
+            .build()
+            .map_err(|_| Error::Invalid)?;
         #[cfg(test)]
         if let Some(mock) = &self.mock {
             return mock(req);
@@ -209,6 +216,11 @@ pub struct Client {
 }
 
 impl Client {
+    pub fn with_budget(mut self, budget: sanukite_transport::TransferBudget) -> Self {
+        self.net.budget = budget;
+        self
+    }
+
     pub fn connect(credentials: &str) -> Result<Self> {
         let auth: Credentials = serde_json::from_str(credentials).map_err(|_| Error::Invalid)?;
         auth.settings.validate()?;

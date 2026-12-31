@@ -200,6 +200,32 @@ test('workerd admits just one concurrent buyer, protects pending orders, and rec
   await expect(start(waiting),429)
 })
 
+test('history cleanup requires a matching vault, confirmation and current preview', async t => {
+  const {send,expect,alice,bob}=await fixture(t,{WRITE_BUDGET:'3',R2_WRITE_BUDGET:'3',R2_READ_BUDGET:'5'})
+  const order=await expect(send(alice,'/checkout',{period:'month'}))
+  await expect(send(alice,'/subscription',{source:'stripe',reference:order.reference}))
+  const payload=crypto.getRandomValues(new Uint8Array(140))
+  const push=async base=>expect(send(alice,'/v1/1/push',payload,{
+    'x-file-id':'b'.repeat(64),'x-change-id':crypto.randomUUID(),'x-base':String(base)
+  }))
+  const first=await push(0)
+  const next=await push(first.seq)
+  const path='/v1/1/history-cleanup'
+  const headers={'x-confirm-history':'1'}
+  const preview=await expect(send(alice,path))
+  assert.deepEqual(preview,{count:1,bytes:payload.length,through:next.seq})
+  await expect(send(bob,path),402)
+  await expect(send(alice,path,preview),405)
+  await expect(send(alice,path,preview,{'x-confirm-history':'2'}),405)
+  const latest=await push(next.seq)
+  await expect(send(alice,path,preview,headers),409)
+  const final=await expect(send(alice,path))
+  assert.deepEqual(await expect(send(alice,path,final,headers)),final)
+  assert.equal((await expect(send(alice,'/account'))).used,payload.length)
+  assert.equal((await expect(send(alice,'/v1/1/changes')))[0].seq,latest.seq)
+  await expect(send(alice,'/v1/1/blob/'+first.seq),404)
+})
+
 test('workerd isolates paid Vaults and backups through renewal, expiry and deletion', async t => {
   const {send,expect,token,subscriptions,backups,alice,bob}=await fixture(t)
   const pay = async auth => {

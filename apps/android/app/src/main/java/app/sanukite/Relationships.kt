@@ -1,0 +1,272 @@
+package app.sanukite
+
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+import kotlin.math.sqrt
+
+internal data class TagCount(val name: String, val count: Int)
+internal data class GraphNode(val path: String, val title: String, val x: Float, val y: Float, val degree: Int)
+internal class NoteGraph(val nodes: List<GraphNode>, val edges: List<Pair<Int, Int>>, val truncated: Boolean) {
+    companion object {
+        fun parse(data: JSONObject): NoteGraph {
+            val nodes = data.getJSONArray("nodes").objects().map {
+                GraphNode(it.getString("path"), it.getString("label"),
+                    it.getDouble("x").toFloat(), it.getDouble("y").toFloat(), it.getInt("degree"))
+            }
+            val edges = data.getJSONArray("edges").objects().map {
+                it.getInt("source") to it.getInt("target")
+            }.filter { (a, b) -> a in nodes.indices && b in nodes.indices }
+            return NoteGraph(nodes, edges, data.getBoolean("truncated"))
+        }
+    }
+}
+
+@Composable
+internal fun PanelTitle(title: String, close: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        Action(tr("Close"), Icons.Default.Close, close)
+    }
+}
+
+@Composable
+internal fun SearchBox(label: String, query: String, change: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    OutlinedTextField(query, change, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text(label) }, leadingIcon = { Icon(Icons.Default.Search, null) },
+        trailingIcon = { if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { change("") } },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }))
+}
+
+@Composable
+private fun <T : Any> ColumnScope.IndexResults(
+    d: Desk, query: String, filters: Any? = null, load: suspend () -> T, body: @Composable ColumnScope.(T) -> Unit
+) {
+    var retry by remember { mutableIntStateOf(0) }
+    key(d.vaultName, d.indexing, query, filters, retry) {
+        var result by remember { mutableStateOf<T?>(null) }
+        var error by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            if (d.indexing) return@LaunchedEffect
+            if (query.isNotEmpty()) delay(100)
+            try { result = load() }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) { error = e.forDisplay() }
+        }
+        val ready = result
+        when {
+            error != null -> {
+                Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                TextButton({ retry++ }) { Text(tr("Retry")) }
+            }
+            ready != null -> body(ready)
+            else -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
+    if (d.note.version.isEmpty()) return
+    val path = d.note.path
+    var expanded by remember(d.vaultName, path) { mutableStateOf(false) }
+    val state = if (expanded) tr("Expanded") else tr("Collapsed")
+    Column {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded }
+            .semantics { stateDescription = state }, verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+            Text(tr("Unlinked mentions"), style = MaterialTheme.typography.titleMedium)
+        }
+        if (expanded) key(d.vaultName, path, d.note.version) {
+            var page by remember { mutableStateOf(SearchPage.first) }
+            IndexResults(d, "", page, load = { d.mentions(path, page) }) { result ->
+                val next = page.following(result)
+                val previous = page.previous
+                if (result.items.isEmpty()) Text(tr("No matches"))
+                if (previous != null || next != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ previous?.let { page = it } }, enabled = previous != null) { Text(tr("Previous")) }
+                        Text(page.range(result.items.size), Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                        TextButton({ next?.let { page = it } }, enabled = next != null) { Text(tr("Next")) }
+                    }
+                }
+                result.items.forEach { hit ->
+                    Item(hit.path, hit.snippet) { checked { if (d.note.path == path) d.go(hit.path, mention = hit) } }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ColumnScope.Tags(d: Desk) {
+    var query by rememberSaveable { mutableStateOf("") }
+    PanelTitle(tr("Tags"), d::closePanel)
+    SearchBox(tr("Search tags"), query) { query = it }
+    IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
+        if (tags.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+        LazyColumn(Modifier.weight(1f)) {
+            items(tags, key = { it.name }) { tag ->
+                Row(Modifier.fillMaxWidth().clickable { d.showNotes(false, "tag:#" + tag.name) }
+                    .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("#" + tag.name, Modifier.weight(1f), overflow = TextOverflow.Ellipsis, maxLines = 2)
+                    Text(tag.count.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GraphPanel(d: Desk) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var local by rememberSaveable { mutableStateOf(false) }
+    var depth by rememberSaveable { mutableIntStateOf(1) }
+    var orphans by rememberSaveable { mutableStateOf(true) }
+    var list by rememberSaveable { mutableStateOf(false) }
+    val center = d.note.path.takeIf { local && d.note.version.isNotEmpty() }
+    // The graph owns vertical pan gestures, which would otherwise dismiss a bottom sheet.
+    Dialog(onDismissRequest = d::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
+                PanelTitle(tr("Graph view"), d::closePanel)
+                SearchBox(tr("Search notes"), query) { query = it }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!local, { local = false }, label = { Text(tr("All notes")) })
+                    if (d.note.version.isNotEmpty()) {
+                        FilterChip(local, { local = true }, label = { Text(tr("Local graph")) })
+                    }
+                    if (center == null) FilterChip(orphans, { orphans = !orphans },
+                        label = { Text(tr("Unlinked notes")) })
+                    else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
+                }
+                if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+                IndexResults(d, query, Triple(center, depth, orphans),
+                    load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
+                    if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
+                        style = MaterialTheme.typography.bodySmall)
+                    if (graph.nodes.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+                    else {
+                        if (list) LazyColumn(Modifier.weight(1f)) {
+                            items(graph.nodes, key = { it.path }) { node ->
+                                Item(node.title, node.path) { d.go(node.path) }
+                            }
+                        } else GraphCanvas(graph, d.note.path) { d.go(it) }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("{0} notes · {1} links", graph.nodes.size, graph.edges.size),
+                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton({ list = !list }) { Text(if (list) tr("Graph view") else tr("List")) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var bounds by remember { mutableStateOf(IntSize.Zero) }
+    var scale by remember(bounds) { mutableFloatStateOf(1f) }
+    var pan by remember(bounds) { mutableStateOf(Offset.Zero) }
+    val center = Offset(bounds.width / 2f, bounds.height / 2f)
+    fun transform(pivot: Offset, movement: Offset, zoom: Float) {
+        val next = (scale * zoom).coerceIn(1f, 8f)
+        val moved = (pan + center - pivot) * (next / scale) + pivot - center + movement
+        val limit = center * (next - 1f)
+        pan = Offset(moved.x.coerceIn(-limit.x, limit.x), moved.y.coerceIn(-limit.y, limit.y))
+        scale = next
+    }
+    fun point(node: GraphNode): Offset = center + pan + Offset(
+        (node.x - .5f) * bounds.width, (node.y - .5f) * bounds.height) * (.84f * scale)
+    val labels = remember(graph, current) {
+        graph.nodes.sortedWith(compareByDescending<GraphNode> { it.path == current }.thenByDescending { it.degree })
+    }
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
+    val title = tr("Graph view")
+    Canvas(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(colors.surfaceContainerLow, MaterialTheme.shapes.medium)
+        .semantics { contentDescription = title }.onSizeChanged { bounds = it }
+        .pointerInput(graph, bounds) {
+            detectTransformGestures { at, delta, zoom, _ -> transform(at, delta, zoom) }
+        }.pointerInput(graph, bounds) {
+            detectTapGestures { tap ->
+                val nearest = graph.nodes.minByOrNull { (point(it) - tap).getDistanceSquared() }
+                if (nearest != null && (point(nearest) - tap).getDistance() <= 24.dp.toPx()) open(nearest.path)
+            }
+        }) {
+        val points = graph.nodes.map(::point)
+        graph.edges.forEach { (a, b) -> drawLine(colors.outlineVariant, points[a], points[b], 1.dp.toPx()) }
+        fun radius(node: GraphNode) = (5f + sqrt(node.degree.toFloat()).coerceAtMost(9f)).dp.toPx()
+        for (node in graph.nodes) drawCircle(if (node.path == current) colors.primary else colors.secondary,
+            radius(node), point(node))
+        paint.color = colors.onSurface.toArgb()
+        paint.textSize = 12.sp.toPx()
+        val placed = mutableListOf<RectF>()
+        for (node in labels) {
+            val at = point(node)
+            if (at.x !in 0f..size.width || at.y !in 0f..size.height) continue
+            val count = paint.breakText(node.title, true, size.width * .55f, null)
+            val name = if (count < node.title.length) node.title.take(count) + "…" else node.title
+            val half = paint.measureText(name) / 2 + 3.dp.toPx()
+            if (size.width < half * 2) continue
+            val x = at.x.coerceIn(half, size.width - half)
+            val y = at.y + radius(node) + 3.dp.toPx() - paint.ascent()
+            val box = RectF(x - half, y + paint.ascent(), x + half, y + paint.descent())
+            if (box.bottom > size.height || placed.any { RectF.intersects(it, box) }) continue
+            placed.add(box)
+            drawContext.canvas.nativeCanvas.drawText(name, x, y, paint)
+        }
+    }
+    Row(Modifier.align(Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        IconButton({ transform(center, Offset.Zero, .67f) }, enabled = scale > 1f,
+            modifier = Modifier.semantics { contentDescription = tr("Zoom out") }) { Text("−", fontSize = 22.sp) }
+        TextButton({ scale = 1f; pan = Offset.Zero }, modifier = Modifier.semantics { contentDescription = tr("Reset zoom") }) {
+            Text((scale * 100).toInt().toString() + "%")
+        }
+        IconButton({ transform(center, Offset.Zero, 1.5f) }, enabled = scale < 8f) {
+            Icon(Icons.Default.Add, tr("Zoom in"))
+        }
+    }
+}

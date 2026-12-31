@@ -15,6 +15,7 @@ mod index;
 mod isolate;
 mod login;
 pub mod markdown;
+pub mod order;
 mod sync;
 mod vault;
 pub use commands::evaluate;

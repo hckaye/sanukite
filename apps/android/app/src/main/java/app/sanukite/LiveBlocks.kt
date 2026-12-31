@@ -71,8 +71,10 @@ fun liveBlocks(text: String, tables: List<NoteTable>, math: List<Formula>, links
     return result
 }
 
-/** The part of a note that another one shows. */
-internal data class NoteText(val path: String, val text: String, val truncated: Boolean)
+/** The part of a note that another one shows. The [excerpt] follows from the text. */
+internal data class NoteText(val path: String, val text: String, val truncated: Boolean) {
+    var excerpt: Excerpt? = null
+}
 
 /** What was read from the vault for the live preview, or null in [item] where the source has to stay. It is read
  *  again once the vault has another [age]. */

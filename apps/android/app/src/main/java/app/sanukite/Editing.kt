@@ -5,6 +5,12 @@ import org.json.JSONObject
 import uniffi.sanukite.call
 
 const val LONG_NOTE = 64_000
+/** Up to this length the live preview reads a note again after every key. */
+const val QUICK_NOTE = 100_000
+
+/** How long to wait after a key before the text is read again. A [quick] look lets only the key itself be drawn first.
+ *  Any other one waits longer where reading the text [took] longer. All in milliseconds. */
+internal fun readingPause(quick: Boolean, took: Long): Long = if (quick) 8 else (2 * took).coerceIn(90, 1000)
 
 /** The lines that the selection touches, in the three parts that the core edits. The middle one is the selection. */
 internal data class EditLines(val before: String, val selected: String, val after: String) {

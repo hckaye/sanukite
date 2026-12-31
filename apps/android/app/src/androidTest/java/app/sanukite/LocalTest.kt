@@ -159,7 +159,7 @@ class LocalTest {
         val created = db.obj("save", "path" to path, "text" to source, "version" to "").note()
         fun read() = db.obj("read", "path" to path).note()
         val title = db.parse(source, path).outline.single()
-        assertEquals(0, title.second)
+        assertEquals(0 to "日本語 👨🏽‍💻", title.start to title.plain)
         val started = System.nanoTime()
         val pending = db.command(created, BundledCommand.MARKDOWN_LIST, source.indexOf('・'), source.length)
         val elapsedUs = (System.nanoTime() - started) / 1_000

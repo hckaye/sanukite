@@ -44,6 +44,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -501,8 +502,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     }
                 }
                 if (outline) {
-                    Column(Modifier.width(252.dp).fillMaxHeight().background(color.surfaceContainer).padding(12.dp)
-                        .verticalScroll(rememberScrollState())) {
+                    Column(Modifier.width(252.dp).fillMaxHeight().background(color.surfaceContainer).padding(12.dp)) {
                         Outline(d, ::checked) { prefs.showOutline(false) }
                     }
                 }
@@ -571,11 +571,11 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     else if (d.panel == Panel.RECOVERY) History(d)
                     else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
                     else if (d.panel == Panel.LICENCES) Licences(d)
+                    else if (d.panel == Panel.OUTLINE) Outline(d, ::checked, d::closePanel)
                     // Each panel has a position of its own and starts at its top.
                     else Column(Modifier.verticalScroll(key(d.panel) { rememberScrollState() }).padding(bottom = 40.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         when (d.panel) {
-                            Panel.OUTLINE -> Outline(d, ::checked, d::closePanel)
                             Panel.VAULT -> Vault(d, store)
                             Panel.SETTINGS -> Settings(d, store, face, code)
                             Panel.SYNC -> Sync(d, store)
@@ -605,24 +605,49 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     }
 }
 
+/** The headings scroll in a place of their own, so that the links below them can always be seen. */
 @Composable
-private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
+private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     PanelTitle(tr("Outline"), close)
     WordCount(d)
-    if (d.structure.outline.isEmpty()) Hint(tr("Headings of the note appear here."))
-    for ((title, start) in d.structure.outline) Item(title) { checked { d.jump(start) } }
-    if (d.choices.isNotEmpty()) {
-        Header(tr("Choose link destination"))
-        d.choices.map { Entry(it) }.forEach { note -> Item(note.title, note.parent) { checked { d.chooseLink(note.path) } } }
+    val outline = d.structure.outline
+    val here = d.section
+    if (outline.isEmpty()) Hint(tr("Headings of the note appear here."))
+    else {
+        val list = rememberLazyListState()
+        LaunchedEffect(here, outline.size) {
+            // The list knows its rows only after it was laid out with them.
+            withFrameNanos { }
+            if (here in outline.indices) list.show(here)
+        }
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * .4f).dp), state = list) {
+            itemsIndexed(outline) { at, heading ->
+                val shown = at == here
+                val color = MaterialTheme.colorScheme
+                Text(heading.plain, Modifier.fillMaxWidth()
+                    .background(if (shown) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
+                    .clickable { checked { d.jump(heading.start) } }.semantics { selected = shown }
+                    .padding(horizontal = 8.dp, vertical = 13.dp), fontSize = 16.sp,
+                    fontWeight = if (shown) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (shown) color.primary else LocalContentColor.current)
+            }
+        }
     }
-    Header(tr("Links"))
-    if (d.structure.links.isEmpty() && d.structure.web.isEmpty()) Hint(tr("Links of the note appear here."))
-    d.structure.links.forEach { link -> Item(linkName(link)) { checked { d.resolve(link) } } }
-    d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
-    Backlinks(d, checked)
-    UnlinkedMentions(d, checked)
-    Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
-    Item(tr("Graph")) { checked { d.showIndex(Panel.GRAPH) } }
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 40.dp)) {
+        if (d.choices.isNotEmpty()) {
+            Header(tr("Choose link destination"))
+            d.choices.map { Entry(it) }.forEach { note -> Item(note.title, note.parent) { checked { d.chooseLink(note.path) } } }
+        }
+        Header(tr("Links"))
+        if (d.structure.links.isEmpty() && d.structure.web.isEmpty()) Hint(tr("Links of the note appear here."))
+        d.structure.links.forEach { link -> Item(linkName(link)) { checked { d.resolve(link) } } }
+        d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
+        Backlinks(d, checked)
+        UnlinkedMentions(d, checked)
+        Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
+        Item(tr("Graph")) { checked { d.showIndex(Panel.GRAPH) } }
+        if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
 }
 
 /** The size of the selection, or of the whole note. It is counted only where it is shown, and after a pause. */

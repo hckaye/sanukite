@@ -278,6 +278,83 @@ class ReadingTest {
         assertEquals(listOf(true, false, false, false, false), listOf("strong", "item3", "bullet", "block", "code-name").map(::inlineStyle))
     }
 
+    /** The marks of a note with properties and marked words, as the core tells them. */
+    private val properties = "---\ntitle: 朝\ntags:\n  - 海\n---\n# 題 ==印==\n\n```rust\nlet a\n```\n- [ ] 一\n  - ![[次]]\n"
+    private val propertySpans = at(properties, "---\ntitle: 朝\ntags:\n  - 海\n---").let { (start, end) ->
+        listOf("code", "block", "properties").map { Span(it, start, end) } } + listOf(span("property", properties, "title"),
+        span("property", properties, "tags"), span("heading1", properties, "# 題 ==印=="), span("mark", properties, "==印=="),
+        span("code", properties, "```rust\nlet a\n```"), span("block", properties, "```rust\nlet a\n```"), span("code-keyword", properties, "let"),
+        span("item1", properties, "- [ ] 一\n  - ![[次]]"), span("task", properties, "[ ]"), span("item2", properties, "  - ![[次]]"),
+        properties.indexOf("- !").let { Span("bullet", it, it + 1) }, span("link", properties, "![[次]]"))
+    private val propertyHidden = listOf(Span("hidden", 0, 3), properties.indexOf("\n# ").let { Span("hidden", it - 3, it) },
+        span("hidden", properties, "# "), span("hidden", properties, "=="), properties.indexOf("==\n").let { Span("hidden", it, it + 2) },
+        span("hidden", properties, "```rust"), properties.indexOf("```\n").let { Span("hidden", it, it + 3) }, span("hidden", properties, "- [").let { Span("hidden", it.start, it.end - 1) },
+        properties.indexOf("  - !").let { Span("hidden", it, it + 2) })
+    private val propertyLink = listOf(at(properties, "![[次]]").let { NoteLink("次", it.first, it.second) })
+
+    @Test fun propertiesAreNoBlockOfCode() {
+        for (live in listOf(false, true)) {
+            val marks = if (live) liveMarks(properties, propertySpans, propertyHidden, propertyLink)
+                else readingMarks(properties, propertySpans, propertyHidden, propertyLink, emptyList())
+            fun of(kind: String) = marks.filter { it.kind == kind }.map { properties.substring(it.start, it.end) }
+            assertEquals(listOf("```rust\nlet a\n```") to listOf("```rust\nlet a\n```"), of("block") to of("code"))
+            assertEquals(listOf("title", "tags"), of("property"))
+            assertEquals(listOf("==印=="), of("mark"))
+            // The first dashes go, and the last ones are the line below.
+            assertEquals(listOf("---"), of("rule"))
+            assertEquals(if (live) emptyList() else listOf("---"), of("spent"))
+            assertEquals(live, marks.any { it.kind == "hidden" && it.start == 0 })
+        }
+        assertEquals(listOf(true, false, false), listOf("mark", "property", "properties").map(::inlineStyle))
+    }
+
+    @Test fun marksAtTheStartOfAHeadingAreNoLineBelowIt() {
+        val text = "==見== だ\n---\n"
+        val marks = liveMarks(text, listOf(span("heading2", text, "==見== だ\n---"), span("mark", text, "==見==")),
+            listOf(Span("hidden", 0, 2), Span("hidden", 3, 5), span("hidden", text, "---")), emptyList())
+        assertEquals(listOf(Span("hidden", 0, 2), Span("hidden", 3, 5)), marks.filter { it.kind == "hidden" })
+    }
+
+    @Test fun anEmbeddedNoteShowsNoMarks() {
+        val reading = readingMarks(properties, propertySpans, propertyHidden, propertyLink, emptyList())
+        val shown = excerpt(properties, Structure(emptyList(), emptyList(), emptyList(), targets = propertyLink, reading = reading))
+        assertEquals("題 印\n\nlet a\n[ ] 一\n- 次", shown.text)
+        fun of(kind: String) = shown.marks.filter { it.kind == kind }.map { shown.text.substring(it.start, it.end) }
+        assertEquals(listOf("題 印") to listOf("印"), of("heading1") to of("mark"))
+        assertEquals(listOf("let a\n") to listOf("let"), of("block") to of("code-keyword"))
+        assertEquals(listOf("[ ]") to listOf("-"), of("unchecked") to of("bullet"))
+        assertEquals("A note inside it stays a link", listOf("次") to listOf("次"), of("link") to of("underline"))
+        assertEquals(emptyList<String>(), of("hidden") + of("property") + of("rule") + of("spent"))
+    }
+
+    @Test fun aTableStaysWholeInAnEmbeddedNote() {
+        val text = "\n**前**\n| **a** |\n|--|\n| ![[b]] |\n"
+        val place = at(text, "| **a** |\n|--|\n| ![[b]] |")
+        val tables = listOf(NoteTable(place.first, place.second, listOf("left"), listOf(listOf(TableCell("a")), listOf(TableCell("b")))))
+        val links = listOf(at(text, "![[b]]").let { NoteLink("b", it.first, it.second) })
+        val hidden = listOf(1 to 3, 4 to 6, text.indexOf("**a").let { it to it + 2 }).map { Span("hidden", it.first, it.second) }
+        val shown = excerpt(text, Structure(emptyList(), emptyList(), emptyList(), targets = links, tables = tables,
+            reading = readingMarks(text, emptyList(), hidden, links, tables)))
+        assertEquals("前\n| **a** |\n|--|\n| ![[b]] |", shown.text)
+        assertEquals(listOf("| **a** |", "|--|", "| ![[b]] |"), tableLines(shown.text, shown.tables.single()).map { shown.text.substring(it) })
+    }
+
+    @Test fun aPictureInsideAnEmbeddedNoteIsItsName() {
+        for ((source, name) in listOf("![[次#今週|先]]" to "次#今週", "![[海.png|200]]" to "海.png", "![絵](a.png)" to "絵", "![](b.png)" to "b.png"))
+            assertEquals(source, name, embedName("前${source}後", NoteLink("", 1, 1 + source.length)).let { "前${source}後".substring(it.first, it.second) })
+    }
+
+    @Test fun theOutlineMarksThePartAroundAPlace() {
+        val outline = listOf(Heading("**一**", "一", 5), Heading("二", "二", 20))
+        assertEquals(listOf(-1, 0, 0, 1, 1), listOf(4, 5, 19, 20, 99).map(outline::around))
+        assertEquals(-1, emptyList<Heading>().around(3))
+    }
+
+    @Test fun aLargeNoteWaitsForAPauseAndAsLongAsReadingItTakes() {
+        assertTrue(readingPause(true, 5000) <= 16)
+        assertEquals(listOf(90L, 600L, 1000L), listOf(10L, 300L, 9000L).map { readingPause(false, it) })
+    }
+
     @Test fun aCalloutHasItsColourAndNoQuotation() {
         val text = "> [!tip] 名\n> 本文\n> > [!bug] 中\n\n> 引用\n"
         val marks = readingMarks(text, listOf(

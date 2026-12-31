@@ -2,6 +2,7 @@ package app.sanukite
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -12,6 +13,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.BackgroundColorSpan
 import android.text.style.CharacterStyle
 import android.text.style.ForegroundColorSpan
 import android.text.style.LeadingMarginSpan
@@ -22,6 +24,7 @@ import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.SuperscriptSpan
 import android.text.style.TypefaceSpan
+import android.text.style.UnderlineSpan
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlin.math.ceil
@@ -44,8 +47,8 @@ internal fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it < 0) lengt
 
 /** Kinds of the parser that say how a line is laid out. Live preview draws some of them in its own way. */
 fun inlineStyle(kind: String) = kind != "bullet" && kind != "number" && kind != "rule" && kind != "block" &&
-    kind != "footnote" && kind != "continued" && !kind.startsWith("item") && !kind.startsWith("code-") &&
-    !kind.startsWith("callout-")
+    kind != "footnote" && kind != "continued" && kind != "properties" && kind != "property" &&
+    !kind.startsWith("item") && !kind.startsWith("code-") && !kind.startsWith("callout-")
 
 private val CALLOUTS = listOf("blue", "teal", "green", "orange", "red", "purple", "gray").map { "callout-$it" }
 
@@ -65,12 +68,21 @@ private fun calloutMarks(text: String, spans: List<Span>): List<Span> {
         }
     }.filter { it.start < it.end }
 }
+/** The properties of a note are no code. Their first line of dashes goes, or stays an empty line in a [live] preview,
+ *  and the last one becomes a line on the page. */
+private fun propertyMarks(spans: List<Span>, hidden: List<Span>, live: Boolean): Pair<List<Span>, List<Span>> {
+    val whole = spans.firstOrNull { it.kind == "properties" } ?: return spans to hidden
+    return spans.filter { it.kind != "block" && it.kind != "code" || it.start != whole.start || it.end != whole.end } to hidden.map {
+        if (!live && it.start == whole.start) it.copy(kind = "spent") else if (it.end == whole.end) it.copy(kind = "rule") else it
+    }
+}
 /** The words of a callout are no quotation. */
 private fun quotes(span: Span, callouts: List<Span>) = callouts.none { it.start <= span.start && span.start < it.end }
 
 /** Everything the reading view paints outside of tables, with layout given for whole lines. */
-fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<NoteLink>,
+fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>,
                  tables: List<NoteTable>): List<Span> {
+    val (spans, hidden) = propertyMarks(all, left, live = false)
     val covered = MarkIndex(tables)
     val result = ArrayList<Span>(spans.size + hidden.size)
     fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
@@ -105,7 +117,8 @@ fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: Lis
 
 /** Everything live preview paints. Marks are kinds of their own: "hidden", the "lead" before a box, and the drawn
  *  bullets, boxes and lines. The view leaves them out where the caret is. */
-fun liveMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<NoteLink>): List<Span> {
+fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>): List<Span> {
+    val (spans, hidden) = propertyMarks(all, left, live = true)
     val result = ArrayList<Span>(spans.size + hidden.size)
     fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
     val headings = MarkIndex(spans.filter { it.kind.startsWith("heading") })
@@ -113,7 +126,7 @@ fun liveMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<N
     val callouts = spans.filter { it.kind in CALLOUTS }
     result.addAll(calloutMarks(text, spans))
     for (span in spans) when (span.kind) {
-        "bullet", "rule", "block", "footnote" -> result.add(span)
+        "bullet", "rule", "block", "footnote", "properties", "property" -> result.add(span)
         "task" -> {
             result.add(span)
             val box = (span.end - 3).coerceAtLeast(span.start)
@@ -127,6 +140,7 @@ fun liveMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<N
         else -> if (inlineStyle(span.kind) || span.kind.startsWith("code-")) result.add(span)
     }
     for (mark in hidden) {
+        if (mark.kind != "hidden") { result.add(mark); continue }
         var start = mark.start
         var end = mark.end
         val line = text.lineStart(start)
@@ -140,7 +154,7 @@ fun liveMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<N
             }
         }
         // A heading can have its mark on a line of its own. Without it, that line would be empty.
-        if (start < end && start == line && (text[start] == '=' || text[start] == '-') && headings.at(start) != null) continue
+        if (start < end && start == line && (start until text.lineEnd(start)).all { text[it] in "=- \t" } && headings.at(start) != null) continue
         add("hidden", start, end)
     }
     for (link in links) add("underline", link.start, link.end)
@@ -190,11 +204,39 @@ internal fun codeColor(kind: String, dark: Boolean): Int? = when (kind) {
     else -> null
 }?.toInt()
 
-/** What draws the kinds that stand for something in the source. In a [live] preview the source can come back. */
-internal fun readingSpans(kind: String, accent: Int, dark: Boolean, density: Float, live: Boolean, room: () -> Int): List<Any>? {
-    fun dp(value: Int) = (value * density).toInt()
-    return when (kind) {
+/** Whether this is the colour of text on a dark page. */
+internal fun lightInk(color: Int) = Color.luminance(color) > .5f
+/** The ground of words that are marked as with a pen. Every client uses the same one. */
+internal fun markGround(dark: Boolean) = if (dark) 0x4DF5C542 else 0x6BF5C542
+
+internal fun headingScale(level: Int) = 1.50f - minOf(5, level - 1) * 0.09f
+
+/** How far lists and quotes move a line in, in dp. */
+internal fun MarkIndex<Span>.margin(at: Int): Int {
+    var total = 0
+    forEach(at, at + 1) { total += when { it.kind.startsWith("item") -> 20; it.kind == "inset" -> 16; else -> 0 } }
+    return total
+}
+
+/** Draws the kinds of marks on a page with these colours. In a [live] preview the source of a mark can come back. [page]
+ *  is the layout that shows the text, and [room] its width. */
+internal class Pen(private val accent: Int, private val muted: Int, private val code: Typeface, private val dark: Boolean,
+                   private val density: Float, private val live: Boolean, private val page: () -> Layout?, private val room: () -> Int) {
+    private fun dp(value: Int) = (value * density).toInt()
+    /** Null for a kind that has no look of its own. */
+    fun spans(kind: String): List<Any>? = when (kind) {
+        "heading1", "heading2", "heading3", "heading4", "heading5", "heading6" -> listOf(
+            StyleSpan(Typeface.BOLD), RelativeSizeSpan(headingScale(kind.last().digitToInt())))
+        "strong" -> listOf(StyleSpan(Typeface.BOLD))
+        "italic" -> listOf(StyleSpan(Typeface.ITALIC))
+        "strike" -> listOf(StrikethroughSpan())
+        "code" -> listOf(TypefaceSpan(code), BackgroundColorSpan(0x2283A595))
+        "mark" -> listOf(MarkSpan(markGround(dark), density, page))
+        "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
+        "missing", "property" -> listOf(ForegroundColorSpan(muted))
+        "underline" -> listOf(UnderlineSpan())
         "hidden", "lead" -> listOf(HiddenSpan())
+        "spent" -> listOf(SpentLineSpan())
         "bullet" -> listOf(GlyphSpan("•", live))
         "unchecked" -> listOf(GlyphSpan("☐", live), ForegroundColorSpan(accent))
         "checked" -> listOf(GlyphSpan("☑\uFE0E", live), ForegroundColorSpan(accent))
@@ -211,6 +253,29 @@ internal fun readingSpans(kind: String, accent: Int, dark: Boolean, density: Flo
             val depth = kind.removePrefix("callout").substringBefore('-').toIntOrNull() ?: 0
             calloutColor(kind.substringAfter('-'), dark)?.let { listOf(CalloutSpan(it, dp(16) * depth, dp(3))) }
         } else codeColor(kind, dark)?.let { listOf(ForegroundColorSpan(it)) }
+    }
+}
+
+/** The ground of marked words. It has round corners, and only the height of the letters. [page] is the layout around it. */
+internal class MarkSpan(private val color: Int, private val density: Float, var page: () -> Layout?) : LineBackgroundSpan {
+    override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int, top: Int, baseline: Int,
+                                bottom: Int, text: CharSequence, start: Int, end: Int, line: Int) {
+        val lines = page() ?: return
+        if (text !is Spanned || line >= lines.lineCount) return
+        val from = maxOf(start, text.getSpanStart(this))
+        var to = minOf(end, text.getSpanEnd(this))
+        if (to > from && text[to - 1] == '\n') to--
+        if (from >= to) return
+        val one = lines.getPrimaryHorizontal(from)
+        // The place behind the last letter of a line belongs to the next one.
+        val other = if (to >= lines.getLineEnd(line)) lines.getLineRight(line) else lines.getPrimaryHorizontal(to)
+        val size = text.getSpans(from, from + 1, RelativeSizeSpan::class.java).fold(1f) { all, it -> all * it.sizeChange }
+        val foot = lines.getLineBaseline(line)
+        val before = paint.color
+        paint.color = color
+        canvas.drawRoundRect(minOf(one, other) - density, foot + paint.ascent() * size, maxOf(one, other) + density,
+            foot + paint.descent() * size, 3 * density, 3 * density, paint)
+        paint.color = before
     }
 }
 
@@ -318,7 +383,9 @@ internal class TableLayout(private val look: TableLook, base: TextPaint, private
                         "center" -> Layout.Alignment.ALIGN_CENTER
                         "right" -> Layout.Alignment.ALIGN_OPPOSITE
                         else -> Layout.Alignment.ALIGN_NORMAL
-                    }).build()
+                    }).build().also { lines ->
+                        if (text is Spanned) for (mark in text.getSpans(0, text.length, MarkSpan::class.java)) mark.page = { lines }
+                    }
             }
         }
     }
@@ -335,6 +402,7 @@ internal class TableLayout(private val look: TableLook, base: TextPaint, private
                 "italic" -> mark(StyleSpan(Typeface.ITALIC))
                 "strike" -> mark(StrikethroughSpan())
                 "code" -> mark(TypefaceSpan(code))
+                "mark" -> mark(MarkSpan(markGround(lightInk(body.color)), body.density) { null })
             }
             if (piece.leads) mark(Link(piece))
         }
@@ -437,8 +505,10 @@ internal class Drawn<T>(val revision: Long, val items: List<T>)
 /** Loads for every text that was read. Until then the result still belongs to the text before. */
 @Composable
 internal fun <T> drawnFor(d: Desk, vararg changes: Any?, load: suspend (String, Structure) -> List<T>): Drawn<T> {
+    // The live preview does not read the structure here, or every key would lay the window out again.
+    if (d.mode != Mode.READ && d.mode != Mode.SPLIT) return Drawn(d.revision, emptyList())
     val parsed = d.structure
-    if (d.mode != Mode.READ && d.mode != Mode.SPLIT || d.annotationsReady && parsed.targets.isEmpty()) return Drawn(d.revision, emptyList())
+    if (d.annotationsReady && parsed.targets.isEmpty()) return Drawn(d.revision, emptyList())
     return key(d.vaultName, d.note.path) {
         var drawn by remember { mutableStateOf(Drawn<T>(-1, emptyList())) }
         LaunchedEffect(d.revision, d.annotationsReady, *changes) {

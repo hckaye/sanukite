@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
+import android.os.SystemClock
 import android.text.*
 import android.text.style.*
 import android.util.TypedValue
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.widget.doOnTextChanged
 import kotlin.math.abs
 import kotlin.math.max
@@ -47,6 +49,8 @@ private val ATTACHED_TYPES = arrayOf("image/*", "audio/*", "video/*", "applicati
 private val WAITING = Any()
 /** Live preview keeps drawings out of sight only as long as it has no more than this [Placed.weight]. */
 private const val MOST_PLACED = 300
+/** The part of the page above a place that someone jumps to. */
+private const val JUMP = .12f
 
 /** Live styling is implemented as spans, so the source text and undo stack stay plain.
  *  With a [writer], this is the reading view beside it: it shows the text of the note and never changes it. */
@@ -108,6 +112,24 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
     private val input by lazy { keyListener }
     private val capture = Runnable { snapshot(immediate = false) }
+    /** The next look at the text is on its way. */
+    private var capturing = false
+    /** In the live preview the looks keep up with steady typing. The source has none, and a reading view beside it
+     *  follows after a pause, as the looks of a very large note do. */
+    private fun captureSoon(size: Int) {
+        val quick = paintMode == Mode.LIVE && size <= QUICK_NOTE
+        if (!quick) forgetCapture()
+        if (capturing) return
+        capturing = true
+        postDelayed(capture, readingPause(quick, desk.parseTook))
+    }
+    private fun forgetCapture() {
+        capturing = false
+        removeCallbacks(capture)
+    }
+    /** When the text was changed last. */
+    private var typed = 0L
+    private val restyleAll = Runnable { steadily { decorate() } }
     private var restyleQueued = false
     private val restyle = Runnable { restyleQueued = false; steadily { decorate() } }
     private fun scheduleRestyle() {
@@ -370,7 +392,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         spelling = on
         if (!on) text.getSpans(0, length(), SuggestionSpan::class.java).forEach { text.removeSpan(it) }
     }
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    override fun dispatchTouchEvent(event: MotionEvent) = handled { super.dispatchTouchEvent(event) }
+    override fun onGenericMotionEvent(event: MotionEvent) = handled { wheel(event) }
+    private fun wheel(event: MotionEvent): Boolean {
         val turn = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
         // The person scrolls, so the page is theirs.
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) held = null
@@ -381,7 +405,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     init {
         // What an earlier view kept leads back to that view.
-        if (writer == null) desk.texts.clear()
+        if (writer == null) {
+            desk.texts.clear()
+            desk.section = -1
+        }
         background = null
         gravity = Gravity.TOP or Gravity.START
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -401,16 +428,24 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 clearMatch()
                 desk.changed(start, before, count, value.length)
                 bufferRevision = desk.revision
-                removeCallbacks(capture)
-                postDelayed(capture, 90)
+                typed = SystemClock.uptimeMillis()
+                captureSoon(value.length)
+                inserted = start until start + count
             }
+        }
+        doAfterTextChanged { value ->
+            val now = inserted
+            inserted = IntRange.EMPTY
+            if (value != null && !now.isEmpty()) endHeadings(value, now)
         }
         setOnScrollChangeListener { _, _, y, _, _ ->
             if (!loading && writer == null) {
                 desk.scroll = y
                 rememberPlace()
+                locateSection()
             }
-            reader?.follow()
+            if (writer == null) { if (!led) reader?.follow() }
+            else if (byHand && !led) writer.goAlong(this)
             scheduleRestyle()
             if (linkSpot != null) locateLink()
         }
@@ -475,8 +510,18 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
         return super.onDragEvent(event)
     }
+    private var inserted = IntRange.EMPTY
+    /** A heading takes along what is written at its end, but it ends with its line. */
+    private fun endHeadings(value: Editable, now: IntRange) {
+        val line = value.indexOf('\n', now.first)
+        if (line !in now) return
+        for ((mark, styles) in owned) if (mark.kind.startsWith("heading") && value.getSpanEnd(styles.first()) == now.last + 1) {
+            val start = value.getSpanStart(styles.first())
+            if (start < line) styles.forEach { value.setSpan(it, start, line, Spanned.SPAN_EXCLUSIVE_INCLUSIVE) }
+        }
+    }
     fun snapshot(immediate: Boolean = true) {
-        removeCallbacks(capture)
+        forgetCapture()
         if (writer != null || loading || shown != desk.display || bufferRevision != desk.revision) return
         if (selectionStart >= 0 && selectionEnd >= 0) {
             desk.cursor = selectionStart
@@ -495,6 +540,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             desk.cursor = start
             desk.cursorEnd = end
             caretMoved = true
+            locateSection()
             if (paintMode != Mode.READ && !hasSelection()) {
                 // After a tap the line stays under the finger. Otherwise the page goes along with the caret.
                 if (!finger && !lifting) hold(Hold(end, Aim.Caret), soon = true)
@@ -565,7 +611,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             val y = desk.scroll
             val target = desk.place
             loading = true
-            removeCallbacks(capture)
+            forgetCapture()
+            removeCallbacks(restyleAll)
             removeCallbacks(restyle)
             restyleQueued = false
             // Moving to a heading changes display, but keeps the same native undo buffer.
@@ -595,7 +642,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             val generation = shown
             loading = false
             // Where the person was, or a jump: near the top, so that what follows can be read.
-            hold(if (target != null) Hold(target) else Hold(index, Aim.At(.12f)))
+            hold(if (target != null) Hold(target) else Hold(index, Aim.At(JUMP)))
             post {
                 if (shown != generation || desk.display != generation) return@post
                 // An earlier version of the app kept only the distance from the start of the note.
@@ -609,6 +656,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
         val changed = structure !== desk.structure || paintMode != showing || accent != paintedAccent ||
             codeFace !== paintedCode || muted != paintedMuted || desk.missing != paintedMissing || desk.vaultAge != paintedAge
+        // Only the text is another one, and the next key may follow at once.
+        val near = structure !== desk.structure && paintMode == showing && accent == paintedAccent && codeFace === paintedCode &&
+            muted == paintedMuted && desk.missing == paintedMissing && !repaint && SystemClock.uptimeMillis() - typed < 400
         if (changed) {
             structure = desk.structure
             paintedAge = desk.vaultAge
@@ -621,7 +671,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 isCursorVisible = paintMode != Mode.READ
             }
         }
-        if (changed || repaint && paintMode == Mode.LIVE) decorate()
+        if (changed || repaint && paintMode == Mode.LIVE) decorate(near)
+        if (changed) removeCallbacks(restyleAll)
+        if (near) postDelayed(restyleAll, 400)
         if (changed || repaint) {
             applyTables()
             applyFormulas()
@@ -635,6 +687,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             if (writer == null) settleOn(place)
             else if (along) post(::follow)
         }
+        if (changed) locateSection()
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
     }
@@ -651,6 +704,25 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         // A line that is cut at the edge is not the one that is being read.
         if (lines.getLineTop(top) < scrollY && top < lines.lineCount - 1) top++
         return Spot(lines.getLineStart(top), lines.getLineTop(top) - scrollY)
+    }
+    private var section = -1
+    /** Tells the outline which part of the note is on the screen. */
+    private fun locateSection() {
+        val lines = layout ?: return
+        if (writer != null || lines.lineCount == 0) return
+        val outline = structure?.outline.orEmpty()
+        var now = -1
+        if (outline.isNotEmpty()) {
+            // A jump brings a heading to this height. At the end of the note the page cannot go that far, so the caret tells.
+            val line = lines.getLineForVertical(scrollY + (pageHeight * JUMP).toInt())
+            val caret = lines.getLineForOffset(selectionEnd.coerceAtLeast(0))
+            val seen = scrollY >= lines.height - pageHeight && lines.getLineTop(caret) - scrollY in 0..pageHeight
+            now = outline.around(if (seen) selectionEnd else (lines.getLineEnd(line) - 1).coerceAtLeast(lines.getLineStart(line)))
+        }
+        if (now != section) {
+            section = now
+            desk.section = now
+        }
     }
     /** What another view of the same tab, or the next start, goes back to. */
     private fun rememberPlace() {
@@ -687,6 +759,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         else {
             held = null
             rememberPlace()
+            locateSection()
         }
     }
     /** Changes how the text looks without moving the line that is being read. */
@@ -737,16 +810,53 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         loading = false
         post(::follow)
     }
+    /** The scroll position that has the same part of the note at the top as the text beside this view. */
+    private fun beside(other: NativeEditor): Int? {
+        val lines = other.layout ?: return null
+        val own = layout ?: return null
+        if (other.length() != length()) return null
+        val line = own.getLineForOffset(lines.getLineStart(lines.getLineForVertical(other.scrollY)))
+        return if (other.scrollY == 0) 0 else own.getLineTop(line).coerceIn(0, (own.height - pageHeight).coerceAtLeast(0))
+    }
+    /** A person scrolls this view just now. What the app does to it does not move the text beside it. */
+    private var byHand = false
+    private inline fun <T> handled(run: () -> T): T {
+        val before = byHand
+        byHand = true
+        try { return run() } finally { byHand = before }
+    }
+    /** This view goes along with the one beside it, which does not have to follow in turn. */
+    private var led = false
+    private fun lead(goal: Int) {
+        led = true
+        try { scrollTo(scrollX, goal) } finally { led = false }
+    }
+    /** The place that someone chose in this reading view, and where the source stood by then. It holds until the source
+     *  is scrolled. The source can end earlier than this view, and this view must not jump back then. */
+    private var chosen: Pair<Spot, Int>? = null
     /** Shows the place that the text beside this view shows at its top. */
     private fun follow() {
-        val lines = writer?.layout ?: return
+        val writer = writer ?: return
         val own = layout ?: return
-        if (writer.length() != length()) return
-        val top = lines.getLineForVertical((writer.scrollY - writer.totalPaddingTop).coerceAtLeast(0))
-        val line = own.getLineForOffset(lines.getLineStart(top))
-        val last = (own.height + totalPaddingTop + totalPaddingBottom - height).coerceAtLeast(0)
-        followed = if (writer.scrollY == 0) 0 else (own.getLineTop(line) + totalPaddingTop).coerceAtMost(last)
-        scrollTo(0, followed)
+        if (finger) return
+        val place = chosen?.takeIf { it.second == writer.scrollY }?.first
+        if (place == null) {
+            lead(beside(writer) ?: return)
+            chosen = null
+        } else lead((own.getLineTop(own.getLineForOffset(place.line.coerceAtMost(length()))) - place.below)
+            .coerceIn(0, (own.height - pageHeight).coerceAtLeast(0)))
+        followed = scrollY
+    }
+    /** Shows in the source the place that someone scrolled the reading view to. */
+    private fun goAlong(view: NativeEditor) {
+        val goal = beside(view) ?: return
+        held = null
+        removeCallbacks(steady)
+        lead(goal)
+        val lines = view.layout ?: return
+        val top = lines.getLineForVertical(view.scrollY)
+        view.chosen = Spot(lines.getLineStart(top), lines.getLineTop(top) - view.scrollY) to scrollY
+        view.followed = view.scrollY
     }
     /** The text of a tab as this view held it. [drawn] are the pictures and tables that the text carries along. */
     private class Kept(val hash: Int, val state: Parcelable, val owned: MutableMap<Span, List<Any>>,
@@ -801,7 +911,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         for (note in notes) {
             val link = note.link
             if (link.start < 0 || link.end > length() || link.start >= link.end) continue
-            val card = NoteEmbedSpan(note, available, ink(), accent, lineSpacingMultiplier)
+            val card = NoteEmbedSpan(note, available, ink(), accent, muted, codeFace, lineSpacingMultiplier)
             text.setSpan(card, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             cards.add(card)
         }
@@ -882,12 +992,6 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
         endBatchEdit()
         return waiting
-    }
-    private fun headingScale(level: Int) = 1.50f - min(5, level - 1) * 0.09f
-    private fun MarkIndex<Span>.margin(at: Int): Int {
-        var total = 0
-        forEach(at, at + 1) { total += when { it.kind.startsWith("item") -> 20; it.kind == "inset" -> 16; else -> 0 } }
-        return total
     }
     /** The lines of the selection, whose marks live preview shows. */
     private fun lookedAt(): Revealed? {
@@ -970,8 +1074,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             is FormulaPicture -> FormulaSpan(what, (item as Formula).tex, about as Int, item.alone, lineSpacingMultiplier)
             is Bitmap -> PictureSpan(NotePicture(item as NoteLink, what, block.width), about as Int,
                 resources.displayMetrics.density, lineSpacingMultiplier)
-            is NoteText -> NoteEmbedSpan(NoteEmbed(item as NoteLink, what.path, what.text, what.truncated), about as Int, ink(),
-                accent, lineSpacingMultiplier)
+            is NoteText -> NoteEmbedSpan(NoteEmbed(item as NoteLink, what), about as Int, ink(), accent, muted, codeFace,
+                lineSpacingMultiplier)
             else -> return emptyList()
         }
         return List(lines) { if (it == 0) first else SpentLineSpan() }
@@ -1045,18 +1149,22 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         // Drawings can be shorter than their source, and then more of the note can be seen.
         if (changed && misses()) scheduleRestyle()
     }
-    private fun decorate() {
+    /** Paints the marks that differ from what is there. With [near], only those around the part that can be seen, so that
+     *  a key costs the same in a short note and in a long one. The rest follows after a pause. */
+    private fun decorate(near: Boolean = false) {
         // Many keyboards compose a word as soon as the caret is in it. Styles do not disturb that.
         if (composing && !desk.annotationsReady || !desk.ready || bufferRevision != desk.revision) return
         val buffer = text ?: return
         val wanted = linkedSetOf<Span>()
+        val long = buffer.length > LONG_NOTE
+        val view = layout
+        val part = near && !long && view != null && height > 0
+        var first = 0
+        var last = buffer.length
         if (paintMode != Mode.RAW) {
             if (!desk.annotationsReady || structure !== desk.structure) return
-            var first = 0
-            var last = buffer.length
-            if (last > LONG_NOTE) {
-                val view = layout
-                unplaced = view == null
+            if (long) unplaced = view == null
+            if (long || part) {
                 if (view == null || height <= 0) return
                 first = view.getLineStart(view.getLineForVertical((scrollY - height).coerceAtLeast(0)))
                 last = min(last, view.getLineEnd(view.getLineForVertical(scrollY + 2 * height)))
@@ -1073,8 +1181,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             fun lost(at: Int) = missing.isNotEmpty() && links?.at(at)?.target.let { it != null && it in missing }
             val marks = if (paintMode == Mode.READ) structure?.read else structure?.live
             marks?.forEach(first, last) { mark ->
-                val start = maxOf(first, mark.start)
-                val end = minOf(last, mark.end)
+                val start = if (part) mark.start else maxOf(first, mark.start)
+                val end = minOf(if (part) buffer.length else last, mark.end)
                 if (start < end && (now == null || now.hides(mark)) && !covers(mark))
                     wanted.add(Span(if (mark.kind == "link" && lost(mark.start)) "missing" else mark.kind, start, end))
             }
@@ -1082,29 +1190,22 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         // Android moves spans with the text. Keep every style already in the right place,
         // and only touch spans installed here, never an IME, selection or accessibility span.
         val retained = mutableMapOf<Span, List<Any>>()
-        // Light text means a dark page.
-        val dark = android.graphics.Color.luminance(currentTextColor) > .5f
+        val pen = Pen(accent, muted, codeFace, lightInk(currentTextColor), resources.displayMetrics.density,
+            paintMode == Mode.LIVE, { layout }) { room }
         beginBatchEdit()
         for ((old, styles) in owned) {
             val actual = Span(old.kind, buffer.getSpanStart(styles.first()), buffer.getSpanEnd(styles.first()))
-            if (paintedAccent == accent && paintedMuted == muted && (old.kind != "code" || paintedCode === codeFace) && wanted.remove(actual)) retained[actual] = styles
+            if (part && actual.start < actual.end && (actual.end <= first || actual.start >= last))
+                retained.put(actual, styles)?.forEach { buffer.removeSpan(it) }
+            else if (paintedAccent == accent && paintedMuted == muted && (old.kind != "code" || paintedCode === codeFace) && wanted.remove(actual)) retained[actual] = styles
             else styles.forEach { buffer.removeSpan(it) }
         }
         for (span in wanted) {
             val kind = span.kind
-            val styles = when (kind) {
-                "heading1", "heading2", "heading3", "heading4", "heading5", "heading6" -> listOf(
-                    StyleSpan(Typeface.BOLD), RelativeSizeSpan(headingScale(kind.last().digitToInt())))
-                "strong" -> listOf(StyleSpan(Typeface.BOLD))
-                "italic" -> listOf(StyleSpan(Typeface.ITALIC))
-                "strike" -> listOf(StrikethroughSpan())
-                "code" -> listOf(TypefaceSpan(codeFace), BackgroundColorSpan(0x2283A595))
-                "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
-                "missing" -> listOf(ForegroundColorSpan(muted))
-                "underline" -> listOf(UnderlineSpan())
-                else -> readingSpans(kind, accent, dark, resources.displayMetrics.density, paintMode == Mode.LIVE) { room } ?: continue
-            }
-            styles.forEach { buffer.setSpan(it, span.start, span.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+            val styles = pen.spans(kind) ?: continue
+            // What is written at the end of a heading looks like it at once.
+            val flags = if (kind.startsWith("heading")) Spanned.SPAN_EXCLUSIVE_INCLUSIVE else Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            styles.forEach { buffer.setSpan(it, span.start, span.end, flags) }
             retained[span] = styles
         }
         endBatchEdit()
@@ -1138,7 +1239,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             if (bottom < 0 || top > height) null else LinkSpot(x.toInt() + totalPaddingLeft, top, bottom)
         }
     }
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+    override fun onKeyDown(keyCode: Int, event: KeyEvent) = handled { press(keyCode, event) }
+    private fun press(keyCode: Int, event: KeyEvent): Boolean {
         if (event.hasNoModifiers() && desk.canComplete && !composing && linkSpot != null) {
             when (keyCode) {
                 KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ENTER ->

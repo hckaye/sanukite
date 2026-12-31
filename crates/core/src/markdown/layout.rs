@@ -1,8 +1,9 @@
 //! What a reading view needs beyond the styles of the text: the delimiters it leaves out,
 //! the markers of lists, rules, footnotes and the cells of tables.
-use super::{Cell, Document, Span, Table};
+use super::{Cell, Document, Formula, Span, Table, code::Block};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
-use std::ops::Range;
+use regex::Regex;
+use std::{ops::Range, sync::LazyLock};
 
 /// An open element whose delimiters surround its content.
 struct Frame {
@@ -22,6 +23,10 @@ pub(super) struct Layout<'a> {
     quotes: usize,
     // The last line whose indentation was looked at.
     line: Option<usize>,
+    code: Option<Block>,
+    math: Vec<Formula>,
+    level: u8,
+    coloured: usize,
 }
 
 impl<'a> Layout<'a> {
@@ -35,6 +40,10 @@ impl<'a> Layout<'a> {
             numbered: vec![],
             quotes: 0,
             line: None,
+            code: None,
+            math: vec![],
+            level: 0,
+            coloured: 0,
         }
     }
 
@@ -95,6 +104,50 @@ impl<'a> Layout<'a> {
         }
     }
 
+    // `> [!note] Title` colours its quote. Without a title the name of its kind is the title.
+    fn callout(&mut self, range: &Range<usize>) {
+        static MARK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^[ \t>]*(\[!)([A-Za-z][\w-]*)(\][+-]?)[ \t]*([^\r\n]*)").unwrap()
+        });
+        let raw = &self.text[range.clone()];
+        let Some(found) = MARK.captures(raw) else {
+            return;
+        };
+        let place = |n: usize| {
+            found.get(n).map_or(0..0, |part| {
+                range.start + part.start()..range.start + part.end()
+            })
+        };
+        let (open, name, close) = (place(1), place(2), place(3));
+        let mut title = place(4);
+        title.end = title.start + self.text[title.clone()].trim_end().len();
+        let tone = match self.text[name.clone()].to_lowercase().as_str() {
+            "abstract" | "summary" | "tldr" | "tip" | "hint" | "important" => "teal",
+            "success" | "check" | "done" => "green",
+            "question" | "help" | "faq" | "warning" | "caution" | "attention" => "orange",
+            "failure" | "fail" | "missing" | "danger" | "error" | "bug" => "red",
+            "example" => "purple",
+            "quote" | "cite" => "gray",
+            // note, info, todo and any name of the person's own.
+            _ => "blue",
+        };
+        // The marks of quotes around it belong to its first line.
+        let before = self.text[..range.start].trim_end_matches([' ', '\t', '>']);
+        self.span(
+            format!("callout-{tone}"),
+            before.len(),
+            self.trimmed_end(range),
+        );
+        if title.is_empty() {
+            self.hide(open.start, open.end);
+            self.hide(close.start, close.end);
+            title = name;
+        } else {
+            self.hide(open.start, title.start);
+        }
+        self.span("callout-title", title.start, title.end);
+    }
+
     fn item(&mut self, start: usize, end: usize) {
         let line = self.indentation(start).unwrap_or(start);
         let depth = self.numbered.len().min(6);
@@ -134,12 +187,14 @@ impl<'a> Layout<'a> {
                 if self.quotes == 0 {
                     self.quote(range);
                 }
+                self.callout(range);
                 self.quotes += 1;
             }
             Tag::CodeBlock(kind) => {
                 self.span("block", range.start, self.trimmed_end(range));
-                if matches!(kind, CodeBlockKind::Fenced(_)) {
+                if let CodeBlockKind::Fenced(info) = kind {
                     self.fences(range);
+                    self.code = Some(Block::new(info));
                 }
             }
             Tag::MetadataBlock(_) => {
@@ -188,6 +243,9 @@ impl<'a> Layout<'a> {
             | Tag::Strikethrough
             | Tag::Link { .. }
             | Tag::Image { .. } => {
+                if let Tag::Heading { level, .. } = tag {
+                    self.level = *level as u8;
+                }
                 self.reach(range);
                 self.frames.push(Frame {
                     range: range.start..self.trimmed_end(range),
@@ -256,18 +314,55 @@ impl<'a> Layout<'a> {
                     self.numbered.pop();
                 }
                 TagEnd::BlockQuote(_) => self.quotes = self.quotes.saturating_sub(1),
+                TagEnd::CodeBlock => {
+                    if let Some(code) = self.code.take() {
+                        code.spans(self.text, &mut self.spans, &mut self.coloured);
+                    }
+                }
                 TagEnd::Heading(_)
                 | TagEnd::Strong
                 | TagEnd::Emphasis
                 | TagEnd::Strikethrough
                 | TagEnd::Link
-                | TagEnd::Image => self.close(),
+                | TagEnd::Image => {
+                    if matches!(end, TagEnd::Heading(_)) {
+                        self.level = 0;
+                    }
+                    self.close();
+                }
                 _ => {}
             },
             Event::Text(value) | Event::InlineHtml(value) => {
                 self.reach(range);
+                if let Some(code) = &mut self.code {
+                    code.add(range);
+                }
                 if self.inside_table(range) {
                     self.write(value);
+                }
+            }
+            Event::InlineMath(tex) | Event::DisplayMath(tex) => {
+                self.reach(range);
+                if self.inside_table(range) {
+                    self.write(&self.text[range.clone()].to_owned());
+                    return;
+                }
+                let display = matches!(event, Event::DisplayMath(_));
+                // Two prices in one sentence are no formula: "$5 or $6".
+                let price =
+                    !display && self.text[range.end..].starts_with(|c: char| c.is_ascii_digit());
+                if !price && !tex.trim().is_empty() {
+                    let before = &self.text[self.line_start(range.start)..range.start];
+                    let after = self.text[range.end..].split('\n').next().unwrap_or("");
+                    self.math.push(Formula {
+                        start: range.start,
+                        end: range.end,
+                        display,
+                        alone: before.bytes().all(|b| b" \t>".contains(&b))
+                            && after.trim().is_empty(),
+                        heading: self.level,
+                        tex: tex.to_string(),
+                    });
                 }
             }
             Event::Code(value) => {
@@ -340,5 +435,6 @@ impl<'a> Layout<'a> {
             }
         }
         doc.tables = self.tables;
+        doc.math = self.math;
     }
 }

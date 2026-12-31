@@ -16,6 +16,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.widget.EditText
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.widget.doOnTextChanged
 import kotlin.math.min
 
@@ -31,11 +34,14 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var paintedAccent = 0
     private var paintedSize = 0
     private var paintedSpacing = 0
+    internal var linkSpot by mutableStateOf<LinkSpot?>(null)
+        private set
     private var embedded = emptyList<NoteEmbed>()
     private val cards = mutableListOf<NoteEmbedSpan>()
     private var pictured = emptyList<NotePicture>()
     private val pictures = mutableListOf<PictureSpan>()
     private val rows = mutableListOf<TableRowSpan>()
+    private val formulas = mutableMapOf<Formula, List<ReplacementSpan>>()
     private val room get() = width - totalPaddingLeft - totalPaddingRight
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
@@ -124,14 +130,19 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         setOnScrollChangeListener { _, _, y, _, _ ->
             if (!loading) desk.scroll = y
             scheduleRestyle()
+            if (linkSpot != null) locateLink()
         }
         addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL) {
                 if (embedded.isNotEmpty()) applyEmbeds(embedded)
                 if (pictured.isNotEmpty()) applyPictures(pictured)
                 applyTables()
+                applyFormulas()
             }
-            if (r - l != oldR - oldL || b - t != oldB - oldT) scheduleRestyle()
+            if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                scheduleRestyle()
+                if (linkSpot != null) post(::locateLink)
+            }
         }
     }
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -167,6 +178,12 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         if (shown > 0 && !loading && start >= 0 && end >= 0) {
             desk.cursor = start
             desk.cursorEnd = end
+            // A caret that moves without an edit leaves the link that the candidates are for.
+            // An edit moves the caret first and reports its change right after.
+            if (desk.matching.isNotEmpty()) post {
+                if (desk.settledMatching && (hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery))
+                    desk.dismissMatching()
+            }
         }
     }
     internal fun update(foreground: Int, primary: Int, face: Typeface, embeds: List<NoteEmbed>,
@@ -209,6 +226,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 pictured = emptyList()
                 pictures.clear()
                 rows.clear()
+                formulas.clear()
                 structure = null
             }
             setSelection(index.coerceIn(0, length()), end.coerceIn(0, length()))
@@ -233,7 +251,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             isCursorVisible = paintMode != Mode.READ
             decorate()
         }
-        if (changed || repaint) applyTables()
+        if (changed || repaint) {
+            applyTables()
+            applyFormulas()
+        }
         if (embedded != embeds || repaint && embeds.isNotEmpty()) applyEmbeds(embeds)
         if (pictured !== images || repaint && images.isNotEmpty()) applyPictures(images)
         // A page or a source file over the window takes the keys.
@@ -287,6 +308,40 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             }
         }
     }
+    private fun applyFormulas() {
+        formulas.values.forEach { spans -> spans.forEach { text.removeSpan(it) } }
+        formulas.clear()
+        val waiting = if (paintMode == Mode.READ) placeFormulas() else emptyList()
+        desk.drawFormulas(waiting) { placeFormulas() }
+    }
+    /** Shows the pictures that are ready and returns the others, each with the width it has. */
+    private fun placeFormulas(): List<Pair<FormulaLook, Int>> {
+        val parsed = structure ?: return emptyList()
+        if (room <= 0 || paintMode != Mode.READ || parsed.math.isEmpty() || !desk.annotationsReady ||
+            parsed !== desk.structure || bufferRevision != desk.revision) return emptyList()
+        val waiting = mutableListOf<Pair<FormulaLook, Int>>()
+        beginBatchEdit()
+        for (formula in parsed.math.take(1000)) {
+            if (formula in formulas || formula.end > length()) continue
+            val size = textSize * 1.12f * if (formula.heading > 0) headingScale(formula.heading) else 1f
+            val look = FormulaLook(formula.tex, formula.display, size, currentTextColor)
+            val available = (room - dp(parsed.read.margin(formula.start))).coerceAtLeast(1)
+            val picture = desk.formulas[look]
+            if (picture == null || !picture.fits(available)) {
+                if (picture != null || look !in desk.formulas) waiting.add(look to available)
+                continue
+            }
+            formulas[formula] = tableLines(text, formula).mapIndexed { line, range ->
+                val span = if (line > 0) SpentLineSpan()
+                    else FormulaSpan(picture, formula.tex, available, formula.alone, lineSpacingMultiplier)
+                text.setSpan(span, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                span
+            }
+        }
+        endBatchEdit()
+        return waiting
+    }
+    private fun headingScale(level: Int) = 1.50f - min(5, level - 1) * 0.09f
     private fun MarkIndex<Span>.margin(at: Int): Int {
         var total = 0
         forEach(at, at + 1) { total += when { it.kind.startsWith("item") -> 20; it.kind == "inset" -> 16; else -> 0 } }
@@ -317,6 +372,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         // Android moves spans with the text. Keep every style already in the right place,
         // and only touch spans installed here, never an IME, selection or accessibility span.
         val retained = mutableMapOf<Span, List<Any>>()
+        // Light text means a dark page.
+        val dark = android.graphics.Color.luminance(currentTextColor) > .5f
         beginBatchEdit()
         for ((old, styles) in owned) {
             val actual = Span(old.kind, buffer.getSpanStart(styles.first()), buffer.getSpanEnd(styles.first()))
@@ -327,14 +384,14 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             val kind = span.kind
             val styles = when (kind) {
                 "heading1", "heading2", "heading3", "heading4", "heading5", "heading6" -> listOf(
-                    StyleSpan(Typeface.BOLD), RelativeSizeSpan(1.50f - min(5, kind.last().digitToInt() - 1) * 0.09f))
+                    StyleSpan(Typeface.BOLD), RelativeSizeSpan(headingScale(kind.last().digitToInt())))
                 "strong" -> listOf(StyleSpan(Typeface.BOLD))
                 "italic" -> listOf(StyleSpan(Typeface.ITALIC))
                 "strike" -> listOf(StrikethroughSpan())
                 "code" -> listOf(TypefaceSpan("monospace"), BackgroundColorSpan(0x2283A595))
                 "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
                 "underline" -> listOf(UnderlineSpan())
-                else -> readingSpans(kind, accent, resources.displayMetrics.density) { room } ?: continue
+                else -> readingSpans(kind, accent, dark, resources.displayMetrics.density) { room } ?: continue
             }
             styles.forEach { buffer.setSpan(it, span.start, span.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
             retained[span] = styles
@@ -345,14 +402,41 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
     fun complete(candidate: Candidate): Boolean {
-        if (composing || desk.mode == Mode.READ || hasSelection() ||
-            linkQuery(text, selectionStart) != desk.matchingQuery) return false
+        if (desk.mode == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
+        if (composing) {
+            // The word that the keyboard still composes gives way to the chosen name.
+            clearComposingText()
+            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.restartInput(this)
+        }
         replace("[[" + candidate.insert + "]]", completion = true)
         return true
     }
+    /** Follows the caret while candidates for a link are open. */
+    fun locateLink() {
+        linkSpot = if (desk.matching.isEmpty()) null else layout?.let { lines ->
+            val caret = selectionStart
+            val typed = linkQuery(text, caret) ?: return@let null
+            val line = lines.getLineForOffset(caret)
+            val start = caret - typed.length
+            // A name that wrapped continues at the start of the next line.
+            val x = lines.getPrimaryHorizontal(if (lines.getLineForOffset(start) == line) start else caret)
+            val top = lines.getLineTop(line) + totalPaddingTop - scrollY
+            val bottom = lines.getLineBottom(line) + totalPaddingTop - scrollY
+            if (bottom < 0 || top > height) null else LinkSpot(x.toInt() + totalPaddingLeft, top, bottom)
+        }
+    }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val first = desk.matching.firstOrNull()
-        if (keyCode == KeyEvent.KEYCODE_TAB && event.hasNoModifiers() && first != null && complete(first)) return true
+        if (event.hasNoModifiers() && desk.canComplete && !composing && linkSpot != null) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ENTER ->
+                    if (complete(desk.matching[desk.matchingIndex])) return true
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> {
+                    desk.stepMatching(if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+                    return true
+                }
+                KeyEvent.KEYCODE_ESCAPE -> { desk.dismissMatching(); return true }
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_TAB && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON)) &&
             desk.mode != Mode.READ && !composing && desk.panel == Panel.CLOSED) {
             format(if (event.isShiftPressed) LineStyle.OUTDENT else LineStyle.INDENT)

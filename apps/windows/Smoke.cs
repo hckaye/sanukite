@@ -79,6 +79,20 @@ public sealed partial class Workspace
             Check(Snapshot() == longText && Source() == longText, "Undo invalidates delayed render and save snapshot");
             session.Tabs.Remove(original.Path);
             LoadNote(Blank());
+            var place = current!.Path;
+            Insert("買い物");
+            await Task.Yield();
+            await Save(finished: false);
+            Check(dirty && current!.Path == place && !(await vault.Call<string[]>("list")).Contains(place) &&
+                (await vault.Call<Revision[]>("drafts")).Any(d => d.Path == place && d.Text == "買い物"),
+                "An unfinished first line stays a draft");
+            Insert("\n");
+            await Task.Yield();
+            await Save(finished: false);
+            Check(!dirty && current!.Path == "買い物.md" && !session.Tabs.Contains(place), "A line break names the note");
+            await vault.Run("delete", new() { ["path"] = current.Path, ["version"] = current.Version });
+            session.Tabs.Remove(current.Path);
+            LoadNote(Blank());
             string sample = "# 会議 🌸\n\n・ 資料\n・ 目標\n\n[[次回]]\n";
             Check(Source() == "", "Empty RichEditBox text");
             Insert(sample);
@@ -87,6 +101,7 @@ public sealed partial class Workspace
             Check(dirty, "TextChanging");
             await Save();
             var note = current!;
+            Check(note.Path == "会議 🌸.md" && session.Tabs.Contains(note.Path), "The first line names a new note");
             Check((await vault.Read(note.Path)).Text == sample, "Save round trip");
             await Open(note.Path, query: "資料");
             await ReturnToPrevious();
@@ -287,6 +302,26 @@ public sealed partial class Workspace
                 slots[0].Child is Microsoft.UI.Xaml.Controls.ScrollViewer { Content: Microsoft.UI.Xaml.Controls.Grid { Children.Count: 4 } } &&
                 words.Contains("• 一") && words.Contains("• 二") && !words.Contains("**") && !words.Contains('|') && !words.Contains("[^"),
                 "The reading view shows a table, a list, a rule and a footnote without their Markdown");
+            const string listing = "```js\nlet x = 'a' // 注\n```\n";
+            previewState = default;
+            await DrawPreview(listing, await vault.Parse(listing, current!.Path));
+            var tones = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines)
+                .OfType<Microsoft.UI.Xaml.Documents.Run>().ToLookup(r => r.Text.Trim(), r => r.Foreground);
+            Check(tones["let"].Single() == Themed("CodeKeywordBrush") && tones["'a'"].Single() == Themed("CodeStringBrush") &&
+                tones["// 注"].Single() == Themed("CodeCommentBrush"), "The reading view colours a code block");
+            const string study = "式 $x^2$ と $\\no$\n\n> [!warning] 注意\n> 本文\n\n$$\n\\frac{1}{2}\n$$\n";
+            previewState = default;
+            await DrawPreview(study, await vault.Parse(study, current!.Path));
+            var lines = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().ToArray();
+            var drawn = lines.SelectMany(p => p.Inlines).OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>().ToArray();
+            string rest = string.Concat(lines.SelectMany(p => p.Inlines).OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text));
+            Check(drawn.Length == 2 && drawn[0].Child is Microsoft.UI.Xaml.Controls.Image { Height: > 5 } &&
+                drawn[1].Child is Microsoft.UI.Xaml.Controls.Grid && rest.Contains("$\\no$") && !rest.Contains("frac"),
+                "The reading view draws formulas and keeps the source of one that it cannot read");
+            Check(PreviewAreas.Children.Count == 1 && rest.Contains("注意") && !rest.Contains("[!"), "A callout has its title and its area");
+            var paper = await MakePdf(vault, note.Path, "# 題\n\n![[動き.gif]] ![[添付/図.svg]] ![[ない.png]] $x^2$\n");
+            Check(paper.Pdf.AsSpan().StartsWith("%PDF-"u8) && paper is { Pages: 1, Unknown: "" } && paper.Name.EndsWith(".pdf") &&
+                paper.Missing.Contains("ない.png") && !paper.Missing.Contains("動き.gif"), "A note becomes a PDF");
             var report = await LocateAttachment("報告.pdf#page=2");
             Check(report.Path == "資料/報告.pdf" && report.Type == "pdf" && report.Size == 9 &&
                 File.ReadAllBytes(report.File).AsSpan().SequenceEqual("%PDF-1.7\n"u8),
@@ -297,11 +332,31 @@ public sealed partial class Workspace
             string unsaved = "# 下書きの見出し\n[[#下書";
             var ownNote = await LinkCandidates(vault, unsaved, LinkQueryStart(unsaved, unsaved.Length), unsaved.Length);
             Check(LinkQueryStart(typing, typing.Length) == 5 && LinkQueryStart("[[a]] b", 7) == -1 &&
-                suggested.Contains("次回") && otherNote is ["次回#次回"] && ownNote is ["#下書きの見出し"],
+                suggested.Any(c => c.Insert == "次回") && otherNote is [{ Insert: "次回#次回" }] && ownNote is [{ Insert: "#下書きの見出し" }],
                 "Link candidates include notes and headings of another note and of unsaved text");
             SelectMode("source");
+            FocusEditor();
+            if (Editor.FocusState != FocusState.Unfocused)
+            {
+                var beforeLink = Source();
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n参照 [[次");
+                await Render();
+                for (int n = 0; n < 50 && CompletionBox is not { IsOpen: true }; ++n) await Task.Delay(40);
+                Check(CompletionBox is { IsOpen: true, HorizontalOffset: > 0 } box && box.VerticalOffset > 0 &&
+                    box.VerticalOffset < Panes.ActualHeight && Completions.Items.Count == candidates.Length,
+                    "Link candidates open inside the editor, next to the caret");
+                Complete(candidates[0].Insert);
+                Check(Source().EndsWith($"参照 [[{suggested[0].Insert}]]") && !CompletionBox!.IsOpen, "A chosen candidate completes the link");
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
+                Check(Source() == beforeLink, "Completing a link can be undone");
+            }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");
+            var linking = await LinkedMentions(vault, "次回.md", "", 10);
+            Check(linking.Notes == backlinks.Length && linking.Items.Any(m => m.Path == note.Path && m.Name != "" &&
+                m.Snippet == m.Lead + m.Name + m.Tail && m.Selection(sample) is { Length: > 0 }),
+                "The sentence of a backlink");
             var proposal = await vault.Call<Proposal>("command", new() { ["path"] = note.Path, ["version"] = note.Version, ["start"] = TextMap.ByteAt(sample, sample.IndexOf('・')), ["end"] = TextMap.ByteAt(sample, sample.Length), ["command"] = "markdownList" });
             Check(proposal.After.Contains("- 資料") && (await vault.Read(note.Path)).Text == sample, "Selection byte offsets and JS proposal");
             var approved = await vault.Call<Note>("approve", new() { ["id"] = proposal.Id });

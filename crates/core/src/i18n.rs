@@ -58,7 +58,7 @@ pub(crate) fn with_language<T>(request: &Value, run: impl FnOnce() -> T) -> T {
     run()
 }
 
-fn use_japanese() -> bool {
+pub(crate) fn use_japanese() -> bool {
     REQUEST
         .get()
         .unwrap_or_else(|| JAPANESE.load(Ordering::Relaxed))

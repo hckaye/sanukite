@@ -135,6 +135,7 @@ struct Library: View {
                 .disabled(entry.parent.isEmpty && desk.tree.destinations(for: entry).isEmpty)
             if entry.kind == .note {
                 Button(tr("Duplicate")) { requested = .duplicate(entry) }
+                Button(tr("Export as PDF…")) { desk.exportPdf(entry.path) }
             }
         }
         Divider()

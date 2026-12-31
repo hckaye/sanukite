@@ -30,25 +30,6 @@ mod imp {
     impl ViewImpl for Editor {}
 
     #[derive(Default)]
-    pub struct Reader {
-        pub painter: RefCell<Option<Painter>>,
-    }
-    #[glib::object_subclass]
-    impl ObjectSubclass for Reader {
-        const NAME: &'static str = "SanukiteReader";
-        type Type = super::Reader;
-        type ParentType = gtk::TextView;
-    }
-    impl ObjectImpl for Reader {}
-    impl WidgetImpl for Reader {}
-    impl TextViewImpl for Reader {
-        fn snapshot_layer(&self, layer: gtk::TextViewLayer, snapshot: gtk::Snapshot) {
-            paint(&self.painter, layer, &snapshot);
-            self.parent_snapshot_layer(layer, snapshot);
-        }
-    }
-
-    #[derive(Default)]
     pub struct Picture {
         pub texture: RefCell<Option<gdk::Texture>>,
         pub size: Cell<(i32, i32)>,
@@ -104,22 +85,9 @@ glib::wrapper! {
         @extends sourceview5::View, gtk::TextView, gtk::Widget,
         @implements gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
 }
-glib::wrapper! {
-    pub struct Reader(ObjectSubclass<imp::Reader>)
-        @extends gtk::TextView, gtk::Widget,
-        @implements gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
-}
 impl Editor {
     pub fn new(buffer: &sourceview5::Buffer) -> Self {
         glib::Object::builder().property("buffer", buffer).build()
-    }
-    pub fn draw_with(&self, painter: impl Fn(&gtk::Snapshot) + 'static) {
-        self.imp().painter.replace(Some(Box::new(painter)));
-    }
-}
-impl Reader {
-    pub fn new() -> Self {
-        glib::Object::new()
     }
     pub fn draw_with(&self, painter: impl Fn(&gtk::Snapshot) + 'static) {
         self.imp().painter.replace(Some(Box::new(painter)));

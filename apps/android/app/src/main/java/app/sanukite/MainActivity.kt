@@ -268,7 +268,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val prefs = d.preferences
     val embeds = readingEmbeds(d)
     val pictures = readingPictures(d)
-    var renaming by remember(d.note.path, d.vaultName) { mutableStateOf(false) }
+    PdfReady(d)
+    var renaming by remember(d.vaultName) { mutableStateOf<String?>(null) }
     fun checked(run: () -> Unit) {
         editor.snapshot()
         when {
@@ -313,12 +314,13 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             } else checked { d.showNotes(search = false) }
                         }
                         Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
-                            checked { renaming = true }
+                            checked { renaming = d.note.path }
                         }) {
-                            val blank = d.note.version.isEmpty() && !d.dirty
-                            Text(if (blank) tr("New note") else d.note.path.substringAfterLast('/').dropLast(3),
+                            // The first line names the note when it is finished.
+                            val unnamed = d.note.version.isEmpty()
+                            Text(if (unnamed) tr("New note") else d.note.path.substringAfterLast('/').dropLast(3),
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (!blank) Text(tr(d.status), style = MaterialTheme.typography.labelSmall,
+                            if (!unnamed || d.dirty) Text(tr(d.status), style = MaterialTheme.typography.labelSmall,
                                 color = color.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (d.linked || d.external) TextButton(onClick = { panel(Panel.SYNC) }) {
@@ -339,9 +341,17 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     if (wide && d.tabs.size > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
                     if (d.findOpen) FindBar(d, editor)
-                    AndroidView(factory = { editor }, modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally)
+                    Box(Modifier.weight(1f).align(Alignment.CenterHorizontally)
                         .then(if (prefs.limitWidth) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxWidth()) {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds, pictures)
+                        AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize()) {
+                            it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds, pictures)
+                        }
+                        // A hardware keyboard keeps the on-screen keyboard hidden.
+                        val keys = LocalConfiguration.current.let {
+                            it.keyboard == Configuration.KEYBOARD_QWERTY &&
+                                it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+                        }
+                        if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
                     }
                 }
                 if (outline) {
@@ -357,21 +367,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(d.problem, Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Action(tr("Close"), Icons.Default.Close) { d.problem = "" }
-                }
-            }
-        }
-        // A hardware keyboard keeps the on-screen keyboard hidden. Tab inserts the first candidate.
-        val keys = LocalConfiguration.current.let {
-            it.keyboard == Configuration.KEYBOARD_QWERTY && it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
-        }
-        if (d.matching.isNotEmpty() && d.mode != Mode.READ && !d.findOpen && d.panel == Panel.CLOSED &&
-            (WindowInsets.isImeVisible || keys)) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                d.matching.forEach { candidate ->
-                    TextButton(onClick = { editor.complete(candidate) }) {
-                        Text(if (candidate.detail.isEmpty()) candidate.label else candidate.label + "　" + candidate.detail,
-                            maxLines = 1)
-                    }
                 }
             }
         }
@@ -399,7 +394,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             }
         }
     }
-    if (renaming) FileDialog(d, Entry(d.note.path), FileAction.RENAME) { renaming = false }
+    renaming?.let { FileDialog(d, Entry(it), FileAction.RENAME) { renaming = null } }
     d.missingLink?.let { path ->
         AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
             title = { Text(tr("Create “{0}”?", path)) },
@@ -466,8 +461,7 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     }
     Header(tr("Links"))
     d.structure.links.forEach { link -> Item(link) { checked { d.resolve(link) } } }
-    Header(tr("Backlinks ({0})", d.backlinks.size))
-    d.backlinks.forEach { path -> Item(path) { checked { d.go(path) } } }
+    Backlinks(d, checked)
     UnlinkedMentions(d, checked)
     Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
     Item(tr("Graph view")) { checked { d.showIndex(Panel.GRAPH) } }
@@ -502,6 +496,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Rename"), !d.external) { action = FileAction.RENAME }
     if (d.note.version.isNotEmpty()) command(tr("Move to"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
+    command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
     if (d.mode != Mode.READ) command(tr("Insert attachment")) { d.closePanel(); attach() }
     if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
     command(tr("Open today’s note")) { d.openDailyNote() }

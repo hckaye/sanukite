@@ -38,11 +38,15 @@ pub(crate) struct Desktop {
     pub live_marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
     pub external_check: RefCell<Option<glib::SourceId>>,
     pub preview_ticket: Cell<u64>,
+    pub widest_formula: Cell<i32>,
+    pub shown_room: Cell<i32>,
     pub redraw_scheduled: Cell<bool>,
     pub summary: gtk::Box,
     pub outline: gtk::Box,
     pub links: gtk::Box,
+    pub back_title: gtk::Label,
     pub back_refs: gtk::Box,
+    pub back_ticket: Cell<u64>,
     pub mentions: search::Mentions,
     pub stats: gtk::Label,
     pub export_status: gtk::Box,
@@ -50,6 +54,7 @@ pub(crate) struct Desktop {
     pub state: gtk::Button,
     pub notice: notice::Notice,
     pub suggestions: gtk::Box,
+    pub candidates: gtk::Popover,
     pub completion: RefCell<Option<Completion>>,
     pub assistant: agents::Controls,
     pub prompt: gtk::TextView,
@@ -501,7 +506,7 @@ pub(crate) fn start(app: &gtk::Application) {
     edit.set_bottom_margin(80);
     edit.add_css_class("manuscript");
     speak_as(&edit, t("Markdown editor"));
-    let page_view = canvas::Reader::new();
+    let page_view = reader::Reader::new();
     let reader: gtk::TextView = page_view.clone().upcast();
     reader.set_editable(false);
     reader.set_cursor_visible(false);
@@ -528,22 +533,36 @@ pub(crate) fn start(app: &gtk::Application) {
         .vexpand(true)
         .build();
     page.append(&document);
-    let suggestions = gtk::Box::new(Vertical, 3);
-    page.append(&suggestions);
+    // The candidates for a link stand below the caret and never take the keyboard from it.
+    let suggestions = gtk::Box::new(Vertical, 0);
+    let candidates = gtk::Popover::builder()
+        .child(&suggestions)
+        .autohide(false)
+        .has_arrow(false)
+        .position(gtk::PositionType::Bottom)
+        .halign(gtk::Align::Start)
+        .can_focus(false)
+        .build();
+    candidates.add_css_class("candidates");
+    speak_as(&candidates, t("Link suggestions"));
+    candidates.set_parent(&edit);
+    // A text view does not lay out the popovers that are attached to it.
+    let owner = candidates.clone();
+    edit.connect_destroy(move |_| owner.unparent());
     let summary = gtk::Box::new(Vertical, 0);
     summary.add_css_class("inspector");
     let sections = gtk::Box::new(Vertical, 4);
     let outline = gtk::Box::new(Vertical, 2);
     let links = gtk::Box::new(Vertical, 2);
     let back_refs = gtk::Box::new(Vertical, 2);
+    let back_title = caption(t("Backlinks"));
     for (title, block) in [
-        (t("Outline"), &outline),
-        (t("Links"), &links),
-        (t("Backlinks"), &back_refs),
+        (&caption(t("Outline")), &outline),
+        (&caption(t("Links")), &links),
+        (&back_title, &back_refs),
     ] {
-        let l = caption(title);
-        l.add_css_class("section");
-        sections.append(&l);
+        title.add_css_class("section");
+        sections.append(title);
         sections.append(block);
     }
     let mentions = search::Mentions::new();
@@ -638,11 +657,15 @@ pub(crate) fn start(app: &gtk::Application) {
         live_marks: Default::default(),
         external_check: Default::default(),
         preview_ticket: Default::default(),
+        widest_formula: Default::default(),
+        shown_room: Default::default(),
         redraw_scheduled: Default::default(),
         summary,
         outline,
         links,
+        back_title,
         back_refs,
+        back_ticket: Default::default(),
         mentions,
         stats,
         export_status,
@@ -650,6 +673,7 @@ pub(crate) fn start(app: &gtk::Application) {
         state,
         notice,
         suggestions,
+        candidates,
         completion: Default::default(),
         assistant,
         prompt,

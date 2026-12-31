@@ -108,9 +108,13 @@ impl Ui {
         protected: Option<&str>,
     ) -> Result<String> {
         if action == "copy" {
-            let path = Page::blank().path;
-            self.call("save", json!({"path":path,"text":item.before,"version":""}))
+            let saved = self
+                .call(
+                    "saveNew",
+                    json!({"path":Page::blank().path,"text":item.before,"finished":true}),
+                )
                 .await?;
+            let path = saved["path"].as_str().unwrap_or_default().to_owned();
             self.filenames.borrow_mut().push(path.clone());
             return Ok(tr!("Saved as {0}", path));
         }

@@ -265,8 +265,8 @@ impl Ui {
     }
 
     async fn keep_as_note(&self, text: &str) -> Result<()> {
-        let request = json!({"path":Page::blank().path,"version":"","text":text});
-        let saved = self.call("save", request).await?;
+        let request = json!({"path":Page::blank().path,"finished":true,"text":text});
+        let saved = self.call("saveNew", request).await?;
         self.open_saved(serde_json::from_value(saved)?);
         self.spawn(|ui| async move { ui.refresh().await });
         Ok(())

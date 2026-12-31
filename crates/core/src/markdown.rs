@@ -15,6 +15,20 @@ pub struct Document {
     /// Delimiters and indentation that a reading view leaves out, in document order.
     pub hidden: Vec<Range<usize>>,
     pub tables: Vec<Table>,
+    /// Formulas outside of tables, in document order.
+    pub math: Vec<Formula>,
+}
+#[derive(Serialize)]
+pub struct Formula {
+    pub start: usize,
+    pub end: usize,
+    /// Between two dollar signs on each side.
+    pub display: bool,
+    /// Whether nothing else stands on its lines, so that a reading view can centre it.
+    pub alone: bool,
+    /// The level of the heading around it, or 0.
+    pub heading: u8,
+    pub tex: String,
 }
 #[derive(Serialize)]
 pub struct Web {
@@ -71,10 +85,11 @@ pub fn target_key(value: &str) -> String {
     s.strip_suffix(".md").unwrap_or(&s).to_owned()
 }
 
+mod code;
 mod layout;
 pub mod metadata;
 mod references;
-pub(crate) use references::{excerpt, mention};
+pub(crate) use references::{excerpt, linked, mention};
 
 pub fn aliases(text: &str) -> Vec<String> {
     metadata::aliases(&metadata::properties(text))
@@ -137,13 +152,15 @@ pub fn relative_url(source: &str, destination: &str) -> String {
 }
 
 fn parser(text: &str) -> Parser<'_> {
-    let opts = Options::ENABLE_TABLES
+    Parser::new_ext(text, options())
+}
+fn options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_WIKILINKS;
-    Parser::new_ext(text, opts)
+        | Options::ENABLE_WIKILINKS
 }
 
 // Line numbers are relative to the selection. No context outside it is exposed.
@@ -193,7 +210,10 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
     let mut literal = false;
     // The end of the last link. An address inside one is not a second link.
     let mut linked = 0;
-    for (event, range) in parser(text).into_offset_iter() {
+    let mut options = options();
+    // The index keeps every link and tag. Only a reading view turns a formula into a picture.
+    options.set(Options::ENABLE_MATH, layout.is_some());
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if let Some(layout) = &mut layout {
             layout.event(&event, &range);
         }

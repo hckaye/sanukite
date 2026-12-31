@@ -71,6 +71,7 @@ struct WorkspaceCommands: Commands {
                 Button(tr("Save")) {
                     if desk?.panel == .app { desk?.saveSource() } else { desk?.checkpoint() }
                 }.keyboardShortcut("s")
+                Button(tr("Export as PDF…")) { desk?.exportPdf() }
             }.disabled(desk == nil)
         }
         CommandGroup(before: .sidebar) {
@@ -277,7 +278,8 @@ struct Workspace: View {
                 if desk.core.selectedFolder { desk.refreshLibrary() }
             } else {
                 desk.editor?.capture()
-                desk.checkpoint()
+                // Another app in front does not end the first line of a new note.
+                desk.checkpoint(finished: mode == .background)
             }
         }
         .onChange(of: preferences.language) { _, _ in desk.objectWillChange.send() }
@@ -363,24 +365,6 @@ struct Workspace: View {
             #else
             noteBody
             #endif
-            if !desk.matching.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
-                        ForEach(desk.matching, id: \.self) { item in
-                            Button { desk.complete(item) } label: {
-                                HStack(spacing: 5) {
-                                    Text(verbatim: item.label)
-                                    // The folder or the note tells same-named candidates apart.
-                                    if !item.detail.isEmpty {
-                                        Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .help(item == desk.matching.first ? item.insert + tr(" · Tab") : item.insert)
-                        }
-                    }.padding(.horizontal)
-                }
-            }
             if !desk.problem.isEmpty && desk.panel == nil { Notice(desk: desk) }
             Divider()
             HStack {
@@ -467,6 +451,7 @@ struct Workspace: View {
             .allowsHitTesting(reading == nil)
             .overlay {
                 if let reading { Editor(desk: desk, reading: reading) }
+                else { LinkSuggestions(desk: desk) }
             }
     }
 
@@ -508,8 +493,20 @@ struct Outline: View {
                     Button(link) { desk.resolve(link) }
                 }
             }
-            Section(tr("Backlinks · ") + String(desk.incoming.count)) {
-                ForEach(desk.incoming, id: \.self) { path in Button(path) { desk.go(path) } }
+            Section(tr("Backlinks ({0})", desk.incoming.notes)) {
+                ForEach(desk.incoming.byNote) { note in
+                    Button(note.path) { desk.go(note.path) }
+                    ForEach(note.sentences, id: \.matchStart) { sentence in
+                        Button { desk.go(sentence.path, matching: sentence.hit) } label: {
+                            (Text(verbatim: sentence.lead) + Text(verbatim: sentence.name).bold()
+                                + Text(verbatim: sentence.tail))
+                                .font(.callout).lineLimit(4).padding(.leading, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if desk.incoming.next != nil { Button(tr("Show more")) { desk.moreIncoming() } }
                 if !desk.note.version.isEmpty {
                     UnlinkedMentions(desk: desk).id(desk.textGeneration)
                 }
@@ -620,6 +617,8 @@ struct Panels: View {
         case .tags: TagBrowser(desk: desk)
         case .graph: GraphView(desk: desk)
         case .properties: PropertyListView(desk: desk)
+        case .pdf:
+            if let pdf = desk.pdf { PdfReady(desk: desk, pdf: pdf) } else { ProgressView(tr("Exporting…")).padding(40) }
         case .noteOptions: NoteOptionsView(desk: desk).id(desk.panelSession)
         case .bookmarks, .templates: NotePicker(desk: desk, panel: panel)
         case .outline: Outline(desk: desk)

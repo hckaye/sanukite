@@ -93,6 +93,10 @@ expander-widget > box > title { border-radius:6px; }
 .table-head { background:@panel; font-weight:bold; }
 .cell-link { text-decoration:underline; color:@jade; }
 .find { background:@panel; border-top:1px solid @rule; border-bottom:1px solid @rule; padding:6px 14px; }
+.inspector button.linking-sentence { padding:4px 8px 4px 14px; }
+.candidates contents { padding:4px; }
+.candidates button { padding:5px 10px; min-height:0; border:none; background:none; box-shadow:none; font-weight:normal; }
+.candidates button.completion-active { background:@tint; color:@ink; }
 .find button { min-width:18px; padding:4px 7px; }
 .find .counter { font-size:12px; color:@muted; }
 .preferences { padding:16px 0; }

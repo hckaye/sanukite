@@ -694,6 +694,13 @@ impl Ui {
         self.update_tabs();
         self.jump(caret);
         self.state.set_label(&self.status.borrow());
+        self.watch_page();
+        self.spawn(|ui| async move {
+            ui.render().await?;
+            ui.backlinks().await
+        });
+    }
+    fn watch_page(&self) {
         if let Some(m) = self.monitor.take() {
             m.cancel();
         }
@@ -706,10 +713,6 @@ impl Ui {
             monitor.connect_changed(move |_, _, _, _| ui.defer_check());
             self.monitor.replace(Some(monitor));
         }
-        self.spawn(|ui| async move {
-            ui.render().await?;
-            ui.backlinks().await
-        });
     }
     pub fn update_tabs(&self) {
         let page = self.page.borrow();
@@ -954,8 +957,8 @@ impl Ui {
         Ok(())
     }
     /// Saves the note. When that fails, says why and offers to keep the text in another note.
-    pub async fn save_or_tell(&self) -> bool {
-        let Err(error) = self.save().await else {
+    pub async fn save_or_tell(&self, finished: bool) -> bool {
+        let Err(error) = self.store(finished).await else {
             return true;
         };
         if self.composing.get() || !self.dirty.get() {
@@ -1030,6 +1033,11 @@ impl Ui {
         Ok(false)
     }
     pub async fn save(&self) -> Result<()> {
+        self.store(true).await
+    }
+    /// Saves the page. A new note stays a draft until its first line is finished, which names
+    /// the file. Leaving the note finishes it.
+    async fn store(&self, finished: bool) -> Result<()> {
         while self.saving.get() {
             glib::timeout_future(Duration::from_millis(18)).await;
         }
@@ -1052,15 +1060,34 @@ impl Ui {
         // Use the same core draft + version-checked commit, without cloning
         // the previous body and serializing the new one on GTK's main loop.
         let result = gio::spawn_blocking(move || {
-            sanukite::Vault::open(&json!({"root":root}))?.save(&path, &version, source.as_str())
+            let vault = sanukite::Vault::open(&json!({"root":root}))?;
+            if version.is_empty() {
+                vault.save_new(&path, source.as_str(), finished)
+            } else {
+                vault.save(&path, &version, source.as_str())
+            }
         })
         .await;
         self.saving.set(false);
         match result.map_err(|_| anyhow::anyhow!(t("Saving stopped.")))? {
             Ok(data) => {
-                *self.page.borrow_mut() = serde_json::from_value(data)?;
-                self.dirty.set(generation != self.generation.get());
+                let page: Page = serde_json::from_value(data)?;
+                let settled = generation == self.generation.get();
+                if page.version.is_empty() {
+                    let blank = page.text.trim().is_empty();
+                    let status = self.status.borrow().clone();
+                    self.dirty.set(!blank || !settled);
+                    if settled {
+                        self.state
+                            .set_label(if blank { &status } else { t("Draft saved") });
+                        self.finish_later();
+                    }
+                    return Ok(());
+                }
+                *self.page.borrow_mut() = page;
+                self.dirty.set(!settled);
                 if first {
+                    self.watch_page();
                     self.update_tabs();
                     self.list_note();
                     self.show_filenames();
@@ -1098,6 +1125,19 @@ impl Ui {
             _ => names.partition_point(|name| sanukite::order::compare(name, &path).is_lt()),
         };
         names.insert(place, path);
+    }
+    /// A new note whose first line rests gets its name without another key.
+    fn finish_later(&self) {
+        let ui = self.clone();
+        let generation = self.generation.get();
+        glib::timeout_add_local_once(Duration::from_secs(30), move || {
+            if generation == ui.generation.get() && ui.dirty.get() && !ui.composing.get() {
+                ui.spawn(|ui| async move {
+                    ui.save_or_tell(true).await;
+                    Ok(())
+                });
+            }
+        });
     }
     pub async fn refresh(&self) -> Result<()> {
         let root = self.root();
@@ -1230,7 +1270,7 @@ impl Ui {
                 if !ui.composing.get() {
                     ui.spawn(|ui| async move { ui.render().await });
                     ui.spawn(|ui| async move {
-                        ui.save_or_tell().await;
+                        ui.save_or_tell(false).await;
                         Ok(())
                     });
                 }
@@ -1267,6 +1307,20 @@ impl Ui {
             }
         });
         self.wire_search();
+        // The candidates belong to one place of the caret in the editor.
+        let ui = self.clone();
+        self.text.connect_cursor_position_notify(move |_| {
+            let moved = ui.completion.borrow().as_ref().map(|c| !c.current(&ui));
+            if moved == Some(true) {
+                ui.hide_suggestions();
+            }
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let ui = self.clone();
+        focus.connect_leave(move |_| {
+            ui.hide_suggestions();
+        });
+        self.edit.add_controller(focus);
         let ui = self.clone();
         self.win.connect_close_request(move |_| {
             if ui.close.get() {
@@ -1288,27 +1342,6 @@ impl Ui {
         let ui = self.clone();
         b.connect_clicked(move |_| action(ui.clone()));
         panel.append(&b);
-    }
-    pub async fn backlinks(&self) -> Result<()> {
-        let root = self.root();
-        self.refresh_mentions();
-        clear(&self.back_refs);
-        let path = self.page.borrow().path.clone();
-        if path.is_empty() {
-            return Ok(());
-        }
-        let links = self.call("backlinks", json!({"path":path})).await?;
-        if self.root() != root || self.page.borrow().path != path {
-            return Ok(());
-        }
-        clear(&self.back_refs);
-        for value in links.as_array().unwrap().iter().take(60) {
-            let dest = value.as_str().unwrap().to_string();
-            self.section(&self.back_refs, &dest.clone(), move |ui| {
-                ui.go(dest.clone(), String::new())
-            });
-        }
-        Ok(())
     }
     pub async fn render(&self) -> Result<()> {
         if self.composing.get() {
@@ -1333,6 +1366,7 @@ impl Ui {
         self.suggest(generation).await
     }
     pub fn hide_suggestions(&self) -> bool {
+        self.candidates.popdown();
         clear(&self.suggestions);
         self.completion.take().is_some()
     }
@@ -1382,13 +1416,24 @@ impl Ui {
             else {
                 continue;
             };
-            let title = match item["detail"].as_str() {
-                Some(detail) if !detail.is_empty() => format!("{label}    ·    {detail}"),
-                _ => label.to_owned(),
-            };
             let index = choices.entries.len();
-            let b = button(&format!("{title:.60}"), insert);
-            b.set_halign(gtk::Align::Start);
+            let b = button("", insert);
+            speak_as(&b, insert);
+            b.set_focusable(false);
+            let row = gtk::Box::new(Horizontal, 14);
+            let name = caption(label);
+            name.set_hexpand(true);
+            name.set_max_width_chars(34);
+            row.append(&name);
+            // The folder or the note tells candidates of the same name apart.
+            if let Some(detail) = item["detail"].as_str().filter(|s| !s.is_empty()) {
+                let place = caption(detail);
+                place.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                place.set_max_width_chars(24);
+                place.add_css_class("dim-label");
+                row.append(&place);
+            }
+            b.set_child(Some(&row));
             let ui = self.clone();
             b.connect_clicked(move |_| {
                 ui.complete(Some(index));
@@ -1399,8 +1444,40 @@ impl Ui {
         if let Some((first, _)) = choices.entries.first() {
             first.add_css_class("completion-active");
             self.completion.replace(Some(choices));
+            self.place_suggestions();
         }
         Ok(())
+    }
+
+    // Below the brackets, so that the list stays in place while the name is typed.
+    pub fn place_suggestions(&self) {
+        let Some(at) = self
+            .completion
+            .borrow()
+            .as_ref()
+            .map(|choices| choices.caret - choices.typed)
+        else {
+            return;
+        };
+        let line = |offset| self.edit.iter_location(&self.text.iter_at_offset(offset));
+        let (start, caret) = (line(at), line(self.text.cursor_position()));
+        // A name that wrapped continues at the start of the next line.
+        let x = if start.y() == caret.y() {
+            start.x()
+        } else {
+            caret.x()
+        };
+        let (x, y) = self
+            .edit
+            .buffer_to_window_coords(gtk::TextWindowType::Widget, x, caret.y());
+        if y + caret.height() < 0 || y > self.edit.height() {
+            self.candidates.popdown();
+            return;
+        }
+        self.candidates
+            .set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, caret.height())));
+        self.candidates.popup();
+        self.candidates.present();
     }
 
     pub fn step_completion(&self, down: bool) -> bool {
@@ -1423,6 +1500,7 @@ impl Ui {
         let Some(choice) = self.completion.take() else {
             return false;
         };
+        self.candidates.popdown();
         clear(&self.suggestions);
         if !choice.current(self) {
             return false;

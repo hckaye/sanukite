@@ -127,6 +127,50 @@ fn tables_have_cells_without_delimiters() {
 }
 
 #[test]
+fn code_keeps_its_colours_in_a_quote_and_a_list() {
+    let text = "> ```js\n> /* 二\n> 行 */ let a\n> ```\n\n- 項目\n\n  ```py\n  x = 1\n  return\n  ```\n\n    let b\n";
+    assert_eq!(spans(text, "code-comment"), ["/* 二", "行 */"]);
+    assert_eq!(spans(text, "code-keyword"), ["let", "return"]);
+    assert_eq!(spans(text, "code-number"), ["1"]);
+}
+
+#[test]
+fn a_callout_has_a_tone_and_a_title() {
+    let text = "> [!warning]- 注意 **強調**\n> 本文\n>\n> > [!tip]\n> > 入れ子\n\n> [!自作] 引用\n\n> [!mine] 題\n";
+    assert_eq!(spans(text, "callout-title"), ["注意 **強調**", "tip", "題"]);
+    assert_eq!(spans(text, "callout-orange").len(), 1);
+    assert_eq!(spans(text, "callout-teal"), ["> > [!tip]\n> > 入れ子"]);
+    assert_eq!(spans(text, "callout-blue"), ["> [!mine] 題"]);
+    assert_eq!(spans(text, "quote").len(), 4);
+    assert_eq!(
+        read(text),
+        "注意 強調\n本文\n\ntip\n入れ子\n\n[!自作] 引用\n\n題\n"
+    );
+}
+
+#[test]
+fn formulas_are_found_and_prices_are_not() {
+    let text = "式$x_1*y*$と$5か$6、$100の本と$200の本。`$a$`\n\n$$\n\\frac{a}{b}\n$$\n\n> $$x\n> y$$\n\n|a|\n|-|\n|$b$|\n";
+    let doc = parse(text);
+    let math: Vec<_> = doc["math"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["tex"].as_str().unwrap(), m["display"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        math,
+        [
+            ("x_1*y*", false),
+            ("\n\\frac{a}{b}\n", true),
+            ("x\ny", true)
+        ]
+    );
+    assert_eq!(doc["tables"][0]["rows"][1][0]["text"], "$b$");
+    assert_eq!(spans(text, "italic").len(), 0);
+}
+
+#[test]
 fn a_footnote_is_not_a_link_to_a_note() {
     let text = "本文[^1]と[^無い]\n\n[^1]: 脚注\n";
     let doc = parse(text);
@@ -140,7 +184,7 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
     let pieces = [
         "- ", "1. ", "> ", "  ", "\t", "\n", "\n\n", "#", " ", "**", "*", "~~", "`", "```", "|",
         "---", "|--|", "[[", "]]", "[^1]", "[^1]:", "[", "](a.md)", "![", "日本", "é", "🗻", "[ ]",
-        "[x] ", "a", "\\", "<b>", "&amp;", "=",
+        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x",
     ];
     let mut seed = 7u64;
     for _ in 0..30_000 {

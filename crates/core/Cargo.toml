@@ -32,6 +32,11 @@ directories = "6"
 diffy = "0.4"
 pulldown-cmark = { version = "0.13", default-features = false }
 percent-encoding = "2"
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
+ttf-parser = "0.25"
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
+rustybuzz = "0.20"
+tiny-skia = { version = "0.12", default-features = false, features = ["std"] }
 regex = "1"
 rquickjs = "0.15"
 rusqlite = { version = "0.37", features = ["bundled"] }
@@ -43,10 +48,14 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 toml = "0.9"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
 unicode-normalization = "0.1"
 uniffi = "0.30"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
+krilla-svg = "0.8"
+usvg = { version = "0.47", default-features = false, features = ["text"] }
 
 [target.'cfg(not(any(target_os="ios",target_os="android")))'.dependencies]
 command-group = "5"

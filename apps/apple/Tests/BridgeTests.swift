@@ -1,3 +1,4 @@
+import PDFKit
 import XCTest
 import UIKit
 @testable import Sanukite
@@ -259,6 +260,16 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.selection, (diary as NSString).range(of: "小旅行"))
         let saved = try await desk.core.get(Note.self, "read", ["path": "目次.md"])
         XCTAssertEqual(saved.text, source)
+
+        let linked = try await desk.core.get(LinkedMentions.self, "linkedMentions", ["path": "日記.md", "limit": 30])
+        XCTAssertEqual(linked.byNote.map(\.path), ["旅.md", "目次.md"])
+        XCTAssertEqual(linked.notes, 2)
+        let sentence = try XCTUnwrap(linked.items.last)
+        XCTAssertEqual(sentence.snippet, sentence.lead + sentence.name + sentence.tail)
+        desk.go(sentence.path, matching: sentence.hit)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "目次.md")
+        XCTAssertEqual((source as NSString).substring(with: desk.selection), sentence.matchText)
     }
 
     func testLargeNoteCoalescesUTF16EditsWithoutNormalizingText() throws {
@@ -410,6 +421,83 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(SharedInbox.body(title: nil, address: nil, text: nil), "")
         XCTAssertEqual(QuickEntry(url: QuickEntry.daily.url), .daily)
         XCTAssertNil(QuickEntry(url: page))
+    }
+
+    @MainActor
+    func testReadingViewColoursCode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = "```js\nlet x = 'a' // 注\n```\n"
+        var markdown = try await Core(root: root, external: false).get(Markdown.self, "parse", ["text": source, "path": "a.md"])
+        markdown.toUTF16(in: source)
+        let storage = NSTextStorage(string: source)
+        let all = NSRange(location: 0, length: storage.length)
+        func colour(_ part: String) -> UIColor? {
+            storage.attribute(.foregroundColor, at: (source as NSString).range(of: part).location, effectiveRange: nil) as? UIColor
+        }
+        _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: true, width: 600)
+        for (part, kind) in [("let", "code-keyword"), ("'a'", "code-string"), ("// 注", "code-comment")] {
+            XCTAssertEqual(colour(part), CodeColors.all[kind])
+        }
+        XCTAssertEqual(colour("x ="), .label)
+        _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: false, width: 600)
+        XCTAssertEqual(colour("let"), .label)
+    }
+
+    @MainActor
+    func testNoteBecomesPdf() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = Core(root: root, external: false)
+        let made = try PdfFile.make(core, path: "", text: "# 旅の記録\n\n本文 $x^2$ 漢字\n\n![[ない.png]]\n", typography: NoteTypography())
+        XCTAssertEqual(made.name, "旅の記録.pdf")
+        XCTAssertEqual(made.pages, 1)
+        XCTAssertEqual(made.missing, ["ない.png"])
+        XCTAssertEqual(made.unknown, "")
+        let document = try XCTUnwrap(PDFDocument(url: made.url))
+        XCTAssertTrue(document.string?.contains("旅の記録") == true && document.string?.contains("漢字") == true)
+        let pixel = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        XCTAssertNotNil(PdfFile.png(pixel))
+        XCTAssertNil(PdfFile.png(Data("x".utf8)))
+    }
+    @MainActor
+    func testReadingViewDrawsFormulasAndCallouts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = "式 $x^2$ と $\\no$\n\n> [!warning] 注意\n> 本文\n\n$$\n\\frac{1}{2}\n$$\n"
+        let core = Core(root: root, external: false)
+        var markdown = try await core.get(Markdown.self, "parse", ["text": source, "path": "a.md"])
+        markdown.toUTF16(in: source)
+        let storage = NSTextStorage(string: source), text = source as NSString
+        let all = NSRange(location: 0, length: storage.length)
+        let book = FormulaBook()
+        func paint() {
+            _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: true, width: 600) {
+                book.picture($0, size: $1, room: $2, core: core)
+            }
+        }
+        let ready = expectation(description: "formulas")
+        book.changed = { ready.fulfill() }
+        paint()
+        await fulfillment(of: [ready], timeout: 20)
+        paint()
+        XCTAssertEqual(storage.string, source)
+        let inline = try XCTUnwrap(storage.attribute(.formula, at: text.range(of: "$x").location, effectiveRange: nil) as? PlacedFormula)
+        XCTAssertGreaterThan(inline.picture.size.height, 8)
+        XCTAssertNil(storage.attribute(.formula, at: text.range(of: "$\\no").location, effectiveRange: nil))
+        XCTAssertNotNil(storage.attribute(.formula, at: text.range(of: "$$").location, effectiveRange: nil))
+        let shown = try XCTUnwrap(GlyphParagraphs().textContentStorage(content(storage), textParagraphWith: text.paragraphRange(for: NSRange(location: 0, length: 0))))
+        XCTAssertNotNil(shown.attributedString.attribute(.attachment, at: text.range(of: "$x").location, effectiveRange: nil))
+        let title = text.range(of: "注意").location
+        XCTAssertEqual((storage.attribute(.callout, at: title, effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-orange"])
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: title, effectiveRange: nil) as? UIColor, CodeColors.all["code-number"])
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, .label)
+    }
+
+    private func content(_ storage: NSTextStorage) -> NSTextContentStorage {
+        let result = NSTextContentStorage()
+        result.textStorage = storage
+        return result
     }
 
     @MainActor
@@ -583,6 +671,46 @@ final class BridgeTests: XCTestCase {
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(desk.note.path, "日記/2024/02/2024-02-29.md")
         XCTAssertEqual(desk.note.text, "2024-02-29 07:08")
+    }
+
+    @MainActor
+    func testTheFirstLineNamesANewNoteWhenItIsFinished() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        let place = "2026-01-02 030405-678.md"
+        desk.note = Note(path: place, text: "", version: "")
+        desk.ready = true
+        func write(_ text: String, finished: Bool) async throws {
+            desk.changed()
+            desk.snapshot(text, marked: false)
+            try await desk.flush(finished: finished)
+        }
+        try await write("# 買い物", finished: false)
+        XCTAssertTrue(desk.dirty)
+        XCTAssertEqual(desk.note.path, place)
+        XCTAssertEqual(desk.status, "Draft saved")
+        let drafts = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(drafts.map(\.text), ["# 買い物"])
+        let files = try await desk.core.get([String].self, "list")
+        XCTAssertEqual(files, [])
+        try await write("# 買い物\n", finished: false)
+        XCTAssertFalse(desk.dirty)
+        XCTAssertEqual(desk.note.path, "買い物.md")
+        XCTAssertEqual(desk.source, "# 買い物\n")
+        XCTAssertEqual(desk.tabs, ["買い物.md"])
+        // A later first line renames nothing, and leaving a note finishes its line.
+        try await write("# 牛乳\n", finished: true)
+        XCTAssertEqual(desk.note.path, "買い物.md")
+        desk.note = Note(path: place, text: "", version: "")
+        try await write("買い物", finished: true)
+        XCTAssertEqual(desk.note.path, "買い物 2.md")
     }
 
     @MainActor
@@ -1011,15 +1139,39 @@ final class BridgeTests: XCTestCase {
         try await edit(text, caret: caret.location)
         XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"])
         XCTAssertEqual(desk.matching.first?.detail, "仕事")
-        // Tab accepts the first candidate only at the caret it was computed for.
-        XCTAssertFalse(desk.completeFirst(at: NSRange(location: 0, length: 0)))
+        // The list opens next to the line where the typed name begins.
+        XCTAssertEqual(desk.suggestionLine, CGRect(x: 60, y: 0, width: 1, height: 20))
+        // A key accepts the chosen candidate only at the caret it was computed for.
+        XCTAssertFalse(desk.completeChosen(at: NSRange(location: 0, length: 0)))
+        XCTAssertFalse(desk.stepMatching(1, at: NSRange(location: 0, length: 0)))
+        XCTAssertTrue(desk.stepMatching(1, at: caret))
+        XCTAssertEqual(desk.matchingIndex, 0)
         XCTAssertTrue(recorder.inserted.isEmpty)
-        XCTAssertTrue(desk.completeFirst(at: caret))
+        XCTAssertTrue(desk.completeChosen(at: caret))
         XCTAssertEqual(recorder.inserted, ["[[仕事/会議]]"])
+        XCTAssertTrue(desk.matching.isEmpty)
+        // The list closes when the caret leaves the link without an edit.
+        try await edit(text, caret: caret.location)
+        XCTAssertEqual(desk.matching.count, 1)
+        desk.selection = NSRange(location: 1, length: 0)
+        desk.caretMoved()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertNil(desk.suggestionLine)
         // Outside an open link the core is not asked and nothing is offered.
         try await edit(text + "]] の件", caret: caret.location + 5)
         XCTAssertTrue(desk.matching.isEmpty)
-        XCTAssertFalse(desk.completeFirst(at: NSRange(location: caret.location + 5, length: 0)))
+        XCTAssertFalse(desk.completeChosen(at: NSRange(location: caret.location + 5, length: 0)))
+    }
+
+    func testSuggestionsStayInsideTheEditorNextToTheLine() {
+        let room = CGSize(width: 400, height: 300), list = CGSize(width: 320, height: 120)
+        let top = CGRect(x: 40, y: 20, width: 1, height: 20), bottom = CGRect(x: 390, y: 260, width: 1, height: 20)
+        XCTAssertEqual(suggestionPlace(line: top, list: list, in: room), CGRect(x: 40, y: 44, width: 320, height: 120))
+        XCTAssertEqual(suggestionPlace(line: bottom, list: list, in: room), CGRect(x: 80, y: 136, width: 320, height: 120))
+        // A narrow place, such as a phone with its keyboard open, shortens the list instead of covering the line.
+        let small = suggestionPlace(line: CGRect(x: 0, y: 50, width: 1, height: 20), list: list, in: CGSize(width: 300, height: 140))
+        XCTAssertEqual(small, CGRect(x: 0, y: 74, width: 300, height: 66))
     }
 
     @MainActor
@@ -1257,4 +1409,5 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     func focus() {}
     func find(replace: Bool) {}
+    func line(at offset: Int) -> CGRect? { CGRect(x: offset * 10, y: 0, width: 1, height: 20) }
 }

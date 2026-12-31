@@ -773,6 +773,7 @@ public sealed partial class Workspace : UserControl
         sources = pages;
         folders = directories;
         bookmarks = marked.ToHashSet();
+        listed = true;
         if (current is { Version.Length: 0 } && !dirty && files.Contains(current.Path, StringComparer.OrdinalIgnoreCase))
         {
             session.Tabs.Remove(current.Path);

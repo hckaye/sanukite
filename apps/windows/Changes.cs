@@ -24,7 +24,8 @@ public sealed partial class Workspace
             var items = await vault.Call<Proposal[]>(applied ? "appliedProposals" : "proposals");
             if (items.Length == 0)
             {
-                string empty = applied ? Tr("No approvals to undo.") : Tr("No pending changes.");
+                string empty = applied ? Tr("Nothing to undo. Changes that you approve appear here.")
+                    : Tr("No suggested changes. Those of AI, plugins and apps wait here for your approval.");
                 if (await Ask(Tr("Changes"), Label(empty), OtherList(applied), close: Tr("Close")) != ContentDialogResult.Primary) return;
             }
             else if (!await Review(items, applied, true)) return;

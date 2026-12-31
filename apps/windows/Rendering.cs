@@ -165,13 +165,17 @@ public sealed partial class Workspace
             ReferenceTitle.Text = Tr("Backlinks");
             ClearMentions();
         }
-        if (path == null) return;
+        if (path == null)
+        {
+            if (References.Children.Count == 0) ShowBacklinks(new([], null, 0));
+            return;
+        }
         if (Mentions.IsExpanded && Inspector.Visibility == Visibility.Visible) Guard(() => LoadMentions());
         // Pages that were already opened stay open when the index changes.
         var page = await LinkedMentions(owner, path, "", Math.Max(BacklinkPage, displayedBacklinks.Length));
         if (ticket != backlinksTicket || vault != owner || current?.Path != path) return;
         ReferenceTitle.Text = Tr("Backlinks ({0})", page.Notes);
-        if (displayedBacklinks.SequenceEqual(page.Items) && moreBacklinks == page.Next) return;
+        if (displayedBacklinks.SequenceEqual(page.Items) && moreBacklinks == page.Next && References.Children.Count > 0) return;
         References.Children.Clear();
         displayedBacklinks = [];
         ShowBacklinks(page);
@@ -205,6 +209,7 @@ public sealed partial class Workspace
         }
         displayedBacklinks = [.. displayedBacklinks, .. page.Items];
         moreBacklinks = page.Next;
+        if (displayedBacklinks.Length == 0) References.Children.Add(EmptyHint(Tr("Notes that link to this one appear here.")));
         if (page.Next == null) return;
         Button more = null!;
         more = ToolButton(Tr("Show more"), Tr("Show more"), async () =>
@@ -243,7 +248,7 @@ public sealed partial class Workspace
                 MentionList.Children.Count == Math.Max(1, page.Items.Length)) return;
             displayedMentions = page.Items;
             MentionList.Children.Clear();
-            if (page.Items.Length == 0) MentionList.Children.Add(Label(Tr("No results")));
+            if (page.Items.Length == 0) MentionList.Children.Add(EmptyHint(Tr("Notes that name this one without a link appear here.")));
             foreach (var hit in page.Items)
             {
                 var row = SearchRow(hit, Path.GetFileNameWithoutExtension(note.Path));
@@ -306,9 +311,11 @@ public sealed partial class Workspace
                     return Task.CompletedTask;
                 }, (heading.Level - 1) * 10);
             }
+            if (parsed.Headings.Length == 0) Outline.Children.Add(EmptyHint(Tr("The headings of this note appear here.")));
             Links.Children.Clear();
             foreach (var target in parsed.Links.Select(l => l.Target).Distinct().Take(100))
                 LinkButton(Links, target, () => Follow(target));
+            if (Links.Children.Count == 0) Links.Children.Add(EmptyHint(Tr("The links of this note appear here. Type [[ to make one.")));
         }
         if (prefs.Mode == "live") DrawInline(text, parsed);
         else if (prefs.Mode is "split" or "read") await DrawPreview(text, parsed);

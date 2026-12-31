@@ -52,6 +52,8 @@ public sealed partial class Workspace
         listRevision++;
         treeDocument = null;
         treeScroll = null;
+        listed = false;
+        ShowEmpty(null);
         visibleRows.Clear();
     }
     private bool UpdateRows(IReadOnlyList<Row> rows, bool keepScroll)
@@ -185,6 +187,7 @@ public sealed partial class Workspace
             var previous = returningTo?.Query.Trim() == q ? returningTo : null;
             returningTo = null;
             string? path = previous?.Result ?? (newPage ? null : (FileList.SelectedItem as Row)?.Path);
+            ShowEmpty(found.Length == 0 ? Tr("No note matches.") : null);
             bool changed = UpdateRows(found, keepScroll: !newPage && previous == null);
             if (found.Length == 0 || (!changed && !newPage && previous == null)) return;
             int selected = visibleRows.IndexOfPath(path);
@@ -243,6 +246,7 @@ public sealed partial class Workspace
         List(root, 0);
         TreeButtons.Visibility = Visibility.Visible;
         TreeTitle.Text = Tr("Notes   {0}", (files.Length).ToString("N0"));
+        ShowEmpty(rows.Count == 0 && listed ? Tr("Write on the right to make the first note of this vault.") : null, start: true);
         bool returning = displayedQuery.Length > 0;
         displayedQuery = "";
         bool keepSelection = !returning && treeDocument == ActiveTab;
@@ -587,17 +591,6 @@ public sealed partial class Workspace
                 Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
         });
     }
-    private void VaultMenu(object sender, RoutedEventArgs e)
-    {
-        var menu = new MenuFlyout();
-        Item(menu, Tr("Open folder…"), () => Guard(OpenVault));
-        Item(menu, Tr("Export vault…"), () => Guard(ExportVault));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        foreach (var entry in prefs.Vaults)
-            Item(menu, entry.Root, () => Guard(() => Navigate(() => Switch(entry.Root))));
-        menu.ShowAt((FrameworkElement)sender);
-    }
-
     private void NoteMenu(object sender, RoutedEventArgs e)
     {
         if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }

@@ -90,7 +90,9 @@ public sealed partial class Workspace
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Outline and links    Ctrl+Shift+O", () => ToggleRight(), VirtualKey.O, CtrlShift),
         new("HTML apps and source", () => Guard(ChooseSheet)),
-        new("Open folder", () => Guard(OpenVault)),
+        new("Switch vault…", ChooseVault),
+        new("Open folder…", () => Guard(OpenVault)),
+        new("New vault…", () => Guard(NewVault)),
         new("Export as PDF…", () => Guard(() => ExportPdf())),
         new("Export vault…", () => Guard(ExportVault)),
         new("Sync and conflicts", () => Guard(SyncPanel)),
@@ -291,7 +293,9 @@ public sealed partial class Workspace
     private static string MissingTitle => Tr("Recover deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
-        var path = await Pick(MissingTitle, await vault.Call<string[]>("missingNotes"));
+        var missing = await vault.Call<string[]>("missingNotes");
+        if (missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return; }
+        var path = await Pick(MissingTitle, missing);
         if (path == null) return;
         var preview = await vault.Call<Note>("missingNote", new() { ["path"] = path });
         bool erasing = false;

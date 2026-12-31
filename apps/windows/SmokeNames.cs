@@ -371,6 +371,10 @@ public sealed partial class Workspace
     {
         var root = Directory.CreateDirectory(Path.Combine(folder, "作業")).FullName;
         await Switch(root);
+        await Refresh();
+        check(EmptyList.Visibility == Visibility.Visible && FirstSteps.Visibility == Visibility.Visible && EmptyText.Text.StartsWith("右側に"),
+            "An empty vault says what to do and offers the first steps");
+        await CheckVaults(folder, check);
         await vault.Run("createFolder", new() { ["path"] = "資料" });
         var note = await vault.Save(new("文書.md", "- [x] 記録 🌸\n記録", ""));
         var other = await vault.Save(new("資料/下書き.md", "原文", ""));
@@ -379,6 +383,7 @@ public sealed partial class Workspace
         var rows = (IEnumerable<Row>)FileList.ItemsSource;
         var directory = rows.Single(row => row.Path == "資料");
         var row = rows.Single(row => row.Path == other.Path);
+        check(EmptyList.Visibility == Visibility.Collapsed, "The first steps leave with the first entry");
         bool Has(Row? item, string name) => FileMenu(item).Items.OfType<MenuFlyoutItem>().Any(entry => entry.Text == name);
         check(Has(null, "新規フォルダー") && Has(directory, "新規ノート") && Has(row, "移動…") && Has(row, "複製") && Has(row, "削除…"),
             "Explorer menus distinguish the background, folders and notes");
@@ -466,6 +471,39 @@ public sealed partial class Workspace
         await DailyNote();
         check(current.Path == today && Source() == "今日の予定", "Opening today's note twice keeps the first entry");
         await CheckOrganization(check);
+    }
+
+    private async Task CheckVaults(string folder, Action<bool, string> check)
+    {
+        static string Name(DependencyObject item) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(item);
+        var list = ShowVaults();
+        await Until(() => Task.FromResult(list.IsOpen), "The list of vaults opens");
+        var lines = ((StackPanel)list.Content).Children;
+        var names = lines.OfType<Grid>().SelectMany(line => line.Children).Select(Name).ToArray();
+        check(names[0] == "作業、開いています" && names.Contains("active") && names.Contains("active を一覧から外す"),
+            "The list shows the vaults by name and marks the open one");
+        int count = lines.Count;
+        var remove = lines.OfType<Grid>().SelectMany(line => line.Children).OfType<Button>().Single(b => Name(b) == "active を一覧から外す");
+        ((IInvokeProvider)new ButtonAutomationPeer(remove)).Invoke();
+        await Until(() => Task.FromResult(lines.Count == count - 1), "A vault leaves the list");
+        list.Hide();
+        var known = prefs.Vaults.Single(v => v.Root == folder);
+        check(known.Hidden && Directory.Exists(folder), "A vault taken off the list keeps its files and its settings");
+        known.Hidden = false;
+
+        var making = NewVault();
+        var dialog = await Opened("新しい保管庫");
+        CheckNames("新しい保管庫", dialog, check, "名前", "場所");
+        var create = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "作成");
+        var field = Inside(dialog).OfType<TextBox>().Single();
+        field.Text = "作業";
+        await Until(() => Task.FromResult(create.IsEnabled), "A name is there");
+        ((IInvokeProvider)new ButtonAutomationPeer(create)).Invoke();
+        await Until(() => Task.FromResult(Inside(dialog).OfType<TextBlock>().Any(line => line.Text.Contains("はすでにあります"))),
+            "An existing folder is not made again");
+        dialog.Hide();
+        await making;
+        check(vault.Root == Path.Combine(folder, "作業"), "The open vault stays");
     }
 
     private async Task CheckLinks(Action<bool, string> check)

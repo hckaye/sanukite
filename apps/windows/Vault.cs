@@ -314,6 +314,11 @@ internal sealed class Preferences
     public string Mode { get; set; } = "live";
     public string LastEditingMode { get; set; } = "live";
 
+    private static readonly (string Old, string Now)[] RenamedCommands =
+    [
+        ("Insert checklist", "Insert task"), ("Open folder", "Open folder…")
+    ];
+
     public static Preferences Load()
     {
         try
@@ -322,6 +327,9 @@ internal sealed class Preferences
             {
                 var restored = JsonSerializer.Deserialize(File.ReadAllBytes(SettingsFile), WireJson.Default.Preferences) ?? new();
                 restored.KeyBindings ??= [];
+                // A command that got another name keeps the keys that someone gave it.
+                foreach (var (old, now) in RenamedCommands)
+                    if (restored.KeyBindings.Remove(old, out var keys)) restored.KeyBindings.TryAdd(now, keys);
                 return restored;
             }
         }
@@ -331,6 +339,7 @@ internal sealed class Preferences
     public VaultSession Select(string root)
     {
         var session = Vaults.FirstOrDefault(v => v.Root == root) ?? new VaultSession { Root = root };
+        session.Hidden = false;
         Vaults.Remove(session);
         Vaults.Insert(0, session);
         return session;
@@ -382,6 +391,8 @@ internal sealed class Preferences
 internal sealed class VaultSession
 {
     public required string Root { get; set; }
+    // Taken off the list of vaults. Opening the folder again brings it back as it was.
+    public bool Hidden { get; set; }
     public string? Active { get; set; }
     public List<string> Tabs { get; set; } = [];
     public Dictionary<string, Position> Positions { get; set; } = [];
@@ -417,7 +428,7 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
             }
         }
         else if (args.Length > 1) root = System.IO.Path.GetFullPath(args[1]);
-        else root = settings.Vaults.FirstOrDefault()?.Root;
+        else root = settings.Vaults.FirstOrDefault(v => !v.Hidden)?.Root;
         bool create = !Workspace.IsSmoke && root == null;
         if (create) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Sanukite");
         var active = settings.Vaults.FirstOrDefault(s => s.Root == root)?.Active;

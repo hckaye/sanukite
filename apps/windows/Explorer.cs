@@ -330,6 +330,7 @@ public sealed partial class Workspace
             Command(Tr("Copy full path"), "\uE943", () => CopyText(Path.GetFullPath(row.Path, vault.Root)));
         }
         Command(Tr("Show in File Explorer"), "\uE838", () => ShowInExplorer(row));
+        if (row == null) Command(Tr("Export vault…"), "\uE898", ExportVault);
         if (row is { Editable: true })
         {
             menu.Items.Add(new MenuFlyoutSeparator());

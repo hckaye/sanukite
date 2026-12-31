@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.view.KeyEvent
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -145,24 +146,47 @@ class EditingTest {
         assertEquals(1 to 3, countText("# a"))
     }
 
+    private fun keys(shortcut: Shortcut, table: KeyTable = KeyTable()) = table.of(shortcut).joinToString(" / ")
+
     @Test fun everyShortcutHasKeysOfItsOwn() {
-        val keys = Shortcut.entries.map { it.keys }
-        assertEquals(keys.distinct(), keys)
-        assertTrue(keys.none { "null" in it })
-        assertEquals("Ctrl+Alt+1", Shortcut.HEADING1.keys)
-        assertEquals("Ctrl+Shift+Tab", Shortcut.PREVIOUS_TAB.keys)
-        assertEquals("Alt+←", Shortcut.BACK.keys)
-        assertEquals("Shift+F3", Shortcut.PREVIOUS_MATCH.keys)
-        assertTrue(Shortcut.entries.none { "null" in it.keys })
-        val help = shortcutLines()
-        assertTrue("New note" to "Ctrl+N / Ctrl+T" in help)
-        assertEquals(help.size, help.map { it.first }.toSet().size)
-        val e = android.view.KeyEvent.KEYCODE_E
-        assertEquals(Shortcut.READING, Shortcut.of(e, ctrl = true, shift = false, alt = false))
-        assertNull(Shortcut.of(e, ctrl = false, shift = false, alt = false))
-        val equals = android.view.KeyEvent.KEYCODE_EQUALS
-        for (shift in listOf(true, false)) assertEquals(Shortcut.LARGER, Shortcut.of(equals, ctrl = true, shift = shift, alt = false))
-        for (entry in Shortcut.entries) assertEquals(entry, Shortcut.of(entry.code, entry.ctrl, entry.shift, entry.alt))
+        val all = Shortcut.entries.flatMap { it.usual }
+        assertEquals(all.distinct(), all)
+        for (chord in all) assertTrue("$chord", chord.assignable && "null" !in "$chord")
+        assertEquals("Ctrl+Alt+1", keys(Shortcut.HEADING1))
+        assertEquals("Ctrl+Shift+Tab / Ctrl+Page Up", keys(Shortcut.PREVIOUS_TAB))
+        assertEquals("Alt+←", keys(Shortcut.BACK))
+        assertEquals("Shift+F3", keys(Shortcut.PREVIOUS_MATCH))
+        val table = KeyTable()
+        val help = shortcutLines(table)
+        assertTrue(help.any { it.label == "New note" && it.keys == "Ctrl+N" })
+        assertEquals(help.size, help.map { it.label }.toSet().size)
+        for (entry in Shortcut.entries) for (chord in entry.usual) assertEquals(entry, table.find(chord))
+        assertNull(table.find(Chord(KeyEvent.KEYCODE_E)))
+        for (shift in listOf(true, false)) for (code in listOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD))
+            assertEquals(Shortcut.LARGER, table.find(Chord(code, ctrl = true, shift = shift)))
+    }
+
+    @Test fun changedKeysTakeThePlaceOfTheUsualOnesAndAreKept() {
+        val free = Chord(KeyEvent.KEYCODE_J, ctrl = true)
+        val table = KeyTable().with(Shortcut.NEXT_TAB, free).with(Shortcut.GRAPH, null)
+        for (now in listOf(table, KeyTable.load(table.save()))) {
+            assertEquals(Shortcut.NEXT_TAB, now.find(free))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_TAB, ctrl = true)))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_G, ctrl = true)))
+            assertEquals("", keys(Shortcut.GRAPH, now))
+            assertTrue(now.changed(Shortcut.GRAPH) && !now.changed(Shortcut.NEW))
+            // What a command gave up is free for another one, and then keeps it from coming back.
+            assertEquals(Shortcut.NEXT_TAB, now.holder(listOf(free), Shortcut.NEW))
+            assertNull(now.holder(Shortcut.GRAPH.usual, Shortcut.NEW))
+            assertEquals(Shortcut.NEW, now.with(Shortcut.NEW, Shortcut.GRAPH.usual[1]).holder(Shortcut.GRAPH.usual, Shortcut.GRAPH))
+            assertEquals("Ctrl+G / Ctrl+Shift+G", keys(Shortcut.GRAPH, now.without(Shortcut.GRAPH)))
+        }
+        val again = KeyTable().with(Shortcut.NEW, free).with(Shortcut.NEW, Shortcut.NEW.usual.single())
+        assertEquals("", again.save())
+        assertEquals("NEW=", KeyTable.load("NEW=;LATER=29:4096;FIND=;;FIND=x:1;SAVE=29:4096;OPEN").without(Shortcut.FIND).save())
+        for (chord in listOf(Chord(KeyEvent.KEYCODE_A), Chord(KeyEvent.KEYCODE_V, ctrl = true), Chord(KeyEvent.KEYCODE_3, ctrl = true),
+            Chord(KeyEvent.KEYCODE_F10, shift = true), Chord(KeyEvent.KEYCODE_ENTER), Chord(KeyEvent.KEYCODE_TAB, alt = true),
+            Chord(KeyEvent.KEYCODE_SPACE, ctrl = true))) assertFalse("$chord", chord.assignable)
     }
 
     @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {

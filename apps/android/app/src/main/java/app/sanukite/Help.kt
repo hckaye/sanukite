@@ -1,15 +1,26 @@
 package app.sanukite
 
+import android.view.KeyEvent
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -21,25 +32,71 @@ private const val NOTICES = "THIRD-PARTY-NOTICES.txt"
 
 internal fun Desk.openManual() = openWeb(PAGES + "docs/mobile-build.md#android")
 
+/** The keys of every command. Each line changes them, and tells when another command has them. */
 @Composable
 internal fun ColumnScope.Shortcuts(d: Desk) {
+    val prefs = d.preferences
     var query by rememberSaveable { mutableStateOf("") }
+    var recording by remember { mutableStateOf<Shortcut?>(null) }
+    var problem by remember { mutableStateOf("") }
+    fun set(shortcut: Shortcut, keys: List<Chord>, change: (KeyTable) -> KeyTable) {
+        recording = null
+        val holder = prefs.keys.holder(keys, shortcut)
+        problem = when {
+            holder != null -> tr("Already assigned to “{0}”", tr(holder.label))
+            keys.any { !it.assignable } -> tr("Choose a different shortcut.")
+            else -> { prefs.keys(change(prefs.keys)); "" }
+        }
+    }
     PanelTitle(tr("Keyboard shortcuts"), d::closePanel)
     SearchBox(tr("Search shortcuts"), query) { query = it }
+    Text(tr("Press a shortcut, or Backspace to clear"), Modifier.padding(vertical = 4.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    if (problem.isNotEmpty()) Text(problem, Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+        color = MaterialTheme.colorScheme.error)
     val words = query.trim().lowercase().split(' ').filter { it.isNotEmpty() }
-    val lines = shortcutLines().filter { (label, keys) -> words.all { it in "$label $keys".lowercase() } }
+    val lines = shortcutLines(prefs.keys).filter { line -> words.all { it in "${line.label} ${line.keys}".lowercase() } }
     if (lines.isEmpty()) Hint(tr("No matches"))
     LazyColumn(Modifier.weight(1f)) {
-        items(lines) { (label, keys) ->
+        items(lines, key = { it.label }) { line ->
+            val shortcut = line.shortcut
             // A screen reader says the name and its keys together.
-            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp).semantics(mergeDescendants = true) {},
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics(mergeDescendants = true) {},
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1f))
-                Text(keys, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(line.label, Modifier.weight(1f))
+                if (shortcut == null) Text(line.keys, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else if (recording == shortcut) {
+                    KeyRecorder({ recording = null }) { keys -> set(shortcut, listOfNotNull(keys)) { it.with(shortcut, keys) } }
+                    Action(tr("Cancel"), Icons.Default.Close) { recording = null }
+                } else {
+                    val keys = line.keys.ifEmpty { tr("Not assigned") }
+                    TextButton({ recording = shortcut; problem = "" },
+                        Modifier.semantics { contentDescription = tr("{0}: {1}", line.label, keys) }) { Text(keys) }
+                    if (prefs.keys.changed(shortcut)) Action(tr("Reset {0}", line.label), Icons.Default.Refresh) {
+                        set(shortcut, shortcut.usual) { it.without(shortcut) }
+                    }
+                }
             }
             HorizontalDivider()
         }
     }
+}
+
+/** Takes the next keys instead of doing what they do. Esc leaves the keys as they are. */
+@Composable
+private fun KeyRecorder(stop: () -> Unit, take: (Chord?) -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Text(tr("Press a shortcut"), Modifier.focusRequester(focus).onPreviewKeyEvent {
+        val event = it.nativeKeyEvent
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
+        if (event.action == KeyEvent.ACTION_DOWN && !KeyEvent.isModifierKey(event.keyCode)) when (event.keyCode) {
+            KeyEvent.KEYCODE_ESCAPE -> stop()
+            KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> take(null)
+            else -> take(Chord.of(event).plain)
+        }
+        true
+    }.focusable(), color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable

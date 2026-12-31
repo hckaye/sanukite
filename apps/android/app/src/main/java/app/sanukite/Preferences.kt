@@ -74,6 +74,9 @@ class EditorPreferences(private val prefs: SharedPreferences) {
         private set
     var outline by mutableStateOf(prefs.getBoolean("outline", false))
         private set
+    /** The keys of the main screen on this device. */
+    internal var keys by mutableStateOf(KeyTable.load(prefs.getString("keys", "").orEmpty()))
+        private set
     var view by mutableStateOf(Mode.entries.firstOrNull { it.name == prefs.getString("view", null) } ?: Mode.LIVE)
         private set
 
@@ -95,6 +98,7 @@ class EditorPreferences(private val prefs: SharedPreferences) {
     fun checkSpelling(value: Boolean) { spelling = value; prefs.edit().putBoolean("spelling", value).apply() }
     fun showSidebar(value: Boolean) { sidebar = value; prefs.edit().putBoolean("sidebar", value).apply() }
     fun showOutline(value: Boolean) { outline = value; prefs.edit().putBoolean("outline", value).apply() }
+    internal fun keys(value: KeyTable) { keys = value; prefs.edit().putString("keys", value.save()).apply() }
     fun defaultView(value: Mode) { view = value; prefs.edit().putString("view", value.name).apply() }
 }
 

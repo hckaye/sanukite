@@ -181,14 +181,16 @@ class MainActivity : ComponentActivity() {
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
         super.onProvideKeyboardShortcuts(data, menu, deviceId)
         data.add(KeyboardShortcutGroup("Sanukite",
-            Shortcut.entries.map { KeyboardShortcutInfo(tr(it.label), it.code, it.modifiers) }))
+            Shortcut.entries.flatMap { shortcut ->
+                desk.preferences.keys.of(shortcut).map { KeyboardShortcutInfo(tr(shortcut.label), it.code, it.modifiers) }
+            }))
     }
     /** False for keys that belong to the text or to Android. */
     private fun press(event: KeyEvent): Boolean {
-        val ctrl = event.isCtrlPressed || event.isMetaPressed
-        val shortcut = Shortcut.of(event.keyCode, ctrl, event.isShiftPressed, event.isAltPressed)
+        val pressed = Chord.of(event)
+        val shortcut = desk.preferences.keys.find(pressed)
         if (shortcut == null) {
-            if (!ctrl || event.isShiftPressed || event.isAltPressed ||
+            if (!pressed.ctrl || pressed.shift || pressed.alt ||
                 event.keyCode !in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) return false
             editor.settle()
             val at = if (event.keyCode == KeyEvent.KEYCODE_9) desk.tabs.lastIndex else event.keyCode - KeyEvent.KEYCODE_1
@@ -220,8 +222,8 @@ class MainActivity : ComponentActivity() {
             Shortcut.SAVE -> desk.checkpoint(false)
             Shortcut.CLOSE_TAB -> desk.closeTab()
             Shortcut.REOPEN_TAB -> if (desk.canReopen) desk.reopenTab()
-            Shortcut.NEXT_TAB, Shortcut.NEXT_PAGE -> desk.nextTab(1)
-            Shortcut.PREVIOUS_TAB, Shortcut.PREVIOUS_PAGE -> desk.nextTab(-1)
+            Shortcut.NEXT_TAB -> desk.nextTab(1)
+            Shortcut.PREVIOUS_TAB -> desk.nextTab(-1)
             Shortcut.BACK -> desk.back()
             Shortcut.FORWARD -> desk.forward()
             Shortcut.READING -> desk.toggleReading()
@@ -237,7 +239,7 @@ class MainActivity : ComponentActivity() {
             Shortcut.SMALLER -> desk.resizeText(-1)
             Shortcut.DEFAULT_SIZE -> desk.resizeText(0)
             Shortcut.PROPERTIES -> desk.panel = Panel.PROPERTIES
-            Shortcut.GRAPH, Shortcut.GRAPH_SHIFT -> desk.showIndex(Panel.GRAPH)
+            Shortcut.GRAPH -> desk.showIndex(Panel.GRAPH)
             else -> shortcut.format?.let(editor::format)
         }
         return true

@@ -68,6 +68,7 @@ public sealed partial class Workspace
         new("Outline and links", () => ToggleRight()),
         new("HTML apps and source", () => Guard(ChooseSheet)),
         new("Open folder", () => Guard(OpenVault)),
+        new("Export as PDF…", () => Guard(() => ExportPdf())),
         new("Export vault…", () => Guard(ExportVault)),
         new("Sync and conflicts", () => Guard(SyncPanel)),
         new("Version history", () => Guard(sheetVisible ? SourceHistory : History)),

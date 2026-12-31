@@ -7,7 +7,9 @@ mod symbols;
 use crate::{fonts, t};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use layout::{FACE, Formula, Shape};
+pub use layout::FONT;
+pub use layout::Formula;
+use layout::{FACE, Shape};
 use serde_json::{Value, json};
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 use ttf_parser::{GlyphId, OutlineBuilder};
@@ -49,7 +51,10 @@ impl OutlineBuilder for Outline {
     }
 }
 /// The outline of one part, where y points down and one em has `size` units.
-fn path(shape: &Shape, x: f32, y: f32, size: f32) -> Option<Path> {
+pub fn has(c: char) -> bool {
+    FACE.glyph_index(c).is_some()
+}
+pub fn path(shape: &Shape, x: f32, y: f32, size: f32) -> Option<Path> {
     let mut outline = Outline {
         path: PathBuilder::new(),
         x,

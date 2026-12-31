@@ -1501,7 +1501,16 @@ fn loader_for(kind: &str) -> Option<&'static str> {
     })
 }
 
+/// A picture as PNG, large enough for a page.
+pub(crate) fn png(data: Value) -> Option<Vec<u8>> {
+    let kind = data["type"].as_str().and_then(loader_for)?;
+    let texture = decoded(data, kind, 2000, 2800)?;
+    Some(texture.save_to_png_bytes().to_vec())
+}
 pub(crate) fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Texture> {
+    decoded(data, kind, width, 360)
+}
+fn decoded(data: Value, kind: &str, width: i32, height: i32) -> Option<gdk::Texture> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data["base64"].as_str()?)
         .ok()?;
@@ -1516,7 +1525,9 @@ pub(crate) fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Text
             loader.set_size(1, 1);
             return;
         }
-        let scale = (width as f64 / w as f64).min(360.0 / h as f64).min(1.0);
+        let scale = (width as f64 / w as f64)
+            .min(height as f64 / h as f64)
+            .min(1.0);
         loader.set_size(
             ((w as f64 * scale) as i32).max(1),
             ((h as f64 * scale) as i32).max(1),

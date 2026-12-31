@@ -98,7 +98,7 @@ final class FormulaPicture: NSObject {
                 let request: [String: Any] = [
                     "items": part.map { ["tex": $0.look.tex, "display": $0.look.display] as [String: Any] },
                     "size": Double(look.size * zoom), "width": Double(first.room * zoom),
-                    "color": look.dark ? "#ffffff" : "#000000", "fonts": FormulaBook.fonts(for: part.map(\.look.tex))
+                    "color": look.dark ? "#ffffff" : "#000000", "fonts": SystemFonts.paths(for: part.map(\.look.tex).joined().filter { !$0.isASCII })
                 ]
                 guard let answer = try? core.decoded([Drawn?].self, "math", request), answer.count == part.count else { return nil }
                 return answer.map { item in
@@ -121,25 +121,6 @@ final class FormulaPicture: NSObject {
         wishes = []
         task = nil
         changed()
-    }
-
-    /// The core looks for fonts itself on a Mac. On iOS it has to be told where the fonts of the
-    /// words in a formula are.
-    nonisolated private static func fonts(for formulas: [String]) -> [String] {
-        #if os(iOS)
-        let words = formulas.joined().filter { !$0.isASCII }
-        guard !words.isEmpty else { return [] }
-        let base = CTFontCreateUIFontForLanguage(.system, 16, nil) ?? CTFontCreateWithName("Helvetica" as CFString, 16, nil)
-        var paths: Set<String> = []
-        for letter in Set(words).prefix(200) {
-            let text = String(letter) as CFString
-            let font = CTFontCreateForString(base, text, CFRange(location: 0, length: CFStringGetLength(text)))
-            if let address = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL { paths.insert(address.path) }
-        }
-        return paths.sorted()
-        #else
-        return []
-        #endif
     }
 }
 

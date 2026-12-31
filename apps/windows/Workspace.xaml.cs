@@ -424,6 +424,7 @@ public sealed partial class Workspace : UserControl
         files = [];
         folders = [];
         attachments = [];
+        askedTargets = null;
         bookmarks.Clear();
         // A page and the note references it was given never follow into another Vault.
         CloseSheet();
@@ -489,6 +490,7 @@ public sealed partial class Workspace : UserControl
         ConfigureExplorer();
         ConfigureTextSize();
         ConfigureScroll();
+        ConfigureOutline();
         ConfigureTabs();
         ConfigureContrast();
         ConfigureFocus();
@@ -626,6 +628,7 @@ public sealed partial class Workspace : UserControl
             Editor.IsReadOnly = false;
             var doc = Editor.TextDocument;
             bool same = previous != null && previous.Text == note.Text;
+            if (previous == null) askedTargets = null;
             if (settled != null && previous == null) KeepPast(settled);
             // The steps of Undo come back with a tab that was open before.
             bool returned = previous == null && ReturnPast(note);
@@ -718,7 +721,7 @@ public sealed partial class Workspace : UserControl
     {
         if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Cannot save");
         Schedule(autosave, Math.Clamp(prefs.AutoSaveDelay, 100, 5000));
-        Schedule(syntax, 180);
+        LookSoon();
     }
 
     // The provisional path of the last note that got its name, and that name. A menu may still hold the first.

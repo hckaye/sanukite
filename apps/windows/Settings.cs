@@ -606,6 +606,7 @@ public sealed partial class Workspace
     // The bindings write the first words of every control again, so the current ones follow.
     private void RefreshWords()
     {
+        listedTargets = null;
         ConfigureShortcuts();
         Bindings.Update();
         UpdateTitle();

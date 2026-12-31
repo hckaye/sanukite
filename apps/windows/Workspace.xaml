@@ -22,6 +22,7 @@
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#B3261E"/>
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
+                        <SolidColorBrush x:Key="MarkBrush" Color="#6BF5C542"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#7A4F01"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
@@ -46,6 +47,7 @@
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#FF9D94"/>
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
+                        <SolidColorBrush x:Key="MarkBrush" Color="#4DF5C542"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="#F5D48B"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
@@ -70,6 +72,7 @@
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="RemovedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="AddedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                        <SolidColorBrush x:Key="MarkBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.4"/>
                         <SolidColorBrush x:Key="WarningBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="SidebarBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
@@ -364,11 +367,48 @@
                         </Popup>
                     </Grid>
                 </Grid>
-                <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Visibility="Collapsed" Padding="12,0,12,10">
-                    <ScrollViewer>
+                <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Visibility="Collapsed" Padding="12,0,12,10" Background="{ThemeResource CanvasBrush}" BorderBrush="{ThemeResource RuleBrush}">
+                    <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <TextBlock Text="{x:Bind local:UiText.Get('Outline')}" Style="{StaticResource Group}"/>
+                    <!-- The arrows move along the list. The selected row is the part that is on the screen. -->
+                    <ListView x:Name="Outline" Grid.Row="1" MaxHeight="240" IsItemClickEnabled="True" ItemClick="ChooseHeading" SingleSelectionFollowsFocus="False" AutomationProperties.Name="{x:Bind local:UiText.Get('Outline')}">
+                        <ListView.Resources>
+                            <ResourceDictionary>
+                                <ResourceDictionary.ThemeDictionaries>
+                                    <ResourceDictionary x:Key="Light">
+                                        <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#E3EFEA"/>
+                                        <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#057253"/>
+                                        <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#057253"/>
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="Default">
+                                        <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#26443B"/>
+                                        <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#7AE0BA"/>
+                                        <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#7AE0BA"/>
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="HighContrast">
+                                        <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="{ThemeResource SystemColorWindowColor}"/>
+                                        <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="{ThemeResource SystemColorHotlightColor}"/>
+                                        <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="{ThemeResource SystemColorHotlightColor}"/>
+                                    </ResourceDictionary>
+                                </ResourceDictionary.ThemeDictionaries>
+                            </ResourceDictionary>
+                        </ListView.Resources>
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="MinHeight" Value="32"/>
+                                <Setter Property="Padding" Value="8,0,8,0"/>
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:Row">
+                                <TextBlock Text="{x:Bind Title}" Margin="{x:Bind Indent}" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="OutlineEmpty" Grid.Row="1" Visibility="Collapsed" Text="{x:Bind local:UiText.Get('The headings of this note appear here.')}" FontSize="12" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}" Margin="8,6,8,6"/>
+                    <ScrollViewer Grid.Row="2">
                         <StackPanel>
-                            <TextBlock Text="{x:Bind local:UiText.Get('Outline')}" Style="{StaticResource Group}"/>
-                            <StackPanel x:Name="Outline" Spacing="2"/>
                             <TextBlock Text="{x:Bind local:UiText.Get('Links')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="Links" Spacing="2"/>
                             <TextBlock x:Name="ReferenceTitle" Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
@@ -379,6 +419,7 @@
                             </Expander>
                         </StackPanel>
                     </ScrollViewer>
+                    </Grid>
                 </Border>
                 <ContentControl x:Name="RightDivider" Grid.Column="1" Style="{StaticResource SidebarDivider}"
                                 HorizontalAlignment="Left" Margin="-5,0,0,0" AutomationProperties.Name="{x:Bind local:UiText.Get('Resize outline and links')}"/>

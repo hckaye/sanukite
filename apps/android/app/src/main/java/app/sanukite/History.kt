@@ -1,5 +1,6 @@
 package app.sanukite
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -126,13 +127,9 @@ private fun ColumnScope.VersionDetails(d: Desk, version: Version, title: String,
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(noteName(version.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        TextButton(back) { Text(tr("Back to list")) }
-    }
+    BackHandler { back() }
+    PanelTitle(title, d::closePanel, back)
+    Text(noteName(version.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({ d.returnTo(version) }, enabled = !d.busy && now.let { it != null && it.text != version.text }) {

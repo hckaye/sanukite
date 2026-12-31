@@ -48,6 +48,76 @@ internal fun touchedBlock(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
         after = lines.after + text.substring(end, last))
 }
 
+/** Where [places] of a text are after another program or device changed it. A place stays in its line, also when lines
+ *  were put in or taken out before it, and at its words where only other words of the line changed. */
+internal fun carried(before: String, after: String, places: List<Int>): List<Int> {
+    val edit = propertyEdit(before, after)
+    if (edit.start == edit.end && edit.value.isEmpty()) return places
+    val first = before.lineStart(edit.start)
+    val last = before.lineEnd(edit.end)
+    val more = after.length - before.length
+    val old = before.substring(first, last).split('\n')
+    val new = after.substring(first, last + more).split('\n')
+    fun starts(lines: List<String>): IntArray {
+        var at = first
+        return IntArray(lines.size) { line -> at.also { at += lines[line].length + 1 } }
+    }
+    val (from, to) = starts(old) to starts(new)
+    val same = commonLines(old, new)
+    /** The same place in other words: behind what changed, or as far from the end as before. */
+    fun within(was: String, now: String, at: Int) = propertyEdit(was, now).map(at).coerceIn(0, now.length)
+    return places.map { place ->
+        if (place < first) return@map place
+        if (place > last) return@map place + more
+        val line = from.binarySearch(place).let { if (it >= 0) it else -it - 2 }
+        if (same[line] >= 0) return@map to[same[line]] + place - from[line]
+        // The lines between two that stayed are other ones now.
+        val above = (line downTo 0).firstOrNull { same[it] >= 0 } ?: -1
+        val below = (line until old.size).firstOrNull { same[it] >= 0 } ?: old.size
+        val top = if (above < 0) 0 else same[above] + 1
+        val bottom = if (below == old.size) new.size else same[below]
+        when {
+            // They are gone, and the line after them is the next best place.
+            top == bottom -> if (top < new.size) to[top] else (last + more + 1).coerceAtMost(after.length)
+            bottom - top == below - above - 1 -> (top + line - above - 1).let { to[it] + within(old[line], new[it], place - from[line]) }
+            else -> to[top] + within(old.subList(above + 1, below).joinToString("\n"), new.subList(top, bottom).joinToString("\n"),
+                place - from[above + 1])
+        }
+    }
+}
+
+/** For each line the one that it is in the other text, or -1. The most lines that both have in the same order count. */
+private fun commonLines(old: List<String>, new: List<String>): IntArray {
+    val pairs = IntArray(old.size) { -1 }
+    // So many changed lines are another text.
+    if (old.size.toLong() * new.size > 1_000_000) return pairs
+    val wide = new.size + 1
+    val most = IntArray((old.size + 1) * wide)
+    for (a in old.indices.reversed()) for (b in new.indices.reversed())
+        most[a * wide + b] = if (old[a] == new[b]) most[(a + 1) * wide + b + 1] + 1
+            else maxOf(most[(a + 1) * wide + b], most[a * wide + b + 1])
+    var a = 0
+    var b = 0
+    while (a < old.size && b < new.size) when {
+        old[a] == new[b] -> pairs[a++] = b++
+        most[(a + 1) * wide + b] >= most[a * wide + b + 1] -> a++
+        else -> b++
+    }
+    return pairs
+}
+
+/** Where a note begins below its properties, so that they are drawn and not shown as source. */
+internal fun afterProperties(text: String): Int {
+    if (text.substring(0, text.lineEnd(0)).trimEnd() != "---") return 0
+    var at = text.lineEnd(0) + 1
+    while (at < text.length) {
+        val end = text.lineEnd(at)
+        if (text.substring(at, end).trimEnd().let { it == "---" || it == "..." }) return minOf(end + 1, text.length)
+        at = end + 1
+    }
+    return 0
+}
+
 /** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
 internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLines? {
     val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
@@ -173,6 +243,10 @@ internal class TabTexts(private val limit: Int = 4_000_000) {
 }
 
 interface MarkRange { val start: Int; val end: Int }
+
+/** The nearest one that begins after a place, or before it on the way [back]. */
+internal fun <T : MarkRange> List<T>.beside(place: Int, back: Boolean): T? =
+    if (back) filter { it.start < place }.maxByOrNull { it.start } else filter { it.start > place }.minByOrNull { it.start }
 
 /** Interval tree over parser ranges. A long outer quote or code block can start
  * far above the viewport, so a binary search on start offsets alone is insufficient. */

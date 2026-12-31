@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -121,7 +122,8 @@ private fun PropertyDialog(d: Desk, editor: NativeEditor, source: PropertySource
             finally { saving = false }
         }
     }
-    AlertDialog(onDismissRequest = close,
+    // A tap beside it does not throw away what was typed.
+    AlertDialog(onDismissRequest = close, properties = DialogProperties(dismissOnClickOutside = false),
         title = { Text(when {
             removing -> tr("Delete property “{0}”?", original?.name)
             original == null -> tr("Add property")

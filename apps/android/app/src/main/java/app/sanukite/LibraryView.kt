@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -47,13 +48,32 @@ internal enum class FileAction(val label: String, val menu: String = label) {
     NOTE("New note"), FOLDER("New folder"), RENAME("Rename", "Rename…"), MOVE("Move to…"), DELETE("Delete", "Delete…")
 }
 
+/** The names that fit a typed text. A vault can have thousands, so they are looked through beside the main thread, and the
+ *  rows of the text before stay until then. */
+@Composable
+private fun namesFor(paths: List<String>, typed: String, name: (String) -> String): List<String> {
+    val found by produceState(paths, paths, typed) {
+        value = if (typed.isBlank()) paths else withContext(Dispatchers.Default) { paths.namedLike(typed, name) }
+    }
+    return if (typed.isBlank()) paths else found
+}
+
+/** Shows that something takes its time, once it has taken some. Its place stays, so that nothing below it jumps. */
+@Composable
+private fun Waiting(working: Boolean) {
+    var long by remember { mutableStateOf(false) }
+    LaunchedEffect(working) {
+        if (working) delay(300)
+        long = working
+    }
+    Box(Modifier.fillMaxWidth().height(4.dp)) { if (long) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+}
+
 @Composable
 internal fun PathPicker(title: String, paths: List<String>, default: String, close: () -> Unit,
                         notes: Boolean = false, create: Boolean = false, choose: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val choices = remember(paths, default, query) {
-        paths.namedLike(query) { noteName(it).ifEmpty { default } }
-    }
+    val choices = namesFor(paths, query) { noteName(it).ifEmpty { default } }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             SearchBox(if (notes) tr("Search notes") else tr("Search folders"), query) { query = it }
@@ -347,16 +367,20 @@ internal suspend fun LazyListState.show(at: Int) {
 private fun LazyListState.rowAt(y: Float) =
     layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
 
+/** The field above a list whose rows the arrows choose. A screen reader stays in the field, so the field tells it the
+ *  row that is [chosen]. */
 @Composable
 internal fun ResultField(label: String, value: String, change: (String) -> Unit, focus: FocusRequester,
-                         step: (Int) -> Unit, submit: () -> Unit, escape: () -> Unit,
+                         step: (Int) -> Unit, submit: () -> Unit, escape: () -> Unit, chosen: String = "",
                          trailing: @Composable () -> Unit = {}) {
     var edit by remember { mutableStateOf(TextFieldValue(value, TextRange(0, value.length))) }
     val field = if (edit.text == value) edit else TextFieldValue(value, TextRange(0, value.length))
     OutlinedTextField(field, {
         edit = it
         if (it.text != value) change(it.text)
-    }, singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent {
+    }, singleLine = true, modifier = Modifier.fillMaxWidth().semantics {
+        if (chosen.isNotEmpty()) stateDescription = chosen
+    }.focusRequester(focus).onPreviewKeyEvent {
         val event = it.nativeKeyEvent
         if (event.action != KeyEvent.ACTION_DOWN || edit.composition != null) return@onPreviewKeyEvent false
         when (event.keyCode) {
@@ -376,8 +400,8 @@ internal fun ResultField(label: String, value: String, change: (String) -> Unit,
 @Composable
 internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, SearchPosition) -> Unit) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(sheet) {
-        if (sheet && d.focusSearch) {
+    LaunchedEffect(sheet, d.focusSearch, d.panel) {
+        if (d.focusSearch && sheet == (d.panel == Panel.NOTES)) {
             focus.requestFocus()
             d.focusSearch = false
         }
@@ -412,22 +436,24 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                 val collapse = d.collapsedFolders.isEmpty()
                 DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
                     onClick = { expanded = false; d.collapseAll(collapse) })
-                DropdownMenuItem(text = { Text(tr("Refresh")) }, onClick = { expanded = false; d.refreshLibrary() })
+                DropdownMenuItem(text = { Text(tr("Refresh")) }, onClick = { expanded = false; d.refreshFiles() })
                 DropdownMenuItem(text = { Text(tr("HTML apps and source")) }, onClick = { expanded = false; d.listSources() })
             }
         }
+        if (sheet) Action(tr("Close"), Icons.Default.Close, d::closePanel)
     }
-    val query = d.query
-    val page = d.searchPage
+    // What the rows answer to. The field can be ahead of it.
+    val (query, page) = d.found
     val hits = d.hits
     val next = d.nextPage
     val searching = query.isNotBlank()
     val folders = d.folderPaths
     val collapsed = d.collapsedFolders
-    val rows = if (searching) remember(hits) { hits.map { Entry(it.path, hit = it) } }
-    else key(d.vaultName) {
-        val library by produceState<Library?>(null, hits, folders) {
-            value = withContext(Dispatchers.Default) { Library(hits, folders) }
+    // The whole list stays ready behind a search.
+    val whole = key(d.vaultName) {
+        val notes = d.allNotes
+        val library by produceState<Library?>(null, notes, folders) {
+            value = withContext(Dispatchers.Default) { Library(notes, folders) }
         }
         val visible by produceState<List<Entry>>(emptyList(), library, collapsed) {
             val current = library ?: return@produceState
@@ -435,22 +461,23 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         }
         visible
     }
+    val rows = if (searching) remember(hits) { hits.map { Entry(it.path, hit = it) } } else whole
     // The first result is chosen at once. In the whole list the arrows choose, beginning at the open note.
     var selected by remember(d.vaultName, query, page) { mutableIntStateOf(if (searching) 0 else -1) }
     var accept by remember(d.vaultName) { mutableStateOf<Pair<String, SearchPage>?>(null) }
     val navigation = rememberCoroutineScope()
-    ResultField(tr("Search notes"), query, d::search, focus, step = { direction ->
+    ResultField(tr("Search notes"), d.query, d::search, focus, step = { direction ->
         if (rows.isNotEmpty()) {
             val from = if (selected in rows.indices) selected else rows.indexOfFirst { it.path == d.note.path }
             selected = if (from < 0) (if (direction > 0) 0 else rows.lastIndex) else (from + direction).mod(rows.size)
             navigation.launch { list.show(selected) }
         }
     }, submit = { if (d.query.isNotBlank() || selected >= 0) accept = d.query to d.searchPage },
-        escape = d::closePanel) {
-            if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
-            else IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
+        escape = d::closePanel, chosen = rows.getOrNull(selected)?.let { it.title + "\n" + it.parent }.orEmpty().trim()) {
+            if (d.query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
+            else IconButton({ d.refreshFiles() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
     }
-    if (d.indexing || d.searchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    Waiting(d.indexing || d.searchLoading)
     if (searching) {
         val error = d.searchError
         if (error != null) {
@@ -462,7 +489,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         if (error == null && (page.previous != null || next != null)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ page.previous?.let(d::turnPage) }, enabled = page.previous != null) { Text(tr("Previous")) }
-                Text(if (d.searchLoading && hits.isEmpty()) tr("Searching…") else page.range(hits.size),
+                Text(page.range(hits.size),
                     Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                 TextButton({ next?.let(d::turnPage) }, enabled = next != null) { Text(tr("Next")) }
             }
@@ -501,10 +528,8 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         if (!searching) selected = -1
         if (row.folder) { d.toggleFolder(row.path); return }
         val top = list.firstVisibleItemIndex
-        if (d.query == query && d.searchPage === page) {
-            open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
-                rows.getOrNull(top)?.path))
-        }
+        open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
+            rows.getOrNull(top)?.path))
     }
     // Enter may arrive before a short query finishes. Wait only for this query and page.
     LaunchedEffect(accept, d.searchLoading, d.indexing, rows, page, query) {
@@ -512,11 +537,14 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         if (d.searchLoading || d.indexing) return@LaunchedEffect
         accept = null
         if (d.searchError == null && requested.first == query && requested.second === page) {
-            rows.getOrNull(selected)?.let(::choose)
+            val row = rows.getOrNull(selected) ?: return@LaunchedEffect
+            choose(row)
+            // The keys go on in the text.
+            if (!row.folder) d.focusText()
         }
     }
     if (!searching && d.emptyVault) EmptyVault(d)
-    val nothing = searching && d.searchError == null && !d.searchLoading && !d.indexing && hits.isEmpty()
+    val nothing = searching && d.searchError == null && !d.indexing && hits.isEmpty()
     // The gesture below keeps its first look at this, so it stays the same one for every vault.
     var moving by remember { mutableStateOf<Moving?>(null) }
     val shown by rememberUpdatedState(rows)
@@ -565,6 +593,9 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     }
 }
 
+/** What "Open note" offers for a typed text, and the name of the note that can be made of it. */
+private class Choices(val typed: String, val listed: Boolean, val paths: List<String>, val name: String?)
+
 /** Goes to a note by its name. A name that no note has makes one. */
 @Composable
 internal fun ColumnScope.OpenNote(d: Desk) {
@@ -573,26 +604,44 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     val aliases by produceState(emptyMap<String, List<String>>(), d.vaultName) { value = d.aliases() }
     val recent = remember { d.recentPaths }
     val notes = d.notePaths
-    val found = remember(query, notes, aliases) { openChoices(query, recent, notes, aliases) }
-    val name = remember(query, notes, aliases, d.listed) { if (d.listed) nameToCreate(query, notes, aliases) else null }
-    var selected by remember(query) { mutableIntStateOf(0) }
+    val listed = d.listed
+    val offer by produceState<Choices?>(null, query, notes, aliases, listed) {
+        value = withContext(Dispatchers.Default) {
+            Choices(query, listed, openChoices(query, recent, notes, aliases), if (listed) nameToCreate(query, notes, aliases) else null)
+        }
+    }
+    val found = offer?.paths.orEmpty()
+    val name = offer?.name
+    var selected by remember(offer?.typed) { mutableIntStateOf(0) }
     val rows = found.size + if (name != null) 1 else 0
     fun choose(at: Int) {
         if (d.busy) return
         val path = found.getOrNull(at)
         if (path != null) d.go(path) else if (name != null) d.createNote(name)
     }
+    // Enter can come before the answer to the last letter.
+    var accept by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(accept, offer) {
+        val typed = accept ?: return@LaunchedEffect
+        val now = offer
+        if (now == null || now.typed != typed || !now.listed) return@LaunchedEffect
+        accept = null
+        choose(selected)
+        d.focusText()
+    }
     PanelTitle(tr("Open note"), d::closePanel)
     LaunchedEffect(Unit) { focus.requestFocus() }
     val list = rememberLazyListState()
-    LaunchedEffect(selected, query) {
+    LaunchedEffect(selected, offer) {
         if (rows > 0) list.show(selected)
     }
     ResultField(tr("Note name or alias"), query, { query = it }, focus,
-        step = { if (rows > 0) selected = (selected + it).mod(rows) }, submit = { choose(selected) }, escape = d::closePanel) {
+        step = { if (rows > 0) selected = (selected + it).mod(rows) }, submit = { accept = query }, escape = d::leavePanel,
+        chosen = found.getOrNull(selected)?.let { Entry(it).title + "\n" + Entry(it).parent }?.trim()
+            ?: name?.let { tr("Create “{0}”", it) }.orEmpty()) {
         if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { query = "" }
     }
-    if (d.busy || !d.listed) LinearProgressIndicator(Modifier.fillMaxWidth())
+    Waiting(d.busy || !d.listed)
     @Composable fun row(title: String, subtitle: String, at: Int) = Column(Modifier.fillMaxWidth()
         .background(if (at == selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
         .clickable { choose(at) }.semantics { this.selected = at == selected }
@@ -605,7 +654,7 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state = list) {
         itemsIndexed(found, key = { _, path -> path }) { at, path -> row(Entry(path).title, Entry(path).parent, at) }
         if (name != null) item { row(tr("Create “{0}”", name), "", found.size) }
-        else if (found.isEmpty() && d.listed) item {
+        else if (found.isEmpty() && offer?.listed == true) item {
             EmptyPlace(if (d.emptyVault) tr("No notes yet. Start writing: the first line becomes the name of the note.") else tr("No results"),
                 Modifier.fillParentMaxSize())
         }
@@ -617,16 +666,10 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     val template = d.panel == Panel.TEMPLATES
     val paths = if (template) d.templates else d.bookmarks
     var query by rememberSaveable(d.panel) { mutableStateOf("") }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (template) tr("Insert template") else tr("Bookmarks"), Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge)
-        Action(tr("Close"), Icons.Default.Close, d::closePanel)
-    }
+    PanelTitle(if (template) tr("Insert template") else tr("Bookmarks"), d::closePanel)
     if (paths.size > 1) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
         label = { Text(tr("Search notes")) }, leadingIcon = { Icon(Icons.Default.Search, null) })
-    val rows = remember(paths, query) {
-        if (paths.size <= 1) paths else paths.namedLike(query, ::noteName)
-    }
+    val rows = namesFor(paths, if (paths.size > 1) query else "", ::noteName)
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (template && d.templatesNowhere) {
         Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -757,10 +800,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
         }
     }
     if (vertical) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("All open tabs"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            Action(tr("New note"), Icons.Default.Add) { d.go() }
-        }
+        PanelTitle(tr("All open tabs"), d::closePanel) { Action(tr("New note"), Icons.Default.Add) { d.go() } }
         LazyColumn(state = state, content = content)
     } else LazyRow(state = state, content = content)
 }

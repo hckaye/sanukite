@@ -856,6 +856,132 @@ class DeskTest {
         }
     }
 
+    @Test fun aCalloutFoldsWithoutAChangeToTheNoteAndCommentsAreNotRead() {
+        val text = "前\n\n> [!tip]-\n> 中身\n>\n> 次\n\n%%\n私用\n%%\n\n終わり\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun height(part: String) = onMain { editor.layout?.let { lines ->
+                val line = lines.getLineForOffset(text.indexOf(part))
+                lines.getLineBottom(line) - lines.getLineTop(line)
+            } ?: -1 }
+            try {
+                onMain { desk.mode = Mode.READ }
+                until("the folded lines", 10) { height("> 中身") == 0 && height(">\n") == 0 && height("私用") == 0 && height("終") > 0 }
+                assertTrue(onMain { editor.text.getSpans(0, text.length, CapitalSpan::class.java).size == 1 })
+                onMain { editor.setSelection(text.indexOf("[!tip]")); assertTrue(editor.activate()) }
+                until("the open lines", 10) { height("> 中身") > 0 && height(">\n") > 0 }
+                onMain { assertTrue(editor.activate()) }
+                until("the folded lines again", 10) { height("> 中身") == 0 }
+                onMain { desk.mode = Mode.LIVE; editor.requestFocus(); editor.setSelection(text.indexOf("終")) }
+                until("the comment", 10) { height("私用") > 0 && height("> 中身") == 0 }
+                onMain { editor.setSelection(text.indexOf("次")) }
+                until("the callout around the caret", 10) { height("> 中身") > 0 }
+                onMain { editor.setSelection(text.indexOf("終")) }
+                until("the callout without it", 10) { height("> 中身") == 0 }
+                onMain { desk.findOpen = true }
+                until("everything that can be found", 10) { height("> 中身") > 0 }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally { onMain { desk.findOpen = false; desk.mode = mode } }
+        }
+    }
+
+    @Test fun theReadingViewCanBeCopiedAndMovesWithTheKeys() {
+        val text = "# 題\n\n**太字**の文。[[先]]\n\n" + (1..200).joinToString("\n\n") { "段落 $it" } + "\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun press(key: Int) = onMain { editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)) }
+            try {
+                onMain { desk.mode = Mode.READ; editor.requestFocus() }
+                until("the hidden marks", 10) { onMain { editor.text.getSpans(0, 1, HiddenSpan::class.java).isNotEmpty() } }
+                val at = text.indexOf("**")
+                onMain {
+                    editor.setSelection(at, text.indexOf("文。") + 2)
+                    assertTrue(editor.onTextContextMenuItem(android.R.id.copy))
+                    val copied = editor.context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                    assertEquals("太字の文。", copied?.getItemAt(0)?.text.toString())
+                }
+                assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN))
+                until("the next page", 10) { onMain { editor.scrollY > 0 } }
+                assertTrue(press(KeyEvent.KEYCODE_MOVE_HOME))
+                until("the start", 10) { onMain { editor.scrollY == 0 } }
+                // Nothing that is typed or pasted reaches the note.
+                onMain { editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)); editor.onTextContextMenuItem(android.R.id.paste) }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun aSearchGivesWayToTheNoteAndComesBackWithIt() {
+        val word = "合言葉" + UUID.randomUUID().toString().take(8)
+        withNote("前の本文\n") { desk, _, file ->
+            val folder = onMain { desk.note.path.substringBeforeLast('/', "") }
+            val other = File(file.parentFile, "$word.md")
+            other.writeText("本文\n")
+            val path = childPath(folder, other.name)
+            val first = onMain { desk.note.path }
+            try {
+                onMain { desk.refreshLibrary() }
+                until("the index") { onMain { !desk.indexing && path in desk.notePaths } }
+                onMain { desk.showNotes(search = false, term = word) }
+                until("the result") { onMain { desk.found.first == word && desk.hits.any { it.path == path } } }
+                onMain {
+                    desk.search(word + "無")
+                    assertTrue("The rows stay until the next answer", desk.hits.any { it.path == path })
+                }
+                until("the empty answer") { onMain { desk.found.first == word + "無" && desk.hits.isEmpty() } }
+                onMain { desk.search(word) }
+                until("the result again") { onMain { desk.found.first == word && !desk.searchLoading } }
+                val sheet = onMain { desk.panel == Panel.NOTES }
+                onMain { desk.go(path, SearchPosition(word, desk.found.second, 0, 0, sheet, path)) }
+                until("the note") { onMain { !desk.busy && desk.note.path == path } }
+                assertEquals("", onMain { desk.query })
+                onMain { desk.back() }
+                until("the search") { onMain { !desk.busy && desk.note.path == first && desk.query == word && desk.hits.any { it.path == path } } }
+                assertEquals(sheet, onMain { desk.panel == Panel.NOTES })
+            } finally {
+                onMain { desk.search(""); desk.closePanel() }
+                other.delete()
+            }
+        }
+    }
+
+    @Test fun aStepBackLeavesAPageForTheSheetThatLedToIt() {
+        started { desk ->
+            onMain {
+                desk.panel = Panel.SETTINGS
+                desk.panel = Panel.ABOUT
+                desk.panel = Panel.LICENCES
+            }
+            for (panel in listOf(Panel.ABOUT, Panel.SETTINGS, Panel.CLOSED)) {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(500)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                until(panel.name, 10) { onMain { desk.panel == panel } }
+            }
+        }
+    }
+
+    @Test fun aChangeFromOutsideKeepsTheCaretAtItsWordsAndTheStepsToUndo() {
+        withNote("一\n二番\n") { desk, editor, file ->
+            onMain { editor.setSelection(editor.length()); editor.append("三"); editor.snapshot() }
+            until("the saved note") { onMain { !desk.dirty } && file.readText() == "一\n二番\n三" }
+            onMain { editor.setSelection(4); desk.recoveries() }
+            until("the versions") { onMain { desk.panel == Panel.RECOVERY } }
+            // Returning to a version takes the same way as a change that sync brings.
+            onMain { desk.returnTo(Version(desk.note.path, "零\n一\n二番\n三\n四")) }
+            until("the other text") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "零\n一\n二番\n三\n四" } }
+            assertEquals("Still behind the same word", 6, onMain { editor.selectionStart })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("一\n二番\n三", onMain { editor.text.toString() })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("The steps before it are still there", "一\n二番\n", onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun aLinkIsMarkedUntilItsNoteExists() {
         val target = "未作成-" + UUID.randomUUID()
         withNote("[[$target]]\n") { desk, _, file ->
@@ -909,11 +1035,12 @@ class DeskTest {
         started { desk ->
             assertEquals("The last note opens again", path, onMain { desk.note.path })
             onMain { desk.trash() }
-            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            // A tab beside it takes its place, or a blank note.
+            until("the deletion") { onMain { !desk.busy && desk.note.path != path && path !in desk.tabs } }
         }
         started { desk ->
             assertEquals("", onMain { desk.problem })
-            assertEquals("", onMain { desk.note.version })
+            assertTrue(onMain { desk.note.path != path })
             val preview = runBlocking {
                 assertTrue(path in desk.missingNotes())
                 desk.missingNote(path)
@@ -924,6 +1051,60 @@ class DeskTest {
             assertEquals(preview, onMain { desk.note })
             assertTrue(path !in runBlocking { desk.missingNotes() })
         }
+    }
+
+    @Test fun aNoteThatIsGoneSaysSoAndATabThatComesBackHasItsPlace() {
+        val folder = "消失-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(files, folder).mkdirs()
+            val paths = listOf("一", "二", "三").map { "$folder/$it.md" }
+            fun open(path: String) {
+                onMain { desk.go(path) }
+                until("the way to $path") { onMain { !desk.busy } }
+            }
+            for (path in paths) {
+                File(files, path).writeText("---\na: b\n---\n本文\n")
+                open(path)
+                assertEquals(path, onMain { desk.note.path })
+                assertEquals("The caret is below the properties", 13, onMain { desk.cursor })
+            }
+            onMain { desk.closeTab(paths[1]) }
+            until("the closed tab") { onMain { !desk.busy && paths[1] !in desk.tabs } }
+            onMain { desk.reopenTab() }
+            until("the tab again") { onMain { !desk.busy && desk.note.path == paths[1] } }
+            assertEquals(paths, onMain { desk.tabs.filter { it.startsWith(folder) } })
+            File(files, paths[2]).delete()
+            open(paths[2])
+            assertEquals(tr("“{0}” was deleted.", "三") to "", onMain { desk.news?.text to desk.problem })
+            assertEquals(paths[1], onMain { desk.note.path })
+            assertTrue(onMain { paths[2] !in desk.tabs })
+            for (path in paths.take(2)) {
+                onMain { desk.trash(path) }
+                until("the deletion of $path") { onMain { !desk.busy && path !in desk.tabs } }
+            }
+            File(files, folder).deleteRecursively()
+        }
+    }
+
+    @Test fun whatWasTypedToMergeStaysAfterARestart() {
+        val file = File(instrumentation.targetContext.noBackupFilesDir, "merges/試験-${UUID.randomUUID()}.json")
+        val open = listOf("a" to "海.md", "b" to "山.md")
+        with(Merges(file)) {
+            show(open, read())
+            assertFalse(changed)
+            put("a", "海.md", "合わせた\n文")
+            assertTrue(changed)
+            write(take())
+            assertFalse(changed)
+        }
+        with(Merges(file)) {
+            show(open, read())
+            assertEquals("合わせた\n文" to null, this["a"] to this["b"])
+            remove("a")
+            write(take())
+        }
+        assertFalse(file.exists())
     }
 
     @Test fun goingBackPassesOverADeletedNoteAndFindsARenamedOne() {
@@ -952,7 +1133,9 @@ class DeskTest {
             back()
             assertEquals(onMain { desk.problem }, "$folder/夜明け.md", onMain { desk.note.path })
             onMain { desk.trash() }
-            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            until("the tab beside it") { onMain { !desk.busy && desk.note.path == "$folder/夜.md" } }
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && "$folder/夜.md" !in desk.tabs } }
             File(files, folder).deleteRecursively()
         }
     }
@@ -1011,9 +1194,11 @@ class DeskTest {
             assertEquals("# 手元の内容\n", onMain { desk.note.text })
             assertEquals("# ほかのアプリの内容\n", file.readText())
             assertEquals(emptyList<String>(), drafts())
-            onMain { desk.trash() }
-            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
-            file.delete()
+            val copy = onMain { desk.note.path }
+            for (name in listOf(copy, path)) {
+                onMain { desk.trash(name) }
+                until("the deletion of $name") { onMain { !desk.busy && name !in desk.tabs } }
+            }
         }
     }
 

@@ -62,6 +62,45 @@ class EditingTest {
         assertNull(texts.take("e.md"))
     }
 
+    @Test fun aPlaceStaysAtItsWordsWhenAnotherProgramChangesTheText() {
+        /** The bar is the place. */
+        fun check(before: String, after: String) {
+            val (one, two) = before.indexOf('|') to after.indexOf('|')
+            assertEquals(after, two, carried(before.replace("|", ""), after.replace("|", ""), listOf(one)).single())
+        }
+        check("一\n二|番\n三", "新\n一\n二|番\n三")
+        check("一\n二|番\n三", "二|番\n三")
+        check("一\n二\n三|\n四", "一\n別\n二\n三|\n四 続き")
+        check("一\n二 と 三|つ\n四", "零\n一\n二 か と 三|つ\n四\n五")
+        check("|一\n二", "|一\n二\n三")
+        check("一\n二|", "零\n一\n二|")
+        // A line that is gone leaves the place to the one after it.
+        check("一\n消え|る\n三", "零\n一\n|三")
+        check("一\n消え|る", "零\n一|")
+        // Two lines that changed are still these two.
+        check("一\n朝 の 海\n夜 の 山|道\n四", "一\n昼 の 海\n今夜 の 山|道\n四\n五")
+        assertEquals(listOf(0, 3), carried("abc", "abc", listOf(0, 3)))
+        assertEquals(listOf(0, 0), carried("abc", "", listOf(1, 3)))
+        val long = List(1000) { "行 $it" }
+        val place = long.take(800).sumOf { it.length + 1 }
+        val now = long.filterIndexed { at, _ -> at % 7 != 0 }.joinToString("\n")
+        assertTrue(now.startsWith("行 800\n", carried(long.joinToString("\n"), now, listOf(place)).single()))
+        assertEquals("Other texts of any size end soon", 2, carried("a\n".repeat(9000), "b\n".repeat(9000), listOf(4, 5)).size)
+    }
+
+    @Test fun aNoteBeginsBelowItsProperties() {
+        assertEquals("---\na: b\n---\n".length, afterProperties("---\na: b\n---\n\n本文"))
+        assertEquals("---\na: b\n...".length, afterProperties("---\na: b\n..."))
+        assertEquals(listOf(0, 0, 0, 0), listOf("", "本文\n---\n", "---\n一\n", "----\na\n---\n").map(::afterProperties))
+    }
+
+    @Test fun aMergedTextStaysUntilItsConflictIsResolved() {
+        val texts = mapOf("1" to Merged("海.md", "一"), "2" to Merged("山.md", "二"), "3" to Merged("川.md", "三"))
+        val open = listOf("1" to "海.md", "9" to "山.md", "8" to "空.md")
+        assertEquals("One that came anew for the file has it as well", mapOf("1" to texts["1"], "9" to texts["2"]), texts.forConflicts(open))
+        assertEquals(emptyMap<String, Merged>(), texts.forConflicts(emptyList()))
+    }
+
     @Test fun undoPasteAndDisjointReplacementsRetainBothUntouchedEnds() {
         val buffer = EditBuffer().apply { load("0123456789") }
         buffer.changed(3, 4, 0, 6)
@@ -316,7 +355,8 @@ class ReadingTest {
     }
 
     @Test fun anEmbeddedNoteShowsNoMarks() {
-        val reading = readingMarks(properties, propertySpans, propertyHidden, propertyLink, emptyList())
+        val reading = readingMarks(properties, propertySpans, propertyHidden, propertyLink, emptyList(),
+            listOf(embed(properties, "![[次]]", "次")))
         val shown = excerpt(properties, Structure(emptyList(), emptyList(), emptyList(), targets = propertyLink, reading = reading))
         assertEquals("題 印\n\nlet a\n[ ] 一\n- 次", shown.text)
         fun of(kind: String) = shown.marks.filter { it.kind == kind }.map { shown.text.substring(it.start, it.end) }
@@ -339,9 +379,74 @@ class ReadingTest {
         assertEquals(listOf("| **a** |", "|--|", "| ![[b]] |"), tableLines(shown.text, shown.tables.single()).map { shown.text.substring(it) })
     }
 
+    /** What the core says of a source that embeds something, with the name in it that a person reads. */
+    private fun embed(text: String, source: String, name: String): Embed {
+        val start = text.indexOf(source)
+        val at = start + source.lastIndexOf(name)
+        return Embed(start, start + source.length, at, at + name.length)
+    }
+
     @Test fun aPictureInsideAnEmbeddedNoteIsItsName() {
-        for ((source, name) in listOf("![[次#今週|先]]" to "次#今週", "![[海.png|200]]" to "海.png", "![絵](a.png)" to "絵", "![](b.png)" to "b.png"))
-            assertEquals(source, name, embedName("前${source}後", NoteLink("", 1, 1 + source.length)).let { "前${source}後".substring(it.first, it.second) })
+        for ((source, name) in listOf("![[次#今週|先]]" to "先", "![[海.png|200]]" to "海.png", "![絵](a.png)" to "絵", "![](b.png)" to "b.png")) {
+            val text = "前${source}後"
+            val target = if ("png" in source) "a.png" else "次"
+            val reading = readingMarks(text, emptyList(), emptyList(), listOf(NoteLink(target, 1, 1 + source.length)), emptyList(), listOf(embed(text, source, name)))
+            assertEquals(source, "前${name}後", excerpt(text, Structure(emptyList(), emptyList(), emptyList(), reading = reading)).text)
+        }
+    }
+
+    @Test fun whatIsEmbeddedStandsAsItsNameAndOnlyAPictureCanBeMissing() {
+        val text = "![[海.png|200]] ![[報告.pdf]]\n"
+        val links = listOf("![[海.png|200]]" to "海.png", "![[報告.pdf]]" to "報告.pdf").map { (source, target) ->
+            at(text, source).let { NoteLink(target, it.first, it.second) } }
+        val embeds = listOf(embed(text, "![[海.png|200]]", "海.png"), embed(text, "![[報告.pdf]]", "報告.pdf"))
+        for (marks in listOf(readingMarks(text, emptyList(), emptyList(), links, emptyList(), embeds),
+            liveMarks(text, emptyList(), emptyList(), links, embeds))) {
+            fun of(kind: String) = marks.filter { it.kind == kind }.map { text.substring(it.start, it.end) }
+            assertEquals(listOf("![[", "![[", "]]"), of("hidden"))
+            assertEquals(listOf("|200]]"), of("tail"))
+        }
+    }
+
+    @Test fun aCommentIsLeftOutOfWhatIsReadAndMutedWhereItIsWritten() {
+        val text = "海 %%山%% と\n%%\n中\n\n次\n%%\n終\n"
+        val block = at(text, "%%\n中\n\n次\n%%\n")
+        val spans = listOf(span("comment", text, "%%山%%"), Span("comment", block.first, block.second - 1))
+        val reading = readingMarks(text, spans, emptyList(), emptyList(), emptyList(), comments = listOf(spans[0], Span("comment", block.first, block.second)))
+        fun of(kind: String) = reading.filter { it.kind == kind }.map { text.substring(it.start, it.end) }
+        assertEquals(listOf("%%山%%", "%%", "中", "次", "%%"), of("hidden"))
+        assertEquals("Its lines have no height, the empty one neither", listOf("%%\n中\n\n次\n%%\n"), of("gone"))
+        assertEquals(emptyList<String>(), of("comment"))
+        assertEquals("海  と\n終", excerpt(text, Structure(emptyList(), emptyList(), emptyList(), reading = reading)).text)
+        assertEquals(spans, liveMarks(text, spans, emptyList(), emptyList()))
+    }
+
+    @Test fun aCalloutFoldsUntilTheCaretReachesItOrSomeoneOpensIt() {
+        val text = "前\n> [!tip]- 題\n> 一\n>\n> > [!note]+\n> > 二\n\n> [!tip]- 題\n> 三"
+        fun body(part: String, closed: Boolean) = at(text, part).let { Triple(it.first, it.second, closed) }
+        val folds = foldsOf(text, listOf(body("> 一\n>\n> > [!note]+\n> > 二\n", true), body("> > 二\n", false), body("> 三", true)))
+        assertEquals(listOf("> [!tip]- 題", "> > [!note]+", "> [!tip]- 題"), folds.map { text.substring(it.title, it.start - 1) })
+        assertEquals(listOf("[!", "[!", "[!"), folds.map { text.substring(it.sign, it.sign + 2) })
+        assertEquals("Two of the same title are not the same one", 3, folds.map { it.key }.toSet().size)
+        assertEquals(setOf(folds[0], folds[2]), folds.shut(emptyMap()))
+        val inside = text.indexOf("二")
+        assertEquals(setOf(folds[2]), folds.shut(emptyMap(), inside, inside))
+        assertEquals("The title opens it as well", setOf(folds[2]), folds.shut(emptyMap(), folds[0].title, folds[0].title))
+        assertEquals("The empty line below does not", setOf(folds[0], folds[2]), folds.shut(emptyMap(), folds[0].end, folds[0].end))
+        assertEquals(setOf(folds[0]), folds.shut(emptyMap(), text.length, text.length))
+        val turned = mapOf(folds[0].key to false, folds[1].key to true)
+        assertEquals(setOf(folds[1], folds[2]), folds.shut(turned))
+        // A text before it does not change which one it is.
+        val more = foldsOf("新\n$text", listOf(body("> 三", true).let { Triple(it.first + 2, it.second + 2, true) }))
+        assertEquals("0 > [!tip]- 題", more.single().key)
+        assertEquals(listOf("gone", "hidden", "hidden", "hidden", "hidden"), goneMarks(text, folds[0].start, folds[0].end).map { it.kind })
+    }
+
+    @Test fun theNameOfAKindStandsWithACapitalLetterForATitle() {
+        val text = "> [!tip]\n> 本文\n"
+        for (marks in listOf(readingMarks(text, listOf(span("titlecase", text, "tip")), emptyList(), emptyList(), emptyList()),
+            liveMarks(text, listOf(span("titlecase", text, "tip")), emptyList(), emptyList())))
+            assertEquals(listOf(Span("capital", 4, 5)), marks)
     }
 
     @Test fun theOutlineMarksThePartAroundAPlace() {

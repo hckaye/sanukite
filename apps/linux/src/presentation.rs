@@ -1092,6 +1092,15 @@ impl Ui {
         let (top, _) = view.line_at_y(area.y());
         let (mut bottom, _) = view.line_at_y(area.y() + area.height());
         bottom.forward_to_line_end();
+        // GTK 4.14 sometimes draws a line of code in the plain font after its tags are set. It does
+        // not where each line that can be seen is laid out here first, one at a time.
+        let mut line = top;
+        while line < bottom {
+            view.iter_location(&line);
+            if !line.forward_line() {
+                break;
+            }
+        }
         let brush = canvas::Brush {
             view,
             snapshot,

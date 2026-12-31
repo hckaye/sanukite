@@ -192,7 +192,7 @@ impl<'a> Layout<'a> {
 
     fn item(&mut self, start: usize, end: usize) {
         // An item deeper than it has to be starts with the spaces that are too many.
-        let start = end - self.text[start..end].trim_start_matches([' ', '\t']).len();
+        let start = end - self.text[start..end].trim_start().len();
         let line = self.indentation(start).unwrap_or(start);
         let depth = self.numbered.len().min(6);
         self.span(format!("item{depth}"), line, end);

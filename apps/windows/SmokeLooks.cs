@@ -97,7 +97,10 @@ public sealed partial class Workspace
         showNarrowDetails = true;
         Layout();
         await Until(async () => { await Render(); return parsedAt == serial && outlineRows.Count == 60 && Outline.ActualHeight > 0; }, "The outline");
-        check(outlineRows[1].Title == "2 番目" && Hear(Outline).Any(item => item.Name == "1 番目"), "The outline has the headings without Markdown");
+        string[] Heard() => [.. Hear(Outline).Select(item => item.Name)];
+        for (int turn = 0; turn < 100 && !Heard().Contains("1 番目"); turn++) await Task.Delay(50);
+        check(outlineRows[1].Title == "2 番目" && Heard().Contains("1 番目"),
+            $"The outline has the headings without Markdown ({outlineRows[1].Title}; {string.Join(", ", Heard().Take(4))})");
         var reach = Links.TransformToVisual(Inspector).TransformPoint(default).Y;
         check(Outline.ActualHeight <= Inspector.ActualHeight * 0.5 && reach < Inspector.ActualHeight, "A long outline leaves room for the links");
         Jump(Start(40));

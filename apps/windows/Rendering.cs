@@ -618,10 +618,10 @@ public sealed partial class Workspace
     private Run LiveRun(Piece piece, Link[] links)
     {
         var run = Styled(piece.Text, piece.Look);
-        // A heading has the size of its source, so that it stays as it is when the caret comes.
+        // A heading has to fit the height of its source line.
         if (piece.Look.Heading > 0)
         {
-            run.FontSize = Editor.FontSize;
+            run.FontSize = Editor.FontSize * (piece.Look.Heading == 1 ? 1.13 : 1.04);
             run.FontWeight = FontWeights.Bold;
         }
         if (!piece.Link) return run;

@@ -452,8 +452,8 @@ impl Ui {
             let cursor = ui
                 .edit
                 .iter_at_location(x, y)
-                .unwrap_or_else(|| ui.text.end_iter());
-            ui.text.place_cursor(&cursor);
+                .unwrap_or_else(|| ui.text().end_iter());
+            ui.text().place_cursor(&cursor);
             ui.insert(&wiki_link(&item.path));
             true
         });
@@ -810,8 +810,8 @@ impl Ui {
             if current && !folder {
                 self.restore_tab(serde_json::from_value(saved)?);
             } else if folder {
-                let mut active = self.page.borrow().path.clone();
-                if relocate(&mut active, path, &to) {
+                let active = self.page.borrow().path.clone();
+                if Path::new(&active).starts_with(&to) {
                     self.restore_tab(self.read(&active).await?);
                 }
             }
@@ -909,6 +909,10 @@ impl Ui {
         if let Some(result) = self.return_result.borrow_mut().as_mut() {
             relocate(result, path, to);
         }
+        for past in self.pasts.borrow_mut().iter_mut() {
+            relocate(&mut past.path, path, to);
+        }
+        relocate(&mut self.page.borrow_mut().path, path, to);
     }
 
     pub fn reload_entries(&self, reveal: Option<String>) {

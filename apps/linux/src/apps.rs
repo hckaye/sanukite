@@ -359,7 +359,7 @@ impl Sheet {
         layout.append(&banner);
         let surface = gtk::Box::new(Vertical, 0);
         let buffer = sourceview5::Buffer::new(None);
-        buffer.set_style_scheme(ui.text.style_scheme().as_ref());
+        buffer.set_style_scheme(ui.text().style_scheme().as_ref());
         buffer.set_implicit_trailing_newline(false);
         let editor = named(sourceview5::View::with_buffer(&buffer), t("Source"));
         editor.set_monospace(true);
@@ -1644,7 +1644,7 @@ impl Ui {
         for sheet in self.sheets.borrow().iter() {
             sheet
                 .buffer
-                .set_style_scheme(self.text.style_scheme().as_ref());
+                .set_style_scheme(self.text().style_scheme().as_ref());
         }
     }
     pub async fn close_folder_sheets(&self, folder: &str) -> bool {

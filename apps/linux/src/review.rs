@@ -131,7 +131,10 @@ impl Ui {
             return Ok(t("Rejected").into());
         }
         if self.page.borrow().path == item.path && !self.unfinished(&item.path) {
-            self.load(serde_json::from_value(result)?, self.text.cursor_position());
+            self.load(
+                serde_json::from_value(result)?,
+                self.text().cursor_position(),
+            );
         }
         if crate::apps::is_source(&item.path) {
             // Code an agent wrote: the list shows a created file, and an open page of it stops.

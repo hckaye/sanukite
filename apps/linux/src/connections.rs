@@ -598,7 +598,7 @@ impl Ui {
         let result = self.call("keepAllConflicts", json!({})).await?;
         let path = self.page.borrow().path.clone();
         if records.iter().any(|c| c["path"] == path) {
-            self.load(self.read(&path).await?, self.text.cursor_position());
+            self.load(self.read(&path).await?, self.text().cursor_position());
         }
         self.spawn(|ui| async move {
             ui.refresh().await?;
@@ -726,7 +726,7 @@ impl Ui {
                 self.load(Page::blank(), 0);
                 self.remember()?;
             } else {
-                self.load(self.read(&path).await?, self.text.cursor_position());
+                self.load(self.read(&path).await?, self.text().cursor_position());
             }
         }
         self.spawn(|ui| async move {

@@ -252,7 +252,7 @@ impl Ui {
             let scheme = schemes
                 .scheme(if dark { "Adwaita-dark" } else { "Adwaita" })
                 .or_else(|| schemes.scheme(if dark { "classic-dark" } else { "classic" }));
-            self.text.set_style_scheme(scheme.as_ref());
+            self.text().set_style_scheme(scheme.as_ref());
             self.update_source_theme();
             let contrast = system.contrast
                 || settings
@@ -262,20 +262,20 @@ impl Ui {
             self.palette.set(palette);
             self.colors.load_from_data(&palette.css());
             for name in ["task", "ref"] {
-                if let Some(tag) = self.text.tag_table().lookup(name) {
+                if let Some(tag) = self.text().tag_table().lookup(name) {
                     tag.set_foreground(Some(palette.jade));
                 }
             }
             for (name, on_light, on_dark) in crate::presentation::CALLOUTS {
                 let color = if dark { on_dark } else { on_light };
-                let table = self.text.tag_table();
+                let table = self.text().tag_table();
                 if let Some(tag) = table.lookup(&name.replace("callout", "title")) {
                     tag.set_foreground(Some(color));
                 }
             }
             crate::reader::Reader::set_dark(&self.reader, dark);
             for (name, on_light, on_dark) in crate::presentation::CODE {
-                if let Some(tag) = self.text.tag_table().lookup(name) {
+                if let Some(tag) = self.text().tag_table().lookup(name) {
                     tag.set_foreground(Some(if dark { on_dark } else { on_light }));
                 }
             }
@@ -288,7 +288,7 @@ impl Ui {
              .source-document {{ font: {size}px \"{code}\", monospace; }}"
         ));
         for name in ["code", "listing", "box"] {
-            if let Some(tag) = self.text.tag_table().lookup(name) {
+            if let Some(tag) = self.text().tag_table().lookup(name) {
                 tag.set_family(Some(&prefs.code));
             }
         }
@@ -305,7 +305,7 @@ impl Ui {
         // A step of a list is half as wide as the text is high.
         let space = self.edit.create_pango_layout(Some(" "));
         space.set_font_description(Some(&description(&prefs.body, size)));
-        let table = self.text.tag_table();
+        let table = self.text().tag_table();
         if let Some(tag) = table.lookup("depth") {
             tag.set_letter_spacing((size * gtk::pango::SCALE / 2 - space.size().0).max(0));
         }

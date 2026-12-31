@@ -255,7 +255,7 @@ impl Ui {
         let request = json!({"path":now.path,"version":now.version,"text":text});
         let saved: Page = serde_json::from_value(self.call("save", request).await?)?;
         if self.page.borrow().path == saved.path {
-            self.load(saved, self.text.cursor_position());
+            self.load(saved, self.text().cursor_position());
         }
         self.spawn(|ui| async move {
             ui.refresh().await?;

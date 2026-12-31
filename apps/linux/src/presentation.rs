@@ -629,8 +629,7 @@ fn fit(area: &gtk::ScrolledWindow, available: i32) {
 impl Ui {
     pub fn wire_display(&self) {
         self.wire_tasks();
-        let buffer = &self.text;
-        buffer.set_highlight_syntax(false);
+        let buffer = &self.text();
         for name in ["syntax", "preview-tail"] {
             // In GTK 4.14 an invisible range inside a wrapped multibyte
             // paragraph can leave text layout with an invalid byte index.
@@ -756,16 +755,6 @@ impl Ui {
             pane.hadjustment()
                 .connect_page_size_notify(move |_| ui.update_margins());
         }
-        let ui = self.clone();
-        buffer.connect_mark_set(move |_, _, mark| {
-            if !ui.injecting.get()
-                && !ui.composing.get()
-                && ui.mode.get() == Mode::Live
-                && matches!(mark.name().as_deref(), Some("insert" | "selection_bound"))
-            {
-                ui.reveal_selection();
-            }
-        });
         let click = gtk::GestureClick::new();
         click.set_button(1);
         let ui = self.clone();
@@ -976,11 +965,11 @@ impl Ui {
     }
 
     pub fn activate_line(&self, prefer_links: bool) {
-        if !self.can_edit() || self.text.has_selection() {
+        if !self.can_edit() || self.text().has_selection() {
             return;
         }
         let version = self.generation.get();
-        let caret = self.text.cursor_position();
+        let caret = self.text().cursor_position();
         if self.display.borrow().generation == version {
             self.use_current_line(caret, prefer_links);
             return;
@@ -991,8 +980,8 @@ impl Ui {
             ui.render().await?;
             if ui.can_edit()
                 && ui.generation.get() == version
-                && !ui.text.has_selection()
-                && ui.text.cursor_position() == caret
+                && !ui.text().has_selection()
+                && ui.text().cursor_position() == caret
                 && ui.edit.has_focus()
             {
                 ui.use_current_line(caret, prefer_links);
@@ -1012,17 +1001,17 @@ impl Ui {
     }
 
     fn toggle_marker(&self, marker: i32) {
-        let it = |delta| self.text.iter_at_offset(marker + delta);
-        let replacement = match self.text.text(&it(0), &it(3), true).as_str() {
+        let it = |delta| self.text().iter_at_offset(marker + delta);
+        let replacement = match self.text().text(&it(0), &it(3), true).as_str() {
             "[ ]" => "x",
             "[x]" | "[X]" => " ",
             _ => return,
         };
         let mut middle = it(1);
-        self.text.begin_user_action();
-        self.text.delete(&mut middle, &mut it(2));
-        self.text.insert(&mut middle, replacement);
-        self.text.end_user_action();
+        self.text().begin_user_action();
+        self.text().delete(&mut middle, &mut it(2));
+        self.text().insert(&mut middle, replacement);
+        self.text().end_user_action();
         self.focus_document();
     }
 
@@ -1088,6 +1077,11 @@ impl Ui {
     pub fn set_editable(&self, on: bool) {
         let was = self.edit.is_editable();
         self.edit.set_editable(on);
+        if on && !was {
+            // A view that is read-only does not take note of the steps of another buffer.
+            self.text().notify("can-undo");
+            self.text().notify("can-redo");
+        }
         if on && !was && self.edit.is_focus() && !self.edit.has_focus() {
             gtk::prelude::GtkWindowExt::set_focus(&self.win, gtk::Widget::NONE);
             self.edit.grab_focus();
@@ -1208,28 +1202,29 @@ impl Ui {
     // insertion or deletion. No need to scan every line when a parse finishes.
     fn clear_live(&self) {
         if let Some((from, to)) = self.live_marks.take() {
-            let buffer = self.text.upcast_ref();
+            let text = self.text();
+            let buffer = text.upcast_ref();
             let (start, end) = (
-                self.text.iter_at_mark(&from).offset(),
-                self.text.iter_at_mark(&to).offset(),
+                self.text().iter_at_mark(&from).offset(),
+                self.text().iter_at_mark(&to).offset(),
             );
             Self::clear_styles(buffer, start, end);
             Self::clear_frames(buffer, start, end);
-            self.text.delete_mark(&from);
-            self.text.delete_mark(&to);
+            self.text().delete_mark(&from);
+            self.text().delete_mark(&to);
         }
     }
 
     fn selected_lines(&self) -> (gtk::TextIter, gtk::TextIter) {
-        let (mut start, mut end) = self.text.selection_bounds().unwrap_or_else(|| {
-            let cursor = self.text.iter_at_mark(&self.text.get_insert());
+        let (mut start, mut end) = self.text().selection_bounds().unwrap_or_else(|| {
+            let cursor = self.text().iter_at_mark(&self.text().get_insert());
             (cursor, cursor)
         });
         start.set_line_offset(0);
         end.forward_line();
         (start, end)
     }
-    fn reveal_selection(&self) {
+    pub fn reveal_selection(&self) {
         let marks = self.live_marks.borrow();
         let Some((from, to)) = marks.as_ref() else {
             return;
@@ -1244,9 +1239,9 @@ impl Ui {
         view.visible = None;
         drop(view);
         Self::clear_styles(
-            self.text.upcast_ref(),
-            a.offset().max(self.text.iter_at_mark(from).offset()),
-            b.offset().min(self.text.iter_at_mark(to).offset()),
+            self.text().upcast_ref(),
+            a.offset().max(self.text().iter_at_mark(from).offset()),
+            b.offset().min(self.text().iter_at_mark(to).offset()),
         );
         self.schedule_styles();
     }
@@ -1297,8 +1292,8 @@ impl Ui {
             let (a, b) = self.selected_lines();
             view.active = Some((a.line(), b.line()));
             self.live_marks.replace(Some((
-                self.text.create_mark(None, &lo, false),
-                self.text.create_mark(None, &hi, true),
+                self.text().create_mark(None, &lo, false),
+                self.text().create_mark(None, &hi, true),
             )));
             (a.offset(), b.offset())
         } else {
@@ -1469,7 +1464,7 @@ impl Ui {
 
     pub fn show_read_selection(&self) {
         if self.mode.get() == Mode::Read
-            && let Some((a, b)) = self.text.selection_bounds()
+            && let Some((a, b)) = self.text().selection_bounds()
             && self.display.borrow().generation == self.generation.get()
         {
             let buffer = self.reader.buffer();

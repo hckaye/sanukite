@@ -41,8 +41,8 @@ impl Ui {
         if !self.can_edit() {
             return false;
         }
-        let (start, end) = self.text.selection_bounds().unwrap_or_else(|| {
-            let caret = self.text.iter_at_mark(&self.text.get_insert());
+        let (start, end) = self.text().selection_bounds().unwrap_or_else(|| {
+            let caret = self.text().iter_at_mark(&self.text().get_insert());
             (caret, caret)
         });
         let (mut first, mut last) = (start, end);
@@ -55,7 +55,7 @@ impl Ui {
         if !last.ends_line() {
             last.forward_to_line_end();
         }
-        let part = |a: &gtk::TextIter, b: &gtk::TextIter| self.text.text(a, b, true).to_string();
+        let part = |a: &gtk::TextIter, b: &gtk::TextIter| self.text().text(a, b, true).to_string();
         let lines = Lines {
             before: part(&first, &start),
             selected: part(&start, &stop),
@@ -79,17 +79,17 @@ impl Ui {
             differences(old, new, end, &mut changes);
             end += old.chars().count() as i32;
         }
-        let at = |n: i32| self.text.iter_at_offset(n);
-        self.text.begin_user_action();
+        let at = |n: i32| self.text().iter_at_offset(n);
+        self.text().begin_user_action();
         for (place, removed, written) in changes.into_iter().rev() {
-            self.text.delete(&mut at(place), &mut at(place + removed));
-            self.text.insert(&mut at(place), &written);
+            self.text().delete(&mut at(place), &mut at(place + removed));
+            self.text().insert(&mut at(place), &written);
         }
         let from = base + next.before.chars().count() as i32;
         let to = from + next.selected.chars().count() as i32;
-        self.text.select_range(&at(to), &at(from));
-        self.text.end_user_action();
-        self.edit.scroll_mark_onscreen(&self.text.get_insert());
+        self.text().select_range(&at(to), &at(from));
+        self.text().end_user_action();
+        self.edit.scroll_mark_onscreen(&self.text().get_insert());
         self.edit.grab_focus();
         true
     }

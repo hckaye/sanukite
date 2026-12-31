@@ -144,7 +144,7 @@ impl Ui {
         let buffer = if self.mode.get() == Mode::Read || self.reader.has_focus() {
             self.reader.buffer()
         } else {
-            self.text.clone().upcast::<gtk::TextBuffer>()
+            self.text().upcast::<gtk::TextBuffer>()
         };
         let selected = buffer.selection_bounds().and_then(|(a, b)| {
             (b.offset() - a.offset() <= 4096).then(|| buffer.text(&a, &b, false))

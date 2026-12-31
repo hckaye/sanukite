@@ -784,6 +784,12 @@ await focused '^second\.md .*Sanukite'
 await grep -Fxq second editor/*.md
 xdotool key ctrl+Tab
 await focused '^books/first\.md .*Sanukite'
+echo 'Undoing in a tab that was renamed and left for another one'
+sleep 1
+xdotool key ctrl+z
+await grep -Fxq 'fox red fox' editor/books/first.md
+xdotool key ctrl+shift+z
+await grep -Fxq 'sky red fox' editor/books/first.md
 xdotool key ctrl+w
 await focused '^second\.md .*Sanukite'
 echo 'Reopening a tab and returning by history'

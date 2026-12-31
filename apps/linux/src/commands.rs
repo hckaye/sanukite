@@ -278,7 +278,7 @@ impl Ui {
                 };
                 self.entry_action(action, path, false);
             }
-            "link" if self.text.has_selection() => self.wrap_link(),
+            "link" if self.text().has_selection() => self.wrap_link(),
             "link" => self.insert("[["),
             "find" | "replace" => self.show_find(name == "replace"),
             "find-next" | "find-previous" => self.find_next(name == "find-next"),
@@ -1111,12 +1111,12 @@ impl Ui {
     ) -> Result<()> {
         let page = self.page.borrow().clone();
         let (a, b) = self
-            .text
+            .text()
             .selection_bounds()
             .context(t("Select some text."))?;
         let to_byte = |i: &gtk::TextIter| {
-            self.text
-                .text(&self.text.start_iter(), i, true)
+            self.text()
+                .text(&self.text().start_iter(), i, true)
                 .as_bytes()
                 .len()
         };

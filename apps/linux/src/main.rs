@@ -43,6 +43,7 @@ mod search;
 mod settings;
 mod sync_review;
 mod tabs;
+mod undo;
 mod vaults;
 mod webkit;
 mod workspace;

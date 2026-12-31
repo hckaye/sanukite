@@ -16,7 +16,7 @@ pub(crate) struct FindBar {
     all: gtk::Button,
     close: gtk::Button,
     counter: gtk::Label,
-    context: sourceview5::SearchContext,
+    context: RefCell<sourceview5::SearchContext>,
 }
 
 fn toggle(label: &str, name: &str) -> gtk::ToggleButton {
@@ -92,12 +92,31 @@ impl FindBar {
             all,
             close,
             counter,
-            context,
+            context: RefCell::new(context),
         }
+    }
+
+    fn context(&self) -> sourceview5::SearchContext {
+        self.context.borrow().clone()
     }
 }
 
 impl Ui {
+    fn count_matches(&self) {
+        let ui = self.clone();
+        self.find
+            .context()
+            .connect_occurrences_count_notify(move |_| ui.update_matches());
+    }
+
+    /// The editor shows another buffer, so that one is searched from now on.
+    pub fn find_in_buffer(&self) {
+        let settings = self.find.context().settings();
+        let context = sourceview5::SearchContext::new(&self.text(), Some(&settings));
+        self.find.context.replace(context);
+        self.count_matches();
+    }
+
     pub fn wire_find(&self) {
         let f = &self.find;
         let ui = self.clone();
@@ -134,12 +153,7 @@ impl Ui {
             ui.hide_find();
             ui.focus_document();
         });
-        let ui = self.clone();
-        f.context
-            .connect_occurrences_count_notify(move |_| ui.update_matches());
-        let ui = self.clone();
-        self.text
-            .connect_cursor_position_notify(move |_| ui.update_matches());
+        self.count_matches();
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ui = self.clone();
@@ -208,7 +222,7 @@ impl Ui {
         let buffer: gtk::TextBuffer = if read {
             self.reader.buffer()
         } else {
-            self.text.clone().upcast()
+            self.text().upcast()
         };
         let f = &self.find;
         if let Some((start, end)) = buffer.selection_bounds()
@@ -233,7 +247,7 @@ impl Ui {
         let f = &self.find;
         if f.area.is_visible() {
             f.area.set_visible(false);
-            f.context.settings().set_search_text(None);
+            f.context().settings().set_search_text(None);
         }
     }
 
@@ -243,7 +257,7 @@ impl Ui {
             return;
         }
         let query = f.query.text();
-        let settings = f.context.settings();
+        let settings = f.context().settings();
         settings.set_case_sensitive(f.case.is_active());
         settings.set_at_word_boundaries(f.words.is_active());
         settings.set_regex_enabled(f.regex.is_active());
@@ -254,14 +268,14 @@ impl Ui {
         self.update_matches();
     }
 
-    fn update_matches(&self) {
+    pub fn update_matches(&self) {
         let f = &self.find;
         if !f.area.is_visible() {
             return;
         }
-        let count = f.context.occurrences_count();
+        let count = f.context().occurrences_count();
         let empty = f.query.text().is_empty();
-        let invalid = f.regex.is_active() && !empty && f.context.regex_error().is_some();
+        let invalid = f.regex.is_active() && !empty && f.context().regex_error().is_some();
         for b in [&f.previous, &f.next, &f.replace, &f.all] {
             b.set_sensitive(!invalid && !empty && count != 0);
         }
@@ -273,9 +287,9 @@ impl Ui {
             f.counter.set_text(t("No matches"));
         } else {
             let pos = self
-                .text
+                .text()
                 .selection_bounds()
-                .map_or(0, |(a, b)| f.context.occurrence_position(&a, &b));
+                .map_or(0, |(a, b)| f.context().occurrence_position(&a, &b));
             f.counter.set_text(&format!("{} / {count}", pos.max(0)));
         }
     }
@@ -289,14 +303,14 @@ impl Ui {
     }
 
     fn select_match(&self, forward: bool, include_current: bool) {
-        let context = &self.find.context;
+        let context = self.find.context();
         if context.regex_error().is_some() {
             return;
         }
-        let at = match self.text.selection_bounds() {
+        let at = match self.text().selection_bounds() {
             Some((_, b)) if forward && !include_current => b,
             Some((a, _)) => a,
-            None => self.text.iter_at_offset(self.text.cursor_position()),
+            None => self.text().iter_at_offset(self.text().cursor_position()),
         };
         let found = if forward {
             context.forward(&at)
@@ -304,7 +318,7 @@ impl Ui {
             context.backward(&at)
         };
         if let Some((mut a, b, _)) = found {
-            self.text.select_range(&b, &a);
+            self.text().select_range(&b, &a);
             self.edit.scroll_to_iter(&mut a, 0.2, false, 0., 0.);
             self.show_read_selection();
         }
@@ -313,20 +327,20 @@ impl Ui {
 
     fn replace_match(&self, all: bool) {
         let f = &self.find;
-        if !self.can_edit() || f.query.text().is_empty() || f.context.regex_error().is_some() {
+        if !self.can_edit() || f.query.text().is_empty() || f.context().regex_error().is_some() {
             return;
         }
         let replacement = f.replacement.text();
         let result = if all {
-            f.context.replace_all(&replacement).map(|_| ())
-        } else if let Some((mut a, mut b)) = self.text.selection_bounds()
-            && f.context
+            f.context().replace_all(&replacement).map(|_| ())
+        } else if let Some((mut a, mut b)) = self.text().selection_bounds()
+            && f.context()
                 .forward(&a)
                 .is_some_and(|(x, y, _)| x == a && y == b)
         {
-            let changed = f.context.replace(&mut a, &mut b, &replacement);
+            let changed = f.context().replace(&mut a, &mut b, &replacement);
             if changed.is_ok() {
-                self.text.place_cursor(&b);
+                self.text().place_cursor(&b);
             }
             changed
         } else {

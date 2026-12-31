@@ -268,6 +268,9 @@ impl Ui {
         self.previous.borrow_mut().clear();
         self.forward.borrow_mut().clear();
         self.closed.borrow_mut().clear();
+        // The note on the screen is one of the other vault.
+        self.pasts.borrow_mut().clear();
+        self.page.take();
         self.query.set_text("");
         self.reset_results(search::Position::default());
         self.listed.set(false);
@@ -341,14 +344,14 @@ impl Ui {
         } else {
             page.path.clone()
         };
-        cfg.caret = self.text.cursor_position();
+        cfg.caret = self.text().cursor_position();
         cfg.offset = self.scroll_position().value();
         if !page.version.is_empty() {
             let pos = TabPosition {
                 caret: cfg.caret,
                 anchor: self
-                    .text
-                    .iter_at_mark(&self.text.selection_bound())
+                    .text()
+                    .iter_at_mark(&self.text().selection_bound())
                     .offset(),
                 offset: cfg.offset,
             };
@@ -363,8 +366,8 @@ impl Ui {
             .borrow_mut()
             .get_or_insert_with(|| {
                 Arc::new(
-                    self.text
-                        .text(&self.text.start_iter(), &self.text.end_iter(), true),
+                    self.text()
+                        .text(&self.text().start_iter(), &self.text().end_iter(), true),
                 )
             })
             .clone()
@@ -406,7 +409,7 @@ impl Ui {
         ReturnPoint {
             path: here.path.clone(),
             blank: here.version.is_empty() && !self.dirty.get(),
-            caret: self.text.cursor_position(),
+            caret: self.text().cursor_position(),
             scroll: self.scroll_position().value(),
             query: self.query.text().to_string(),
             position: self.pager.position.borrow().clone(),
@@ -415,7 +418,7 @@ impl Ui {
         }
     }
     pub fn outline_jump(&self, pos: i32) {
-        if self.text.cursor_position() != pos {
+        if self.text().cursor_position() != pos {
             self.remember_location(None);
             self.jump(pos);
         }
@@ -471,9 +474,9 @@ impl Ui {
             self.inform(t("Heading not found."));
         }
         if let Some((start, end)) = matched {
-            self.text.select_range(
-                &self.text.iter_at_offset(start),
-                &self.text.iter_at_offset(end),
+            self.text().select_range(
+                &self.text().iter_at_offset(start),
+                &self.text().iter_at_offset(end),
             );
             self.show_read_selection();
         }
@@ -483,8 +486,11 @@ impl Ui {
         let pos = self.config.borrow().positions.get(&page.path).copied();
         self.load(page, pos.map_or(0, |p| p.caret));
         if let Some(pos) = pos {
-            let endpoint = |n: i32| self.text.iter_at_offset(n.clamp(0, self.text.char_count()));
-            self.text
+            let endpoint = |n: i32| {
+                self.text()
+                    .iter_at_offset(n.clamp(0, self.text().char_count()))
+            };
+            self.text()
                 .select_range(&endpoint(pos.caret), &endpoint(pos.anchor));
             self.restore_scroll(pos.offset);
         }
@@ -520,6 +526,7 @@ impl Ui {
                 .unwrap_or(cfg.tabs.len());
             let mut closed = self.closed.borrow_mut();
             closed.retain(|tab| tab.path != path);
+            self.pasts.borrow_mut().retain(|past| past.path != path);
             let position = cfg.positions.remove(path);
             if remember && i < cfg.tabs.len() {
                 if closed.len() >= 20 {
@@ -655,9 +662,9 @@ impl Ui {
     }
     pub fn jump(&self, pos: i32) {
         let mut iter = self
-            .text
-            .iter_at_offset(pos.clamp(0, self.text.char_count()));
-        self.text.place_cursor(&iter);
+            .text()
+            .iter_at_offset(pos.clamp(0, self.text().char_count()));
+        self.text().place_cursor(&iter);
         self.edit.scroll_to_iter(&mut iter, 0.15, false, 0.0, 0.0);
         if self.mode.get() == Mode::Read {
             self.reader.scroll_to_iter(
@@ -685,9 +692,7 @@ impl Ui {
         self.snapshot.take();
         self.generation.set(self.generation.get() + 1);
         self.reset_display();
-        self.text.set_enable_undo(false);
-        self.text.set_text(&page.text);
-        self.text.set_enable_undo(true);
+        self.show_text(&page);
         self.dirty.set(false);
         self.injecting.set(false);
         *self.page.borrow_mut() = page;
@@ -946,7 +951,7 @@ impl Ui {
             return Ok(());
         }
         if let Some(page) = page {
-            self.load(page, self.text.cursor_position());
+            self.load(page, self.text().cursor_position());
             self.inform(t("Reloaded external changes."));
         } else {
             self.config.borrow_mut().tabs.retain(|p| p != &path);
@@ -1209,35 +1214,35 @@ impl Ui {
     }
     pub fn replace_selection(&self, value: &str) {
         self.set_editable(true);
-        self.text.begin_user_action();
-        self.text.delete_selection(true, true);
-        self.text.insert_at_cursor(value);
-        self.text.end_user_action();
+        self.text().begin_user_action();
+        self.text().delete_selection(true, true);
+        self.text().insert_at_cursor(value);
+        self.text().end_user_action();
         self.edit.grab_focus();
     }
     /// Puts the brackets of a link around the selection, or takes them away.
     pub fn wrap_link(&self) {
-        let (true, Some((start, end))) = (self.can_edit(), self.text.selection_bounds()) else {
+        let (true, Some((start, end))) = (self.can_edit(), self.text().selection_bounds()) else {
             return;
         };
-        let name = self.text.text(&start, &end, true);
+        let name = self.text().text(&start, &end, true);
         let (mut from, mut to) = (start, end);
         let linked = from.backward_chars(2)
             && to.forward_chars(2) | to.is_end()
-            && self.text.text(&from, &start, true) == "[["
-            && self.text.text(&end, &to, true) == "]]";
+            && self.text().text(&from, &start, true) == "[["
+            && self.text().text(&end, &to, true) == "]]";
         if linked {
-            self.text.select_range(&from, &to);
+            self.text().select_range(&from, &to);
             self.replace_selection(&name);
         } else {
             self.replace_selection(&format!("[[{name}]]"));
         }
         // The caret is behind what was written.
-        let caret = self.text.cursor_position() - if linked { 0 } else { 2 };
+        let caret = self.text().cursor_position() - if linked { 0 } else { 2 };
         let length = name.chars().count() as i32;
-        self.text.select_range(
-            &self.text.iter_at_offset(caret),
-            &self.text.iter_at_offset(caret - length),
+        self.text().select_range(
+            &self.text().iter_at_offset(caret),
+            &self.text().iter_at_offset(caret - length),
         );
     }
     /// Ctrl with 1 to 8 opens the tab of that number, and with 9 the last one.
@@ -1277,25 +1282,24 @@ impl Ui {
             },
         )));
     }
+    pub fn text_changed(&self) {
+        self.snapshot.take();
+        if self.injecting.get() {
+            return;
+        }
+        // Text that arrives during a composition is what the input method commits.
+        if self.composing.get() {
+            self.committed.set(true);
+        }
+        self.generation.set(self.generation.get() + 1);
+        if !self.dirty.replace(true) {
+            self.state.set_label(t("Editing"));
+        }
+        self.schedule_edit();
+    }
     pub fn wire_editor(&self) {
-        self.text.set_implicit_trailing_newline(false);
         self.wire_display();
-        let ui = self.clone();
-        self.text.connect_changed(move |_| {
-            ui.snapshot.take();
-            if ui.injecting.get() {
-                return;
-            }
-            // Text that arrives during a composition is what the input method commits.
-            if ui.composing.get() {
-                ui.committed.set(true);
-            }
-            ui.generation.set(ui.generation.get() + 1);
-            if !ui.dirty.replace(true) {
-                ui.state.set_label(t("Editing"));
-            }
-            ui.schedule_edit();
-        });
+        self.wire_buffer(&self.text());
         let ui = self.clone();
         self.edit.connect_preedit_changed(move |_, s| {
             ui.committed.set(false);
@@ -1307,14 +1311,6 @@ impl Ui {
             }
         });
         self.wire_search();
-        // The candidates belong to one place of the caret in the editor.
-        let ui = self.clone();
-        self.text.connect_cursor_position_notify(move |_| {
-            let moved = ui.completion.borrow().as_ref().map(|c| !c.current(&ui));
-            if moved == Some(true) {
-                ui.hide_suggestions();
-            }
-        });
         let focus = gtk::EventControllerFocus::new();
         let ui = self.clone();
         focus.connect_leave(move |_| {
@@ -1359,8 +1355,8 @@ impl Ui {
         }
         self.stats.set_label(&tr!(
             "Lines: {0} · Characters: {1}",
-            self.text.line_count(),
-            self.text.char_count()
+            self.text().line_count(),
+            self.text().char_count()
         ));
         self.present_source(view);
         self.suggest(generation).await
@@ -1373,17 +1369,17 @@ impl Ui {
     // The core ranks notes, aliases and headings of any note identically on every OS.
     async fn suggest(&self, generation: u64) -> Result<()> {
         self.hide_suggestions();
-        let caret = self.text.cursor_position();
-        let mut prior = self.text.iter_at_offset(caret);
+        let caret = self.text().cursor_position();
+        let mut prior = self.text().iter_at_offset(caret);
         prior.backward_chars(140);
         let prefix = self
-            .text
-            .text(&prior, &self.text.iter_at_offset(caret), false);
+            .text()
+            .text(&prior, &self.text().iter_at_offset(caret), false);
         let Some((_, value)) = prefix.rsplit_once("[[") else {
             return Ok(());
         };
         if self.mode.get() == Mode::Read
-            || self.text.has_selection()
+            || self.text().has_selection()
             || value.contains([']', '[', '\n', '|'])
         {
             return Ok(());
@@ -1396,9 +1392,9 @@ impl Ui {
         }
         let found = self.call("linkCandidates", request).await?;
         if self.generation.get() != generation
-            || self.text.cursor_position() != caret
+            || self.text().cursor_position() != caret
             || self.composing.get()
-            || self.text.has_selection()
+            || self.text().has_selection()
             || self.mode.get() == Mode::Read
         {
             return Ok(());
@@ -1459,8 +1455,8 @@ impl Ui {
         else {
             return;
         };
-        let line = |offset| self.edit.iter_location(&self.text.iter_at_offset(offset));
-        let (start, caret) = (line(at), line(self.text.cursor_position()));
+        let line = |offset| self.edit.iter_location(&self.text().iter_at_offset(offset));
+        let (start, caret) = (line(at), line(self.text().cursor_position()));
         // A name that wrapped continues at the start of the next line.
         let x = if start.y() == caret.y() {
             start.x()
@@ -1506,7 +1502,7 @@ impl Ui {
             return false;
         }
         let insert = &choice.entries[index.unwrap_or(choice.selected)].1;
-        let mut end = self.text.iter_at_offset(choice.caret);
+        let mut end = self.text().iter_at_offset(choice.caret);
         let suffix = if matches!(end.char(), '|' | '#') {
             ""
         } else {
@@ -1517,8 +1513,10 @@ impl Ui {
             }
             "]]"
         };
-        self.text
-            .select_range(&self.text.iter_at_offset(choice.caret - choice.typed), &end);
+        self.text().select_range(
+            &self.text().iter_at_offset(choice.caret - choice.typed),
+            &end,
+        );
         self.insert(&format!("{insert}{suffix}"));
         true
     }
@@ -1533,10 +1531,10 @@ pub(crate) struct Completion {
 }
 
 impl Completion {
-    fn current(&self, ui: &Ui) -> bool {
+    pub fn current(&self, ui: &Ui) -> bool {
         ui.generation.get() == self.generation
-            && ui.text.cursor_position() == self.caret
-            && !ui.text.has_selection()
+            && ui.text().cursor_position() == self.caret
+            && !ui.text().has_selection()
             && ui.can_edit()
     }
 }

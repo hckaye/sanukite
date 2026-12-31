@@ -56,9 +56,9 @@ impl Ui {
             let (x, y) =
                 ui.edit
                     .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-            let end = ui.text.end_iter();
+            let end = ui.text().end_iter();
             let place = ui.edit.iter_at_location(x, y).unwrap_or(end);
-            ui.text.place_cursor(&place);
+            ui.text().place_cursor(&place);
             let files = list.files();
             let paths = files.iter().filter_map(gio::File::path);
             let sources = paths.map(Source::File).collect();

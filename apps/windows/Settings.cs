@@ -246,7 +246,13 @@ public sealed partial class Workspace
             if (reset != null)
             {
                 var button = ToolButton(new FontIcon { Glyph = "\uE777", FontSize = 13 },
-                    Tr("Reset {0}", name), () => { reset(); return Task.CompletedTask; });
+                    Tr("Reset {0}", name), () =>
+                    {
+                        // The arrow leaves with the change, so the keyboard goes to what it changed.
+                        reset();
+                        (control as Control)?.Focus(FocusState.Programmatic);
+                        return Task.CompletedTask;
+                    });
                 void RefreshReset() => button.Visibility = Visible(changed?.Invoke() != false);
                 switch (control)
                 {

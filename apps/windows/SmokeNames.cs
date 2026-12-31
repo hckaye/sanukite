@@ -518,6 +518,9 @@ public sealed partial class Workspace
         await CheckLinks(check);
         await CheckPlaces(check);
         await CheckBlocks(check);
+        await CheckLooks(check);
+        await CheckOutline(check);
+        await CheckSteps(check);
         await CheckNaming(check);
         await CheckUndo(check);
         await CheckPast(check);

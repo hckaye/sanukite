@@ -38,13 +38,44 @@ public sealed partial class Workspace
         // The person scrolls, so the page is theirs.
         Panes.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => ReleaseHolds()), true);
         Panes.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { pressedAt = -10_000; ReleaseHolds(); }), true);
+        Editor.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, _) => readerLeads = false), true);
+        Editor.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => readerLeads = false), true);
         if (Scroller(Editor) is { } view)
             view.ViewChanged += (_, args) =>
             {
+                FollowPage(false);
+                MarkHeadingSoon();
                 // The room below the last line is only for writing there.
                 if (!args.IsIntermediate && Editor.Padding.Bottom > UsualRoom &&
                     view.VerticalOffset < view.ScrollableHeight - Editor.Padding.Bottom - 8) LeaveRoom(UsualRoom);
             };
+    }
+
+    // Which side of the split view the person moves. The other one follows, and what it does on the
+    // way moves nothing, so the two never push each other.
+    private bool readerLeads;
+    private void ConfigureReader()
+    {
+        PreviewBox.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
+        PreviewBox.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
+        PreviewBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => { readerLeads = true; ReleaseHolds(); }), true);
+        ((ScrollViewer)PreviewBox.Child).ViewChanged += (_, _) =>
+        {
+            FollowPage(true);
+            MarkHeadingSoon();
+        };
+    }
+    // What is at the top of one side comes to the top of the other.
+    private void FollowPage(bool reading)
+    {
+        if (prefs.Mode != "split" || reading != readerLeads || composing || sheetVisible || PageView(!reading) == null) return;
+        // A command shows its place on both sides by itself.
+        if (holds[reading ? 1 : 0] is { Aim: not Aim.Caret } || PageView(reading) is not { } view) return;
+        // The room above the first line differs, so the top of the page is told by itself.
+        var top = view.VerticalOffset < 1 ? new Spot(0, 100_000) : TopOf(reading, view);
+        if (top == null) return;
+        holds[reading ? 0 : 1] = new(top.At, Aim.Below, Math.Max(0, top.Below));
+        if (!holding.IsEnabled) holding.Start();
     }
 
     private void ReleaseHolds() => holds[0] = holds[1] = null;
@@ -52,6 +83,7 @@ public sealed partial class Workspace
     private void KeyPressed()
     {
         pressedAt = Environment.TickCount64;
+        readerLeads = false;
         ReleaseHolds();
     }
     // The caret moved or the text changed.
@@ -159,9 +191,20 @@ public sealed partial class Workspace
         // The page is still on its way there.
         if (holds[reading ? 1 : 0] is { Aim: Aim.Below } waiting) return new(waiting.At, waiting.Value);
         if (PageView(reading) is not { } view) return null;
+        if (!reading)
+        {
+            int caret = Editor.TextDocument.Selection.StartPosition;
+            if (LineOn(false, view, caret) is { } own && own.Below >= 0 && own.Below + own.Height <= view.ViewportHeight) return new(caret, own.Below);
+        }
+        return TopOf(reading, view);
+    }
+
+    // The first line that can be seen as a whole.
+    private Spot? TopOf(bool reading, ScrollViewer view)
+    {
         if (reading)
         {
-            if (previewMarks.Count == 0 || previewNote != current.Path) return null;
+            if (previewMarks.Count == 0 || previewNote != current?.Path) return null;
             double y = view.VerticalOffset;
             if (Preview.GetPositionFromPoint(new(0, y + 1)) is not { } top) return null;
             var line = top.GetCharacterRect(LogicalDirection.Forward);
@@ -171,8 +214,6 @@ public sealed partial class Workspace
             return new(SourceOf(top), line.Top - y);
         }
         var doc = Editor.TextDocument;
-        int caret = doc.Selection.StartPosition;
-        if (LineOn(false, view, caret) is { } own && own.Below >= 0 && own.Below + own.Height <= view.ViewportHeight) return new(caret, own.Below);
         int first = doc.GetRangeFromPoint(new(0, view.VerticalOffset + 1), PointOptions.ClientCoordinates).StartPosition;
         if (LineOn(false, view, first) is { Below: < -1 } cut)
             first = doc.GetRangeFromPoint(new(0, view.VerticalOffset + cut.Below + cut.Height + 2), PointOptions.ClientCoordinates).StartPosition;

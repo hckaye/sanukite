@@ -130,6 +130,7 @@ public sealed partial class Workspace
         fields["effort"] = effort;
         fields["app"] = AppRequest.IsChecked == true;
         sending = true;
+        bool here = HasFocus(AgentPane);
         EnableChoices(false);
         Prompt.IsEnabled = SendButton.IsEnabled = false;
         Activity.Text = Tr("Starting…");
@@ -155,6 +156,7 @@ public sealed partial class Workspace
             sending = false;
             Prompt.IsEnabled = true;
             SendButton.IsEnabled = true;
+            if (here && !closed && showAgent) Prompt.Focus(FocusState.Programmatic);
             if (activeTask == null) { EnableChoices(true); Activity.Text = Tr("Could not start"); }
         }
     }

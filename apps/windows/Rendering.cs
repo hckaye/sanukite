@@ -89,7 +89,11 @@ public sealed partial class Workspace
     {
         ModeIcon.Glyph = prefs.Mode switch { "read" => "\uE8F1", "live" => "\uE8FD", "split" => "\uE8A7", _ => "\uE70F" };
         if (prefs.Mode == "live" && InlineStyles == null) ConfigureInline();
-        if (prefs.Mode is "read" or "split" && PreviewBox == null) FindName(nameof(PreviewBox));
+        if (prefs.Mode is "read" or "split" && PreviewBox == null)
+        {
+            FindName(nameof(PreviewBox));
+            ConfigureReader();
+        }
         if (InlineStyles != null)
         {
             ClearLive();
@@ -134,7 +138,7 @@ public sealed partial class Workspace
     private void Jump(int offset, int length = 0)
     {
         if (composing) return;
-        showNarrowRail = false;
+        if (PanelOver) showNarrowRail = showNarrowDetails = false;
         Layout();
         FocusEditor();
         Editor.TextDocument.Selection.SetRange(offset, offset + length);
@@ -1632,6 +1636,7 @@ public sealed partial class Workspace
             if (e.Key is VirtualKey.Tab or VirtualKey.Enter && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected)
             { Complete(selected.Insert); e.Handled = true; }
         }
+        else if (e.Key == VirtualKey.Escape) e.Handled = StepBack();
         else if (EditKey(e.Key)) e.Handled = true;
         else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control)) e.Handled = ActivateLine();
     }

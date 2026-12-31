@@ -31,6 +31,7 @@ public sealed partial class Workspace
             apiKey = "";
             apiModels = [];
             providerAvailable = SendButton.IsEnabled = false;
+            bool here = HasFocus(AgentProvider);
             EnableChoices(false);
             Guard(async () =>
             {
@@ -39,7 +40,11 @@ public sealed partial class Workspace
                     await ClearChat();
                     await CheckAgents();
                 }
-                finally { EnableChoices(true); }
+                finally
+                {
+                    EnableChoices(true);
+                    if (here && !closed && showAgent) AgentProvider.Focus(FocusState.Programmatic);
+                }
             });
         };
         AgentModel.SelectionChanged += (_, _) =>

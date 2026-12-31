@@ -230,7 +230,6 @@ public sealed partial class Workspace : UserControl
         double width = Shell.ActualWidth;
         var left = !focused && (width >= 780 ? prefs.Left : showNarrowRail);
         var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
-        if (left && right && width < 870) left = false;
         bool leaves = Rail is { Visibility: Visibility.Visible } && !left && HasFocus(Rail) ||
             Inspector is { Visibility: Visibility.Visible } && !right && HasFocus(Inspector);
         if (Rail != null) Rail.Visibility = Visible(left);
@@ -240,14 +239,29 @@ public sealed partial class Workspace : UserControl
             if (right && Mentions.IsExpanded) Guard(() => LoadMentions());
             else if (!right) mentionToken?.Cancel();
         }
-        if (leaves) FocusEditor();
-        LeftDivider.Visibility = Visible(left);
-        RightDivider.Visibility = Visible(right);
-        var space = width - MinimumPageWidth;
-        var rightWidth = right ? PanelWidth(false, prefs.RightWidth, space - (left ? MinimumLeftWidth : 0)) : 0;
-        var leftWidth = left ? PanelWidth(true, prefs.LeftWidth, space - rightWidth) : 0;
-        Left.Width = new(leftWidth);
-        Right.Width = new(rightWidth);
+        sides = Arrange(width, left, right, prefs.LeftWidth, prefs.RightWidth);
+        LeftDivider.Visibility = Visible(left && !sides.LeftOver);
+        RightDivider.Visibility = Visible(right && !sides.RightOver);
+        Left.Width = new(sides.LeftOver ? 0 : sides.Left);
+        Right.Width = new(sides.RightOver ? 0 : sides.Right);
+        RailShade.Visibility = Visible(sides.LeftOver);
+        InspectorShade.Visibility = Visible(sides.RightOver);
+        if (Rail != null)
+        {
+            Grid.SetColumnSpan(Rail, sides.LeftOver ? 2 : 1);
+            Rail.HorizontalAlignment = sides.LeftOver ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+            Rail.Width = sides.LeftOver ? sides.Left : double.NaN;
+        }
+        if (Inspector != null)
+        {
+            Grid.SetColumn(Inspector, sides.RightOver ? 0 : 1);
+            Grid.SetColumnSpan(Inspector, sides.RightOver ? 2 : 1);
+            Inspector.HorizontalAlignment = sides.RightOver ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            Inspector.Width = sides.RightOver ? sides.Right : double.NaN;
+            Inspector.BorderThickness = new(sides.RightOver ? 1 : 0, 0, 0, 0);
+            if (right) MarkHeadingSoon();
+        }
+        if (leaves) FocusText();
         var available = width - Left.Width.Value - Right.Width.Value;
         PageArea.Padding = new(available > 680 ? 36 : 12, 12, available > 680 ? 36 : 12, 10);
         var source = prefs.Mode != "read";
@@ -282,7 +296,6 @@ public sealed partial class Workspace : UserControl
         bool hidden = focused;
         focused = false;
         if (Shell.ActualWidth < 780) { showNarrowRail = hidden || !showNarrowRail; showNarrowDetails = false; }
-        else if (Shell.ActualWidth < 870 && showNarrowDetails) { showNarrowDetails = false; prefs.Left = true; }
         else prefs.Left = hidden || !prefs.Left;
         Layout();
     }
@@ -310,7 +323,7 @@ public sealed partial class Workspace : UserControl
     {
         focused = !focused;
         Layout();
-        FocusEditor();
+        FocusText();
     }
 
     private void Start(object sender, RoutedEventArgs e)
@@ -658,8 +671,12 @@ public sealed partial class Workspace : UserControl
         finally { Editor.IsReadOnly = locked; injecting = false; }
         session.Active = note.Version == "" ? null : note.Path;
         if (!session.Tabs.Contains(note.Path)) session.Tabs.Add(note.Path);
-        showNarrowRail = false;
-        if (reveal) RevealNotes();
+        // The note that was chosen in a panel over the text can be seen.
+        if (reveal)
+        {
+            if (PanelOver) showNarrowRail = showNarrowDetails = false;
+            RevealNotes();
+        }
         Layout();
         FocusEditor();
         if (!panelsReady) return;
@@ -688,7 +705,7 @@ public sealed partial class Workspace : UserControl
     {
         forward.Clear();
         if (current is { Version.Length: > 0 }) back.Push(CurrentVisit(result));
-        if (panelsReady) ForwardButton.IsEnabled = false;
+        if (panelsReady) Enable(ForwardButton, false, FocusText);
     }
     private void Remember()
     {

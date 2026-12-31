@@ -246,4 +246,16 @@ class SharedNoteTest {
         assertEquals("a-b- $stamp.gif", sharedFileName("a|b].gif", "gif", stamp))
         assertEquals(60, sharedFileName("長".repeat(90) + ".png", "png", "").substringBefore(' ').length)
     }
+
+    @Test fun aPickedFileKeepsItsNameAndANumberedPictureGetsItsTime() {
+        val stamp = "2026-12-31 101112"
+        assertEquals("資料.pdf", attachmentName("資料.PDF", "pdf", stamp))
+        assertEquals("2026.pdf", attachmentName("2026.pdf", "pdf", stamp))
+        assertEquals("Picture $stamp.jpg", attachmentName("1000000033.jpg", "jpg", stamp))
+        assertEquals("Picture $stamp.png", attachmentName(null, "png", stamp))
+        assertEquals("File $stamp.mp3", attachmentName("..mp3", "mp3", stamp))
+        assertEquals("pdf", attachmentType("資料.PDF", null))
+        assertEquals("jpg", attachmentType("写真", "image/jpeg"))
+        assertEquals("heic", attachmentType(null, "image/heic"))
+    }
 }

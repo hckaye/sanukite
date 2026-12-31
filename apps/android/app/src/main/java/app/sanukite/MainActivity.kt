@@ -40,7 +40,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -51,7 +50,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val desk by viewModels<Desk>()
@@ -267,9 +265,10 @@ private enum class EditorTool(val label: String, val glyph: String, private val 
 }
 
 @Composable
-private fun EditorToolbar(editor: NativeEditor) {
+private fun EditorToolbar(editor: NativeEditor, pickers: Pickers) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         for (tool in EditorTool.entries) {
+            if (tool == EditorTool.INDENT) AttachButton(pickers)
             IconButton(onClick = { tool.use(editor) },
                 modifier = Modifier.semantics { contentDescription = tr(tool.label) }) {
                 Text(tool.glyph, maxLines = 1,
@@ -308,8 +307,9 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     BackHandler(d.panel != Panel.CLOSED || d.findOpen || d.canGoBack) {
         checked { if (d.panel == Panel.CLOSED && d.findOpen) d.findOpen = false else d.back() }
     }
-    val attachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) d.attach(uri) { editor.replace(it) }
+    val pickers = rememberPickers(d)
+    LaunchedEffect(d.ready, d.busy, d.attaching, d.picked) {
+        if (d.ready && !d.busy) d.attachPicked { editor.replace(it) }
     }
     val rescue = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
         if (it != null) d.rescue(it)
@@ -403,7 +403,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 if (WindowInsets.isImeVisible && !d.findOpen && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
-                    if (prefs.toolbar) EditorToolbar(editor)
+                    if (prefs.toolbar) EditorToolbar(editor, pickers)
                 } else if (!WindowInsets.isImeVisible) {
                     Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack) {
                         checked { if (d.canGoBack) d.back() else d.panel = Panel.NOTES }
@@ -442,7 +442,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
                 else if (d.panel == Panel.TAGS) Tags(d)
                 else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
-                else if (d.panel == Panel.COMMANDS) Commands(d, editor) { attachment.launch(arrayOf("*/*")) }
+                else if (d.panel == Panel.COMMANDS) Commands(d, editor, pickers)
                 else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
                 else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
                 else if (d.panel == Panel.MISSING) MissingNotes(d)
@@ -516,7 +516,7 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
 }
 private class PaletteAction(val label: String, val enabled: Boolean, val run: () -> Unit)
 
-@Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, attach: () -> Unit) {
+@Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, pickers: Pickers) {
     var query by rememberSaveable { mutableStateOf("") }
     var action by remember { mutableStateOf<FileAction?>(null) }
     val commands = mutableListOf<PaletteAction>()
@@ -537,7 +537,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
     if (d.mode != Mode.READ) command(tr("Formatting…")) { query = ""; formatting = true }
-    if (d.mode != Mode.READ) command(tr("Insert attachment")) { d.closePanel(); attach() }
+    if (d.mode != Mode.READ) {
+        command(tr("Attach file…")) { d.closePanel(); pickers.file() }
+        command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
+        pickers.photo?.let { command(tr("Take photo…")) { d.closePanel(); it() } }
+    }
     if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
     command(tr("Open today’s note")) { d.openDailyNote() }
     if (d.note.version.isNotEmpty()) command(d.bookmarkAction(d.note.path)) { d.toggleBookmark(d.note.path) }

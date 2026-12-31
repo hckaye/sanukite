@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -1396,10 +1397,56 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         forgetDeleted(note.path)
         show(untitled(), keepPanel = keepPanel)
     }
-    fun attach(uri: Uri, insert: (String) -> Unit) = transition {
-        val path = io { folders.attach(it, uri) }
-        insert("![[${path}]]")
-        if (external) reconcile(path)
+    /** What waits until the editor can take its links. */
+    internal var picked by mutableStateOf(emptyList<Picked>())
+        private set
+    var attaching by mutableStateOf(false)
+        private set
+    internal fun pick(files: Picked) { if (files.photo != null || files.uris.isNotEmpty()) picked = picked + files }
+    /** Keeps the files that wait first and hands their links to the text. Typing goes on meanwhile. */
+    internal fun attachPicked(insert: (String) -> Unit) {
+        val next = picked.firstOrNull() ?: return
+        if (attaching) return
+        picked = picked.drop(1)
+        attaching = true
+        val target = vault
+        val generation = display
+        task {
+            try {
+                val kept = mutableListOf<String>()
+                val failed = mutableListOf<String>()
+                withContext(Dispatchers.IO) {
+                    val photo = next.photo?.let { listOf { Offer(null, "image/jpeg", it.length()) { it.inputStream() } } }
+                    for (file in photo ?: next.uris.map { { app.offer(it) } }) {
+                        var name: String? = null
+                        try {
+                            val offer = file()
+                            name = offer.name
+                            kept += target.attach(offer)
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (e: Exception) {
+                            val reason = e.forDisplay("Couldn’t read the file.")
+                            failed += name?.let { tr("{0}: {1}", it, reason) } ?: reason
+                        }
+                    }
+                }
+                // Leaving the note saves it first. A link that arrives in between would be lost.
+                snapshotFlow { busy }.first { !it }
+                if (kept.isNotEmpty()) {
+                    if (vault === target && display == generation && mode != Mode.READ)
+                        insert(kept.joinToString("\n") { "![[$it]]" })
+                    else inform(tr("Kept in the vault: {0}", kept.joinToString()))
+                    if (vault === target && external) kept.forEach(::reconcile)
+                }
+                val reasons = failed.distinct().joinToString("\n")
+                // A photo that was just taken exists nowhere else.
+                if (failed.isNotEmpty() && next.photo != null) failure = Notice(reasons, tr("Retry")) { pick(next) }
+                else {
+                    if (failed.isNotEmpty()) problem = reasons
+                    next.release()
+                }
+            } finally { attaching = false }
+        }
     }
 
     fun command(command: BundledCommand, start: Int, end: Int) = transition {

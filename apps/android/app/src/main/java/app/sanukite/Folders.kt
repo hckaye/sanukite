@@ -218,17 +218,6 @@ class Folders(private val context: Context) {
     private fun remember(bridge: Bridge, path: String, local: String, remote: String) {
         check(baseline(bridge.name).edit().putString(path, "$local|$remote").commit())
     }
-    fun attach(bridge: Bridge, uri: Uri): String {
-        val doc = document(uri)
-        val name = checkNotNull(doc.name)
-        check(name.isNotBlank() && !name.contains('/') && !name.contains('\\'))
-        val path = tr("Attachments") + "/" + name
-        checkNotNull(resolver.openInputStream(uri)).use {
-            bridge.saveAttachment(path, "", it, doc.length().takeIf { n -> n > 0 } ?: -1,
-                expected = null, limit = MAX_PICKED_ATTACHMENT)
-        }
-        return path
-    }
     private fun pull(bridge: Bridge, path: String, version: String, uri: Uri, length: Long, remoteHash: String) {
         val localHash = if (path.endsWith(".md", true)) {
             val text = readMarkdown(uri, length, remoteHash)

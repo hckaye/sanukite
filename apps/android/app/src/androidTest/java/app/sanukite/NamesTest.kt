@@ -137,7 +137,7 @@ class NamesTest {
             panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧.md"))
             panel(Panel.SETTINGS, tr("Language"), tr("Text font"), tr("Font size"), tr("Continue lists"))
             panel(Panel.OUTLINE, "見出しの例", "次の例")
-            panel(Panel.COMMANDS, tr("Search commands"), tr("Rename"), tr("Insert attachment"),
+            panel(Panel.COMMANDS, tr("Search commands"), tr("Rename"), tr("Attach file…"), tr("Add photo…"),
                 tr("Insert template"), tr("Open today’s note"), tr("Bookmarks"))
             // Other tests leave Vaults behind.
             onMain { desk.vaults = listOf(desk.vaultName) }

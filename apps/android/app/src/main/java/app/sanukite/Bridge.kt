@@ -121,11 +121,15 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         directory
     }
 
-    fun run(op: String, vararg input: Pair<String, Any>): Any {
+    private fun request(op: String, vararg input: Pair<String, Any>): JSONObject {
         val request = JSONObject().put("op", op).put("stateDir", state.path).put("root", vault.path)
             .put("language", Messages.language)
         input.forEach { (key, value) -> request.put(key, value) }
-        val res = JSONObject(call(request.toString()))
+        return request
+    }
+    fun run(op: String, vararg input: Pair<String, Any>) = answer(request(op, *input).toString())
+    private fun answer(request: String): Any {
+        val res = JSONObject(call(request))
         if (res.optString("code") == "unauthorized") throw Unauthorized()
         if (res.optString("code") == "temporary") throw TemporaryFailure(res.optString("error"))
         check(res.optBoolean("ok")) { res.optString("error", tr("Couldn’t complete the operation.")) }
@@ -238,6 +242,12 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
                 "staged" to staged, "expected" to hash)
             check(saved.getString("version") == hash && saved.getString("path") == path)
         }
+
+    /** Keeps a new file and returns its path, with a number when the name is taken. */
+    fun attach(path: String, input: InputStream, length: Long = -1): String {
+        val head = request("attach", "path" to path, "number" to true).toString()
+        return (answer(withBase64(head, "base64", input, length, MAX_PICKED_ATTACHMENT)) as JSONObject).getString("path")
+    }
 
     fun parse(text: String, path: String): Structure {
         val parsed = obj("parse", "text" to text, "path" to path)

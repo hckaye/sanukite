@@ -190,6 +190,7 @@ private val MEDIA_TYPES = mapOf(
 )
 /** Media type handed to another app. Unknown types are never opened. */
 fun mediaType(type: String) = MEDIA_TYPES[type]
+internal fun extensionOf(mediaType: String) = MEDIA_TYPES.entries.firstOrNull { it.value == mediaType }?.key
 /** True when a link target names a supported attachment instead of a note. */
 fun attachmentLink(target: String) = mediaType(linkExtension(target)) != null
 

@@ -1,6 +1,8 @@
 package app.sanukite
 
+import android.content.ClipData
 import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Bundle
 import android.graphics.Typeface
 import android.util.TypedValue
@@ -8,12 +10,16 @@ import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.descendants
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -598,6 +604,41 @@ class DeskTest {
             onMain { desk.trash() }
             until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
             file.delete()
+        }
+    }
+
+    @Test fun aPhotoAndAPastedPictureBecomeLinksInTheText() {
+        val path = "写真-" + UUID.randomUUID() + ".md"
+        val context = instrumentation.targetContext
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val vault = File(context.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(vault, path).writeText("# 本文\n")
+            onMain { desk.go(path) }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 本文\n" } }
+            val bytes = UUID.randomUUID().toString().toByteArray()
+            val photo = File(context.cacheDir, "camera/${UUID.randomUUID()}.jpg").apply { parentFile!!.mkdirs(); writeBytes(bytes) }
+            onMain { editor.setSelection(editor.length()); desk.pick(Picked(emptyList(), photo)) }
+            until("the link") { onMain { !desk.attaching && "]]" in editor.text } }
+            val link = onMain { editor.text.toString() }.substringAfter("![[").substringBefore("]]")
+            assertArrayEquals(bytes, File(vault, link).readBytes())
+            until("the end of the copy") { !photo.exists() }
+            // A file of this app that another app names is refused, and the text of its address is not pasted.
+            val own = Uri.parse("content://${context.packageName}.attachments/vaults/x.png")
+            val clip = ClipData.newRawUri("", own)
+            onMain { ViewCompat.performReceiveContent(editor, ContentInfoCompat.Builder(clip, ContentInfoCompat.SOURCE_CLIPBOARD).build()) }
+            until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+            assertFalse("content:" in onMain { editor.text.toString() })
+            onMain { desk.problem = ""; editor.snapshot(); desk.trash(path) }
+            until("the deletion") { onMain { !desk.busy } && !File(vault, path).exists() }
+            File(vault, link).delete()
         }
     }
 

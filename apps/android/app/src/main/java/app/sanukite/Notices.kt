@@ -28,6 +28,11 @@ internal fun Notices(d: Desk) {
     if (d.problem.isNotEmpty()) NoticeLine(d.failure, color.errorContainer, color.onErrorContainer, LiveRegionMode.Assertive) {
         d.problem = ""
     }
+    if (d.attaching) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(tr("Attaching…"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite })
+    }
     d.news?.let { NoticeLine(it, color.surfaceContainerHighest, color.onSurface, LiveRegionMode.Polite) { d.news = null } }
 }
 

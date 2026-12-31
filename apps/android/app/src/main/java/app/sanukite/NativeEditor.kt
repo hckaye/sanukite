@@ -1,11 +1,16 @@
 package app.sanukite
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.text.*
 import android.text.style.*
 import android.util.TypedValue
+import android.view.DragEvent
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.KeyEvent
@@ -22,11 +27,17 @@ import android.widget.EditText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.widget.doOnTextChanged
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/** What the editor asks a keyboard, the clipboard and other apps for. */
+private val ATTACHED_TYPES = arrayOf("image/*", "audio/*", "video/*", "application/pdf")
 
 /** Live styling is implemented as spans, so the source text and undo stack stay plain. */
 class NativeEditor(context: Context, private val desk: Desk) : EditText(context) {
@@ -192,6 +203,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         setPadding(pad, pad, pad, pad * 4)
         textSize = 17f
         speakAs("Markdown body", ::activate)
+        ViewCompat.setOnReceiveContentListener(this, ATTACHED_TYPES) { _, content ->
+            if (receive(content.clip, content)) null else content
+        }
         doOnTextChanged { value, start, before, count ->
             if (!loading && value != null) {
                 clearMatch()
@@ -220,7 +234,12 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         }
     }
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
-        val connection = super.onCreateInputConnection(outAttrs) ?: return null
+        var connection = super.onCreateInputConnection(outAttrs) ?: return null
+        // From Android 12 on, the system offers pictures of the keyboard, the clipboard and a drag by itself.
+        if (Build.VERSION.SDK_INT < 31) {
+            EditorInfoCompat.setContentMimeTypes(outAttrs, ATTACHED_TYPES)
+            connection = InputConnectionCompat.createWrapper(this, connection, outAttrs)
+        }
         return object : InputConnectionWrapper(connection, false) {
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (newCursorPosition == 1 && text?.toString() == "\n" && continueList()) return true
@@ -233,6 +252,26 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 return result
             }
         }
+    }
+    /** Takes pictures and files. Text is left to the system. */
+    private fun receive(clip: ClipData?, hold: Any?): Boolean {
+        val found = files(clip)
+        if (found.isEmpty() || desk.mode == Mode.READ || !isEnabled) return false
+        desk.pick(Picked(found, hold = hold))
+        return true
+    }
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 31 && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) &&
+            receive(context.getSystemService(ClipboardManager::class.java)?.primaryClip, null)) return true
+        return super.onTextContextMenuItem(id)
+    }
+    override fun onDragEvent(event: DragEvent): Boolean {
+        if (Build.VERSION.SDK_INT < 31 && event.action == DragEvent.ACTION_DROP && files(event.clipData).isNotEmpty() &&
+            desk.mode != Mode.READ && isEnabled) {
+            setSelection(getOffsetForPosition(event.x, event.y))
+            return receive(event.clipData, (context as? Activity)?.requestDragAndDropPermissions(event))
+        }
+        return super.onDragEvent(event)
     }
     fun snapshot(immediate: Boolean = true) {
         removeCallbacks(capture)

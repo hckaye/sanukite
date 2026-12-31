@@ -194,6 +194,18 @@ class LocalTest {
         assertTrue(db.vault.list().orEmpty().none { it.startsWith(".sanukite-") })
     }
 
+    @Test fun aSecondFileWithTheSameNameGetsANumber() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "test-" + UUID.randomUUID())
+        val bytes = ByteArray(100_000) { it.toByte() }
+        val path = db.attach("添付/図.png", bytes.inputStream(), bytes.size.toLong())
+        assertEquals("添付/図.png", path)
+        assertArrayEquals(bytes, db.vault.resolve(path).readBytes())
+        assertEquals(path, db.attach(path, bytes.inputStream()))
+        assertEquals("添付/図 2.png", db.attach(path, byteArrayOf(1).inputStream()))
+        assertArrayEquals(bytes, db.vault.resolve(path).readBytes())
+    }
+
     @Test fun linkCandidatesAndAttachmentsComeFromTheCore() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "test-" + UUID.randomUUID())

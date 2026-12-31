@@ -2883,7 +2883,7 @@ mod tests {
 
     #[test]
     fn the_text_begins_below_the_properties() {
-        assert_eq!(body("---\n題: 海\n---\n# 海"), 14);
+        assert_eq!(body("---\n題: 海\n---\n# 海"), 13);
         assert_eq!(body("---\n海\n"), 0);
         assert_eq!(body("# 海\n---\n"), 0);
     }
@@ -3089,7 +3089,7 @@ mod tests {
         let note = EmbeddedNote {
             target: "資料#今週".into(),
             path: "資料.md".into(),
-            text: "本文 <b>文字</b>\n![[予定]]".into(),
+            text: "本文 <b>文字</b> <x>\n![[予定]]".into(),
             truncated: true,
         };
         let ink = embed::Ink {
@@ -3105,7 +3105,7 @@ mod tests {
             .unwrap();
         let block = anchor.widgets();
         let text = block[0].last_child().and_downcast::<gtk::Label>().unwrap();
-        assert_eq!(text.text(), "本文 <b>文字</b>\n予定…");
+        assert_eq!(text.text(), "本文 文字 <x>\n予定…");
         let next = &view.links[1];
         assert_eq!(
             buffer.text(

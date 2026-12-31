@@ -272,6 +272,10 @@ xdotool key ctrl+shift+f Return
 wait_for xdotool search --onlyvisible --name 'body-hit.md'
 sleep 2
 echo 'Moving to the preceding results, then resetting to a two-character query'
+# An opened note empties the search; going back brings the results again.
+xdotool key alt+Left
+wait_for xdotool search --onlyvisible --name '無題'
+sleep 2
 xdotool key ctrl+shift+f ctrl+Page_Up
 sleep 2
 xdotool key Return

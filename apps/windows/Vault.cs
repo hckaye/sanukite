@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml;
 namespace Sanukite.Desktop;
 
 internal record Note(string Path, string Text, string Version);
-internal record Revision(string Id, string Path, string Text, string Version);
+internal record Revision(string Id, string Path, string Text, string Version, long? Until = null);
 internal record Match(string Path, string Snippet, int? MatchStart = null, int? MatchEnd = null, string? MatchText = null)
 {
     internal (int Start, int Length)? Selection(string text)

@@ -1268,12 +1268,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (external) changed.forEach(::reconcile)
         }
     }
-    fun recoveries() = task {
+    /** The last version of a full page of history. An older page can follow it. */
+    var olderThan by mutableStateOf<String?>(null)
+        private set
+    fun recoveries(before: String? = null) = task {
         val path = note.path
         records = io { db ->
-            val drafts = db.list("drafts").objects()
-            val history = db.list("history", "path" to path).objects()
-            drafts + history
+            val history = db.list("history", "path" to path, "before" to (before ?: JSONObject.NULL)).objects()
+            olderThan = history.lastOrNull()?.getString("id")?.takeIf { history.size == 100 }
+            if (before == null) db.list("drafts").objects() + history else history
         }
         panel = Panel.RECOVERY
     }
@@ -1315,7 +1318,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         return result
     }
     suspend fun syncHistory(before: Long) = historyRead { db, secret, path ->
-        db.list("officialHistory", "credentials" to secret, "path" to path, "before" to before).objects().map {
+        db.list("officialHistory", "credentials" to secret, "path" to path, "before" to (before ?: JSONObject.NULL)).objects().map {
             SyncVersion(it.getLong("seq"), it.getLong("created"), it.getLong("size"))
         }
     }

@@ -795,9 +795,7 @@ public sealed partial class Workspace
     private async Task SourceHistory()
     {
         if (sheet is not { Loaded: true } s) { Message(Tr("Open the source to select text.")); return; }
-        var revisions = await s.Owner.Call<Revision[]>("history", new() { ["path"] = s.File.Path });
-        if (s != sheet) return;
-        if (await RevisionChoice(Tr("Version history"), revisions) is not { } chosen || s != sheet) return;
+        if (await LocalHistory(s.Owner, s.File.Path, () => s == sheet) is not { } chosen) return;
         if (!await Confirm(s.File.Path, Body(Tr("Version history"), chosen.Text), Tr("Restore to editor")) || s != sheet) return;
         // Back in the editor as an unsaved change: saving it is a separate, visible step.
         SourceEditor.Text = chosen.Text.Replace('\n', '\r');

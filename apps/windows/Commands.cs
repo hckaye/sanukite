@@ -249,9 +249,7 @@ public sealed partial class Workspace
         string? text;
         if (source == ContentDialogResult.Primary)
         {
-            var revisions = await owner.Call<Revision[]>("history", new() { ["path"] = path });
-            if (owner != vault || current?.Path != path) return;
-            text = (await RevisionChoice(Tr("Version history"), revisions))?.Text;
+            text = (await LocalHistory(owner, path, () => owner == vault && current?.Path == path))?.Text;
         }
         else if (source == ContentDialogResult.Secondary) text = await CloudHistory(owner, path);
         else return;
@@ -276,9 +274,33 @@ public sealed partial class Workspace
         else if (choice == ContentDialogResult.Secondary) await CopyRevision(preview.Text);
     });
 
+    private static string Beginning(string text)
+    {
+        var line = text.ReplaceLineEndings(" ").Trim();
+        return line[..Math.Min(line.Length, 52)];
+    }
+    // The core hands over 100 versions at a time, the latest first.
+    private async Task<Revision?> LocalHistory(Vault owner, string path, Func<bool> relevant)
+    {
+        string? before = null;
+        for (int seen = 0; ;)
+        {
+            var rows = await owner.Call<Revision[]>("history", new() { ["path"] = path, ["before"] = before });
+            if (!relevant()) return null;
+            var options = rows.Select((r, i) => $"{seen + i + 1}  " + (r.Until is { } at
+                ? Tr("Until {0}", DateTimeOffset.FromUnixTimeSeconds(at).LocalDateTime.ToString("yyyy/MM/dd HH:mm")) + "    " : "") + Beginning(r.Text)).ToList();
+            if (rows.Length == 100) options.Add(Tr("Older versions"));
+            var selected = await Pick(Tr("Version history"), options.ToArray());
+            if (selected == null || !relevant()) return null;
+            int index = options.IndexOf(selected);
+            if (index < rows.Length) return rows[index];
+            seen += rows.Length;
+            before = rows[^1].Id;
+        }
+    }
     private async Task<Revision?> RevisionChoice(string title, Revision[] revisions)
     {
-        var options = revisions.Select((r, i) => $"{i + 1}  {r.Path}    {r.Text.ReplaceLineEndings(" ").Trim()[..Math.Min(r.Text.ReplaceLineEndings(" ").Trim().Length, 52)]}").ToArray();
+        var options = revisions.Select((r, i) => $"{i + 1}  {r.Path}    {Beginning(r.Text)}").ToArray();
         var selected = await Pick(title, options);
         return selected is null ? null : revisions[Array.IndexOf(options, selected)];
     }

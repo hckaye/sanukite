@@ -14,6 +14,7 @@ mod export;
 mod folders;
 mod place;
 mod shortcuts;
+mod typing;
 
 pub struct Vault {
     pub root: PathBuf,
@@ -550,7 +551,11 @@ impl Vault {
         }
         let old = self.bytes(path)?;
         let data = original_style(text, old.as_deref().unwrap_or_default());
-        self.commit(path, version, Some(&data), true)?;
+        let run = self.typing(path, old.as_deref(), &data)?;
+        self.commit_as(path, version, Some(&data), run.queued)?;
+        if old.as_ref() != Some(&data) {
+            self.typed(path, &run)?;
+        }
         Ok(json!({"path":path,"version":hash(&data),"text":text_of(&data)?}))
     }
     // Caller holds the OS-level edit lock. No network work inside this section.
@@ -561,6 +566,10 @@ impl Vault {
         data: Option<&[u8]>,
         queue: bool,
     ) -> Result<()> {
+        self.commit_as(path, version, data, if queue { typing::KEEP } else { 0 })
+    }
+    fn commit_as(&self, path: &str, version: &str, data: Option<&[u8]>, queued: i64) -> Result<()> {
+        let queue = queued != 0;
         ensure!(
             data.is_none_or(|b| b.len() <= MAX_FILE),
             crate::t("File too large.")
@@ -590,7 +599,7 @@ impl Vault {
         let change = id();
         self.db.execute(
             "INSERT INTO staged VALUES(?,?,?,?,?,?)",
-            params![path, change, version, old, data, queue],
+            params![path, change, version, old, data, queued],
         )?;
         if let Some(bytes) = data {
             let parent = p.parent().context(crate::t("Destination not found."))?;
@@ -649,7 +658,7 @@ impl Vault {
         }
         tx.execute(
             "INSERT OR IGNORE INTO history SELECT id,path,version,old FROM staged
-            WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND old IS NOT NULL",
+            WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND old IS NOT NULL AND queued<>3",
             [path],
         )?;
         tx.execute(
@@ -662,7 +671,7 @@ impl Vault {
         }
         tx.execute(
             "DELETE FROM drafts WHERE path=?1 AND version=(
-                SELECT version FROM staged WHERE path=?1 AND queued=1 AND body IS NOT NULL)",
+                SELECT version FROM staged WHERE path=?1 AND queued IN (1,3) AND body IS NOT NULL)",
             [path],
         )?;
         tx.execute(
@@ -749,15 +758,7 @@ impl Vault {
                     .execute("DELETE FROM drafts WHERE id=?", [field(r, "id")?])?;
                 Ok(Value::Null)
             }
-            "history" => {
-                let mut q=self.db.prepare("SELECT id,version,body FROM history WHERE path=? ORDER BY rowid DESC LIMIT 100")?;
-                let mut rows = q.query([p()?])?;
-                let mut out = vec![];
-                while let Some(row) = rows.next()? {
-                    out.push(json!({"id":row.get::<_,String>(0)?,"version":row.get::<_,String>(1)?,"text":text_of(&row.get::<_,Vec<u8>>(2)?)?}));
-                }
-                Ok(Value::Array(out))
-            }
+            "history" => self.earlier(p()?, r["before"].as_str()),
             "delete" => {
                 let _lock = self.lock()?;
                 ensure!(!version()?.is_empty(), crate::t("Select a version."));

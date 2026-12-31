@@ -1396,25 +1396,35 @@ impl Sheet {
     }
     async fn restore(self: &Rc<Self>) -> Result<()> {
         let path = self.file.borrow().path.clone();
-        let earlier = self.call("history", json!({"path":path})).await?;
-        let texts: Vec<String> = earlier
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|item| item["text"].as_str().map(str::to_owned))
-            .collect();
-        let titles = texts
-            .iter()
-            .map(|text| format!("{:.60}", text.replace('\n', " ")))
-            .collect();
-        let Some(index) = self
-            .ui
-            .pick_in(&self.win, t("Previous version"), titles)
-            .await
-        else {
-            return Ok(());
+        let mut before = None;
+        let text = loop {
+            let (page, more) = self.ui.earlier(&path, before.as_ref()).await?;
+            let mut titles: Vec<String> = page
+                .iter()
+                .map(|(_, d)| {
+                    let text = d["text"].as_str().unwrap_or_default().replace('\n', " ");
+                    match commands::until(d) {
+                        Some(time) => format!("{time}   {text:.60}"),
+                        None => format!("{text:.60}"),
+                    }
+                })
+                .collect();
+            if more {
+                titles.push(t("Show older versions").into());
+            }
+            let Some(index) = self
+                .ui
+                .pick_in(&self.win, t("Previous version"), titles)
+                .await
+            else {
+                return Ok(());
+            };
+            if let Some((_, chosen)) = page.get(index) {
+                break chosen["text"].as_str().unwrap_or_default().to_owned();
+            }
+            before = page.last().map(|(_, d)| d["id"].clone());
         };
-        let body = commands::viewer(t("Previous version"), &texts[index], false);
+        let body = commands::viewer(t("Previous version"), &text, false);
         if self
             .ui
             .ask_in(&self.win, &path, &body, t("Restore in editor"), "")
@@ -1423,7 +1433,7 @@ impl Sheet {
             && self.file.borrow().path == path
         {
             // The earlier text returns as an unsaved edit.
-            self.buffer.set_text(&texts[index]);
+            self.buffer.set_text(&text);
             self.show_source();
         }
         Ok(())

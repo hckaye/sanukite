@@ -495,5 +495,6 @@
   "{0} · {1}": "{0}件 · {1}",
   "{0}–{1}": "{0}–{1} 件",
   "Delete missing files ({0})…": "見つからないファイルを削除（{0}件）…",
-  "These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.": "この端末のフォルダーに見つからないファイルです。同期先とほかの端末からも削除しますか？最後の版はこの端末の履歴に残ります。"
+  "These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.": "この端末のフォルダーに見つからないファイルです。同期先とほかの端末からも削除しますか？最後の版はこの端末の履歴に残ります。",
+  "Until {0}": "{0} まで"
 }

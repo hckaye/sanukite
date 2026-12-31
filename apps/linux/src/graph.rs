@@ -55,7 +55,7 @@ impl Graph {
         let color = area.style_context().color();
         let accent = area
             .style_context()
-            .lookup_color("accent_color")
+            .lookup_color("jade")
             .unwrap_or_else(|| gdk::RGBA::new(0.08, 0.58, 0.49, 1.0));
         let ink = |color: &gdk::RGBA, alpha| {
             cr.set_source_rgba(
@@ -79,7 +79,7 @@ impl Graph {
                 ink(&accent, 0.85);
             } else {
                 cr.set_line_width(1.0);
-                ink(&color, if selected.is_some() { 0.10 } else { 0.24 });
+                ink(&color, if selected.is_some() { 0.10 } else { 0.5 });
             }
             cr.move_to(x, y);
             cr.line_to(u, v);

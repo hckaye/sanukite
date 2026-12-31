@@ -227,8 +227,78 @@ mod tests {
                 );
             }
             assert!(contrast(palette.warning, palette.notice) >= 4.5);
+            assert!(contrast(palette.muted, palette.tint) >= 4.5);
+            assert!(contrast(palette.canvas, palette.jade) >= 4.5);
             assert!(contrast(palette.jade, palette.tint) >= 4.5);
             assert!(contrast(palette.ink, palette.tint) >= 4.5);
+        }
+    }
+
+    /// What a colour looks like that is laid over another one.
+    fn over(top: &str, below: &str, opacity: f32) -> String {
+        let (top, below) = (color(top), color(below));
+        let mix = |a: f32, b: f32| ((a * opacity + b * (1.0 - opacity)) * 255.0).round() as u8;
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            mix(top.red(), below.red()),
+            mix(top.green(), below.green()),
+            mix(top.blue(), below.blue())
+        )
+    }
+
+    #[test]
+    fn code_and_callouts_can_be_read_on_their_ground() {
+        for (palette, dark) in [
+            (LIGHT, false),
+            (DARK, true),
+            (LIGHT_CONTRAST, false),
+            (DARK_CONTRAST, true),
+        ] {
+            let of = |light, night| if dark { night } else { light };
+            let block = over(palette.ink, palette.canvas, 0.06);
+            for (name, light, night) in presentation::CODE {
+                assert!(contrast(of(light, night), &block) >= 4.5, "{name}");
+            }
+            for (name, light, night) in presentation::CALLOUTS {
+                let tone = of(light, night);
+                let ground = over(tone, palette.canvas, 0.1);
+                assert!(contrast(tone, &ground) >= 4.5, "{name}");
+                assert!(contrast(palette.ink, &ground) >= 4.5, "{name}");
+            }
+            // Selected text, the lines of a graph and a scroll bar.
+            let chosen = over(palette.jade, palette.canvas, 0.28);
+            assert!(contrast(palette.ink, &chosen) >= 4.5);
+            let line = over(palette.ink, palette.canvas, 0.5);
+            assert!(contrast(&line, palette.canvas) >= 3.0);
+        }
+    }
+
+    // The sidebar has the same colours in both themes. Its ground, that of a row below the pointer
+    // and that of a chosen one, each with what stands on it.
+    #[test]
+    fn the_sidebar_stands_out_and_the_style_has_no_other_colours() {
+        let text = ["#dbe9e5", "#a4b9b4"];
+        let pairs = [
+            ("#182322", &text[..], &["#6d827c", "#a1f3cd"][..]),
+            ("#22332f", &text[..], &["#6d827c", "#a1f3cd"]),
+            ("#31524a", &["#ffffff", "#dbe9e5"], &["#a4b9b4", "#a1f3cd"]),
+            ("#a1f3cd", &["#132421"], &[]),
+            ("#c0f8de", &["#132421"], &[]),
+        ];
+        for (back, texts, marks) in pairs {
+            for text in texts {
+                assert!(contrast(text, back) >= 4.5, "{text} on {back}");
+            }
+            for mark in marks {
+                assert!(contrast(mark, back) >= 3.0, "{mark} on {back}");
+            }
+        }
+        for part in include_str!("style.css").split('#').skip(1) {
+            let value = format!("#{}", &part[..6]);
+            let known = pairs.iter().any(|(back, texts, marks)| {
+                *back == value || texts.contains(&&*value) || marks.contains(&&*value)
+            });
+            assert!(known, "{value} has no pair here");
         }
     }
 }

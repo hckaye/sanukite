@@ -2,7 +2,7 @@
 window { background:@panel; color:@ink; }
 button, menubutton > button, combobox button, entry, dropdown > button { border-radius:6px; }
 button, combobox button.combo, dropdown > button {
-  background:@canvas; color:@ink; border:1px solid @rule; box-shadow:none; text-shadow:none; min-height:22px; padding:5px 12px;
+  background:@canvas; color:@ink; border:1px solid @field; box-shadow:none; text-shadow:none; min-height:22px; padding:5px 12px;
 }
 button:hover, combobox button.combo:hover, dropdown > button:hover { background:mix(@canvas,@ink,0.06); }
 button:active, button:checked { background:mix(@canvas,@ink,0.11); }
@@ -25,9 +25,10 @@ entry, spinbutton, searchentry {
 entry:focus-within, spinbutton:focus-within { outline:2px solid @jade; outline-offset:-1px; border-color:transparent; }
 entry > text > placeholder { color:@muted; opacity:1; }
 spinbutton button { background:transparent; border-color:transparent; border-radius:0; }
-switch { background:alpha(@ink,0.22); border:1px solid @field; }
+switch { background:@canvas; border:1px solid @field; }
 switch:checked { background:@jade; border-color:@jade; }
-switch > slider { background:@canvas; border-color:@field; }
+switch > slider { background:@field; border-color:@field; }
+switch:checked > slider { background:@canvas; }
 check, radio { background:@canvas; border:1.5px solid @field; color:@canvas; box-shadow:none; }
 check:checked, radio:checked { background:@jade; border-color:@jade; color:@canvas; }
 popover > contents { background:@canvas; color:@ink; border:1px solid @rule; border-radius:8px; box-shadow:0 4px 16px alpha(black,0.16); }
@@ -39,10 +40,10 @@ paned > separator.wide:hover { background:@jade; }
 tooltip { background:#182322; color:#dbe9e5; border-radius:6px; }
 listbox, list, listview { background:@canvas; color:@ink; }
 row:hover { background:alpha(currentColor,0.05); }
-row:selected { background:@tint; color:@ink; }
+row:selected { background:@tint; color:@ink; box-shadow:inset 3px 0 @jade; }
 .boxed { border:1px solid @rule; border-radius:8px; }
 scrollbar { background:transparent; border:none; }
-scrollbar slider { background:alpha(currentColor,0.32); }
+scrollbar slider { background:alpha(currentColor,0.5); }
 textview, textview > text { background:@canvas; color:@ink; }
 textview > text > selection, entry > text > selection { background:alpha(@jade,0.28); color:inherit; }
 expander-widget > box > title { border-radius:6px; }
@@ -51,7 +52,7 @@ expander-widget > box > title { border-radius:6px; }
 .rail listview { background:transparent; color:#dbe9e5; }
 .rail listview > row { padding:0 6px; border-radius:6px; color:#dbe9e5; }
 .rail listview > row:hover { background:#22332f; }
-.rail listview > row:selected { background:#31524a; color:white; }
+.rail listview > row:selected { background:#31524a; color:white; box-shadow:inset 3px 0 #a1f3cd; }
 .rail listview > row drawingarea { color:#a4b9b4; }
 .rail button { background:transparent; color:#dbe9e5; border-color:transparent; }
 .rail button:hover { background:#22332f; }
@@ -85,7 +86,7 @@ expander-widget > box > title { border-radius:6px; }
 .inspector { background:@panel; padding:4px 8px; min-width:126px; border-left:1px solid @rule; }
 .inspector button { padding:3px 8px; font-weight:normal; }
 .completions { background:@canvas; border-top:1px solid @rule; padding:6px 14px; }
-.completion-active { background:@tint; color:@ink; }
+.completion-active { background:@tint; color:@ink; box-shadow:inset 3px 0 @jade; }
 .note-embed { border-left:3px solid alpha(@jade,0.45); background:@panel; border-radius:0 8px 8px 0; padding:8px 12px; margin:5px 0; }
 .note-embed button { padding:2px 0; color:@jade; }
 .table { border-top:1px solid @rule; border-left:1px solid @rule; }
@@ -96,8 +97,9 @@ expander-widget > box > title { border-radius:6px; }
 .inspector button.linking-sentence { padding:4px 8px 4px 14px; }
 .candidates contents { padding:4px; }
 .candidates button { padding:5px 10px; min-height:0; border:none; background:none; box-shadow:none; font-weight:normal; }
-.candidates button.completion-active { background:@tint; color:@ink; }
+.candidates button.completion-active { background:@tint; color:@ink; box-shadow:inset 3px 0 @jade; }
 .find button { min-width:18px; padding:4px 7px; }
+.find button:checked, .chat button:checked { color:@jade; border-color:@jade; }
 .find .counter { font-size:12px; color:@muted; }
 .preferences { padding:0 14px 16px 0; }
 stacksidebar, stacksidebar scrolledwindow, stacksidebar list { background:transparent; border:none; }

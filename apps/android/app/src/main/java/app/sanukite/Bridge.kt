@@ -98,6 +98,11 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
     val addresses = MarkIndex(web)
     /** The signs of the callouts that fold. The kind is the key of the fold. */
     val signs = MarkIndex(folds.map { Span(it.key, it.sign, it.sign + 1) })
+    /** What the Tab key reaches in the reading view: links, boxes of tasks and the titles of callouts that fold. */
+    val stops by lazy {
+        (targets + web).map { Span("link", it.start, it.end) } + spans.filter { it.kind == "task" }.map { Span("task", it.end - 3, it.end) } +
+            folds.map { Span("fold", it.title, it.start - 1) }
+    }
     /** The box of the task in a line, as [taskAt] gives it. */
     fun taskIn(text: CharSequence, start: Int, end: Int): Pair<Int, String>? {
         var box = -1

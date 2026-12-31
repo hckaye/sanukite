@@ -244,6 +244,10 @@ internal class TabTexts(private val limit: Int = 4_000_000) {
 
 interface MarkRange { val start: Int; val end: Int }
 
+/** The nearest one that begins after a place, or before it on the way [back]. */
+internal fun <T : MarkRange> List<T>.beside(place: Int, back: Boolean): T? =
+    if (back) filter { it.start < place }.maxByOrNull { it.start } else filter { it.start > place }.minByOrNull { it.start }
+
 /** Interval tree over parser ranges. A long outer quote or code block can start
  * far above the viewport, so a binary search on start offsets alone is insufficient. */
 class MarkIndex<T : MarkRange>(ranges: List<T>) {

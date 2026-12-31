@@ -6,6 +6,7 @@ import android.net.Uri
 import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -226,6 +227,7 @@ private fun sourceEditor(context: Context, d: Desk, text: String) = EditText(con
     typeface = Typeface.MONOSPACE
     textSize = 14f
     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+    imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
     setHorizontallyScrolling(false)
     isVerticalScrollBarEnabled = true
     val pad = (16 * resources.displayMetrics.density).toInt()

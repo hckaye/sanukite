@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -110,6 +111,17 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private val room get() = width - totalPaddingLeft - totalPaddingRight
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
+    /** Where the Tab key is in the reading view. */
+    private var stop: Span? = null
+    private val stopMark = BackgroundColorSpan(0x7083A595)
+    /** The app changes the text itself. Nothing else can while it is only read. */
+    private var ownChange = false
+    private inline fun <T> byApp(change: () -> T): T {
+        val before = ownChange
+        ownChange = true
+        try { return change() } finally { ownChange = before }
+    }
+    private var density = resources.displayMetrics.density
     private val input by lazy { keyListener }
     private val capture = Runnable { snapshot(immediate = false) }
     /** The next look at the text is on its way. */
@@ -261,8 +273,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             if (writer.length() == length() && !desk.busy) writer.tick(task)
             return
         }
-        text.replace(task.first, task.first + 1, task.second)
+        byApp { text.replace(task.first, task.first + 1, task.second) }
         snapshot(immediate = false)
+    }
+    /** Whether the caret is on a link, which [activate] opens. */
+    val onLink: Boolean get() {
+        val parsed = structure ?: return false
+        return selectionStart.let { at -> listOf(at, at - 1).any { parsed.destinations.at(it) != null || parsed.addresses.at(it) != null } }
     }
     /** Opens what a place of the text leads to: a note, a file or the browser. */
     private fun follow(parsed: Structure, offset: Int): Boolean {
@@ -366,6 +383,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             finger = true
             held = null
+            leaveStop()
             pressedBox = drawnBoxUnder(event)
             pressedFold = if (paintMode == Mode.LIVE) foldUnder(event) else null
             pressedBlock = if (event.isButtonPressed(MotionEvent.BUTTON_SECONDARY)) null else blockUnder(event)?.placed
@@ -449,12 +467,16 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         setHorizontallyScrolling(false)
+        // On its side, a phone would show a keyboard with a field of its own in the place of the page.
+        imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         isVerticalScrollBarEnabled = true
         setLineSpacing(0f, 1.5f)
-        val pad = (20 * resources.displayMetrics.density).toInt()
-        setPadding(pad, pad, pad, pad * 4)
+        pad()
         textSize = 17f
-        speakAs(if (writer == null) "Markdown body" else "Reading view", ::activate)
+        speakAs(if (writer == null) "Markdown body" else "Reading view", ::activate) { showing == Mode.READ }
+        filters = arrayOf(InputFilter { _, _, _, before, from, to ->
+            if (showing == Mode.READ && !loading && !ownChange) before.subSequence(from, to) else null
+        })
         ViewCompat.setOnReceiveContentListener(this, ATTACHED_TYPES) { _, content ->
             if (receive(content.clip, content)) null else content
         }
@@ -483,6 +505,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             else if (byHand && !led) writer.goAlong(this)
             scheduleRestyle()
             if (linkSpot != null) locateLink()
+            if (watched) locateCaret()
         }
         addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (writer == null && shown == desk.display && (r - l != oldR - oldL || b - t != oldB - oldT)) {
@@ -502,10 +525,38 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 if (writer != null) post(::follow)
                 scheduleRestyle()
                 if (linkSpot != null) post(::locateLink)
+                if (watched) post(::locateCaret)
             }
         }
     }
+    private fun pad() {
+        val pad = dp(20)
+        setPadding(pad, pad, pad, pad * 4)
+    }
+    /** A device that folds can go on with letters and lines of another size. The text and its history stay. */
+    override fun onConfigurationChanged(next: Configuration) {
+        super.onConfigurationChanged(next)
+        val now = resources.displayMetrics.density
+        if (now == density) return
+        density = now
+        pad()
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, desk.preferences.size.toFloat())
+        val (notes, images) = embedded to pictured
+        steadily {
+            measured.clear()
+            leaveSource()
+            owned.values.flatten().forEach { text.removeSpan(it) }
+            owned.clear()
+            decorate()
+            applyTables()
+            applyFormulas()
+            applyEmbeds(notes)
+            applyPictures(images)
+        }
+    }
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        // No keyboard writes into what is only read.
+        if (showing == Mode.READ) return null
         var connection = super.onCreateInputConnection(outAttrs) ?: return null
         // From Android 12 on, the system offers pictures of the keyboard, the clipboard and a drag by itself.
         if (Build.VERSION.SDK_INT < 31) {
@@ -535,9 +586,29 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     override fun onTextContextMenuItem(id: Int): Boolean {
         if (Build.VERSION.SDK_INT < 31 && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) &&
             receive(context.getSystemService(ClipboardManager::class.java)?.primaryClip, null)) return true
-        return super.onTextContextMenuItem(id)
+        if (id == android.R.id.copy && showing == Mode.READ && hasSelection()) {
+            val (from, to) = minOf(selectionStart, selectionEnd) to maxOf(selectionStart, selectionEnd)
+            context.copyText(tr("Reading view"), shownText(from, to))
+            // The handles and the menu leave, as after every other copy.
+            setSelection(to)
+            return true
+        }
+        return byApp { super.onTextContextMenuItem(id) }
+    }
+    /** The words of a part of the reading view, without the marks and lines that it leaves out. */
+    private fun shownText(from: Int, to: Int): String {
+        val gaps = text.getSpans(from, to, HiddenSpan::class.java).toList<Any>() + text.getSpans(from, to, GoneSpan::class.java)
+        val shown = StringBuilder()
+        var at = from
+        for ((start, end) in gaps.map { text.getSpanStart(it) to text.getSpanEnd(it) }.sortedBy { it.first }) {
+            if (start > at) shown.append(text, at, minOf(start, to))
+            at = maxOf(at, end)
+        }
+        if (at < to) shown.append(text, at, to)
+        return shown.toString()
     }
     override fun onDragEvent(event: DragEvent): Boolean {
+        if (showing == Mode.READ) return false
         if (Build.VERSION.SDK_INT < 31 && event.action == DragEvent.ACTION_DROP && files(event.clipData).isNotEmpty() &&
             showing != Mode.READ && isEnabled) {
             setSelection(getOffsetForPosition(event.x, event.y))
@@ -582,6 +653,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 else spot()?.takeIf { it.line == end }?.let { hold(Hold(it), soon = true) }
             }
             if (isFocused) writing = true else lookAgain()
+            if (watched) post(::locateCaret)
             // A caret that moves without an edit leaves the link that the candidates are for.
             // An edit moves the caret first and reports its change right after.
             if (desk.matching.isNotEmpty()) post {
@@ -593,6 +665,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(focused, direction, previouslyFocusedRect)
         if (shown > 0) lookAgain()
+        if (!focused) leaveStop()
+        if (watched) locateCaret()
     }
     /** The caret or the keyboard may show another part of the source by now. */
     private fun lookAgain() {
@@ -645,6 +719,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             val end = desk.cursorEnd
             val y = desk.scroll
             val target = desk.place
+            leaveStop()
             loading = true
             forgetCapture()
             removeCallbacks(restyleAll)
@@ -704,11 +779,20 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             paintedAge = desk.vaultAge
             if (paintMode != showing) {
                 val editable = input
-                keyListener = if (showing == Mode.READ) null else editable
+                val reads = showing == Mode.READ
+                if (reads && isFocused) context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+                keyListener = if (reads) null else editable
+                // Android lets nobody select words without a kind of input. Without a key listener they cannot be changed.
+                if (reads) setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+                showSoftInputOnFocus = !reads
                 // Each view draws in its own places.
                 leaveSource()
+                leaveStop()
                 paintMode = showing
-                isCursorVisible = paintMode != Mode.READ
+                // Android asks what can be selected only when this changes.
+                isCursorVisible = reads
+                isCursorVisible = !reads
             }
         }
         if (changed || repaint && paintMode == Mode.LIVE) decorate(near)
@@ -1325,6 +1409,18 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             if (bottom < 0 || top > height) null else LinkSpot(x.toInt() + totalPaddingLeft, top, bottom)
         }
     }
+    /** The line with the caret in the pixels of the view, where someone writes, for a notice that must not cover it. */
+    internal var caretLine by mutableStateOf<IntRange?>(null)
+        private set
+    private val watched get() = writer == null && (desk.news != null || desk.attaching)
+    internal fun locateCaret() {
+        val lines = layout
+        caretLine = if (lines == null || !isFocused || showing == Mode.READ || selectionEnd < 0) null else {
+            val line = lines.getLineForOffset(selectionEnd.coerceAtMost(length()))
+            val from = totalPaddingTop - scrollY
+            (lines.getLineTop(line) + from..lines.getLineBottom(line) + from).takeIf { it.last > 0 && it.first < height }
+        }
+    }
     override fun onKeyDown(keyCode: Int, event: KeyEvent) = handled { press(keyCode, event) }
     private fun press(keyCode: Int, event: KeyEvent): Boolean {
         if (event.hasNoModifiers() && desk.canComplete && !composing && linkSpot != null) {
@@ -1338,6 +1434,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 KeyEvent.KEYCODE_ESCAPE -> { desk.dismissMatching(); return true }
             }
         }
+        if (showing == Mode.READ && desk.panel == Panel.CLOSED && walk(keyCode, event)) return true
         if (keyCode == KeyEvent.KEYCODE_TAB && showing != Mode.READ && desk.panel == Panel.CLOSED &&
             (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))) {
             if (tabLeaves) { tabLeaves = false; return false }
@@ -1349,6 +1446,55 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (keyCode == KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
         // Android would take an Esc that nothing used for Back.
         return super.onKeyDown(keyCode, event) || tabLeaves && showing != Mode.READ
+    }
+    /** Nobody sees a caret in the reading view. The keys move the page there, and Tab goes to what a tap can do. */
+    private fun walk(keyCode: Int, event: KeyEvent): Boolean {
+        val lines = layout ?: return false
+        val back = event.hasModifiers(KeyEvent.META_SHIFT_ON)
+        if (keyCode == KeyEvent.KEYCODE_TAB && (back || event.hasNoModifiers())) {
+            if (tabLeaves) { leaveStop(); return false }
+            val parsed = structure?.takeIf { desk.annotationsReady && it === desk.structure } ?: return false
+            // The first one is on the page that is being read.
+            val top = lines.getLineForVertical(scrollY)
+            val from = stop?.start ?: if (back) lines.getLineEnd(lines.getLineForVertical(scrollY + pageHeight)) else lines.getLineStart(top) - 1
+            leaveStop()
+            val next = parsed.stops.filter { !folded(it.start) }.beside(from, back) ?: return false
+            stop = next
+            text.setSpan(stopMark, next.start, next.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSelection(next.start)
+            hold(Hold(next.start, Aim.Show(.25f)))
+            val fold = parsed.folds.firstOrNull { it.title == next.start && next.kind == "fold" }
+            announceForAccessibility((if (fold == null) "" else tr(if (folded(fold.start)) "Collapsed" else "Expanded") + " ") +
+                shownText(next.start, next.end))
+            return true
+        }
+        val opens = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER || keyCode == KeyEvent.KEYCODE_SPACE
+        if (opens && stop != null && event.hasNoModifiers()) { activate(); return true }
+        val far = (pageHeight - 2 * lineHeight).coerceAtLeast(lineHeight)
+        val way = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_DOWN -> 3 * lineHeight
+            KeyEvent.KEYCODE_DPAD_UP -> -3 * lineHeight
+            KeyEvent.KEYCODE_PAGE_DOWN -> far
+            KeyEvent.KEYCODE_PAGE_UP -> -far
+            KeyEvent.KEYCODE_SPACE -> if (back) -far else far
+            KeyEvent.KEYCODE_MOVE_HOME -> -lines.height
+            KeyEvent.KEYCODE_MOVE_END -> lines.height
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> 0
+            else -> return false
+        }
+        val whole = keyCode == KeyEvent.KEYCODE_MOVE_HOME || keyCode == KeyEvent.KEYCODE_MOVE_END
+        // With Shift the keys go on with a selection.
+        if (!event.hasNoModifiers() && !(whole && event.hasModifiers(KeyEvent.META_CTRL_ON)) &&
+            !(back && keyCode == KeyEvent.KEYCODE_SPACE)) return false
+        held = null
+        removeCallbacks(steady)
+        scrollTo(scrollX, (scrollY + way).coerceIn(0, (lines.height - pageHeight).coerceAtLeast(0)))
+        return true
+    }
+    private fun leaveStop() {
+        if (stop == null) return
+        stop = null
+        text?.removeSpan(stopMark)
     }
     /** After Esc, Tab moves the focus. A keyboard alone could not reach the bars around the text otherwise. */
     private var tabLeaves = false
@@ -1450,8 +1596,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
 }
 
 /** Names a field for a screen reader. A content description can get in the way of the text in it, a hint does not.
- *  With [activate], its menu also does what a tap on a link or on the box of a task does. */
-internal fun EditText.speakAs(label: String, activate: (() -> Boolean)? = null) {
+ *  With [activate], its menu also does what a tap on a link or on the box of a task does. While someone only [reads],
+ *  it is no field to write in. */
+internal fun EditText.speakAs(label: String, activate: (() -> Boolean)? = null, reads: () -> Boolean = { false }) {
     accessibilityDelegate = object : View.AccessibilityDelegate() {
         override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
             super.onInitializeAccessibilityNodeInfo(host, info)
@@ -1461,11 +1608,16 @@ internal fun EditText.speakAs(label: String, activate: (() -> Boolean)? = null) 
                 info.text = name
                 info.isShowingHintText = true
             }
+            if (reads()) {
+                info.isEditable = false
+                info.className = "android.widget.TextView"
+            }
             if (activate != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.activate_line,
                 tr("Toggle a task or follow a link")))
         }
         override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean =
             if (action == R.id.activate_line && activate != null) activate()
+            else if (reads() && action == AccessibilityNodeInfo.ACTION_SET_TEXT) false
             else super.performAccessibilityAction(host, action, args)
     }
 }

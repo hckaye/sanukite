@@ -224,8 +224,14 @@ fn pinned_ca_and_expiration_are_enforced_before_pairing() -> Result<()> {
     let wrong_server = first.replace(target.origin(), Invite::parse(&other)?.origin());
     assert!(matches!(
         Client::pair(&wrong_server, "Windows"),
-        Err(Error::Connection)
+        Err(Error::Certificate)
     ));
+    // Nobody listens there. This one can pass by itself, the certificate of another server cannot.
+    let nobody = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
+    let silent = first.replace(target.origin(), &format!("https://{nobody}"));
+    let error = Client::pair(&silent, "Windows").err().unwrap();
+    assert!(matches!(error, Error::Connection) && error.temporary());
+    assert!(!Error::Certificate.temporary());
     assert!(matches!(
         Invite::parse(&first.replace("https:", "http:")),
         Err(Error::Invalid)

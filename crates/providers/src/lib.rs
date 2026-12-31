@@ -44,6 +44,21 @@ pub enum Error {
     Http(u16),
 }
 
+impl Error {
+    /// Whether the same request can succeed later without a decision of the user.
+    pub fn temporary(&self) -> bool {
+        match self {
+            Self::Network | Self::Retry(_) | Self::Conflict => true,
+            Self::Http(status) => matches!(status, 408 | 425 | 429 | 500..=599),
+            Self::Invalid
+            | Self::Unauthorized
+            | Self::Manual
+            | Self::Incomplete
+            | Self::TooLarge => false,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub path: String,

@@ -54,6 +54,9 @@ impl Ui {
         } else {
             t("Sync now")
         };
+        if let Some(reason) = self.sync_failure.borrow().as_deref() {
+            form.append(&message(reason));
+        }
         let total = state["total"].as_u64().unwrap_or_default();
         let summary = caption(&tr!(
             "Pending: {0} · Conflicts: {1} · Total: {2}",

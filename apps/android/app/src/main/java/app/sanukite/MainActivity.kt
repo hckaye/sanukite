@@ -678,6 +678,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     val context = LocalContext.current
     Header(tr("Sync location"))
     Text(d.vaultName + " · " + tr(d.connection))
+    if (d.linked && d.syncFailure.isNotEmpty()) Text(d.syncFailure)
     if (d.external) {
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)

@@ -172,6 +172,9 @@ internal sealed class Vault(string root)
                     var reason = reply.GetProperty("error").GetString();
                     if (reply.TryGetProperty("code", out var code) && code.GetString() == "unauthorized")
                         throw new UnauthorizedAccessException(reason);
+                    // The core tells a lost connection or a busy server from a failure that waits for the user.
+                    if (code.ValueKind == JsonValueKind.String && code.GetString() == "temporary")
+                        throw new TemporaryException(reason);
                     throw new IOException(reason);
                 }
                 var info = (JsonTypeInfo<T>?)WireJson.Default.GetTypeInfo(typeof(T))
@@ -203,6 +206,8 @@ internal sealed class Vault(string root)
     public string? GetCredentials() => LocalSecret.Read(KeyFile, Entropy);
     public void SetCredentials(string? credentials) => LocalSecret.Write(KeyFile, Entropy, credentials);
 }
+
+internal sealed class TemporaryException(string? message) : IOException(message);
 
 internal static class LocalSecret
 {

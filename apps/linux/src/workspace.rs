@@ -90,6 +90,7 @@ pub(crate) struct Desktop {
     pub sending: Cell<bool>,
     pub focus_layout: Cell<Option<(bool, bool, bool)>>,
     pub status: RefCell<String>,
+    pub sync_failure: RefCell<Option<String>>,
 }
 
 unsafe extern "C" {
@@ -617,6 +618,7 @@ pub(crate) fn start(app: &gtk::Application) {
         sending: Default::default(),
         focus_layout: Default::default(),
         status: RefCell::new(t("Saved").into()),
+        sync_failure: RefCell::default(),
     }));
     for (index, (sidebar, pane)) in [(&ui.rail, &layout), (&ui.summary, &panes)]
         .into_iter()

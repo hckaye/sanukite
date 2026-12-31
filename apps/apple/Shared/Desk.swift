@@ -123,6 +123,8 @@ private struct VaultSnapshot {
     @Published var busy = false
     @Published var status = "Loading…"
     @Published var connection = "On Device"
+    /// Why the last sync did not finish.
+    @Published private(set) var syncFailure: String?
     @Published var problem = ""
     @Published private(set) var syncPhase = SyncPhase.checking
     @Published private(set) var syncID = UUID()
@@ -443,6 +445,7 @@ private struct VaultSnapshot {
         syncPhase = next.external || next.isScratch ? .unlinked : .checking
         lastApproval = nil
         connection = core.external ? "Synced Folder" : "On Device"
+        syncFailure = nil
         problem = ""
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
         if previous == nil && !automatic && next.selectedFolder { panel = .library }
@@ -1526,6 +1529,7 @@ private struct VaultSnapshot {
             self.defaults.removeObject(forKey: "provider." + name)
             self.defaults.removeObject(forKey: "destination." + name)
             self.connection = "On Device"
+            self.syncFailure = nil
             try await Task.detached {
                 try Secret.put(name, nil)
                 if official { try Secret.put("official-vault-" + name, nil) }
@@ -1641,6 +1645,7 @@ private struct VaultSnapshot {
             }
             do {
                 let result = try await self.authenticated(SyncResult.self, "sync", current)
+                self.syncFailure = nil
                 if result.review { self.requireReview(); return }
                 if result.conflicts > 0 { self.connection = "Needs review" }
                 else if result.drafts > 0 { self.connection = "Review drafts" }
@@ -1650,7 +1655,8 @@ private struct VaultSnapshot {
             } catch is CancellationError {
                 return
             } catch {
-                self.connection = "Retrying sync"
+                self.connection = error is TemporaryFailure ? "Retrying sync" : "Needs review"
+                self.syncFailure = error.localizedDescription
                 throw error
             }
             try await self.reloadCurrent()

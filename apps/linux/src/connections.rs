@@ -112,6 +112,13 @@ impl Ui {
         }
     }
 
+    // The reason stays available after the message at the bottom of the window is gone.
+    fn set_sync_failure(&self, reason: Option<String>) {
+        self.state
+            .set_tooltip_text(Some(reason.as_deref().unwrap_or(t("Save and sync"))));
+        self.sync_failure.replace(reason);
+    }
+
     pub async fn synchronize(&self) -> Result<()> {
         if self.config.borrow().os_folder
             || self.config.borrow().peer.is_none()
@@ -145,7 +152,8 @@ impl Ui {
         .await;
         self.syncing.set(false);
         let label = match &result {
-            Err(_) => t("Sync failed · Retrying"),
+            Err(error) if sanukite::temporary(error) => t("Sync failed · Retrying"),
+            Err(_) => t("Needs attention"),
             Ok(s) if s["review"] == true => {
                 self.cancel_watch();
                 t(sync_review::REVIEW)
@@ -161,6 +169,7 @@ impl Ui {
             Ok(_) => t("Synced"),
         };
         self.set_sync_status(label);
+        self.set_sync_failure(result.as_ref().err().map(ToString::to_string));
         if result?["received"].as_u64().unwrap_or_default() > 0 {
             self.check_external().await?;
             if self.root() == root {
@@ -194,6 +203,7 @@ impl Ui {
             config.peer_target.clear();
         }
         self.set_sync_status(t("Saved"));
+        self.set_sync_failure(None);
         let saved = self.remember();
         secret(self.root(), Secret::Clear).await.context(t(
             "Sync stopped, but Secret Service could not remove the credentials.",

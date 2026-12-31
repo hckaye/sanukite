@@ -102,12 +102,29 @@ pub enum Error {
     Conflict(i64),
     #[error("server returned HTTP {0}")]
     Http(u16),
-    #[error("could not reach Sanukite Server or validate its certificate")]
+    #[error("could not reach Sanukite Server")]
     Connection,
+    #[error("could not validate the certificate of Sanukite Server")]
+    Certificate,
     #[error("attachment exceeds the self-hosted server limit of 50 MiB")]
     TooLarge,
 }
 pub type Result<T> = std::result::Result<T, Error>;
+
+impl Error {
+    /// Whether the same request can succeed later without a decision of the user.
+    pub fn temporary(&self) -> bool {
+        match self {
+            Self::Connection | Self::Conflict(_) => true,
+            Self::Http(status) => matches!(status, 408 | 425 | 429 | 500..=599),
+            Self::Invalid
+            | Self::Protocol
+            | Self::Unauthorized
+            | Self::Certificate
+            | Self::TooLarge => false,
+        }
+    }
+}
 
 /// Keep the whole invitation secret. The fragment is never part of an HTTP request.
 /// An empty CA is reserved for public origins with a WebPKI certificate.

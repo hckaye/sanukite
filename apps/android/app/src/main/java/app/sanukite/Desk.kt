@@ -155,6 +155,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var waiting: Authorization? = null
     var deviceCode by mutableStateOf("")
     var visit by mutableStateOf("")
+    /** Why the last sync did not finish. */
+    var syncFailure by mutableStateOf("")
+        private set
     var connection by mutableStateOf(if (external) "Device folder" else if (linked) "Checking connection" else "On this device")
     var problem by mutableStateOf("")
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
@@ -1372,6 +1375,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         linked = key.has()
         external = folders.linked(next.name)
         connection = if (external) "Device folder" else if (linked) "Checking connection" else "On this device"
+        syncFailure = ""
         prefs.edit().putString("vault", vaultName).apply()
         stack.clear()
         ahead.clear()
@@ -1548,6 +1552,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         linkGeneration++
         syncGate = SyncGate.CHECKING
         linked = false
+        syncFailure = ""
         connection = "On this device"
     }
     private fun rememberProvider(name: String, target: String) {
@@ -1732,6 +1737,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 val state = authenticated { db, secret -> db.obj("sync", "credentials" to secret) }
                 if (!applySyncGate(SyncGate.from(state))) return@task
                 BackgroundSync.authenticated(app, selected.name)
+                syncFailure = ""
                 connection = when {
                     state.getInt("conflicts") > 0 -> "Needs review"
                     state.getInt("drafts") > 0 -> "Review draft"
@@ -1743,7 +1749,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 reloadCurrent()
             } catch (e: Exception) {
                 if (e !is CancellationException && selected === vault) {
-                    connection = if (canTransfer) "Upload pending · Retry" else "Check connection"
+                    connection = when {
+                        !canTransfer -> "Check connection"
+                        e is TemporaryFailure -> "Upload pending · Retry"
+                        else -> "Needs review"
+                    }
+                    syncFailure = e.forDisplay()
                 }
                 throw e
             } finally {

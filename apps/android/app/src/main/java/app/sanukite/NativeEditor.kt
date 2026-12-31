@@ -16,6 +16,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import android.widget.EditText
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.widget.doOnTextChanged
 import kotlin.math.min
 
@@ -31,6 +34,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var paintedAccent = 0
     private var paintedSize = 0
     private var paintedSpacing = 0
+    internal var linkSpot by mutableStateOf<LinkSpot?>(null)
+        private set
     private var embedded = emptyList<NoteEmbed>()
     private val cards = mutableListOf<NoteEmbedSpan>()
     private var pictured = emptyList<NotePicture>()
@@ -124,6 +129,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         setOnScrollChangeListener { _, _, y, _, _ ->
             if (!loading) desk.scroll = y
             scheduleRestyle()
+            if (linkSpot != null) locateLink()
         }
         addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
             if (r - l != oldR - oldL) {
@@ -131,7 +137,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 if (pictured.isNotEmpty()) applyPictures(pictured)
                 applyTables()
             }
-            if (r - l != oldR - oldL || b - t != oldB - oldT) scheduleRestyle()
+            if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                scheduleRestyle()
+                if (linkSpot != null) post(::locateLink)
+            }
         }
     }
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -167,6 +176,12 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         if (shown > 0 && !loading && start >= 0 && end >= 0) {
             desk.cursor = start
             desk.cursorEnd = end
+            // A caret that moves without an edit leaves the link that the candidates are for.
+            // An edit moves the caret first and reports its change right after.
+            if (desk.matching.isNotEmpty()) post {
+                if (desk.settledMatching && (hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery))
+                    desk.dismissMatching()
+            }
         }
     }
     internal fun update(foreground: Int, primary: Int, face: Typeface, embeds: List<NoteEmbed>,
@@ -345,14 +360,41 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
     fun complete(candidate: Candidate): Boolean {
-        if (composing || desk.mode == Mode.READ || hasSelection() ||
-            linkQuery(text, selectionStart) != desk.matchingQuery) return false
+        if (desk.mode == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
+        if (composing) {
+            // The word that the keyboard still composes gives way to the chosen name.
+            clearComposingText()
+            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.restartInput(this)
+        }
         replace("[[" + candidate.insert + "]]", completion = true)
         return true
     }
+    /** Follows the caret while candidates for a link are open. */
+    fun locateLink() {
+        linkSpot = if (desk.matching.isEmpty()) null else layout?.let { lines ->
+            val caret = selectionStart
+            val typed = linkQuery(text, caret) ?: return@let null
+            val line = lines.getLineForOffset(caret)
+            val start = caret - typed.length
+            // A name that wrapped continues at the start of the next line.
+            val x = lines.getPrimaryHorizontal(if (lines.getLineForOffset(start) == line) start else caret)
+            val top = lines.getLineTop(line) + totalPaddingTop - scrollY
+            val bottom = lines.getLineBottom(line) + totalPaddingTop - scrollY
+            if (bottom < 0 || top > height) null else LinkSpot(x.toInt() + totalPaddingLeft, top, bottom)
+        }
+    }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val first = desk.matching.firstOrNull()
-        if (keyCode == KeyEvent.KEYCODE_TAB && event.hasNoModifiers() && first != null && complete(first)) return true
+        if (event.hasNoModifiers() && desk.canComplete && !composing && linkSpot != null) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ENTER ->
+                    if (complete(desk.matching[desk.matchingIndex])) return true
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> {
+                    desk.stepMatching(if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+                    return true
+                }
+                KeyEvent.KEYCODE_ESCAPE -> { desk.dismissMatching(); return true }
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_TAB && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON)) &&
             desk.mode != Mode.READ && !composing && desk.panel == Panel.CLOSED) {
             format(if (event.isShiftPressed) LineStyle.OUTDENT else LineStyle.INDENT)

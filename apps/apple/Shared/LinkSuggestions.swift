@@ -1,0 +1,68 @@
+import SwiftUI
+
+/// Where a list for the line of the caret goes: under the line, or over it when there is more room above.
+func suggestionPlace(line: CGRect, list: CGSize, in room: CGSize, gap: CGFloat = 4) -> CGRect {
+    let below = max(0, room.height - line.maxY - gap), above = max(0, line.minY - gap)
+    let under = list.height <= below || below >= above
+    let height = min(list.height, under ? below : above)
+    let x = max(0, min(line.minX, room.width - list.width))
+    return CGRect(x: x, y: under ? line.maxY + gap : line.minY - gap - height, width: min(list.width, room.width), height: height)
+}
+
+/// The names that fit the text after "[[", next to the caret. The editor keeps the focus and the keyboard.
+struct LinkSuggestions: View {
+    @ObservedObject var desk: Desk
+    #if os(macOS)
+    private let row: CGFloat = 28
+    #else
+    @ScaledMetric private var row: CGFloat = 44
+    #endif
+    var body: some View {
+        GeometryReader { area in
+            if let line = desk.suggestionLine, desk.canComplete, line.maxY > 0, line.minY < area.size.height {
+                let size = CGSize(width: 320, height: min(row * CGFloat(desk.matching.count), row * 6.5) + 8)
+                let place = suggestionPlace(line: line, list: size, in: area.size)
+                list.frame(width: place.width, height: place.height)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+                    .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+                    .offset(x: place.minX, y: place.minY)
+            }
+        }
+    }
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(desk.matching.enumerated()), id: \.element) { index, item in
+                        let active = index == desk.matchingIndex
+                        Button { desk.complete(item) } label: {
+                            HStack(spacing: 14) {
+                                Text(verbatim: item.label).lineLimit(1)
+                                Spacer(minLength: 0)
+                                // The folder or the note tells candidates of the same name apart.
+                                if !item.detail.isEmpty {
+                                    Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: row, maxHeight: row)
+                            .background(active ? Color.accentColor.opacity(0.18) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.insert)
+                        .accessibilityAddTraits(active ? .isSelected : [])
+                    }
+                }.padding(4)
+            }
+            .onChange(of: desk.matchingIndex) { _, index in
+                if desk.matching.indices.contains(index) { proxy.scrollTo(desk.matching[index]) }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(tr("Link suggestions"))
+    }
+}

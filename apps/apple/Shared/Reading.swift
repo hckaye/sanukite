@@ -27,7 +27,11 @@ final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
         source.enumerateAttribute(.picture, in: range) { value, place, _ in
             if let value = value as? PlacedPicture { pictures.append((place.location - range.location, value)) }
         }
-        guard !changes.isEmpty || !formulas.isEmpty || !pictures.isEmpty else { return nil }
+        var drawings: [(Int, LineDrawing)] = []
+        source.enumerateAttribute(.drawing, in: range) { value, place, _ in
+            if let value = value as? LineDrawing { drawings.append((place.location - range.location, value)) }
+        }
+        guard !changes.isEmpty || !formulas.isEmpty || !pictures.isEmpty || !drawings.isEmpty else { return nil }
         let shown = NSMutableAttributedString(attributedString: source.attributedSubstring(from: range))
         for (place, value) in changes {
             shown.replaceCharacters(in: NSRange(location: place.location - range.location, length: place.length), with: value)
@@ -41,6 +45,11 @@ final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
             let place = NSRange(location: at, length: 1)
             shown.replaceCharacters(in: place, with: "\u{FFFC}")
             shown.addAttribute(.attachment, value: placed.attachment, range: place)
+        }
+        for (at, drawing) in drawings {
+            let place = NSRange(location: at, length: 1)
+            shown.replaceCharacters(in: place, with: "\u{FFFC}")
+            shown.addAttribute(.attachment, value: drawing.attachment, range: place)
         }
         return NSTextParagraph(attributedString: shown)
     }
@@ -120,11 +129,14 @@ enum CodeColors {
         }
     }
 
-    /// Lines the columns up. The space in front of a cell is added to the hidden bar before it.
-    static func draw(_ table: NoteTable, in window: NSRange, storage: NSTextStorage,
-                     base: NSParagraphStyle, accent: NoteColor, width: CGFloat) {
+    /// Lines the columns up. The space in front of a cell is added to the hidden bar before it. With `wrapping`, the
+    /// columns of a table that is too wide wrap. Returns the left edges of the columns and the text of the cells,
+    /// from the start of the table.
+    @discardableResult
+    static func draw(_ table: NoteTable, in window: NSRange, storage: NSTextStorage, base: NSParagraphStyle,
+                     accent: NoteColor, width: CGFloat, wrapping: Bool = false) -> (columns: [CGFloat], cells: [[NSRange]])? {
         let text = storage.mutableString
-        guard table.end <= text.length, !table.align.isEmpty else { return }
+        guard table.end <= text.length, !table.align.isEmpty else { return nil }
         // A bar and the spaces beside it belong to no cell.
         func content(_ cell: NoteTable.Cell) -> NSRange {
             var start = cell.start, end = cell.end
@@ -138,9 +150,31 @@ enum CodeColors {
             .font: NoteFont.systemFont(ofSize: 0.1), .foregroundColor: accent.withAlphaComponent(0)
         ]
         // Only a table that is on the screen as a whole is measured. A long note paints a part at a time.
-        guard NSIntersectionRange(window, whole).length == whole.length, let first = rows.first else { return }
+        guard NSIntersectionRange(window, whole).length == whole.length, let first = rows.first else { return nil }
         for cell in first where cell.length > 0 { embolden(storage, cell) }
+        // A bar inside a cell has a backslash before it, which is no part of the text.
+        for cell in rows.joined() {
+            var rest = cell
+            while rest.length > 1 {
+                let bar = text.range(of: "\\|", options: .literal, range: rest)
+                guard bar.location != NSNotFound else { break }
+                storage.addAttributes(clear, range: NSRange(location: bar.location, length: 1))
+                rest = NSRange(location: NSMaxRange(bar), length: NSMaxRange(cell) - NSMaxRange(bar))
+            }
+        }
+        let cells = rows.map { $0.map { NSRange(location: $0.location - table.start, length: $0.length) } }
 
+        // The line of dashes under the heading.
+        func hideDashes() {
+            guard let begin = first.first?.location else { return }
+            let line = NSMaxRange(text.paragraphRange(for: NSRange(location: begin, length: 0)))
+            guard line < table.end else { return }
+            let dashes = text.paragraphRange(for: NSRange(location: line, length: 0))
+            storage.addAttributes(clear, range: dashes)
+            let thin = NSMutableParagraphStyle()
+            thin.maximumLineHeight = 1
+            storage.addAttribute(.paragraphStyle, value: thin, range: dashes)
+        }
         var widths = [CGFloat](repeating: 0, count: table.align.count)
         var sizes = rows.map { row in row.map { storage.attributedSubstring(from: $0).size().width } }
         func measure() {
@@ -151,6 +185,10 @@ enum CodeColors {
         measure()
         let available = width - 8
         var total = widths.reduce(0, +)
+        if wrapping && available > 0 && total > available {
+            hideDashes()
+            return (wrap(table, rows: rows, wanted: widths, room: available, storage: storage, base: base, accent: accent, clear: clear), cells)
+        }
         if available > 0 && total > available {
             // Smaller text first. A table that is still too wide keeps its order, and its rows wrap.
             let scale = max(0.72, available / total)
@@ -197,15 +235,14 @@ enum CodeColors {
                 storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(index == 0 ? 0.14 : 0.05),
                                      range: NSRange(location: max(line.location, table.start), length: stop - max(line.location, table.start)))
             }
-            if index == 0, stop < table.end {
-                // The line of dashes under the heading.
-                let dashes = text.paragraphRange(for: NSRange(location: min(NSMaxRange(line), table.end - 1), length: 0))
-                storage.addAttributes(clear, range: dashes)
-                let thin = NSMutableParagraphStyle()
-                thin.maximumLineHeight = 1
-                storage.addAttribute(.paragraphStyle, value: thin, range: dashes)
-            }
         }
+        hideDashes()
+        var edges: [CGFloat] = [], next: CGFloat = 0
+        for width in widths {
+            edges.append(next)
+            next += width
+        }
+        return (edges, cells)
     }
 
     private static func embolden(_ storage: NSTextStorage, _ range: NSRange) {
@@ -238,11 +275,17 @@ struct FitTables: ViewModifier {
 }
 
 extension Desk {
+    /// Whether a view shows drawn formulas, pictures and tables. The source is plain.
+    private var draws: Bool { annotationsReady && (mode != .source || splitPreview) }
     /// A picture of a formula has the colour of the text around it.
     func pageColour(dark: Bool) {
         formulas.changed = { [weak self] in self?.redrawFormulas() }
         pictures.changed = { [weak self] in
-            guard let self, self.annotationsReady, self.mode == .read || self.splitPreview, self.structure.hasPictures else { return }
+            guard let self, self.draws, self.structure.hasPictures else { return }
+            self.paint += 1
+        }
+        embeds.changed = { [weak self] in
+            guard let self, self.draws, self.mode == .live else { return }
             self.paint += 1
         }
         guard formulas.dark != dark else { return }
@@ -250,11 +293,11 @@ extension Desk {
         redrawFormulas()
     }
     private func redrawFormulas() {
-        if annotationsReady, mode == .read || splitPreview, !structure.math.isEmpty { paint += 1 }
+        if draws, !structure.math.isEmpty { paint += 1 }
     }
     func widthChanged() {
-        guard annotationsReady, mode == .read || splitPreview,
-              !structure.tables.isEmpty || !structure.math.isEmpty || structure.hasPictures || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
+        guard draws, !structure.tables.isEmpty || !structure.blocks.isEmpty || !structure.math.isEmpty || structure.hasPictures
+                || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
         paint += 1
     }
 }

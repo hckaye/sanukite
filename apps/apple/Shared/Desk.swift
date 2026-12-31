@@ -225,6 +225,7 @@ extension EditorLink {
     @Published var paint = 0
     let formulas = FormulaBook()
     let pictures = PictureBook()
+    let embeds = EmbedBook()
     @Published var structure = Markdown()
     @Published var reading: EmbeddedReading?
     @Published private(set) var searchPosition = SearchPosition(query: "")
@@ -768,6 +769,7 @@ extension EditorLink {
         reading = nil
         structure = Markdown()
         pictures.forget()
+        embeds.forget()
         saveFailed = false
         counts = nil
         document += 1
@@ -1273,6 +1275,7 @@ extension EditorLink {
                     if generation == inventoryRevision { break }
                 }
                 pictures.retry()
+                embeds.renew(path: note.path, core: core)
                 checkLinks()
                 refresh()
                 if !draftsSought {

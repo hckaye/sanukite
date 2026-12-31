@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [main, keep-running-after-paste]
+        ref: [stack]
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -44,7 +44,11 @@ jobs:
       - name: Probe
         shell: pwsh
         timeout-minutes: 15
-        run: ./scripts/type-windows.ps1 -Desktop app/dist/screens
+        run: |
+          Set-Location app
+          Copy-Item target/release/sanukite.exe, target/release/sanukite-plugin.exe dist/
+          ./apps/windows/Smoke.ps1 -Desktop dist/screens
+          ./scripts/type-windows.ps1 -Desktop dist/screens
       - name: Keep
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

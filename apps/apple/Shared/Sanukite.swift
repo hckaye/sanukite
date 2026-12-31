@@ -203,6 +203,7 @@ struct Workspace: View {
     @EnvironmentObject private var preferences: EditorPreferences
     @SceneStorage("workspace.sidebarHidden") private var sidebarHidden: Bool?
     @SceneStorage("workspace.inspector") private var inspector = false
+    @State private var room = SideRoom()
     #if os(iOS)
     @StateObject private var store = Store()
     @Environment(\.horizontalSizeClass) private var size
@@ -217,19 +218,42 @@ struct Workspace: View {
     }
     // A compact window has no sidebar column to toggle.
     private var sidebar: Binding<NavigationSplitViewVisibility>? { compact ? nil : visibleSidebar }
+    // An iPad puts the sidebar over the text by itself where the window is upright. It closes again there, so the
+    // choice for a wide window stays.
+    private var sidebarCovers: Bool {
+        #if os(iOS)
+        room.isUpright
+        #else
+        false
+        #endif
+    }
+    private var outlineCovers: Bool {
+        room.outlineCovers(besideSidebar: !sidebarCovers && sidebarHidden != true)
+    }
     private var visibleSidebar: Binding<NavigationSplitViewVisibility> {
         Binding(get: {
             if desk.focusMode { return .detailOnly }
+            if sidebarCovers { return desk.cover == .sidebar ? .all : .detailOnly }
             guard let sidebarHidden else { return .automatic }
             return sidebarHidden ? .detailOnly : .all
         }, set: { value in
-            if !desk.focusMode && !compact { sidebarHidden = value == .automatic ? nil : value == .detailOnly }
+            guard !desk.focusMode && !compact else { return }
+            if sidebarCovers {
+                let cover = value == .detailOnly ? nil : SidePart.sidebar
+                if desk.cover != cover { desk.cover = cover }
+            } else { sidebarHidden = value == .automatic ? nil : value == .detailOnly }
         })
     }
     private var visibleInspector: Binding<Bool> {
-        Binding(get: { inspector && !desk.focusMode }, set: { value in
-            if !desk.focusMode && !compact { inspector = value }
+        Binding(get: { inspector && !desk.focusMode && !outlineCovers }, set: { value in
+            if !desk.focusMode && !compact && !outlineCovers { inspector = value }
         })
+    }
+    private func turnOutline() {
+        if compact { desk.present(.outline) }
+        else if outlineCovers { desk.cover = desk.cover == .outline ? nil : .outline }
+        else { inspector = desk.focusMode || !inspector }
+        if desk.focusMode { desk.focusMode = false }
     }
 
     var body: some View {
@@ -251,14 +275,29 @@ struct Workspace: View {
                         .modifier(FolderDrop(desk: desk, folder: ""))
                         Library(desk: desk)
                     }
-                    .navigationSplitViewColumnWidth(min: 210, ideal: 265, max: 420)
+                    .modifier(EscapeToText(desk: desk))
+                    .modifier(Measured { if $0.width > 100, room.sidebar != $0.width { room.sidebar = $0.width } })
+                    .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: 265, max: room.widestSidebar)
                 } detail: {
-                    paper.inspector(isPresented: visibleInspector) {
-                        Outline(desk: desk).inspectorColumnWidth(min: 190, ideal: 250, max: 360)
-                    }
+                    paper
+                        .overlay {
+                            if desk.cover == .outline { CoverPanel(desk: desk, width: 280) { Outline(desk: desk) } }
+                        }
+                        .inspector(isPresented: visibleInspector) {
+                            Outline(desk: desk)
+                                .modifier(EscapeToText(desk: desk))
+                                .modifier(Measured { if $0.width > 100, room.outline != $0.width { room.outline = $0.width } })
+                                .inspectorColumnWidth(min: 190, ideal: 250, max: 360)
+                        }
                 }
             }
         }
+        .background {
+            // The keyboard does not make the window lower.
+            Color.clear.modifier(Measured { if room.window != $0 { room.window = $0 } }).ignoresSafeArea()
+        }
+        .onChange(of: outlineCovers) { _, covers in if !covers, desk.cover == .outline { desk.cover = nil } }
+        .onChange(of: sidebarCovers) { _, covers in if !covers, desk.cover == .sidebar { desk.cover = nil } }
         .modifier(WindowState(desk: desk, wide: !compact, sidebar: sidebar))
         #if os(iOS)
         .modifier(QuickEntryGate(desk: desk))
@@ -332,12 +371,9 @@ struct Workspace: View {
                 Divider()
             }
             PaperStage(desk: desk, assistant: desk.assistant, compact: compact)
-            if desk.panel == nil { Notices(desk: desk) }
+            if desk.panel == nil && !desk.problem.isEmpty { Notice(desk: desk) }
             Divider()
-            PaperBar(desk: desk, compact: compact) {
-                if compact { desk.present(.outline) } else { inspector = desk.focusMode || !inspector }
-                desk.focusMode = false
-            }
+            PaperBar(desk: desk, compact: compact, outline: turnOutline)
         }
         #if os(iOS)
         .toolbar {
@@ -379,16 +415,21 @@ struct Workspace: View {
     }
 }
 
+/// The headings of the note above, and the links below. Each of the two scrolls by itself, so that a long outline
+/// leaves the links in reach.
 struct Outline: View {
     @ObservedObject var desk: Desk
     var body: some View {
-        List {
-            Section(tr("Outline")) {
-                if desk.structure.headings.isEmpty { hint(tr("The headings of this note appear here.")) }
-                ForEach(desk.structure.headings, id: \.start) { heading in
-                    Button(heading.title) { desk.jump(heading.start) }
-                }
+        GeometryReader { area in
+            VStack(alignment: .leading, spacing: 0) {
+                HeadingList(desk: desk, part: desk.part, most: area.size.height / 2)
+                Divider()
+                links
             }
+        }
+    }
+    private var links: some View {
+        List {
             if !desk.choices.isEmpty {
                 Section(tr("Choose Link Destination")) {
                     ForEach(desk.choices, id: \.self) { path in
@@ -429,6 +470,54 @@ struct Outline: View {
         }
     }
     private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.muted) }
+}
+
+/// The heading of the part that is on the screen has the colour of what is active, and stays in sight here.
+private struct HeadingList: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var part: PagePart
+    /// The largest height. A short list takes only what it needs.
+    let most: CGFloat
+    #if os(macOS)
+    private let row: CGFloat = 28
+    #else
+    @ScaledMetric private var row: CGFloat = 44
+    #endif
+
+    var body: some View {
+        let headings = desk.structure.headings
+        VStack(alignment: .leading, spacing: 4) {
+            Text(tr("Outline")).font(.headline).accessibilityAddTraits(.isHeader)
+                .padding(.horizontal).padding(.top, 10)
+            if headings.isEmpty {
+                Text(tr("The headings of this note appear here.")).font(.callout).foregroundStyle(.muted)
+                    .padding(.horizontal).padding(.bottom, 10)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(headings.indices, id: \.self) { index in line(headings[index], active: index == part.heading) }
+                        }
+                    }
+                    .frame(height: max(row, min(row * CGFloat(headings.count), most - row * 1.5)))
+                    .onChange(of: part.heading, initial: true) { _, index in
+                        if let index { proxy.scrollTo(index) }
+                    }
+                }
+            }
+        }
+    }
+    private func line(_ heading: Heading, active: Bool) -> some View {
+        Button { desk.jump(heading.start) } label: {
+            Text(verbatim: heading.shown).fontWeight(active ? .semibold : .regular)
+                .foregroundStyle(active ? Color.jade : Color.primary)
+                .lineLimit(2).padding(.horizontal)
+                .frame(maxWidth: .infinity, minHeight: row, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
 }
 
 private struct NewLinkPrompt: ViewModifier {
@@ -487,6 +576,7 @@ enum FileChoice: Equatable {
 
 struct Panels: View {
     @ObservedObject var desk: Desk
+    @EnvironmentObject private var preferences: EditorPreferences
     #if os(iOS)
     @EnvironmentObject private var store: Store
     #endif
@@ -501,10 +591,15 @@ struct Panels: View {
                     content(panel).navigationTitle(panel.title)
                 }
                 if desk.busy { ProgressView() }
-                Notices(desk: desk)
+                if !desk.problem.isEmpty { Notice(desk: desk) }
             }
+            .overlay(alignment: .bottom) { PassingNews(desk: desk) }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(tr("Close")) { desk.closePanel() }.disabled(desk.busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    // Escape closes the panel, unless the list of the keys waits for one.
+                    Button(tr("Close")) { desk.closePanel() }.disabled(desk.busy)
+                        .keyboardShortcut(preferences.recordingKey ? nil : KeyboardShortcut.cancelAction)
+                }
             }
         }
         .quickLookPreview(Binding(get: { desk.panel != nil ? desk.quickLook : nil },

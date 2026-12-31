@@ -80,7 +80,7 @@ extension Editor.Coordinator {
             guard let self else { return }
             self.moveTask = nil
             guard let page = self.hold.page, self.document == self.desk.document, !self.covered, page.pageHeight > 1 else { return }
-            func source(_ place: Int) -> Int { self.reading?.sourceRange(NSRange(location: place, length: 0)).location ?? place }
+            @MainActor func source(_ place: Int) -> Int { self.reading?.sourceRange(NSRange(location: place, length: 0)).location ?? place }
             let byHand = page.handMoves
             if !self.preview, self.desk.looksReady, let place = page.partOnScreen {
                 self.desk.part.saw(source(place), byHand: byHand, self.desk.structure.headings)

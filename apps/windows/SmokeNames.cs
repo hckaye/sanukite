@@ -771,9 +771,12 @@ public sealed partial class Workspace
         var back = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "この版に戻す");
         await Until(() => Task.FromResult(back.IsEnabled), "The first version is compared");
         CheckNames("下書きと履歴", dialog, check, "下書きと履歴", "表示", "この版に戻す", "別のノートに保存");
-        var lines = Inside(dialog).OfType<TextBlock>().Select(line => line.Text).ToArray();
-        check(lines.Contains("− 書き直した文章") && lines.Any(line => line.StartsWith("+ 最初に書いた文章。")),
-            "The differences to an earlier version have marks beside their colours");
+        bool Compared()
+        {
+            var lines = Inside(dialog).OfType<TextBlock>().Select(line => line.Text).ToArray();
+            return lines.Contains("− 書き直した文章") && lines.Any(line => line.StartsWith("+ 最初に書いた文章。"));
+        }
+        await Until(() => Task.FromResult(Compared()), "The differences to an earlier version have marks beside their colours");
         ((IInvokeProvider)new ButtonAutomationPeer(back)).Invoke();
         await browsing;
         check(Source() == old && (await vault.Read(note.Path)).Text == old && Notice.Message == "以前の版に戻しました。", "Return to an earlier version in place");

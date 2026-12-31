@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 pub(crate) mod erase;
 mod export;
 mod folders;
-mod naming;
+pub(crate) mod naming;
 mod place;
 mod shortcuts;
 mod typing;

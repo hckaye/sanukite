@@ -441,6 +441,7 @@ impl Ui {
             if note {
                 commands.push(("duplicate", t("Duplicate…")));
                 commands.push(("bookmark", self.bookmark_label(&path)));
+                commands.push(("export-pdf", t("Export as PDF…")));
             }
             section(&commands);
         }
@@ -490,6 +491,9 @@ impl Ui {
             "link" => self.win.clipboard().set_text(&wiki_link(&path)),
             "copy" => self.win.clipboard().set_text(&path),
             "export-vault" => self.dispatch(id),
+            "export-pdf" => {
+                self.transition(move |ui| async move { ui.export_pdf(Some(path)).await });
+            }
             "reveal" => {
                 let dir = if folder { &path } else { split(&path).0 };
                 self.show_folder(&self.root().join(dir));

@@ -6,7 +6,7 @@ import UIKit
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties
+    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties, pdf
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -32,6 +32,7 @@ enum Panel: String, Identifiable {
         case .tags: return tr("Tags")
         case .graph: return tr("Graph View")
         case .properties: return tr("Properties")
+        case .pdf: return tr("Export as PDF…")
         }
     }
 }
@@ -500,6 +501,33 @@ private struct VaultSnapshot {
             guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains(":"),
                   !name.contains("\\") else { throw Failure(tr("Invalid vault name.")) }
             try await self.open(Core(root: Core.local.appendingPathComponent(name), external: false))
+        }
+    }
+    @Published private(set) var pdf: PdfFile?
+    /// A note as PDF. The open note is taken with its unsaved text.
+    func exportPdf(_ path: String? = nil) {
+        editor?.capture()
+        guard ready else { return }
+        guard !composing else { problem = tr("Finish text input first."); return }
+        let path = path ?? note.path
+        let text = path == note.path ? source : nil
+        leaveSource {
+            self.problem = ""
+            self.pdf = nil
+            self.panel = .pdf
+            let session = self.panelSession, core = self.core, typography = EditorPreferences().typography
+            Task {
+                let made = await Task.detached(priority: .userInitiated) {
+                    Result { try PdfFile.make(core, path: path, text: text, typography: typography) }
+                }.value
+                guard self.panel == .pdf, self.panelSession == session else { return }
+                switch made {
+                case .success(let pdf): self.pdf = pdf
+                case .failure(let error):
+                    self.panel = nil
+                    self.problem = error.localizedDescription
+                }
+            }
         }
     }
     func export(_ url: URL) {

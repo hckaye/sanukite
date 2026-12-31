@@ -319,6 +319,9 @@ public sealed partial class Workspace
                 drawn[1].Child is Microsoft.UI.Xaml.Controls.Grid && rest.Contains("$\\no$") && !rest.Contains("frac"),
                 "The reading view draws formulas and keeps the source of one that it cannot read");
             Check(PreviewAreas.Children.Count == 1 && rest.Contains("注意") && !rest.Contains("[!"), "A callout has its title and its area");
+            var paper = await MakePdf(vault, note.Path, "# 題\n\n![[動き.gif]] ![[添付/図.svg]] ![[ない.png]] $x^2$\n");
+            Check(paper.Pdf.AsSpan().StartsWith("%PDF-"u8) && paper is { Pages: 1, Unknown: "" } && paper.Name.EndsWith(".pdf") &&
+                paper.Missing.Contains("ない.png") && !paper.Missing.Contains("動き.gif"), "A note becomes a PDF");
             var report = await LocateAttachment("報告.pdf#page=2");
             Check(report.Path == "資料/報告.pdf" && report.Type == "pdf" && report.Size == 9 &&
                 File.ReadAllBytes(report.File).AsSpan().SequenceEqual("%PDF-1.7\n"u8),

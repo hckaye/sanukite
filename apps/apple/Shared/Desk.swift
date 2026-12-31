@@ -1153,6 +1153,46 @@ private struct VaultSnapshot {
             self.panel = nil
         }
     }
+    #if os(iOS)
+    /// A blank note that is ready to type in, whatever the last note was shown in.
+    func startNote() {
+        transition {
+            self.show(self.untitled())
+            if self.mode == .read { self.mode = .live }
+            self.busy = false
+            await Task.yield()
+            self.editor?.focus()
+        }
+    }
+    /// Makes one note of everything that a share handed over. A share stays in the inbox until its
+    /// note is saved, and one that cannot be saved does not keep the others waiting.
+    func addShared() {
+        transition {
+            var problem: Error?
+            for item in SharedInbox.waiting() where Self.takenShares.insert(item.folder).inserted {
+                do {
+                    var parts = item.text.isEmpty ? [] : [item.text]
+                    for file in item.files {
+                        let data = try await Task.detached { try Data(contentsOf: file).base64EncodedString() }.value
+                        let result = try await self.core.get(Attachment.self, "attach",
+                            ["path": tr("Attachments/") + file.lastPathComponent, "base64": data])
+                        parts.append("![[" + result.path + "]]")
+                    }
+                    let saved = try await self.core.get(Note.self, "save",
+                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "version": ""])
+                    SharedInbox.remove(item)
+                    self.openInTab(saved)
+                } catch { problem = error }
+            }
+            self.refreshLibrary(index: false)
+            if self.linked { self.sync() }
+            if let problem { throw problem }
+        }
+    }
+    var hasShared: Bool { SharedInbox.waiting().contains { !Self.takenShares.contains($0.folder) } }
+    // Shared by the windows of an iPad, so that one share never becomes two notes.
+    private static var takenShares = Set<URL>()
+    #endif
     var canRunCommand: Bool { ready && !busy && !composing && selection.length > 0 }
     func command(plugin: String? = nil, action: String = "markdownList") {
         guard panel == .commands, canRunCommand else { return }

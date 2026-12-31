@@ -398,6 +398,20 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(EditorPreferences(defaults: defaults).typography, NoteTypography())
     }
 
+    func testASharedPageBecomesALink() throws {
+        let page = try XCTUnwrap(URL(string: "https://example.com/a(b)"))
+        XCTAssertEqual(SharedInbox.body(title: nil, address: page, text: "[速報] 会議"),
+                       "[\\[速報\\] 会議](<https://example.com/a(b)>)")
+        XCTAssertEqual(SharedInbox.body(title: "題名", address: page, text: "題名"), "[題名](<https://example.com/a(b)>)")
+        XCTAssertEqual(SharedInbox.body(title: "題名", address: page, text: "引用した文"),
+                       "[題名](<https://example.com/a(b)>)\n\n引用した文")
+        XCTAssertEqual(SharedInbox.body(title: nil, address: page, text: page.absoluteString), page.absoluteString)
+        XCTAssertEqual(SharedInbox.body(title: "題名", address: nil, text: "一行目\r\n二行目 "), "題名\n\n一行目\n二行目")
+        XCTAssertEqual(SharedInbox.body(title: nil, address: nil, text: nil), "")
+        XCTAssertEqual(QuickEntry(url: QuickEntry.daily.url), .daily)
+        XCTAssertNil(QuickEntry(url: page))
+    }
+
     @MainActor
     func testReadingViewLinesUpTablesAndKeepsTheSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

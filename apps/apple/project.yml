@@ -22,8 +22,9 @@ targets:
     platform: iOS
     sources:
       - Shared
+      - Capture
       - path: iOS
-        excludes: [Info.plist]
+        excludes: [Info.plist, Sanukite.entitlements]
       - generated/sanukite.swift
     settings:
       base:
@@ -38,6 +39,45 @@ targets:
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Sync notes with your Sanukite Server."
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        CODE_SIGN_ENTITLEMENTS: iOS/Sanukite.entitlements
+    dependencies:
+      - target: Sanukite-iOS-Share
+      - target: Sanukite-iOS-Widget
+  # Both extensions run without the core library. The share sheet needs the app group of the
+  # entitlements, the widget needs only its own bundle identifier.
+  Sanukite-iOS-Share:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Capture/SharedInbox.swift
+      - path: iOSShare
+        excludes: [Info.plist, "*.entitlements"]
+    settings:
+      base:
+        PRODUCT_NAME: SanukiteShare
+        PRODUCT_BUNDLE_IDENTIFIER: app.sanukite.share
+        INFOPLIST_FILE: iOSShare/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Sanukite
+        CODE_SIGN_ENTITLEMENTS: iOSShare/Share.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        OTHER_LDFLAGS: ""
+  Sanukite-iOS-Widget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Capture/QuickEntry.swift
+      - path: iOSWidget
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_NAME: SanukiteWidget
+        PRODUCT_BUNDLE_IDENTIFIER: app.sanukite.widget
+        INFOPLIST_FILE: iOSWidget/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Sanukite
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        OTHER_LDFLAGS: ""
   Sanukite-Mac:
     type: application
     platform: macOS

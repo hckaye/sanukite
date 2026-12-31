@@ -42,6 +42,7 @@ enum PageAim: Equatable {
     var lastTop: CGFloat { get }
     /// Where the first line of the text begins.
     var textTop: CGFloat { get }
+    var textLeft: CGFloat { get }
     var caretPlace: Int { get }
     /// The person scrolls, so the page is theirs.
     var handMoves: Bool { get }
@@ -50,6 +51,7 @@ enum PageAim: Equatable {
 }
 
 extension NotePage {
+    var textLeft: CGFloat { 0 }
     /// The line of an offset.
     func place(of offset: Int) -> (top: CGFloat, height: CGFloat)? {
         guard let line = textLayoutManager?.line(at: offset) else { return nil }

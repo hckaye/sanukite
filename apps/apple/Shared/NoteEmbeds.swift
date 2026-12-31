@@ -1,8 +1,81 @@
 import Foundation
 
-struct NoteEmbed: Decodable {
+struct NoteEmbed: Decodable, Equatable {
     let target, path, text: String
     let truncated: Bool
+    /// The text as a page shows it.
+    var shown: String {
+        var body = text.trimmingCharacters(in: .newlines)
+        if body.isEmpty { body = tr("(Empty note)") }
+        if truncated { body += "\n" + tr("Partial preview") }
+        return body
+    }
+    /// The words for a note in the source of its link: the other name, or the target.
+    static func name(_ raw: String) -> String {
+        let inside = raw.dropFirst(3).dropLast(2)
+        guard let bar = inside.firstIndex(of: "|") else { return String(inside) }
+        return String(inside[inside.index(after: bar)...])
+    }
+}
+
+/// The notes that live preview shows in the open one. The page asks for those on the screen, and is drawn again
+/// when they are ready. Without an entry the link stays as it is written.
+@MainActor final class EmbedBook {
+    var changed: () -> Void = {}
+    private var known: [String: NoteEmbed] = [:]
+    private var asked: Set<String> = []
+    private var wishes: [String] = []
+    private var task: Task<Void, Never>?
+
+    func preview(_ target: String, path: String, core: Core) -> NoteEmbed? {
+        if asked.insert(target).inserted {
+            wishes.append(target)
+            begin(path, core)
+        }
+        return known[target]
+    }
+    /// Another note is on the page.
+    func forget() {
+        task?.cancel()
+        task = nil
+        known = [:]
+        asked = []
+        wishes = []
+    }
+    /// Other notes may have changed. What is shown stays until the new text is there.
+    func renew(path: String, core: Core) {
+        guard !asked.isEmpty else { return }
+        wishes = Array(asked)
+        begin(path, core)
+    }
+
+    private func begin(_ path: String, _ core: Core) {
+        if task == nil { task = Task { [weak self] in await self?.load(path, core) } }
+    }
+    private func load(_ path: String, _ core: Core) async {
+        // The rest of the page adds its notes first.
+        await Task.yield()
+        var news = false
+        while !Task.isCancelled, !wishes.isEmpty {
+            // The core answers for eight at a time.
+            let part = Array(wishes.prefix(8))
+            wishes.removeFirst(part.count)
+            let answer = await Task.detached(priority: .userInitiated) { () -> [NoteEmbed] in
+                (try? core.decoded([NoteEmbed].self, "noteEmbeds", ["path": path, "targets": part])) ?? []
+            }.value
+            guard !Task.isCancelled else { return }
+            for target in part {
+                let found = answer.first { $0.target == target }
+                if known[target] != found {
+                    known[target] = found
+                    news = true
+                }
+            }
+        }
+        guard !Task.isCancelled else { return }
+        task = nil
+        if news { changed() }
+    }
 }
 
 extension Markdown {
@@ -41,10 +114,7 @@ struct EmbeddedReading {
                                 for: NSRange(location: link.end - 1, length: 1))
             guard end >= previous else { continue }
             result += source.substring(with: NSRange(location: previous, length: end - previous))
-            var body = preview.text.trimmingCharacters(in: .newlines)
-            if body.isEmpty { body = tr("(Empty note)") }
-            if preview.truncated { body += "\n" + tr("Partial preview") }
-            let insertion = "\n" + body
+            let insertion = "\n" + preview.shown
             let range = NSRange(location: end + extra, length: insertion.utf16.count)
             blocks.append(Block(offset: end, range: range))
             result += insertion

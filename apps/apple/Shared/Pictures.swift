@@ -156,7 +156,7 @@ extension NSAttributedString.Key {
 
 extension Markdown {
     var hasPictures: Bool { links.contains { Self.isPicture($0.target) } }
-    private static func isPicture(_ target: String) -> Bool { NotePicture.types.contains(attachmentType(target) ?? "") }
+    static func isPicture(_ target: String) -> Bool { NotePicture.types.contains(attachmentType(target) ?? "") }
     /// The first pictures of the page, outside its tables.
     func pictures(in text: NSString) -> [NoteLink] {
         Array(links.lazy.filter { link in

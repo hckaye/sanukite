@@ -972,8 +972,17 @@ final class BridgeTests: XCTestCase {
         }
         func glyph(_ part: String) -> String? { storage.attribute(.glyph, at: place(part), effectiveRange: nil) as? String }
         paint(nil)
-        for mark in ["# 題", "**太字", "**と", "[[海", "]]", "> 引用", "- [ ]", "```js", "---"] { XCTAssertFalse(seen(mark), mark) }
-        for word in ["題", "太字", "波", "引用", "項目", "用事", "let a", "[!note]"] { XCTAssertTrue(seen(word), word) }
+        for mark in ["# 題", "**太字", "**と", "[[海", "]]", "> 引用", "- [ ]", "```js", "---", "> [!note]", "[!note]"] { XCTAssertFalse(seen(mark), mark) }
+        for word in ["題", "太字", "波", "引用", "項目", "用事", "let a", "前提"] { XCTAssertTrue(seen(word), word) }
+        // A callout and its title keep their colour also on the line with the caret.
+        for caret in [nil, place("前提")] {
+            paint(caret)
+            XCTAssertEqual(seen("[!note]"), caret != nil)
+            XCTAssertEqual((storage.attribute(.callout, at: place("> [!note]"), effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-blue"])
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: place("前提"), effectiveRange: nil) as? UIColor, CodeColors.all["code-name"])
+        }
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: place("let a"), effectiveRange: nil) as? UIColor, CodeColors.all["code-keyword"])
+        paint(nil)
         XCTAssertEqual(glyph("- 項目"), "•")
         XCTAssertEqual(glyph("[ ] 用事"), "☐")
         // The indentation of a list and the lines of the fences keep their room.
@@ -1004,6 +1013,209 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(seen("```js"))
         paint(place("---"))
         XCTAssertTrue(seen("---"))
+    }
+
+    private func parsed(_ source: String) async throws -> Markdown {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var markdown = try await Core(root: root, external: false).get(Markdown.self, "parse", ["text": source, "path": "a.md"])
+        markdown.toUTF16(in: source)
+        return markdown
+    }
+    /// Paints the live preview with ready pictures, as the editors do.
+    @MainActor private func paintLive(_ storage: NSTextStorage, _ markdown: Markdown, _ selection: NSRange?, width: CGFloat = 600) {
+        let text = storage.mutableString
+        let reveal = selection.map { LiveReveal($0, in: text, of: markdown) } ?? .nothing
+        let picture = NotePicture(image: UIImage(), size: CGSize(width: 40, height: 100), room: 600, whole: true)
+        let formula = FormulaPicture(image: UIImage(), size: CGSize(width: 30, height: 20), depth: 4, whole: 30, room: 600)
+        _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: false,
+                                   live: reveal, width: width, formula: { _, _, _ in formula },
+                                   picture: { link, _ in link.target.contains("ない") ? NotePicture.State.unreadable : .drawn(picture) },
+                                   note: { $0.target == "旅" ? NoteEmbed(target: "旅", path: "旅.md", text: "朝の船\n", truncated: false) : nil })
+    }
+
+    @MainActor
+    func testLivePreviewDrawsTheBlocksThatTheCaretDoesNotTouch() async throws {
+        let source = "前\n\n| 名前 | 数 |\n|:--|--:|\n| a | 1000 |\n\n文 $x$ と ![[海.png]] です\n\n$$\ny\n$$\n\n![[海.png|40]]\n\n"
+            + "![[旅|船旅]]\n\n![[ない.png]] ![[山]]\n\n注[^1]\n\n[^1]: 脚注\n"
+        let markdown = try await parsed(source), storage = NSTextStorage(string: source), text = source as NSString
+        func place(_ part: String) -> Int { text.range(of: part).location }
+        let table = "| 名前", formula = "$x$", inline = "![[海.png]]", lines = "$$\ny", picture = "![[海.png|40]]", note = "![[旅"
+        let all = [table, formula, inline, lines, picture, note]
+        func drawn(_ selection: NSRange?) -> [String] {
+            paintLive(storage, markdown, selection)
+            XCTAssertEqual(storage.string, source)
+            return all.filter { storage.attribute(.folded, at: place($0), effectiveRange: nil) != nil }
+        }
+        func at(_ caret: Int) -> [String] { drawn(NSRange(location: caret, length: 0)) }
+        func seen(_ part: String) -> Bool {
+            (storage.attribute(.foregroundColor, at: place(part), effectiveRange: nil) as? UIColor)?.cgColor.alpha != 0
+        }
+        XCTAssertEqual(drawn(nil), all)
+        // What cannot be shown stays as it is written.
+        XCTAssertNil(storage.attribute(.folded, at: place("![[ない"), effectiveRange: nil))
+        for part in ["![[ない", "![[山]]", "名前", "1000"] { XCTAssertTrue(seen(part), part) }
+        for part in [table, formula, inline, "y\n$$", picture, note, "[^1]"] { XCTAssertFalse(seen(part), part) }
+        XCTAssertNotNil(storage.attribute(.baselineOffset, at: place("1]"), effectiveRange: nil))
+        XCTAssertEqual(at(place("前")), all)
+        func without(_ part: String) -> [String] { all.filter { $0 != part } }
+        // The caret opens a block from everywhere on its lines, and one between words only when it touches it.
+        XCTAssertEqual(at(place("1000")), without(table))
+        XCTAssertTrue(seen(table))
+        XCTAssertEqual(at(place("|:--")), without(table))
+        XCTAssertEqual(at(place("文")), all)
+        XCTAssertEqual(at(place(formula)), without(formula))
+        XCTAssertEqual(at(place(formula) + 3), without(formula))
+        XCTAssertEqual(at(place(" です")), without(inline))
+        XCTAssertEqual(at(place("y\n")), without(lines))
+        XCTAssertEqual(at(place("40]]")), without(picture))
+        XCTAssertEqual(at(place("船旅")), without(note))
+        XCTAssertEqual(drawn(NSRange(location: 0, length: text.length)), [])
+        _ = at(place("注"))
+        XCTAssertTrue(seen("[^1]"))
+        // Nothing is painted again for a step that changes nothing.
+        func reveal(_ caret: Int) -> LiveReveal { LiveReveal(NSRange(location: caret, length: 0), in: text, of: markdown) }
+        XCTAssertEqual(reveal(place("文")), reveal(place("文") + 1))
+        XCTAssertNotEqual(reveal(place("文")), reveal(place(formula)))
+        // A table is measured again only when something about it changes.
+        func block() -> FoldedBlock? { storage.attribute(.folded, at: place(table), effectiveRange: nil) as? FoldedBlock }
+        paintLive(storage, markdown, nil)
+        let first = try XCTUnwrap(block())
+        paintLive(storage, markdown, NSRange(location: 0, length: 0))
+        XCTAssertTrue(block() === first)
+        paintLive(storage, markdown, nil, width: 500)
+        XCTAssertFalse(block() === first)
+        // The last line of a text keeps its height, since the empty line after it looks like it.
+        let end = "式\n\n$$\ny\n$$\n", tail = NSTextStorage(string: end)
+        let ending = try await parsed(end)
+        paintLive(tail, ending, NSRange(location: tail.length, length: 0))
+        XCTAssertNotNil(tail.attribute(.folded, at: 3, effectiveRange: nil))
+        XCTAssertEqual((tail.attribute(.font, at: tail.length - 1, effectiveRange: nil) as? UIFont)?.pointSize, NoteTypography().font.pointSize)
+        XCTAssertEqual((tail.attribute(.paragraphStyle, at: tail.length - 1, effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight, 0)
+    }
+
+    @MainActor
+    func testATapOnADrawnBlockGoesToTheEndOfItsSource() async throws {
+        let long = String(repeating: "潮だまり", count: 30)
+        let source = "| 名前 | 数 |\n|:--|--:|\n| a | 1000 |\n\n文 $x$ と ![[海.png]] です\n\n![[海.png|40]]\n\n![[旅]]\n\n"
+            + "| 場所 | メモ |\n|--|--|\n| 浜 | \(long)[[海]] |\n\n後\n"
+        let page = LongPage(source), markdown = try await parsed(source), text = source as NSString
+        paintLive(page.text, markdown, nil, width: 290)
+        let layout = try XCTUnwrap(page.textLayoutManager)
+        layout.ensureLayout(for: layout.documentRange)
+        func place(_ part: String) -> Int { text.range(of: part).location }
+        func end(_ part: String) -> Int { NSMaxRange(text.range(of: part)) }
+        func tap(_ part: String, x: CGFloat, down: CGFloat? = nil) throws -> BlockHit? {
+            let line = try XCTUnwrap(page.place(of: place(part)))
+            return page.block(at: CGPoint(x: x, y: line.top + (down ?? line.height / 2)))
+        }
+        let small = try XCTUnwrap(page.text.attribute(.folded, at: 0, effectiveRange: nil) as? FoldedBlock)
+        XCTAssertEqual(small.columns.count, 2)
+        XCTAssertEqual(try tap("| a", x: 12)?.place, end("| a"))
+        XCTAssertEqual(try tap("| a", x: small.columns[1] + 9)?.place, end("1000"))
+        XCTAssertEqual(try tap("| 名前", x: 280)?.place, end("数"))
+        let row = try XCTUnwrap(try tap("| a", x: 12)), top = try XCTUnwrap(page.place(of: place("| a"))).top
+        XCTAssertTrue(row.table)
+        XCTAssertNil(row.index)
+        XCTAssertEqual(row.below, top, accuracy: 1)
+        // Between words, only the place of the picture belongs to it.
+        let hits = Set(try stride(from: 5, to: 290, by: 5).compactMap { try tap("文 $x$", x: CGFloat($0))?.place })
+        XCTAssertEqual(hits, [end("$x$"), end("![[海.png]]")])
+        XCTAssertNil(try tap("後", x: 10))
+        // Something high makes way for a line at the finger.
+        let picture = try XCTUnwrap(try tap("![[海.png|40]]", x: 20, down: 70))
+        XCTAssertEqual(picture.place, end("![[海.png|40]]"))
+        XCTAssertFalse(picture.table)
+        let line = try XCTUnwrap(page.place(of: place("![[海.png|40]]")))
+        XCTAssertGreaterThan(line.height, 95)
+        XCTAssertGreaterThan(picture.below, line.top + 40)
+        XCTAssertLessThan(picture.below, line.top + 70)
+        XCTAssertEqual(try tap("![[旅]]", x: 30)?.place, end("![[旅]]"))
+        // A wide table wraps its columns, and still knows the letter under the finger.
+        let start = place("| 浜")
+        let wide = try XCTUnwrap(page.text.attribute(.folded, at: start, effectiveRange: nil) as? FoldedBlock)
+        let drawing = try XCTUnwrap(page.text.attribute(.drawing, at: start, effectiveRange: nil) as? LineDrawing)
+        XCTAssertLessThanOrEqual(drawing.size.width, 290)
+        XCTAssertGreaterThan(drawing.size.height, 60)
+        XCTAssertEqual(drawing.pieces.last?.text.string, long + "[[海]]")
+        let cell = try XCTUnwrap(try tap("| 浜", x: 5 + wide.columns[1] + 14, down: 12))
+        XCTAssertEqual(cell.place, end("[[海]]"))
+        XCTAssertEqual(cell.index, place(long))
+        XCTAssertEqual(try tap("| 浜", x: 12)?.place, end("| 浜"))
+        XCTAssertEqual(page.text.string, source)
+    }
+
+    @MainActor
+    func testTheWidestColumnsWrapFirstAndALongNoteDrawsWholeBlocks() throws {
+        XCTAssertEqual(ReadingLayout.share([80, 120], in: 300), [80, 120])
+        let widths = ReadingLayout.share([80, 500, 300], in: 400)
+        XCTAssertEqual(widths[0], 80)
+        XCTAssertEqual(widths[1], widths[2])
+        XCTAssertLessThanOrEqual(widths.reduce(0, +), 400)
+        XCTAssertEqual(ReadingLayout.share([CGFloat](repeating: 200, count: 10), in: 300), [CGFloat](repeating: 64, count: 10))
+
+        let picture = "![[a.png]]\n", source = String(repeating: "一\n", count: 20_000) + String(repeating: picture, count: 70) + "| a |\n|--|\n| b |\n"
+        let text = source as NSString, table = text.range(of: "| a |\n|--|\n| b |")
+        var markdown = Markdown()
+        markdown.links = (0..<70).map { NoteLink(target: "a.png", start: 40_000 + $0 * 11, end: 40_010 + $0 * 11) }
+        func cell(_ part: String) -> NoteTable.Cell {
+            let place = text.range(of: part)
+            return NoteTable.Cell(text: part, start: place.location, end: NSMaxRange(place))
+        }
+        markdown.tables = [NoteTable(start: table.location, end: NSMaxRange(table), align: ["left"], rows: [[cell(" a ")], [cell(" b ")]])]
+        markdown.findBlocks(in: text)
+        // No more pictures than in the reading view.
+        XCTAssertEqual(markdown.blocks.count, 61)
+        XCTAssertEqual(markdown.drawable(in: NSRange(location: 40_005, length: 30)).map(\.start), [40_011, 40_022])
+        XCTAssertEqual(markdown.drawable(in: NSRange(location: 0, length: 30_000)), [])
+        let cut = NSRange(location: table.location + 8, length: 2)
+        XCTAssertEqual(markdown.whole(cut, in: text), NSRange(location: table.location, length: table.length + 1))
+        XCTAssertEqual(markdown.whole(NSRange(location: 10, length: 20), in: text), NSRange(location: 10, length: 20))
+        // A table that is too large stays as it is written.
+        markdown.links = []
+        markdown.tables[0].rows = [[NoteTable.Cell]](repeating: [cell(" a ")], count: 3001)
+        markdown.findBlocks(in: text)
+        XCTAssertEqual(markdown.blocks, [])
+    }
+
+    @MainActor
+    func testATableShowsLooksAndLinksOfItsPartsOnly() async throws {
+        let source = "| **太い**字 | [[海\\|波]]の音 |\n|--|--|\n| a\\|b | [w](https://example.com)と |\n"
+        let markdown = try await parsed(source), text = source as NSString
+        for reading in [true, false] {
+            let storage = NSTextStorage(string: source)
+            _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: reading,
+                                       live: reading ? nil : .nothing, width: 600)
+            XCTAssertEqual(storage.string, source)
+            func colour(_ part: String) -> UIColor? {
+                storage.attribute(.foregroundColor, at: text.range(of: part).location, effectiveRange: nil) as? UIColor
+            }
+            for part in ["**太い", "[[海", "\\|b", "[w]", "](https"] { XCTAssertEqual(colour(part)?.cgColor.alpha, 0, part) }
+            for part in ["波", "w]"] { XCTAssertEqual(colour(part), Look.jade, part) }
+            for part in ["太い", "字", "の音", "|b", "と |"] { XCTAssertEqual(colour(part), .label, part) }
+        }
+    }
+
+    @MainActor
+    func testLivePreviewGetsTheTextOfOtherNotes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = Core(root: root, external: false), book = EmbedBook()
+        for (path, text) in [("目次.md", "![[旅]]\n"), ("旅.md", "朝の船\n")] {
+            try await core.run("save", ["path": path, "text": text, "version": ""])
+        }
+        try await core.run("index")
+        let ready = expectation(description: "notes")
+        book.changed = { ready.fulfill() }
+        XCTAssertNil(book.preview("旅", path: "目次.md", core: core))
+        XCTAssertNil(book.preview("山", path: "目次.md", core: core))
+        await fulfillment(of: [ready], timeout: 20)
+        XCTAssertEqual(book.preview("旅", path: "目次.md", core: core)?.shown, "朝の船")
+        XCTAssertNil(book.preview("山", path: "目次.md", core: core))
+        XCTAssertEqual(NoteEmbed.name("![[旅#朝]]"), "旅#朝")
+        XCTAssertEqual(NoteEmbed.name("![[旅|船旅]]"), "船旅")
+        book.forget()
+        XCTAssertNil(book.preview("旅", path: "目次.md", core: core))
     }
 
     @MainActor
@@ -2498,7 +2710,7 @@ private final class Mark {
 /// A page of text without a window.
 @MainActor private final class LongPage: NotePage {
     let text: NSTextStorage
-    private let content = NSTextContentStorage(), layout = NSTextLayoutManager()
+    private let content = NSTextContentStorage(), layout = NSTextLayoutManager(), glyphs = GlyphParagraphs()
     var pageTop: CGFloat = 0
     let pageHeight: CGFloat = 300, lastTop: CGFloat = 100_000, textTop: CGFloat = 20
     var caretPlace = 0
@@ -2508,6 +2720,8 @@ private final class Mark {
         text = NSTextStorage(string: words, attributes: [.font: UIFont.systemFont(ofSize: 17)])
         content.textStorage = text
         content.addTextLayoutManager(layout)
+        content.delegate = glyphs
+        layout.delegate = glyphs
         layout.textContainer = NSTextContainer(size: CGSize(width: 300, height: 0))
     }
     func turn(to top: CGFloat) { pageTop = top }

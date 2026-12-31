@@ -11,13 +11,22 @@ struct LiveReveal: Equatable {
     var lines = NSRange(location: 0, length: 0)
     /// The start of the bullet or the box that the caret touches, or -1. The others stay drawn, also on these lines.
     var marker = -1
+    /// The selection itself. It opens the formulas and pictures between other words, and `touched` tells them apart.
+    private(set) var from = -1, to = -1
+    private var touched = 0
 
     static let nothing = LiveReveal()
     init() {}
     init(_ selection: NSRange, in text: NSString, of markdown: Markdown) {
-        let start = min(selection.location, text.length), end = min(NSMaxRange(selection), text.length)
-        lines = text.lineRange(for: NSRange(location: start, length: end - start))
-        marker = markdown.marker(touchedBy: end)
+        from = min(selection.location, text.length)
+        to = min(NSMaxRange(selection), text.length)
+        lines = text.lineRange(for: NSRange(location: from, length: to - from))
+        marker = markdown.marker(touchedBy: to)
+        touched = markdown.touched(from: from, to: to)
+    }
+    /// Whether the page looks the same. The caret can move inside a word without a change.
+    static func == (one: LiveReveal, other: LiveReveal) -> Bool {
+        one.lines == other.lines && one.marker == other.marker && one.touched == other.touched
     }
     func shows(_ range: NSRange) -> Bool { range.location < NSMaxRange(lines) && NSMaxRange(range) > lines.location }
 }
@@ -25,7 +34,7 @@ struct LiveReveal: Equatable {
 extension Markdown {
     /// The start of the bullet or the box at the caret, or -1. The box takes the place of its bullet too.
     func marker(touchedBy caret: Int) -> Int {
-        spans.first { span in
+        spans(around: caret).first { span in
             guard span.kind == "bullet" || span.kind == "task" else { return false }
             return caret >= span.start - (span.kind == "task" ? 2 : 0) && caret <= span.end
         }?.start ?? -1
@@ -42,7 +51,7 @@ struct LiveMarks {
     private(set) var bullets: [NSRange] = []
     private(set) var boxes: [NSRange] = []
     private(set) var rules: [NSRange] = []
-    private var blocks: [NSRange] = [], kept: [NSRange] = [], titles: Set<Int> = []
+    private var blocks: [NSRange] = []
     private var marks: [NSRange] = []
 
     init(_ reveal: LiveReveal) { self.reveal = reveal }
@@ -53,19 +62,12 @@ struct LiveMarks {
         case "task": boxes.append(range)
         case "rule": if !reveal.shows(range) { rules.append(range) }
         case "block": blocks.append(range)
-        // These show as they are written.
-        case "footnote": kept.append(range)
-        case "callout-title": titles.insert(NSMaxRange(range))
         case "hidden": marks.append(range)
         default: break
         }
     }
     mutating func finish(in text: NSString) {
-        for mark in marks {
-            guard !titles.contains(mark.location),
-                  !kept.contains(where: { NSIntersectionRange($0, mark).length > 0 }) else { continue }
-            split(mark, text)
-        }
+        for mark in marks { split(mark, text) }
         boxes.removeAll { $0.location == reveal.marker }
     }
     // One piece can hold the marks of a quote, the indentation of a list and what stands before the text.
@@ -85,8 +87,6 @@ struct LiveMarks {
         }
         guard at < end else { return }
         let rest = NSRange(location: at, length: end - at)
-        // The kind of a callout is part of what a person writes here.
-        if rest.length >= 2, text.substring(with: NSRange(location: at, length: 2)) == "[!" { return }
         if let box = boxes.first(where: { $0.location == end }) {
             // The hyphen before a box goes and comes with the box.
             if box.location != reveal.marker { hidden.append(rest) }

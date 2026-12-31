@@ -519,7 +519,7 @@ public sealed partial class Workspace
                 };
                 int marker = text.IndexOf('[', task.Start);
                 hit.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
-                ToolTipService.SetToolTip(hit, Tr("Toggle task   Ctrl+Enter"));
+                ToolTipService.SetToolTip(hit, Tr("Toggle task") + "   Ctrl+Enter");
                 box.Children.Add(hit);
             }
             Canvas.SetLeft(box, origin.X - aside);

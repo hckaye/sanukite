@@ -12,7 +12,11 @@ public sealed partial class Workspace
     private record ActionItem(string Caption, Action Run, VirtualKey Key = VirtualKey.None,
         VirtualKeyModifiers Mods = VirtualKeyModifiers.Control)
     {
-        public string Id => Key == VirtualKey.None ? Caption : Caption.Split("  ", 2, StringSplitOptions.TrimEntries)[0];
+        // What the settings of a person call it, also after the command got another name.
+        public string? Known { get; init; }
+        // A name that depends on the open note.
+        public string? Shown { get; init; }
+        public string Id => Known ?? (Key == VirtualKey.None ? Caption : Caption.Split("  ", 2, StringSplitOptions.TrimEntries)[0]);
         public string Title => Key == VirtualKey.None ? Get(Caption) : Get(Caption).Split("  ", 2, StringSplitOptions.TrimEntries)[0];
         public KeyChord Default => Key == VirtualKey.None ? default : new(Key, Mods);
         // Runs before the text control sees the key, which has rich text of its own on some of them.
@@ -25,35 +29,24 @@ public sealed partial class Workspace
     private ActionItem Writing(string caption, string action, VirtualKey key = VirtualKey.None,
         VirtualKeyModifiers mods = VirtualKeyModifiers.Control) => new(caption, () => Format(action), key, mods) { Early = true, Writes = true };
 
+    // Every client has the same list in the same order.
     private ActionItem[] Commands() => [
         new("New note    Ctrl+N", () => NewNote(), VirtualKey.N),
-        new("Open today's note", () => Guard(DailyNote)),
-        new("Bookmarks", () => Guard(ShowBookmarks)),
-        new("Tags", () => Guard(ShowTags)),
-        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon),
-        new("Graph    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
-        new("Local graph", () => Guard(() => ShowGraph(true))),
-        new("Toggle bookmark", () =>
-        {
-            if (current is { Version.Length: >0 } note && !sheetVisible) Guard(() => ToggleBookmark(note.Path));
-        }),
-        new("Insert template…", () => Guard(InsertTemplate)),
+        new("New tab    Ctrl+T", () => NewNote(), VirtualKey.T),
         new("New folder    Ctrl+Shift+N", () => Guard(() => NewFolder("")), VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Collapse all", CollapseAll),
-        new("Expand all", ExpandAll),
         new("Open note    Ctrl+O", () => Guard(QuickOpen), VirtualKey.O),
         new("Search notes    Ctrl+Shift+F", SearchSelection, VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Previous results   Ctrl+Page Up", () => Guard(() => MovePage(false)), VirtualKey.PageUp),
-        new("Next results   Ctrl+Page Down", () => Guard(() => MovePage(true)), VirtualKey.PageDown),
-        new("New tab    Ctrl+T", () => NewNote(), VirtualKey.T),
-        new("Next tab    Ctrl+Tab", () => Guard(() => CycleTab(1)), VirtualKey.Tab),
-        new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Move tab left    Ctrl+Shift+Page Up", () => MoveActiveTab(-1), VirtualKey.PageUp, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Move tab right    Ctrl+Shift+Page Down", () => MoveActiveTab(1), VirtualKey.PageDown, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Pin or unpin tab", () => { if (ActiveTab is { } path && !(current is { Version.Length: 0 } && current.Path == path)) TogglePin(path); }),
-        new("Close other tabs", () => { if (ActiveTab is { } path) Guard(() => CloseOthers(path)); }),
-        new("All open tabs", () => ListTabs()),
-        new("Reopen closed tab    Ctrl+Shift+T", () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Open today’s note", () => Guard(DailyNote)) { Known = "Open today's note" },
+        new("Bookmarks", () => Guard(ShowBookmarks)),
+        new("Add bookmark", () =>
+        {
+            if (current is { Version.Length: >0 } note && !sheetVisible) Guard(() => ToggleBookmark(note.Path));
+        }) { Known = "Toggle bookmark", Shown = BookmarkLabel(current?.Path ?? "") },
+        new("Insert template…", () => Guard(InsertTemplate)),
+        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon),
+        new("Tags", () => Guard(ShowTags)),
+        new("Graph    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
+        new("Unlinked mentions", ShowMentions),
         new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F),
         new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H),
         new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None),
@@ -74,53 +67,66 @@ public sealed partial class Workspace
         Writing("Table", "table"),
         Writing("Horizontal line", "rule"),
         Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
-        new("Larger text    Ctrl++", () => ResizeText(1), KeyChord.Plus.Key, KeyChord.Plus.Modifiers) { Early = true },
-        new("Smaller text    Ctrl+−", () => ResizeText(-1), (VirtualKey)189) { Early = true },
-        new("Default text size    Ctrl+0", () => ResizeText(0), VirtualKey.Number0) { Early = true },
+        new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
+        new("Attach file…", () => Attach()),
+        new("Toggle task", () => ActivateLine()) { Known = "Toggle task   Ctrl+Enter", Shown = Tr("Toggle task") + "    Ctrl+Enter" },
         new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
-        new("Close tab    Ctrl+W", () =>
-        {
-            if ((sheetVisible ? sheet?.Path : current?.Path) is { } path) Guard(() => CloseTab(path));
-        }, VirtualKey.W),
-        new("Rename    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None),
+        new("Rename…    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None) { Known = "Rename" },
         new("Move to…", () => WithNote(ChooseDestination)),
         new("Duplicate", () => WithNote(row => Duplicate(row.Path))),
         new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))),
         new("Copy path", () => WithNote(row => CopyText(row.Path))),
         new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))),
+        new("Export as PDF…", () => Guard(() => ExportPdf())),
         new("Delete…", () => WithNote(DeleteEntry)),
+        new("Next tab    Ctrl+Tab", () => Guard(() => CycleTab(1)), VirtualKey.Tab),
+        new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Move tab left    Ctrl+Shift+Page Up", () => MoveActiveTab(-1), VirtualKey.PageUp, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Move tab right    Ctrl+Shift+Page Down", () => MoveActiveTab(1), VirtualKey.PageDown, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Pin tab", () => { if (ActiveTab is { } path && !(current is { Version.Length: 0 } && current.Path == path)) TogglePin(path); }) { Known = "Pin or unpin tab", Shown = PinLabel(ActiveTab ?? "") },
+        new("Close other tabs", () => { if (ActiveTab is { } path) Guard(() => CloseOthers(path)); }),
+        new("All open tabs", () => ListTabs()),
+        new("Close tab    Ctrl+W", () =>
+        {
+            if ((sheetVisible ? sheet?.Path : current?.Path) is { } path) Guard(() => CloseTab(path));
+        }, VirtualKey.W),
+        new("Reopen closed tab    Ctrl+Shift+T", () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
-        new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
-        new("Attach file…", () => Attach()),
-        new("Toggle task   Ctrl+Enter", () => ActivateLine()),
         new("Live preview", () => SelectMode("live")),
         new("Source", () => SelectMode("source")),
         new("Split view    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E, CtrlShift),
+        new("Reading view", () => SelectMode("read")),
         new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Outline and links    Ctrl+Shift+O", () => ToggleRight(), VirtualKey.O, CtrlShift),
-        new("HTML apps and source", () => Guard(ChooseSheet)),
+        new("Collapse all", CollapseAll),
+        new("Expand all", ExpandAll),
+        new("Larger text    Ctrl++", () => ResizeText(1), KeyChord.Plus.Key, KeyChord.Plus.Modifiers) { Early = true },
+        new("Smaller text    Ctrl+−", () => ResizeText(-1), (VirtualKey)189) { Early = true },
+        new("Default text size    Ctrl+0", () => ResizeText(0), VirtualKey.Number0) { Early = true },
         new("Switch vault…", ChooseVault),
         new("Open folder…", () => Guard(OpenVault)),
         new("New vault…", () => Guard(NewVault)),
-        new("Export as PDF…", () => Guard(() => ExportPdf())),
         new("Export vault…", () => Guard(ExportVault)),
+        new("HTML apps and source", () => Guard(ChooseSheet)),
         new("Sync and conflicts", () => Guard(SyncPanel)),
         new("Drafts and history", () => Guard(sheetVisible ? SourceHistory : Versions)),
         new("Restore deleted notes", () => Guard(MissingNotes)),
         new("Suggested changes", () => Guard(Changes)),
         new("Approval history", () => Guard(UndoApproval)),
-        new("Plugins", () => Guard(Plugins)),
-        new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
         new("Open tasks in selection", () => Guard(() => Transform("taskList"))),
+        new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
+        new("Plugins", () => Guard(Plugins)),
         new("AI panel    Ctrl+`", () => Guard(ToggleAgent), (VirtualKey)192),
-        new("Settings    Ctrl+,", () => Guard(Settings), (VirtualKey)188),
         new("AI settings", () => Guard(ConfigureEndpoint)),
+        new("Settings    Ctrl+,", () => Guard(Settings), (VirtualKey)188),
         new("Keyboard shortcuts    Ctrl+/", () => Guard(() => ShowSettings("Keyboard shortcuts")), (VirtualKey)191),
         new("Manual    F1", () => Guard(() => OpenWeb(Manual)), VirtualKey.F1, VirtualKeyModifiers.None),
         new("About Sanukite", () => Guard(() => ShowSettings("Help"))),
+        new("Previous results   Ctrl+Page Up", () => Guard(() => MovePage(false)), VirtualKey.PageUp),
+        new("Next results   Ctrl+Page Down", () => Guard(() => MovePage(true)), VirtualKey.PageDown),
         new("Commands    Ctrl+P", () => Guard(Palette), VirtualKey.P)
     ];
     // A new note has no file yet that could be moved or copied.
@@ -265,7 +271,8 @@ public sealed partial class Workspace
         string LabelFor(ActionItem command)
         {
             var key = prefs.KeyBindings.GetValueOrDefault(command.Id, command.Default);
-            return key == default ? command.Title : command.Title + "    " + key.Display();
+            var title = command.Shown ?? command.Title;
+            return key == default ? title : title + "    " + key.Display();
         }
         string? selected = await Pick(Tr("Commands"), commands.Select(LabelFor).ToArray());
         commands.FirstOrDefault(c => LabelFor(c) == selected)?.Run();

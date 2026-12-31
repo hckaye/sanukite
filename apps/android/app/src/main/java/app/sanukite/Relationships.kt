@@ -214,7 +214,7 @@ internal fun GraphPanel(d: Desk) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Chip(!local, { local = false }, tr("All notes"))
                     if (d.note.version.isNotEmpty()) {
-                        Chip(local, { local = true }, tr("Local graph"))
+                        Chip(local, { local = true }, tr("Current note"))
                     }
                     if (center == null) Chip(orphans, { orphans = !orphans }, tr("Unlinked notes"))
                     else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }

@@ -323,7 +323,7 @@ public sealed partial class Workspace
             else
             {
                 menu.Items.Add(new MenuFlyoutSeparator());
-                Command(Tr("Open today's note"), "\uE787", DailyNote);
+                Command(Tr("Open today’s note"), "\uE787", DailyNote);
                 Command(Tr("Bookmarks"), "\uE734", ShowBookmarks);
                 Command(Tr("Tags"), "\uE8EC", ShowTags);
                 Command(Tr("Graph"), "\uE8AB", () => ShowGraph(false), "Ctrl+G");
@@ -351,7 +351,7 @@ public sealed partial class Workspace
         if (row is { Editable: true })
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            Command(Tr("Rename"), "\uE8AC", () => FromTree(() => RenameEntry(row)), "F2");
+            Command(Tr("Rename…"), "\uE8AC", () => FromTree(() => RenameEntry(row)), "F2");
             Command(Tr("Move to…"), "\uE8DE", () => FromTree(() => ChooseDestination(row)));
         }
         menu.Items.Add(new MenuFlyoutSeparator());

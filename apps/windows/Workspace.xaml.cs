@@ -295,6 +295,15 @@ public sealed partial class Workspace : UserControl
         Schedule(syntax, 10);
     }
 
+    /// <summary>Opens the notes that name the open one without a link to it.</summary>
+    private void ShowMentions()
+    {
+        if (current is not { Version.Length: > 0 } || sheetVisible) { Message(Tr("Save the note first.")); return; }
+        if (Inspector is not { Visibility: Visibility.Visible }) ToggleRight();
+        Mentions.IsExpanded = true;
+        Mentions.Focus(FocusState.Programmatic);
+    }
+
     private void ToggleFocus(object? sender = null, RoutedEventArgs? e = null)
     {
         focused = !focused;

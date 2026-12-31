@@ -977,11 +977,14 @@ impl Ui {
         }
         if self.dirty.get() || self.composing.get() || self.busy.get() {
             self.state.set_label(t("Needs attention"));
-            self.report_with(
-                t("Another program changed this note while you were writing. Both texts are kept."),
-                t("Save as another note…"),
-                |ui| ui.dispatch("recovery"),
-            );
+            let words = match page {
+                Some(_) => t(
+                    "Another program changed this note while you were writing. Both texts are kept.",
+                )
+                .to_owned(),
+                None => tr!("“{0}” was deleted.", explorer::note_title(&path)),
+            };
+            self.report_with(&words, t("Save as another note…"), Self::save_as_another);
             return Ok(());
         }
         if let Some(page) = page {
@@ -991,7 +994,7 @@ impl Ui {
             self.config.borrow_mut().tabs.retain(|p| p != &path);
             self.load(self.blank(), 0);
             self.remember()?;
-            self.inform(&tr!("“{0}” was deleted.", path));
+            self.inform(&tr!("“{0}” was deleted.", explorer::note_title(&path)));
         }
         Ok(())
     }
@@ -1000,16 +1003,94 @@ impl Ui {
         let Err(error) = self.store(finished).await else {
             return true;
         };
+        self.tell_unsaved(&error);
+        false
+    }
+    pub fn tell_unsaved(&self, error: &anyhow::Error) {
         if self.composing.get() || !self.dirty.get() {
-            self.report(&error.to_string());
-        } else {
+            return self.report(&error.to_string());
+        }
+        self.report_with(
+            &tr!("Could not save: {0}", error),
+            t("Save as another note…"),
+            Self::save_as_another,
+        );
+    }
+    /// Keeps the text on the screen among the drafts of this device. None where that fails too.
+    pub async fn keep_draft(&self) -> Option<Page> {
+        if self.composing.get() || !self.dirty.get() {
+            return None;
+        }
+        let page = Page {
+            text: self.contents(),
+            ..self.page.borrow().clone()
+        };
+        let draft = json!({"path":page.path,"version":page.version,"text":page.text});
+        self.call("draft", draft).await.ok().map(|_| page)
+    }
+    /// The drafts that hold this text.
+    async fn drafts_of(&self, page: &Page) -> Result<Vec<Value>> {
+        let drafts = self.call("drafts", json!({})).await?;
+        let same = |draft: &&Value| {
+            draft["path"] == page.path
+                && draft["version"] == page.version
+                && draft["text"] == page.text
+        };
+        let drafts = drafts.as_array().into_iter().flatten();
+        Ok(drafts.filter(same).cloned().collect())
+    }
+    /// Whoever is still on a note that could not be saved goes on with text that is not saved.
+    /// Whoever left it learns where the text is.
+    pub async fn after_draft(&self, kept: Page, error: &anyhow::Error) -> Result<()> {
+        let here = {
+            let page = self.page.borrow();
+            page.path == kept.path && page.version == kept.version
+        };
+        if here && self.contents() == kept.text {
+            self.dirty.set(true);
+            self.state.set_label(t("Needs attention"));
+            self.tell_unsaved(error);
+            return Ok(());
+        }
+        if self.lacks(&kept.path).await {
+            self.config.borrow_mut().tabs.retain(|p| *p != kept.path);
+            self.update_tabs();
+        }
+        // It may have become a note, or have been thrown away.
+        if !self.drafts_of(&kept).await?.is_empty() {
+            let words = t(
+                "Your text is kept as a draft on this device. It is under “Drafts and history”.",
+            );
             self.report_with(
-                &tr!("Could not save: {0}", error),
-                t("Save as another note…"),
+                &format!("{}\n{words}", tr!("Could not save: {0}", error)),
+                t("Review"),
                 |ui| ui.dispatch("recovery"),
             );
         }
-        false
+        Ok(())
+    }
+    /// The text on the screen becomes a note of its own.
+    fn save_as_another(&self) {
+        if self.busy.get() || self.composing.get() {
+            return;
+        }
+        self.lock_editor(false, |ui| async move {
+            let page = Page {
+                text: ui.contents(),
+                ..ui.page.borrow().clone()
+            };
+            let request = json!({"path":ui.blank().path,"finished":true,"text":page.text});
+            let saved = ui.call("saveNew", request).await?;
+            // The text is a note now. A draft of it would hold back the sync of the old note.
+            for draft in ui.drafts_of(&page).await? {
+                ui.call("discard", json!({"id":draft["id"]})).await?;
+            }
+            if ui.lacks(&page.path).await {
+                ui.config.borrow_mut().tabs.retain(|p| *p != page.path);
+            }
+            ui.load(serde_json::from_value(saved)?, 0);
+            ui.refresh().await
+        });
     }
     /// Saves before the window closes. Text that cannot be saved is kept as a draft or written
     /// to a folder the person chooses, so a full or lost disk does not hold the window open.

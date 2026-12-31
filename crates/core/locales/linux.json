@@ -652,6 +652,7 @@
   "Wrap long lines": "長い行を折り返す",
   "Write on the right to make the first note of this vault.": "右側に書き始めると、この保管庫の最初のノートになります。",
   "You\n{0}": "あなた\n{0}",
+  "Your text is kept as a draft on this device. It is under “Drafts and history”.": "書いた文章は、この端末に下書きとして残っています。「下書きと履歴」から戻せます。",
   "Your text is kept as a draft on this device. Next time, it is under “Drafts and history”.": "書いた文章は、この端末に下書きとして残ります。次に開いたとき、「下書きと履歴」から戻せます。",
   "Zoom in": "拡大",
   "Zoom out": "縮小",

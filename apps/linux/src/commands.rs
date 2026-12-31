@@ -284,40 +284,6 @@ impl Ui {
             "changes" | "undo" => self.lock_editor(false, move |ui| async move {
                 ui.review_changes(name == "undo", None).await
             }),
-            "recovery" if self.dirty.get() && !self.busy.get() => self.spawn(|ui| async move {
-                let copy = ui.contents();
-                let page = ui.page.borrow().clone();
-                if !ui
-                    .confirm(
-                        t("Unsaved note"),
-                        t("Save changes as a separate note?"),
-                        t("Save as"),
-                    )
-                    .await
-                {
-                    return Ok(());
-                }
-                let saved = ui
-                    .call(
-                        "saveNew",
-                        json!({"path":ui.blank().path,"finished":true,"text":copy}),
-                    )
-                    .await?;
-                // The text is a note now. A draft of it would hold back the sync of the old note.
-                let drafts = ui.call("drafts", json!({})).await?;
-                for draft in drafts.as_array().into_iter().flatten() {
-                    if draft["path"] == page.path
-                        && draft["version"] == page.version
-                        && draft["text"] == copy
-                    {
-                        ui.call("discard", json!({"id":draft["id"]})).await?;
-                    }
-                }
-                if ui.contents() == copy && !ui.composing.get() {
-                    ui.load(serde_json::from_value(saved)?, 0);
-                }
-                ui.refresh().await
-            }),
             "commands" => self.spawn(|ui| async move {
                 let keys = ui.key_names();
                 if let Some(i) = ui
@@ -365,13 +331,23 @@ impl Ui {
         self.edit.set_editable(false);
         self.spawn(move |ui| async move {
             let result = async {
-                if save_first && !ui.page.borrow().path.is_empty() {
-                    if !ui.save_or_tell(true).await {
-                        return Ok(());
-                    }
-                    ui.remember()?
+                if !save_first || ui.page.borrow().path.is_empty() {
+                    return action(ui.clone()).await;
                 }
-                action(ui.clone()).await
+                let Err(error) = ui.save().await else {
+                    ui.remember()?;
+                    return action(ui.clone()).await;
+                };
+                // A text that has no place now holds nobody. It waits as a draft.
+                let Some(kept) = ui.keep_draft().await else {
+                    ui.tell_unsaved(&error);
+                    return Ok(());
+                };
+                ui.dirty.set(false);
+                let _ = ui.remember();
+                let result = action(ui.clone()).await;
+                ui.after_draft(kept, &error).await?;
+                result
             }
             .await;
             ui.busy.set(false);

@@ -132,8 +132,15 @@ private struct VaultSnapshot {
     /// Why the last sync did not finish.
     @Published private(set) var syncFailure: String?
     @Published var problem = "" {
-        didSet { if !problem.isEmpty && problem != oldValue { announce(problem) } }
+        didSet {
+            draftsWait = false
+            if !problem.isEmpty && problem != oldValue { announce(problem) }
+        }
     }
+    /// The problem is about text under the drafts, so its line leads there.
+    @Published var draftsWait = false
+    /// The last save of the open note did not work, and its text is still only here.
+    @Published private(set) var saveFailed = false
     @Published var news: News?
     /// The pointer rests on the news, perhaps on the way to its button.
     var newsHeld = false
@@ -265,6 +272,7 @@ private struct VaultSnapshot {
     private var bookmarkRead = UUID()
     @Published private(set) var collapsed: Set<String> = []
     private var inventoryRevision = 0
+    private var draftsSought = false
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
     private var syncAgain = false
@@ -359,13 +367,15 @@ private struct VaultSnapshot {
         else if core.selectedFolder && syncPhase == .unlinked { sync(); refreshLibrary() }
         else if !busy { present(.sync) }
     }
-    func transition(_ body: @escaping @MainActor () async throws -> Void) {
+    /// Runs an action after the open note is saved. One that leaves the note is not held back by a
+    /// note that cannot be saved: its text is kept, and the person hears where.
+    func transition(leaving: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
         editor?.capture()
         guard !busy else { return }
         guard !composing else { problem = tr("Finish text input first."); return }
         // The same for a command that opens another note or Vault under the panel.
         if panel == .app, sourceDirty {
-            leaveSource { self.transition(body) }
+            leaveSource { self.transition(leaving: leaving, body) }
             return
         }
         busy = true
@@ -374,10 +384,22 @@ private struct VaultSnapshot {
         if !ready { offline(announce: false) }
         perform {
             defer { self.busy = false }
-            try await self.flush()
-            guard !self.dirty else { throw Failure(tr("Save your changes before switching notes.")) }
+            guard leaving else {
+                try await self.flush()
+                guard !self.dirty else { throw Failure(tr("Save your changes before switching notes.")) }
+                self.remember()
+                try await body()
+                return
+            }
+            let page = self.document, left = try await self.keepText()
             self.remember()
-            try await body()
+            do { try await body() }
+            catch {
+                if left != nil && self.document == page { self.dirty = true }
+                throw error
+            }
+            guard let left else { return }
+            if self.document == page { self.dirty = true } else { left.tell(self) }
         }
     }
     private func open(_ next: Core) async throws {
@@ -453,6 +475,7 @@ private struct VaultSnapshot {
         syncFailure = nil
         problem = ""
         news = nil
+        draftsSought = false
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
         if previous == nil && !automatic && next.selectedFolder { panel = .library }
         refreshLibrary()
@@ -460,20 +483,20 @@ private struct VaultSnapshot {
         if syncPhase == .checking { restoreSync() }
     }
     func choose(_ url: URL, osSync: Bool) {
-        transition { try await self.open(Core(root: url, external: osSync, selected: true)) }
+        transition(leaving: true) { try await self.open(Core(root: url, external: osSync, selected: true)) }
     }
     func reconnect() {
-        transition {
+        transition(leaving: true) {
             guard let data = self.defaults.data(forKey: "lastFolder") else { return }
             let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true
             try await self.open { [restore = self.restore] in try restore(data, osSync) }
         }
     }
     func openFolder(_ folder: KnownFolder) {
-        transition { try await self.open { [restore = self.restore] in try restore(folder.bookmark, folder.osSync) } }
+        transition(leaving: true) { try await self.open { [restore = self.restore] in try restore(folder.bookmark, folder.osSync) } }
     }
     func openScratch() {
-        transition { try await self.open(.scratch) }
+        transition(leaving: true) { try await self.open(.scratch) }
     }
     func saveLocally() {
         editor?.capture()
@@ -496,7 +519,7 @@ private struct VaultSnapshot {
         }
     }
     func local(_ name: String) {
-        transition {
+        transition(leaving: true) {
             guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains(":"),
                   !name.contains("\\") else { throw Failure(tr("Invalid vault name.")) }
             try await self.open(Core(root: Core.local.appendingPathComponent(name), external: false))
@@ -557,7 +580,7 @@ private struct VaultSnapshot {
     }
     func openDailyNote(now: Date = Date()) {
         guard ready else { return }
-        transition {
+        transition(leaving: true) {
             let clock = Self.localTime(now)
             let daily = try await self.core.get(Note.self, "dailyNote", ["date": clock.date, "time": clock.time])
             self.openInTab(daily)
@@ -612,6 +635,7 @@ private struct VaultSnapshot {
         reading = nil
         structure = Markdown()
         pictures.forget()
+        saveFailed = false
         document += 1
         status = value.version.isEmpty ? "New Note" : "Saved"
         reveal(value.path)
@@ -641,7 +665,7 @@ private struct VaultSnapshot {
     func closeTab(_ path: String) {
         guard panel == nil, !busy else { return }
         guard path == note.path else { forget(path); return }
-        transition {
+        transition(leaving: true) {
             let current = self.core, path = self.settled(path)
             let index = self.tabs.firstIndex(of: path) ?? self.tabs.count
             let candidates = Array(self.tabs.dropFirst(index + 1)) + Array(self.tabs.prefix(index).reversed())
@@ -663,7 +687,7 @@ private struct VaultSnapshot {
         let selectedSearch = fromSearch ? searchPosition : nil
         let hit = fromSearch ? hits.first(where: { $0.path == path }) : matching
         let reopen = panel == .library
-        transition {
+        transition(leaving: true) {
             let from = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: selectedSearch, anchor: fromSearch ? path : nil, reopen: reopen)
             let destination: Note
@@ -693,7 +717,7 @@ private struct VaultSnapshot {
     }
     func back() {
         guard !stack.isEmpty else { present(.library); return }
-        transition {
+        transition(leaving: true) {
             // Another app or device may have deleted a note since.
             while let entry = self.stack.last, !entry.blank {
                 let core = self.core, path = entry.position.path
@@ -764,8 +788,67 @@ private struct VaultSnapshot {
             let fields = ["path": note.path, "text": source, "version": note.version]
             perform { try await current.run("draft", fields) }
         } else {
-            perform { try await self.flush(finished: finished) }
+            perform {
+                do { try await self.flush(finished: finished) }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw Failure(tr("Could not save: {0}", error.localizedDescription)) }
+            }
         }
+    }
+    /// Saves the note that is left. When that fails, its text becomes a draft, or a note of the
+    /// scratchpad where the folder does not even answer. Throws only where no place took it.
+    private func keepText() async throws -> KeptText? {
+        do {
+            try await flushInTime()
+            guard dirty else { return nil }
+            throw Failure(tr("Save your changes before switching notes."))
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            // A save that is still blocked can finish, but no longer changes what is on the screen.
+            saveGeneration += 1
+            saving?.cancel()
+            saving = nil
+            idle?.cancel()
+            let title = VaultEntry(path: note.path, kind: .note).title, blank = note.version.isEmpty
+            let fields = ["path": note.path, "text": source, "version": note.version]
+            var inDrafts = false
+            if !(error is Unresponsive) { inDrafts = (try? await core.run("draft", fields)) != nil }
+            if !inDrafts {
+                do { try await Core.scratch.run("saveNew", ["path": untitled().path, "text": source, "finished": true]) }
+                catch let second { throw core.isScratch ? second : error }
+            }
+            dirty = false
+            return KeptText(title: blank ? tr("New Note") : title, reason: error.localizedDescription,
+                            inDrafts: inDrafts, root: core.root)
+        }
+    }
+    private func flushInTime() async throws {
+        guard core.selectedFolder else { try await flush(); return }
+        let (stream, done) = AsyncThrowingStream<Void, Error>.makeStream()
+        Task {
+            do { try await self.flush(); done.finish() }
+            catch { done.finish(throwing: error) }
+        }
+        let timer = Task {
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            done.finish(throwing: Unresponsive())
+        }
+        defer { timer.cancel() }
+        for try await _ in stream {}
+    }
+    /// The window or the app closes. The text is kept without a question, so nothing holds them open.
+    func keepBeforeClosing() async {
+        editor?.capture()
+        if composing { try? await core.run("draft", ["path": note.path, "text": source, "version": note.version]) }
+        else { _ = try? await keepText() }
+    }
+    /// Text of an earlier run that never reached its file. The core names new notes by itself.
+    private func findDrafts() async {
+        let current = core
+        guard let drafts = try? await current.get([Version].self, "drafts"), current.root == core.root, problem.isEmpty,
+              drafts.contains(where: { $0.version?.isEmpty == false && !(dirty && $0.path == note.path) }) else { return }
+        problem = tr("There is text that was not saved.")
+        draftsWait = true
     }
     func flush(finished: Bool = true) async throws {
         while let saving { try await saving.value }
@@ -804,6 +887,7 @@ private struct VaultSnapshot {
             }
             if created { named = (path, result.path) }
             note = result
+            saveFailed = false
             if revision == rev {
                 dirty = false
                 status = "Saved"
@@ -819,7 +903,8 @@ private struct VaultSnapshot {
             if linked { sync() }
         } catch {
             guard !Task.isCancelled, current.root == core.root else { throw CancellationError() }
-            status = current.selectedFolder ? "Unable to save" : "Unsaved draft"
+            status = "Unable to save"
+            saveFailed = true
             throw error
         }
     }
@@ -975,6 +1060,10 @@ private struct VaultSnapshot {
                 }
                 pictures.retry()
                 refresh()
+                if !draftsSought {
+                    draftsSought = true
+                    await findDrafts()
+                }
             } catch is CancellationError { } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }
@@ -1148,7 +1237,9 @@ private struct VaultSnapshot {
         apply(.rename(VaultEntry(path: note.path, kind: .note)), to: name)
     }
     func apply(_ action: FileAction, to name: String) {
-        transition {
+        var leaving = false
+        if case .newNote = action { leaving = true }
+        transition(leaving: leaving) {
             switch action {
             case .newFolder:
                 try await self.core.run("createFolder", ["path": name])
@@ -1307,7 +1398,7 @@ private struct VaultSnapshot {
     #if os(iOS)
     /// A blank note that is ready to type in, whatever the last note was shown in.
     func startNote() {
-        transition {
+        transition(leaving: true) {
             self.show(self.untitled())
             await self.beginWriting()
         }
@@ -1315,7 +1406,7 @@ private struct VaultSnapshot {
     /// Makes one note of everything that a share handed over. A share stays in the inbox until its
     /// note is saved, and one that cannot be saved does not keep the others waiting.
     func addShared() {
-        transition {
+        transition(leaving: true) {
             var problem: Error?
             for item in SharedInbox.waiting() where Self.takenShares.insert(item.folder).inserted {
                 do {
@@ -1470,7 +1561,7 @@ private struct VaultSnapshot {
         }
     }
     func restoreMissing(_ preview: Note) {
-        transition {
+        transition(leaving: true) {
             let saved = try await self.core.get(Note.self, "restoreMissing",
                 ["path": preview.path, "version": preview.version])
             self.show(saved)

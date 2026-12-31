@@ -42,6 +42,50 @@ extension Desk {
     }
 }
 
+/// The folder of the vault gives no answer.
+struct Unresponsive: LocalizedError {
+    var errorDescription: String? { tr("This location isn’t responding.") }
+}
+
+/// Text that could not go into its file when the note was left.
+struct KeptText {
+    let title, reason: String
+    let inDrafts: Bool
+    let root: URL
+    @MainActor func tell(_ desk: Desk) {
+        desk.problem = inDrafts ? tr("“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.", title, reason)
+            : tr("“{0}” could not be saved ({1}). Your text is kept in the scratchpad.", title, reason)
+        desk.draftsWait = inDrafts && desk.core.root == root
+    }
+}
+
+#if os(macOS)
+/// Quitting waits a moment for text that is not saved yet, and never longer than that.
+@MainActor final class QuitDelegate: NSObject, NSApplicationDelegate {
+    static let desks = NSHashTable<Desk>.weakObjects()
+    private var answered = false
+    private func quit(_ app: NSApplication) {
+        guard !answered else { return }
+        answered = true
+        app.reply(toApplicationShouldTerminate: true)
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let open = Self.desks.allObjects.filter { $0.hasUnfinishedEdits }
+        guard !open.isEmpty else { return .terminateNow }
+        answered = false
+        Task {
+            for desk in open { await desk.keepBeforeClosing() }
+            self.quit(sender)
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            self.quit(sender)
+        }
+        return .terminateLater
+    }
+}
+#endif
+
 /// The line that says what happened: a problem until someone closes it, news for some seconds.
 struct Notices: View {
     @ObservedObject var desk: Desk
@@ -74,14 +118,41 @@ struct Notices: View {
 struct Notice: View {
     @ObservedObject var desk: Desk
     var body: some View {
-        HStack(spacing: 10) {
+        // The buttons go below the words where both do not fit.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                words.frame(idealWidth: 280, maxWidth: .infinity, alignment: .leading)
+                buttons
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                words.frame(idealWidth: 100, maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 16) { buttons }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                words
+                buttons
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding().background(Color.orange.opacity(0.12))
+    }
+    private var words: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
             Text(desk.problem).font(.callout)
-            Spacer()
-            if desk.core.selectedFolder && desk.dirty {
-                Button(tr("Save a Local Copy")) { desk.saveLocally() }
+        }
+    }
+    @ViewBuilder private var buttons: some View {
+        if desk.saveFailed && desk.dirty {
+            if !desk.note.version.isEmpty { Button(tr("Compare…")) { desk.history() } }
+            Button(tr("Save as Another Note")) { desk.recover(desk.source) }
+            if desk.core.selectedFolder { Button(tr("Save a Local Copy")) { desk.saveLocally() } }
+        } else if desk.draftsWait {
+            Button(tr("Review Drafts")) {
+                desk.problem = ""
+                desk.history()
             }
-            Button(tr("Close")) { desk.problem = "" }
-        }.padding().background(Color.orange.opacity(0.12))
+        }
+        Button(tr("Close")) { desk.problem = "" }
     }
 }

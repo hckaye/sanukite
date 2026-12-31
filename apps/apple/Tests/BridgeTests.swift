@@ -404,6 +404,56 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testANoteThatCannotBeSavedDoesNotHoldThePersonBack() async throws {
+        let suite = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        for name in ["旅.md", "香川.md"] {
+            try await desk.core.run("save", ["path": name, "text": "本文", "version": ""])
+        }
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        try "外部".write(to: root.appendingPathComponent("旅.md"), atomically: true, encoding: .utf8)
+        desk.changed()
+        desk.snapshot("手元の文章", marked: false)
+        do { try await desk.flush(); XCTFail("The newer file was replaced") } catch {}
+        XCTAssertTrue(desk.saveFailed)
+        // An action on this note still waits for its text.
+        desk.setBookmark("香川.md", enabled: true)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "旅.md")
+        XCTAssertEqual(desk.bookmarks, [])
+        desk.go("香川.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "香川.md")
+        XCTAssertFalse(desk.dirty)
+        XCTAssertFalse(desk.saveFailed)
+        XCTAssertTrue(desk.draftsWait)
+        XCTAssertTrue(desk.problem.contains("旅"))
+        let drafts = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(drafts.map(\.text), ["手元の文章"])
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("旅.md"), encoding: .utf8), "外部")
+        // A note that is not there cannot be opened, and nothing of this one is lost.
+        desk.changed()
+        desk.snapshot("続き", marked: false)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("香川.md"))
+        desk.go("ない.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "香川.md")
+        XCTAssertEqual(desk.source, "続き")
+        desk.changed()
+        desk.problem = ""
+        XCTAssertFalse(desk.draftsWait)
+    }
+
+    @MainActor
     private func waitForDesk(_ desk: Desk, inventory: Bool = false) async throws {
         let deadline = ContinuousClock.now + .seconds(3)
         while (desk.busy || desk.searching || (inventory && desk.indexing)) && ContinuousClock.now < deadline {

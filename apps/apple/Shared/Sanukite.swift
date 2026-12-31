@@ -10,6 +10,8 @@ import VisionKit
 struct SanukiteApp: App {
     #if os(iOS)
     @UIApplicationDelegateAdaptor(SyncAppDelegate.self) private var delegate
+    #else
+    @NSApplicationDelegateAdaptor(QuitDelegate.self) private var delegate
     #endif
     @StateObject private var preferences = EditorPreferences()
     var body: some Scene {
@@ -244,7 +246,11 @@ struct Workspace: View {
         }
         .tint(.teal)
         #if os(macOS)
-        .onAppear { desk.splitPreview = splitPreview }
+        .onAppear {
+            desk.splitPreview = splitPreview
+            QuitDelegate.desks.add(desk)
+        }
+        .onDisappear { Task { await desk.keepBeforeClosing() } }
         .onChange(of: desk.splitPreview) { _, value in splitPreview = value }
         #else
         .onChange(of: compact) { _, narrow in if narrow { desk.focusMode = false } }

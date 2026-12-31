@@ -120,7 +120,7 @@ struct EmptyVault: View {
             Text(tr("This vault has no notes yet. Start writing, or open a folder that has some."))
                 .foregroundStyle(.secondary)
             Button(tr("New Note")) { desk.go() }
-            Button(tr("Open Folder…")) { desk.present(.vault) }
+            Button(tr("Open Another Folder…")) { desk.present(.vault) }
             if !desk.core.external && !desk.core.isScratch && !desk.linked {
                 Button(tr("Set Up Sync")) { desk.present(.sync) }
             }

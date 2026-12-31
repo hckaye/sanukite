@@ -129,6 +129,30 @@ struct NoteLink: Decodable {
     let target: String
     let start, end: Int
 }
+/// A table of the note. A cell keeps the place of its content between the bars.
+struct NoteTable: Decodable {
+    struct Cell: Decodable {
+        let text: String
+        var start, end: Int
+    }
+    var start, end: Int
+    let align: [String]
+    var rows: [[Cell]]
+    func moved(_ place: (Int) -> Int?) -> NoteTable? {
+        guard let first = place(start), let last = place(end), first < last else { return nil }
+        var result = self
+        result.start = first
+        result.end = last
+        for row in rows.indices {
+            for column in rows[row].indices {
+                guard let a = place(rows[row][column].start), let b = place(rows[row][column].end), a <= b else { return nil }
+                result.rows[row][column].start = a
+                result.rows[row][column].end = b
+            }
+        }
+        return result
+    }
+}
 struct NewLinkPath: Decodable {
     let path: String?
 }
@@ -139,7 +163,11 @@ struct Markdown: Decodable {
     var spans: [Span] = []
     var headings: [Heading] = []
     var links: [NoteLink] = []
-    private enum CodingKeys: String, CodingKey { case spans, headings, links }
+    var tables: [NoteTable] = []
+    // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
+    private var hidden: [Piece] = []
+    private struct Piece: Decodable { let start, end: Int }
+    private enum CodingKeys: String, CodingKey { case spans, headings, links, tables, hidden }
     private var paintIndex: [Int: [Span]] = [:]
     private static let block = 2048
     // Keep TextKit edits close to the viewport on long notes, with a buffer
@@ -164,8 +192,15 @@ struct Markdown: Decodable {
     }
     // Decode byte offsets in one pass, even with nested spans and decomposed text.
     mutating func toUTF16(in source: String) {
-        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty else { return }
+        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !hidden.isEmpty || !tables.isEmpty else { return }
+        spans += hidden.map { Span(kind: "hidden", start: $0.start, end: $0.end) }
+        hidden = []
         var mapping = [Int: Int]()
+        for table in tables {
+            mapping[table.start] = -1
+            mapping[table.end] = -1
+            for cell in table.rows.joined() { mapping[cell.start] = -1; mapping[cell.end] = -1 }
+        }
         for span in spans { mapping[span.start] = -1; mapping[span.end] = -1 }
         for heading in headings { mapping[heading.start] = -1 }
         for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
@@ -189,6 +224,7 @@ struct Markdown: Decodable {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
             return NoteLink(target: $0.target, start: a, end: b)
         }
+        tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         buildPaintIndex(length: units)
     }
     mutating func buildPaintIndex(length: Int) {

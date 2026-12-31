@@ -2,9 +2,11 @@ import SwiftUI
 #if os(iOS)
 import UIKit
 typealias NoteFont = UIFont
+typealias NoteColor = UIColor
 #else
 import AppKit
 typealias NoteFont = NSFont
+typealias NoteColor = NSColor
 #endif
 
 struct NoteTypography: Equatable, Codable {
@@ -60,7 +62,7 @@ struct NoteTypography: Equatable, Codable {
 
     // Both native editors and the reading pane share the same TextKit attributes.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
-                          reading: Bool, embeds: [EmbeddedReading.Block] = []) -> [NSAttributedString.Key: Any] {
+                          reading: Bool, embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0) -> [NSAttributedString.Key: Any] {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
@@ -77,6 +79,7 @@ struct NoteTypography: Equatable, Codable {
         storage.setAttributes(defaults, range: window)
         var fonts: [String: NoteFont] = [:]
         var markers: [NSRange] = []
+        var rules: [NSRange] = []
         markdown?.styles(in: window, reading: reading) { kind, range in
             if reading {
                 Self.markers(kind: kind, range: range, text: storage.mutableString) { markers.append($0) }
@@ -93,6 +96,10 @@ struct NoteTypography: Equatable, Codable {
                     }
                 }
                 if let face = fonts[kind] { storage.addAttribute(.font, value: face, range: range) }
+            case "rule" where reading: rules.append(range)
+            case "hidden" where reading: markers.append(range)
+            case _ where reading && ReadingLayout.kinds.contains(kind):
+                ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
             case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
             case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
             case "link", "tag", "quote", "task": storage.addAttribute(.foregroundColor, value: accent, range: range)
@@ -102,11 +109,26 @@ struct NoteTypography: Equatable, Codable {
         // Keep the exact source offsets for selection, search, and link hit tests.
         // A switch back to editing restores the normal attributes in one pass.
         if !markers.isEmpty {
-            let hidden: [NSAttributedString.Key: Any] = [
-                .font: NoteFont.systemFont(ofSize: 0.1), .foregroundColor: foreground.withAlphaComponent(0),
-                .underlineStyle: 0, .strikethroughStyle: 0
-            ]
-            for range in markers { storage.addAttributes(hidden, range: range) }
+            let attributes = hidden(foreground)
+            for range in markers { storage.addAttributes(attributes, range: range) }
+        }
+        if reading {
+            for table in markdown?.tables ?? [] where NSIntersectionRange(window, NSRange(location: table.start, length: table.end - table.start)).length > 0 {
+                ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent, width: width)
+            }
+            let breadth = max(width, 120)
+            for rule in rules {
+                // A thin line of the background, as wide as the text.
+                let flat = NSMutableParagraphStyle()
+                flat.paragraphSpacingBefore = 9
+                flat.paragraphSpacing = 9
+                var line = hidden(foreground)
+                line[.font] = NoteFont.systemFont(ofSize: 1)
+                line[.paragraphStyle] = flat
+                storage.addAttributes(line, range: storage.mutableString.paragraphRange(for: rule))
+                storage.addAttribute(.backgroundColor, value: foreground.withAlphaComponent(0.28), range: rule)
+                storage.addAttribute(.kern, value: breadth - 4, range: NSRange(location: rule.location, length: 1))
+            }
         }
         if !embeds.isEmpty {
             let inset = NSMutableParagraphStyle()
@@ -124,6 +146,11 @@ struct NoteTypography: Equatable, Codable {
             }
         }
         return defaults
+    }
+
+    private func hidden(_ foreground: NoteColor) -> [NSAttributedString.Key: Any] {
+        [.font: NoteFont.systemFont(ofSize: 0.1), .foregroundColor: foreground.withAlphaComponent(0),
+         .underlineStyle: 0, .strikethroughStyle: 0]
     }
 
     private static func markers(kind: String, range: NSRange, text: NSString, hide: (NSRange) -> Void) {

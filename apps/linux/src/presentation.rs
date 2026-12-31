@@ -96,11 +96,15 @@ impl Link {
     // Both kinds of preview replace a single character. Link, task and search
     // positions in the read-only buffer still refer to the original source.
     fn preview(&self, buffer: &gtk::TextBuffer, replace: impl FnOnce(&mut gtk::TextIter)) {
-        let mut at = buffer.iter_at_offset(self.start);
-        buffer.delete(&mut at, &mut buffer.iter_at_offset(self.start + 1));
-        replace(&mut at);
-        buffer.apply_tag_by_name("preview-tail", &at, &buffer.iter_at_offset(self.end));
+        cover(buffer, self.start, self.end, replace);
     }
+}
+
+fn cover(buffer: &gtk::TextBuffer, start: i32, end: i32, replace: impl FnOnce(&mut gtk::TextIter)) {
+    let mut at = buffer.iter_at_offset(start);
+    buffer.delete(&mut at, &mut buffer.iter_at_offset(start + 1));
+    replace(&mut at);
+    buffer.apply_tag_by_name("preview-tail", &at, &buffer.iter_at_offset(end));
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -116,6 +120,11 @@ pub(crate) struct Presentation {
     tasks: Vec<(i32, i32, bool)>,
     headings: Vec<(String, i32)>,
     links: Vec<Link>,
+    // Only the reader draws these. The editor keeps showing every character of the source.
+    reading: Vec<Style>,
+    bullets: Vec<i32>,
+    rules: Vec<(i32, i32)>,
+    tables: Vec<(i32, i32, markdown::Table)>,
     visible: Option<(i32, i32)>,
     active: Option<(i32, i32)>,
 }
@@ -149,16 +158,31 @@ impl<'a> Offsets<'a> {
 // count Unicode scalars. Keep the original UTF-8 bytes solely for inspecting delimiters.
 impl Presentation {
     pub fn parse(source: &str, path: &str, generation: u64) -> Self {
-        let doc = markdown::parse_at(source, Some(path));
+        let doc = markdown::layout_at(source, Some(path));
         let offsets = Offsets::new(source);
         let mut view = Self {
             generation,
             styles: Vec::with_capacity(doc.spans.len()),
             ..Default::default()
         };
+        let covered = |at: usize| doc.tables.iter().any(|t| (t.start..t.end).contains(&at));
+        for range in doc.hidden.iter().filter(|r| !covered(r.start)) {
+            view.reading.push(Style {
+                tag: "syntax",
+                start: offsets.at(range.start),
+                end: offsets.at(range.end),
+            });
+        }
         for span in doc.spans {
             view.span(&offsets, span);
         }
+        // A list item can begin on the line of its indentation.
+        view.reading.sort_by_key(|s| s.start);
+        view.tables = doc
+            .tables
+            .into_iter()
+            .map(|t| (offsets.at(t.start), offsets.at(t.end), t))
+            .collect();
         view.headings = doc
             .headings
             .into_iter()
@@ -266,15 +290,129 @@ impl Presentation {
             }
             "tag" => "task",
             "quote" => "quote",
-            _ => return,
+            "bullet" => return self.bullets.push(start),
+            "rule" => return self.rules.push((start, end)),
+            "block" | "footnote" | "continued" => {
+                let tag = match kind {
+                    "block" => "block",
+                    "footnote" => "footnote",
+                    _ => "continued",
+                };
+                return self.reading.push(Style { tag, start, end });
+            }
+            _ => {
+                let depth = kind.strip_prefix("item").and_then(|n| n.parse().ok());
+                if let Some(tag) = depth.and_then(|n: usize| ITEMS.get(n - 1)) {
+                    self.reading.push(Style { tag, start, end });
+                }
+                return;
+            }
         };
         self.style(tag, start, end);
     }
 }
 
 const TAGS: &[&str] = &[
-    "syntax", "title", "head", "ref", "bold", "strike", "italic", "code", "task", "quote",
+    "syntax",
+    "title",
+    "head",
+    "ref",
+    "bold",
+    "strike",
+    "italic",
+    "code",
+    "task",
+    "quote",
+    "block",
+    "footnote",
+    "item1",
+    "item2",
+    "item3",
+    "item4",
+    "item5",
+    "item6",
+    "continued",
 ];
+const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
+
+// A table keeps the order and the alignment of its columns. A wide one scrolls by itself.
+fn grid(table: &markdown::Table, follow: impl Fn(String) + Clone + 'static) -> gtk::Widget {
+    let grid = gtk::Grid::new();
+    grid.add_css_class("table");
+    for (y, row) in table.rows.iter().enumerate() {
+        for (x, cell) in row.iter().enumerate() {
+            let label = gtk::Label::new(Some(cell.text.trim()));
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            label.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
+            label.set_yalign(0.);
+            label.set_xalign(match table.align.get(x) {
+                Some(&"center") => 0.5,
+                Some(&"right") => 1.,
+                _ => 0.,
+            });
+            let widget: gtk::Widget = if let Some(target) = cell.target.clone() {
+                let open = gtk::Button::new();
+                open.add_css_class("flat");
+                open.set_child(Some(&label));
+                label.add_css_class("cell-link");
+                let follow = follow.clone();
+                open.connect_clicked(move |_| follow(target.clone()));
+                open.upcast()
+            } else {
+                label.set_selectable(true);
+                label.upcast()
+            };
+            widget.add_css_class(if y == 0 { "table-head" } else { "table-cell" });
+            grid.attach(&widget, x as i32, y as i32, 1, 1);
+        }
+    }
+    let area = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(&grid)
+        .build();
+    area.upcast()
+}
+
+// A text view gives a widget its smallest size. Every column asks for the width of its longest
+// cell; when the table is too wide, the widest columns wrap first.
+fn fit(area: &gtk::ScrolledWindow, available: i32) {
+    const NARROWEST: i32 = 84;
+    let Some(grid) = area
+        .child()
+        .and_then(|port| port.first_child())
+        .and_downcast::<gtk::Grid>()
+    else {
+        return;
+    };
+    let mut columns: Vec<i32> = vec![];
+    let mut cells = vec![];
+    let mut next = grid.first_child();
+    while let Some(cell) = next {
+        next = cell.next_sibling();
+        let column = grid.query_child(&cell).0 as usize;
+        // The longest cell reports its full width also after an earlier request.
+        let (_, wanted, _, _) = cell.measure(Horizontal, -1);
+        columns.resize(columns.len().max(column + 1), 0);
+        columns[column] = columns[column].max(wanted);
+        cells.push((cell, column));
+    }
+    let mut limit = columns.iter().copied().max().unwrap_or(0);
+    while limit > NARROWEST && columns.iter().map(|w| w.min(&limit)).sum::<i32>() > available - 3 {
+        limit -= 4;
+    }
+    let request = |widget: &gtk::Widget, width: i32| {
+        if widget.width_request() != width {
+            widget.set_size_request(width, -1);
+        }
+    };
+    for (cell, column) in cells {
+        request(&cell, columns[column].min(limit));
+    }
+    let width = columns.iter().map(|w| w.min(&limit)).sum::<i32>() + 3;
+    request(area.upcast_ref(), width.min(available));
+}
 impl Ui {
     pub fn wire_display(&self) {
         self.wire_tasks();
@@ -314,6 +452,31 @@ impl Ui {
             &[("family", &"monospace"), ("scale", &0.94f64)],
         );
         buffer.create_tag(Some("strike"), &[("strikethrough", &true)]);
+        buffer.create_tag(
+            Some("block"),
+            &[("paragraph-background", &"rgba(128,128,128,0.13)")],
+        );
+        buffer.create_tag(Some("footnote"), &[("rise", &5000i32), ("scale", &0.76f64)]);
+        for name in ITEMS {
+            // Margins of nested items add up, and a wrapped line starts below the text.
+            buffer.create_tag(
+                Some(name),
+                &[
+                    ("left-margin", &20i32),
+                    ("accumulative-margin", &true),
+                    ("indent", &-14i32),
+                ],
+            );
+        }
+        // Another line of the same item starts below its text, not below its marker.
+        buffer.create_tag(
+            Some("continued"),
+            &[
+                ("left-margin", &14i32),
+                ("accumulative-margin", &true),
+                ("indent", &0i32),
+            ],
+        );
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
         preview.set_enable_undo(false);
         self.reader.set_buffer(Some(&preview));
@@ -785,6 +948,18 @@ impl Ui {
                     buffer.apply_tag_by_name("preview-tail", &marker, &buffer.iter_at_offset(to));
                 }
             }
+            let first = view.bullets.partition_point(|at| *at < start);
+            for &at in view.bullets[first..]
+                .iter()
+                .take_while(|at| **at < end)
+                .take(800)
+            {
+                let mut marker = buffer.iter_at_offset(at);
+                if matches!(marker.char(), '-' | '*' | '+') {
+                    buffer.delete(&mut marker, &mut buffer.iter_at_offset(at + 1));
+                    buffer.insert(&mut marker, "•");
+                }
+            }
             (0, 0)
         };
         let first = view
@@ -805,6 +980,54 @@ impl Ui {
                 &buffer.iter_at_offset(span.end.min(end)),
             );
         }
+        if live {
+            return;
+        }
+        // A list or a code block can begin far above the visible lines.
+        for span in view
+            .reading
+            .iter()
+            .take_while(|s| s.start < end)
+            .filter(|s| s.end > start)
+            .take(2000)
+        {
+            buffer.apply_tag_by_name(
+                span.tag,
+                &buffer.iter_at_offset(span.start.max(start)),
+                &buffer.iter_at_offset(span.end.min(end)),
+            );
+        }
+    }
+
+    // Widgets take the place of tables and rules. Each covers exactly its source, so links,
+    // the outline and the selection keep their positions.
+    fn show_blocks(&self, view: &Presentation) {
+        let buffer = self.reader.buffer();
+        for &(start, end) in view.rules.iter().take(200) {
+            let rule = gtk::Separator::new(Horizontal);
+            rule.add_css_class("rule");
+            cover(&buffer, start, end, |at| {
+                let anchor = buffer.create_child_anchor(at);
+                self.reader.add_child_at_anchor(&rule, &anchor);
+            });
+        }
+        let mut cells = 0;
+        for (start, end, table) in &view.tables {
+            cells += table.rows.len() * table.align.len();
+            if cells > 3000 {
+                // The rest of a very large note keeps its source.
+                break;
+            }
+            let ui = self.clone();
+            let block = grid(table, move |target| {
+                ui.spawn(|ui| async move { ui.follow(target).await });
+            });
+            cover(&buffer, *start, *end, |at| {
+                let anchor = buffer.create_child_anchor(at);
+                self.reader.add_child_at_anchor(&block, &anchor);
+            });
+        }
+        self.size_note_previews();
     }
 
     pub fn show_read_selection(&self) {
@@ -831,11 +1054,19 @@ impl Ui {
     }
 
     pub fn size_note_previews(&self) {
-        let width =
-            self.reader.width() - self.reader.left_margin() - self.reader.right_margin() - 44;
+        let width = self.read_pane.hadjustment().page_size() as i32
+            - self.reader.left_margin()
+            - self.reader.right_margin()
+            - 44;
         let mut child = self.reader.first_child();
         while let Some(block) = child {
             child = block.next_sibling();
+            if block.has_css_class("rule") && block.width_request() != (width + 40).max(40) {
+                block.set_size_request((width + 40).max(40), -1);
+            }
+            if let Some(area) = block.downcast_ref::<gtk::ScrolledWindow>() {
+                fit(area, (width + 40).max(120));
+            }
             if block.has_css_class("note-embed")
                 && let Some(body) = block.last_child().and_downcast::<gtk::Label>()
             {
@@ -856,6 +1087,7 @@ impl Ui {
         if view.generation != generation {
             return;
         }
+        self.show_blocks(&view);
         self.read_pane.vadjustment().set_value(position);
         self.show_read_selection();
         let ticket = self.preview_ticket.get() + 1;
@@ -1014,6 +1246,57 @@ mod tests {
             .map(|l| l.target.as_str())
             .collect();
         assert_eq!(targets, ["予定", "資料#今週"]);
+    }
+
+    #[test]
+    fn the_reader_gets_tables_lists_and_rules() {
+        let source = "📓\n- **一**\n  - 二\n- [ ] 作業\n\n| 名 | 数 |\n|--|--:|\n| **a** | [[次]] |\n\n---\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let text = |start: i32, end: i32| -> String {
+            source
+                .chars()
+                .skip(start as usize)
+                .take((end - start) as usize)
+                .collect()
+        };
+        assert_eq!(view.bullets.len(), 2);
+        assert!(view.bullets.iter().all(|at| text(*at, at + 1) == "-"));
+        assert_eq!(view.tasks.len(), 1);
+        assert_eq!(view.rules.len(), 1);
+        let (start, end, table) = &view.tables[0];
+        assert!(text(*start, *end).starts_with("| 名") && text(*start, *end).ends_with("[[次]] |"));
+        assert_eq!(table.rows[1][1].target.as_deref(), Some("次"));
+        // A mark inside the table would hide the widget that takes its place.
+        let within = |s: &&Style| s.tag == "syntax" && s.start >= *start && s.start < *end;
+        assert!(!view.reading.iter().any(|s| within(&s)));
+        let nested = view.reading.iter().find(|s| s.tag == "item2").unwrap();
+        assert_eq!(text(nested.start, nested.end), "  - 二");
+    }
+
+    #[gtk::test]
+    #[ignore = "Requires a GTK display"]
+    fn a_table_covers_its_source_and_fits_the_pane() {
+        let source =
+            "| 名前 | 備考 |\n|--|--|\n| りんご | とても長い説明の文がここに続く |\n\n[[次]]\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let reader = gtk::TextView::builder().editable(false).build();
+        let window = gtk::Window::builder().child(&reader).build();
+        let buffer = reader.buffer();
+        buffer.create_tag(Some("preview-tail"), &[("invisible", &true)]);
+        buffer.set_text(source);
+        let (start, end, table) = &view.tables[0];
+        let block = grid(table, |_| {});
+        cover(&buffer, *start, *end, |at| {
+            let anchor = buffer.create_child_anchor(at);
+            reader.add_child_at_anchor(&block, &anchor);
+        });
+        assert_eq!(buffer.char_count(), source.chars().count() as i32);
+        let area = block.downcast_ref::<gtk::ScrolledWindow>().unwrap();
+        fit(area, 220);
+        assert!(area.width_request() <= 220);
+        fit(area, 2000);
+        assert!((221..2000).contains(&area.width_request()));
+        window.destroy();
     }
 
     #[gtk::test]

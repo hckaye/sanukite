@@ -148,3 +148,39 @@ class EditingTest {
         assertEquals("Close {1}.md", tr("Close {0}", "{1}.md"))
     }
 }
+
+class ReadingTest {
+    private fun at(text: String, part: String) = text.indexOf(part).let { it to it + part.length }
+    private fun span(kind: String, text: String, part: String) = at(text, part).let { Span(kind, it.first, it.second) }
+
+    @Test fun marksCoverWholeLinesAndLeaveTablesAlone() {
+        val text = "- [x] 済み\n  続き\n\n| **a** |\n|--|\n| b |\n"
+        val table = at(text, "| **a** |\n|--|\n| b |")
+        val marks = readingMarks(text,
+            listOf(span("item1", text, "- [x] 済み\n  続き"), span("task", text, "[x]"), span("continued", text, "  続き"),
+                span("strong", text, "**a**")),
+            listOf(span("hidden", text, "- "), span("hidden", text, "**")), emptyList(),
+            listOf(NoteTable(table.first, table.second, listOf("left"), emptyList())))
+        fun of(kind: String) = marks.filter { it.kind == kind }.map { text.substring(it.start, it.end) }
+        assertEquals(listOf("- [x] 済み"), of("hang"))
+        assertEquals(listOf("[x]"), of("checked"))
+        assertEquals(listOf("  続き"), of("continued"))
+        assertEquals(listOf("- "), of("hidden"))
+        assertEquals(emptyList<String>(), of("strong"))
+        assertEquals(listOf(true, false, false, false), listOf("strong", "item3", "bullet", "block").map(::inlineStyle))
+    }
+
+    @Test fun everyRowOfATableStaysOnItsLine() {
+        val text = "前\n| a |\n|--|\n| b |\n後"
+        val table = NoteTable(2, text.indexOf("\n後"), listOf("left"), emptyList())
+        assertEquals(listOf("| a |", "|--|", "| b |"), tableLines(text, table).map { text.substring(it) })
+    }
+
+    @Test fun theWidestColumnsWrapFirst() {
+        assertEquals(listOf(50, 60), fitColumns(listOf(50, 60), 200, 40))
+        val fitted = fitColumns(listOf(50, 400, 300), 300, 40)
+        assertEquals(50, fitted[0])
+        assertEquals(true, fitted.sum() <= 300 && fitted[1] == fitted[2])
+        assertEquals(true, fitColumns(List(12) { 90 }, 300, 60).sum() <= 300)
+    }
+}

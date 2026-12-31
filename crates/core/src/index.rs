@@ -62,7 +62,7 @@ CREATE INDEX IF NOT EXISTS targets ON links(target);
 impl Vault {
     fn index_db(&self) -> Result<Connection> {
         let index = db(&self.state.join("search.sqlite"), SCHEMA)?;
-        if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 3 {
+        if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 4 {
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
             let tx = writing(&index)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
@@ -70,7 +70,7 @@ impl Vault {
                 CREATE TABLE IF NOT EXISTS tags(path TEXT, name TEXT, label TEXT, PRIMARY KEY(path,name));
                 CREATE INDEX IF NOT EXISTS tag_names ON tags(name,path);
                 UPDATE files SET modified='';
-                PRAGMA user_version=3")?;
+                PRAGMA user_version=4")?;
             tx.commit()?;
         }
         // Only the disposable search index can use relaxed fsync, never drafts or the outbox.

@@ -399,6 +399,38 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testReadingViewLinesUpTablesAndKeepsTheSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = "- 項目\n  - [x] 済み\n\n| 名前 | 数 |\n|:--|--:|\n| **長い名前** | 1 |\n| a | 1000 |\n\n---\n\n本文[^1]\n"
+        var markdown = try await Core(root: root, external: false).get(Markdown.self, "parse", ["text": source, "path": "表.md"])
+        markdown.toUTF16(in: source)
+        let text = source as NSString
+        let table = try XCTUnwrap(markdown.tables.first)
+        XCTAssertEqual(table.align, ["left", "right"])
+        XCTAssertEqual(table.start, text.range(of: "| 名前").location)
+        XCTAssertEqual(table.rows.map { $0.map(\.text) }, [["名前", "数"], ["長い名前", "1"], ["a", "1000"]])
+        let storage = NSTextStorage(string: source)
+        let all = NSRange(location: 0, length: storage.length)
+        _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: true, width: 600)
+        XCTAssertEqual(storage.string, source)
+        func value<T>(_ key: NSAttributedString.Key, _ part: String, offset: Int = 0) throws -> T {
+            try XCTUnwrap(storage.attribute(key, at: text.range(of: part).location + offset, effectiveRange: nil) as? T)
+        }
+        XCTAssertEqual(try value(.glyph, "- 項目"), "•")
+        XCTAssertEqual(try value(.glyph, "[x]"), "☑")
+        let outer: NSParagraphStyle = try value(.paragraphStyle, "- 項目")
+        let nested: NSParagraphStyle = try value(.paragraphStyle, "  - [x]")
+        XCTAssertGreaterThan(nested.headIndent, outer.headIndent)
+        let bar: UIColor = try value(.foregroundColor, "| 名前")
+        XCTAssertEqual(bar.cgColor.alpha, 0)
+        let gap: CGFloat = try value(.kern, " 1 |")
+        XCTAssertGreaterThan(gap, 0)
+        _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: false, width: 600)
+        XCTAssertNil(storage.attribute(.glyph, at: 0, effectiveRange: nil))
+    }
+
+    @MainActor
     func testFolderOperationsPreserveOpenNotesAndPositions() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

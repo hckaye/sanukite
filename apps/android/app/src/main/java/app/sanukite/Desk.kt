@@ -684,6 +684,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     internal suspend fun noteEmbeds(path: String, text: String, parsed: Structure) =
         io { it.noteEmbeds(path, text, parsed) }
+    internal suspend fun pictures(text: String, parsed: Structure): List<NotePicture> = io { db ->
+        parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8)
+            .mapNotNull { link ->
+                val picture = runCatching { preview(db.attachment(link.target), 1024) }.getOrNull()
+                picture?.let { NotePicture(link, it) }
+            }
+    }
     fun search(term: String) = loadPage(term, if (term == query) searchPage else SearchPage.first)
     internal fun showIndex(view: Panel) = transition { panel = view }
     internal suspend fun properties(text: String) = io { db ->
@@ -816,14 +823,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         picture = image
         panel = Panel.ATTACHMENT
     }
-    private fun preview(item: Attachment): Bitmap? {
+    private fun preview(item: Attachment, limit: Int = 2048): Bitmap? {
         if (item.size > 20L * 1024 * 1024) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(item.file.path, bounds)
         val (width, height) = bounds.outWidth to bounds.outHeight
         if (width !in 1..8192 || height !in 1..8192 || width.toLong() * height > 16_000_000) return null
         var sample = 1
-        while (width / sample > 2048 || height / sample > 2048) sample *= 2
+        while (width / sample > limit || height / sample > limit) sample *= 2
         return BitmapFactory.decodeFile(item.file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
     fun listSources() = task {

@@ -61,6 +61,7 @@ struct EmbeddedReading {
         display.spans = parsed.spans.map { Span(kind: $0.kind, start: shifted($0.start), end: shifted($0.end)) }
         display.links = parsed.links.map { NoteLink(target: $0.target, start: shifted($0.start), end: shifted($0.end)) }
         display.headings = parsed.headings.map { Heading(title: $0.title, start: shifted($0.start)) }
+        display.tables = parsed.tables.compactMap { $0.moved(shifted) }
         display.buildPaintIndex(length: source.length + extra)
         markdown = display
     }

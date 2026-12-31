@@ -186,9 +186,13 @@ impl Ui {
             34
         };
         let width = prefs.size.clamp(10, 48) * 38;
-        for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
+        // The width of the pane, since a table or a rule can hold the text itself wider.
+        for (view, pane) in [
+            (self.edit.upcast_ref::<gtk::TextView>(), &self.source_pane),
+            (&self.reader, &self.read_pane),
+        ] {
             let margin = if prefs.readable {
-                ((view.width() - width) / 2).max(base)
+                ((pane.hadjustment().page_size() as i32 - width) / 2).max(base)
             } else {
                 base
             };

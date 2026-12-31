@@ -92,7 +92,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         _ => (),
     }
     if op == "parse" {
-        return Ok(serde_json::to_value(markdown::parse_at(
+        return Ok(serde_json::to_value(markdown::layout_at(
             field(r, "text")?,
             r["path"].as_str(),
         ))?);

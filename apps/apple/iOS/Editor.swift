@@ -24,6 +24,7 @@ struct Editor: UIViewRepresentable {
         editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 80, right: 18)
         desk.editor?.capture()
         context.coordinator.view = editor
+        (editor.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = context.coordinator.glyphs
         if reading != nil {
             editor.isEditable = false
             desk.reader = context.coordinator
@@ -92,6 +93,7 @@ struct Editor: UIViewRepresentable {
         var covered = false
         var applying = false
         let buffer = EditorBuffer()
+        let glyphs = GlyphParagraphs()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
         init(_ desk: Desk) { self.desk = desk }
@@ -231,7 +233,8 @@ struct Editor: UIViewRepresentable {
             guard let window = target else { return }
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
-                                                     reading: mode == .read, embeds: reading?.blocks ?? [])
+                                                     reading: mode == .read, embeds: reading?.blocks ?? [],
+                                                     width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding)
         }
     }
 }

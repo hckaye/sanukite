@@ -33,6 +33,11 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var paintedSpacing = 0
     private var embedded = emptyList<NoteEmbed>()
     private val cards = mutableListOf<NoteEmbedSpan>()
+    private var pictured = emptyList<NotePicture>()
+    private val pictures = mutableListOf<PictureSpan>()
+    private val rows = mutableListOf<TableRowSpan>()
+    private val room get() = width - totalPaddingLeft - totalPaddingRight
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
     private val input by lazy { keyListener }
     private val capture = Runnable { snapshot(immediate = false) }
@@ -72,10 +77,14 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                     val start = lines.getLineStart(line)
                     val end = lines.getLineEnd(line)
                     val card = cards.firstOrNull { it.note.link.start in start until end }
+                    val picture = pictures.firstOrNull { it.picture.link.start in start until end }
+                    val row = rows.firstOrNull { text.getSpanStart(it) in start until end }
                     if (card != null) {
                         val heading = card.note.link.target.substringAfter('#', "").ifBlank { null }
                         desk.go(card.note.path, heading = heading)
-                    } else desk.resolve(parsed.destinations.at(offset)?.target ?: return false)
+                    } else if (picture != null) desk.resolve(picture.picture.link.target)
+                    else if (row != null) desk.resolve(row.targetAt((x - lines.getLineLeft(line)).toInt()) ?: return false)
+                    else desk.resolve(parsed.destinations.at(offset)?.target ?: return false)
                 }
                 Mode.LIVE -> {
                     val (at, value) = parsed.taskAt(text, offset) ?: return false
@@ -117,7 +126,11 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             scheduleRestyle()
         }
         addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
-            if (r - l != oldR - oldL && embedded.isNotEmpty()) applyEmbeds(embedded)
+            if (r - l != oldR - oldL) {
+                if (embedded.isNotEmpty()) applyEmbeds(embedded)
+                if (pictured.isNotEmpty()) applyPictures(pictured)
+                applyTables()
+            }
             if (r - l != oldR - oldL || b - t != oldB - oldT) scheduleRestyle()
         }
     }
@@ -156,7 +169,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             desk.cursorEnd = end
         }
     }
-    internal fun update(foreground: Int, primary: Int, face: Typeface, embeds: List<NoteEmbed>) {
+    internal fun update(foreground: Int, primary: Int, face: Typeface, embeds: List<NoteEmbed>,
+                        images: List<NotePicture>) {
         val preferences = desk.preferences
         val repaint = currentTextColor != foreground || accent != primary || typeface != face ||
             paintedSize != preferences.size || paintedSpacing != preferences.spacing
@@ -192,6 +206,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 owned.clear()
                 embedded = emptyList()
                 cards.clear()
+                pictured = emptyList()
+                pictures.clear()
+                rows.clear()
                 structure = null
             }
             setSelection(index.coerceIn(0, length()), end.coerceIn(0, length()))
@@ -205,7 +222,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 scheduleRestyle()
             }
         }
-        if (structure !== desk.structure || paintMode != desk.mode || accent != paintedAccent) {
+        val changed = structure !== desk.structure || paintMode != desk.mode || accent != paintedAccent
+        if (changed) {
             structure = desk.structure
             if (paintMode != desk.mode) {
                 val editable = input
@@ -215,7 +233,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             isCursorVisible = paintMode != Mode.READ
             decorate()
         }
+        if (changed || repaint) applyTables()
         if (embedded != embeds || repaint && embeds.isNotEmpty()) applyEmbeds(embeds)
+        if (pictured !== images || repaint && images.isNotEmpty()) applyPictures(images)
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
     }
@@ -223,7 +243,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         cards.forEach { text.removeSpan(it) }
         cards.clear()
         embedded = notes
-        val available = width - totalPaddingLeft - totalPaddingRight
+        val available = room
         if (available <= 0 || paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
         for (note in notes) {
             val link = note.link
@@ -232,6 +252,45 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             text.setSpan(card, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             cards.add(card)
         }
+    }
+    private fun applyPictures(images: List<NotePicture>) {
+        pictures.forEach { text.removeSpan(it) }
+        pictures.clear()
+        pictured = images
+        if (room <= 0 || paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
+        for (image in images) {
+            val link = image.link
+            if (link.start < 0 || link.end > length() || link.start >= link.end) continue
+            val picture = PictureSpan(image, room, resources.displayMetrics.density, lineSpacingMultiplier)
+            text.setSpan(picture, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            pictures.add(picture)
+        }
+    }
+    private fun applyTables() {
+        rows.forEach { text.removeSpan(it) }
+        rows.clear()
+        val parsed = structure ?: return
+        if (room <= 0 || paintMode != Mode.READ || parsed.tables.isEmpty() || !desk.annotationsReady ||
+            parsed !== desk.structure || bufferRevision != desk.revision) return
+        var cells = 0
+        for (table in parsed.tables) {
+            cells += table.rows.size * table.align.size
+            // The rest of a very large note keeps its source.
+            if (cells > 3000 || table.end > length()) break
+            val inset = parsed.read.margin(table.start)
+            val drawn = TableLayout(table, (room - dp(inset)).coerceAtLeast(1), paint)
+            for ((line, range) in tableLines(text, table).withIndex()) {
+                val row = when { line == 0 -> 0; line == 1 -> null; line - 1 < table.rows.size -> line - 1; else -> break }
+                val span = TableRowSpan(drawn, row, accent, lineSpacingMultiplier)
+                text.setSpan(span, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                rows.add(span)
+            }
+        }
+    }
+    private fun MarkIndex<Span>.margin(at: Int): Int {
+        var total = 0
+        forEach(at, at + 1) { total += when { it.kind.startsWith("item") -> 20; it.kind == "inset" -> 16; else -> 0 } }
+        return total
     }
     private fun decorate() {
         if (composing || !desk.ready || bufferRevision != desk.revision) return
@@ -252,12 +311,13 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 val end = minOf(last, range.end)
                 if (start < end) wanted.add(Span(kind, start, end))
             }
-            structure?.styles?.forEach(first, last) { want(it.kind, it) }
-            if (paintMode == Mode.READ) structure?.destinations?.forEach(first, last) { want("underline", it) }
+            val marks = if (paintMode == Mode.READ) structure?.read else structure?.styles
+            marks?.forEach(first, last) { want(it.kind, it) }
         }
         // Android moves spans with the text. Keep every style already in the right place,
         // and only touch spans installed here, never an IME, selection or accessibility span.
         val retained = mutableMapOf<Span, List<Any>>()
+        beginBatchEdit()
         for ((old, styles) in owned) {
             val actual = Span(old.kind, buffer.getSpanStart(styles.first()), buffer.getSpanEnd(styles.first()))
             if (paintedAccent == accent && wanted.remove(actual)) retained[actual] = styles
@@ -274,11 +334,12 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 "code" -> listOf(TypefaceSpan("monospace"), BackgroundColorSpan(0x2283A595))
                 "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
                 "underline" -> listOf(UnderlineSpan())
-                else -> continue
+                else -> readingSpans(kind, accent, resources.displayMetrics.density) { room } ?: continue
             }
             styles.forEach { buffer.setSpan(it, span.start, span.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
             retained[span] = styles
         }
+        endBatchEdit()
         owned = retained
         paintedAccent = accent
     }

@@ -1,0 +1,280 @@
+package app.sanukite
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
+import android.text.style.LeadingMarginSpan
+import android.text.style.LineBackgroundSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.ReplacementSpan
+import android.text.style.SuperscriptSpan
+import androidx.compose.runtime.*
+import kotlinx.coroutines.CancellationException
+import kotlin.math.ceil
+
+/* The reading view changes only how the source is measured and drawn. Every character stays in the
+ * buffer, so links, the outline, the selection and the undo history keep their offsets. */
+
+class TableCell(val text: String, val target: String?)
+class NoteTable(override val start: Int, override val end: Int, val align: List<String>,
+                val rows: List<List<TableCell>>) : MarkRange
+
+private fun String.lineStart(at: Int) = if (at == 0) 0 else lastIndexOf('\n', at - 1) + 1
+private fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it < 0) length else it }
+
+/** Kinds of the parser that say how a line is laid out. Live preview shows the source of these. */
+fun inlineStyle(kind: String) = kind != "bullet" && kind != "number" && kind != "rule" && kind != "block" &&
+    kind != "footnote" && kind != "continued" && !kind.startsWith("item")
+
+/** Everything the reading view paints outside of tables, with layout given for whole lines. */
+fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<NoteLink>,
+                 tables: List<NoteTable>): List<Span> {
+    val covered = MarkIndex(tables)
+    val result = ArrayList<Span>(spans.size + hidden.size)
+    fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
+    fun line(kind: String, at: Int, end: Int = at) = add(kind, text.lineStart(at), text.lineEnd(end))
+    for (span in spans) {
+        if (covered.at(span.start) != null) continue
+        when (span.kind) {
+            "bullet", "number" -> {
+                line("hang", span.start)
+                if (span.kind == "bullet") result.add(span)
+            }
+            "task" -> {
+                line("hang", span.start)
+                val done = text.getOrNull(span.end - 2) != ' '
+                add(if (done) "checked" else "unchecked", (span.end - 3).coerceAtLeast(span.start), span.end)
+            }
+            "continued" -> line("continued", span.start)
+            "quote" -> { line("inset", span.start, (span.end - 1).coerceAtLeast(span.start)); result.add(span) }
+            else -> result.add(span)
+        }
+    }
+    hidden.filterTo(result) { covered.at(it.start) == null }
+    for (link in links) if (covered.at(link.start) == null) add("underline", link.start, link.end)
+    return result.sortedBy { it.start }
+}
+
+/** Leaves out a delimiter without taking it from the text. */
+internal class HiddenSpan : ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) = 0
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) = Unit
+}
+
+internal class GlyphSpan(private val glyph: String) : ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) =
+        ceil(paint.measureText(glyph)).toInt()
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) = canvas.drawText(glyph, x, y.toFloat(), paint)
+}
+
+internal class RuleSpan(private val width: () -> Int, private val thickness: Float) : ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) = 1
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) {
+        val line = Paint(paint).apply { alpha = 80; strokeWidth = thickness }
+        val middle = (top + bottom) / 2f
+        canvas.drawLine(x, middle, width().toFloat(), middle, line)
+    }
+}
+
+/** What draws a kind that only the reading view knows. */
+internal fun readingSpans(kind: String, accent: Int, density: Float, room: () -> Int): List<Any>? {
+    fun dp(value: Int) = (value * density).toInt()
+    return when (kind) {
+        "hidden" -> listOf(HiddenSpan())
+        "bullet" -> listOf(GlyphSpan("•"))
+        "unchecked" -> listOf(GlyphSpan("☐"), ForegroundColorSpan(accent))
+        "checked" -> listOf(GlyphSpan("☑\uFE0E"), ForegroundColorSpan(accent))
+        "footnote" -> listOf(RelativeSizeSpan(.75f), SuperscriptSpan(), ForegroundColorSpan(accent))
+        "rule" -> listOf(RuleSpan(room, density))
+        "block" -> listOf(BlockSpan(0x2283A595, dp(10)))
+        "hang" -> listOf(LeadingMarginSpan.Standard(0, dp(14)))
+        "continued" -> listOf(LeadingMarginSpan.Standard(dp(14)))
+        "inset" -> listOf(LeadingMarginSpan.Standard(dp(16)))
+        "item1", "item2", "item3", "item4", "item5", "item6" -> listOf(LeadingMarginSpan.Standard(dp(20)))
+        else -> null
+    }
+}
+
+/** One background behind all lines of a code block. */
+internal class BlockSpan(private val color: Int, private val margin: Int) : LineBackgroundSpan, LeadingMarginSpan {
+    override fun getLeadingMargin(first: Boolean) = margin
+    override fun drawLeadingMargin(canvas: Canvas, paint: Paint, x: Int, dir: Int, top: Int, baseline: Int, bottom: Int,
+                                   text: CharSequence, start: Int, end: Int, first: Boolean, layout: Layout) = Unit
+    override fun drawBackground(canvas: Canvas, paint: Paint, left: Int, right: Int, top: Int, baseline: Int,
+                                bottom: Int, text: CharSequence, start: Int, end: Int, line: Int) {
+        val before = paint.color
+        paint.color = color
+        canvas.drawRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat(), paint)
+        paint.color = before
+    }
+}
+
+/** The editor multiplies the height of every line. A picture or a row of a table asks for less, to come out whole. */
+private fun Paint.FontMetricsInt.hold(height: Int, spacing: Float) {
+    ascent = -ceil(height / spacing.coerceAtLeast(1f)).toInt()
+    top = ascent
+    descent = 0
+    bottom = 0
+}
+
+internal class NotePicture(val link: NoteLink, val bitmap: Bitmap)
+internal class PictureSpan(val picture: NotePicture, available: Int, density: Float, private val spacing: Float) : ReplacementSpan() {
+    private val width: Int
+    private val height: Int
+    init {
+        val bitmap = picture.bitmap
+        val scale = minOf(density, available / bitmap.width.toFloat(), 320 * density / bitmap.height)
+        width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+        height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+        if (Build.VERSION.SDK_INT >= 30) contentDescription = picture.link.target
+    }
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+        fm?.hold(height, spacing)
+        return width
+    }
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) {
+        val area = RectF(x, top.toFloat(), x + width, (top + height).toFloat())
+        canvas.drawBitmap(picture.bitmap, Rect(0, 0, picture.bitmap.width, picture.bitmap.height), area,
+            Paint(Paint.FILTER_BITMAP_FLAG))
+    }
+}
+
+/** Widths of the columns. When they do not fit, the widest ones wrap first. */
+fun fitColumns(wanted: List<Int>, available: Int, narrowest: Int): List<Int> {
+    if (wanted.sum() <= available) return wanted
+    var limit = wanted.maxOrNull() ?: return wanted
+    while (limit > narrowest && wanted.sumOf { minOf(it, limit) } > available) limit -= 2
+    val fitted = wanted.map { minOf(it, limit) }
+    val total = fitted.sum()
+    // Too many columns for this screen share it, and their words break.
+    return if (total <= available) fitted else fitted.map { (it.toLong() * available / total).toInt().coerceAtLeast(1) }
+}
+
+/** The cells of a table, measured once for all of its rows. */
+internal class TableLayout(private val table: NoteTable, available: Int, base: TextPaint) {
+    private val padding = (8 * base.density).toInt().coerceAtLeast(1)
+    private val head = TextPaint(base).apply { typeface = Typeface.create(base.typeface, Typeface.BOLD) }
+    private val body = TextPaint(base)
+    private val columns: List<Int>
+    private val cells: List<List<StaticLayout>>
+    val width get() = columns.sum()
+    init {
+        fun paint(row: Int) = if (row == 0) head else body
+        val wanted = table.align.indices.map { column ->
+            table.rows.indices.maxOf { row ->
+                val text = table.rows[row].getOrNull(column)?.text?.trim().orEmpty()
+                ceil(Layout.getDesiredWidth(text, paint(row))).toInt()
+            } + padding * 2 + 1
+        }
+        columns = fitColumns(wanted, available, (72 * base.density).toInt())
+        cells = table.rows.mapIndexed { row, line ->
+            table.align.mapIndexed { column, align ->
+                val text = line.getOrNull(column)?.text?.trim().orEmpty()
+                val space = (columns[column] - padding * 2).coerceAtLeast(1)
+                StaticLayout.Builder.obtain(text, 0, text.length, paint(row), space).setIncludePad(false)
+                    .setAlignment(when (align) {
+                        "center" -> Layout.Alignment.ALIGN_CENTER
+                        "right" -> Layout.Alignment.ALIGN_OPPOSITE
+                        else -> Layout.Alignment.ALIGN_NORMAL
+                    }).build()
+            }
+        }
+    }
+    fun height(row: Int) = cells[row].maxOf { it.height } + padding * 2
+    fun words(row: Int) = table.rows[row].joinToString(", ") { it.text.trim() }
+    fun targetAt(row: Int, x: Int): String? {
+        var edge = 0
+        for ((column, width) in columns.withIndex()) {
+            edge += width
+            if (x < edge) return table.rows[row].getOrNull(column)?.target
+        }
+        return null
+    }
+    fun draw(canvas: Canvas, row: Int, bottom: Int, accent: Int) {
+        val line = Paint(body).apply { alpha = 70; strokeWidth = (body.density).coerceAtLeast(1f) }
+        val end = bottom.toFloat()
+        if (row == 0) {
+            canvas.drawRect(0f, 0f, width.toFloat(), end, Paint(body).apply { alpha = 18 })
+            canvas.drawLine(0f, 0f, width.toFloat(), 0f, line)
+        }
+        canvas.drawLine(0f, end, width.toFloat(), end, line)
+        canvas.drawLine(0f, 0f, 0f, end, line)
+        var x = 0
+        for ((column, cell) in cells[row].withIndex()) {
+            val checkpoint = canvas.save()
+            canvas.translate((x + padding).toFloat(), padding.toFloat())
+            val linked = table.rows[row].getOrNull(column)?.target != null
+            val color = cell.paint.color
+            cell.paint.color = if (linked) accent else color
+            cell.paint.isUnderlineText = linked
+            cell.draw(canvas)
+            cell.paint.color = color
+            cell.paint.isUnderlineText = false
+            canvas.restoreToCount(checkpoint)
+            x += columns[column]
+            canvas.drawLine(x.toFloat(), 0f, x.toFloat(), end, line)
+        }
+    }
+}
+
+/** A row takes the place of its line of the source. Without a row, it is the line under the heading. */
+internal class TableRowSpan(private val layout: TableLayout, private val row: Int?, private val accent: Int,
+                            private val spacing: Float) : ReplacementSpan() {
+    init { if (Build.VERSION.SDK_INT >= 30 && row != null) contentDescription = layout.words(row) }
+    fun targetAt(x: Int) = row?.let { layout.targetAt(it, x) }
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+        fm?.hold(row?.let(layout::height) ?: 1, spacing)
+        return if (row == null) 0 else layout.width
+    }
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) {
+        if (row == null) return
+        val checkpoint = canvas.save()
+        canvas.translate(x, top.toFloat())
+        layout.draw(canvas, row, bottom - top, accent)
+        canvas.restoreToCount(checkpoint)
+    }
+}
+
+/** The line of the source for every row, the one under the heading included. */
+internal fun tableLines(text: CharSequence, table: NoteTable): List<IntRange> {
+    val lines = mutableListOf<IntRange>()
+    var start = table.start
+    while (start < table.end) {
+        var end = start
+        while (end < table.end && text[end] != '\n') end++
+        if (end > start) lines.add(start until end)
+        start = end + 1
+    }
+    return lines
+}
+
+/** Pictures of the note in the Vault. A remote address is never loaded. */
+@Composable
+internal fun readingPictures(d: Desk): List<NotePicture> {
+    if (d.mode != Mode.READ) return emptyList()
+    val parsed = d.structure
+    if (!d.annotationsReady || parsed.targets.isEmpty()) return emptyList()
+    val text = d.source
+    return key(d.vaultName, d.note.path, d.revision) {
+        var pictures by remember { mutableStateOf(emptyList<NotePicture>()) }
+        LaunchedEffect(d.syncRevision, d.scanningFolder) {
+            pictures = try { d.pictures(text, parsed) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { emptyList() }
+        }
+        pictures
+    }
+}

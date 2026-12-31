@@ -343,6 +343,7 @@ struct Workspace: View {
                     noteBody.frame(minWidth: 190)
                     if desk.splitPreview && !desk.focusMode {
                         Editor(desk: desk, preview: true, reading: desk.reading).frame(minWidth: 190)
+                            .modifier(FitTables(desk: desk))
                     }
                 }.frame(minHeight: 180)
                 if assistant.root == desk.core.root {
@@ -459,6 +460,7 @@ struct Workspace: View {
         let reading = desk.mode == .read ? desk.reading : nil
         return Editor(desk: desk)
             .modifier(LinkDrop(desk: desk))
+            .modifier(FitTables(desk: desk))
             .opacity(reading == nil ? 1 : 0)
             .accessibilityHidden(reading != nil)
             .allowsHitTesting(reading == nil)

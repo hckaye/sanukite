@@ -226,7 +226,7 @@ public sealed partial class Workspace
         if (dropHighlight != null) dropHighlight.Background = dropBackground;
         dropHighlight = zone;
         dropBackground = zone?.Background;
-        if (zone != null) zone.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 43, 104, 89));
+        if (zone != null) zone.Background = Toned("SidebarDropBrush", "Default");
     }
     // The original source can be the list's ScrollViewer, even over a folder.
     // Hit-test the full width of a realized row, including its indentation.

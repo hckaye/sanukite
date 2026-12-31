@@ -440,8 +440,7 @@ public sealed partial class Workspace
         keyEditor.Changed = () =>
         {
             prefs.KeyBindings = new(keyEditor.Changes);
-            ConfigureShortcuts();
-            Bindings.Update();
+            RefreshWords();
             Keep();
         };
         foreach (var command in commands)
@@ -540,8 +539,6 @@ public sealed partial class Workspace
         string previous = UiText.Language;
         UiText.Configure(prefs.Language);
         if (previous == UiText.Language) return false;
-        ConfigureShortcuts();
-        Bindings.Update();
         syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         VaultLabel.Text = vault.Name;
         ScheduleSync();
@@ -550,13 +547,23 @@ public sealed partial class Workspace
             LocalizeChoices();
             if (showAgent) Guard(CheckAgents);
         }
-        UpdateTitle();
-        Layout();
-        RefreshTree();
-        Guard(CountSuggestions);
+        RefreshWords();
         previewState = default;
         Schedule(syntax, 1);
         return true;
+    }
+
+    // The bindings write the first words of every control again, so the current ones follow.
+    private void RefreshWords()
+    {
+        ConfigureShortcuts();
+        Bindings.Update();
+        UpdateTitle();
+        ShowState();
+        Layout();
+        RefreshTree();
+        Guard(UpdateBacklinks);
+        Guard(CountSuggestions);
     }
 
     private async Task ShowConnection()

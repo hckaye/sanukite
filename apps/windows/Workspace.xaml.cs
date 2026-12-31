@@ -145,13 +145,13 @@ public sealed partial class Workspace : UserControl
         // Windows builds without DWMWA_USE_IMMERSIVE_DARK_MODE keep their default caption.
         int dark = Shell.ActualTheme == ElementTheme.Dark ? 1 : 0;
         _ = DwmSetWindowAttribute(WindowNative.GetWindowHandle(window), 20, in dark, sizeof(int));
-        if (ready && panelsReady) { UpdateTitle(); Schedule(syntax, 1); }
+        if (ready && panelsReady) { UpdateTitle(); ShowState(); Schedule(syntax, 1); }
     }
 
-    private Brush Themed(string key)
+    private Brush Themed(string key) => Toned(key, Shell.ActualTheme == ElementTheme.Light ? "Light" : "Default");
+    private Brush Toned(string key, string theme)
     {
-        var mode = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast
-            ? "HighContrast" : (Shell.ActualTheme == ElementTheme.Light ? "Light" : "Default");
+        var mode = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ? "HighContrast" : theme;
         return (Brush)((ResourceDictionary)Shell.Resources.ThemeDictionaries[mode])[key];
     }
 
@@ -212,18 +212,21 @@ public sealed partial class Workspace : UserControl
 
     private void ToggleLeft(object? sender = null, RoutedEventArgs? e = null)
     {
+        // In focus mode the panel is hidden whatever its setting says, so the button shows it.
+        bool hidden = focused;
         focused = false;
-        if (Shell.ActualWidth < 780) { showNarrowRail = !showNarrowRail; showNarrowDetails = false; }
+        if (Shell.ActualWidth < 780) { showNarrowRail = hidden || !showNarrowRail; showNarrowDetails = false; }
         else if (Shell.ActualWidth < 870 && showNarrowDetails) { showNarrowDetails = false; prefs.Left = true; }
-        else prefs.Left = !prefs.Left;
+        else prefs.Left = hidden || !prefs.Left;
         Layout();
     }
 
     private void ToggleRight(object? sender = null, RoutedEventArgs? e = null)
     {
+        bool hidden = focused;
         focused = false;
-        if (Shell.ActualWidth < 1050) { showNarrowDetails = !showNarrowDetails; showNarrowRail = false; }
-        else prefs.Right = !prefs.Right;
+        if (Shell.ActualWidth < 1050) { showNarrowDetails = hidden || !showNarrowDetails; showNarrowRail = false; }
+        else prefs.Right = hidden || !prefs.Right;
         Layout();
         Schedule(syntax, 10);
     }
@@ -358,6 +361,7 @@ public sealed partial class Workspace : UserControl
         syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         awaitingReview = false;
         lastSyncError = null;
+        syncNeedsHelp = false;
         // Paths and even file contents can match across Vaults. Never reuse
         // the previous Vault's editor history or remove tabs from the new one.
         current = null;
@@ -395,6 +399,8 @@ public sealed partial class Workspace : UserControl
         Mentions.Expanding += (_, _) => Guard(() => LoadMentions());
         Mentions.Collapsed += (_, _) => ClearMentions();
         FindName(nameof(StatusBar));
+        State.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => ShowState());
+        ShowState();
         panelsReady = true;
         ApplyEditorSettings();
         ConfigureSearch();
@@ -651,7 +657,7 @@ public sealed partial class Workspace : UserControl
             }
             dirty = serial != tick;
             blockedReason = null;
-            if (session.Peer != null) { syncLabel = awaitingReview ? ReviewLabel : Tr("Waiting to send"); ScheduleSync(); }
+            if (session.Peer != null) { syncNeedsHelp = false; syncLabel = awaitingReview ? ReviewLabel : Tr("Waiting to send"); ScheduleSync(); }
             State.Text = dirty ? Tr("Editing") : syncLabel;
         }
         finally { saveGate.Release(); }

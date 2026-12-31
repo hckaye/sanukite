@@ -594,6 +594,7 @@
   "Sync folder ID": "同期フォルダー ID",
   "Sync in progress.": "同期中です",
   "Sync now": "今すぐ同期",
+  "Sync: {0}": "同期: {0}",
   "Synced": "同期済み",
   "Syncing…": "同期中",
   "System": "システム設定に従う",

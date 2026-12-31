@@ -32,6 +32,8 @@ public sealed partial class Workspace
     private bool syncing, awaitingReview;
     private string? lastSyncError;
     private bool retryHelps;
+    // Something waits for a person: a conflict, a draft or a sign-in.
+    private bool syncNeedsHelp;
     private static readonly Dictionary<string,string> Providers = new()
     {
         ["Dropbox"] = "dropbox", ["GitHub"] = "github", ["OneDrive"] = "onedrive",
@@ -203,7 +205,7 @@ public sealed partial class Workspace
             vault.SetCredentials(null);
             session.Peer = null;
             session.Provider = null;
-            awaitingReview = false;
+            awaitingReview = syncNeedsHelp = false;
             syncLabel = State.Text = Tr("Saved");
             lastSyncError = null;
             ToolTipService.SetToolTip(State, null);
@@ -530,6 +532,18 @@ public sealed partial class Workspace
         }
     }
 
+    // The words, a sign and the name of the button all tell the state. The colour only repeats it.
+    private void ShowState()
+    {
+        string text = State.Text;
+        bool trouble = blockedReason != null || waitingExternal != null || text == Tr("Cannot save") || text == ReviewLabel ||
+            syncNeedsHelp && text == syncLabel;
+        StateIcon.Glyph = trouble ? "\uE7BA" : text == Tr("Editing") ? "\uE70F" :
+            text == Tr("Saved") || text == Tr("Synced") || text == Tr("Draft saved") ? "\uE73E" : "\uE72C";
+        StateIcon.Foreground = Themed(trouble ? "WarningBrush" : "JadeBrush");
+        AutomationProperties.SetName(SyncButton, text == "" ? Tr("Sync") : Tr("Sync: {0}", text));
+    }
+
     private async Task Synchronize()
     {
         if (syncing || awaitingReview || session.Peer == null || session.OsFolder || closed || closing) return;
@@ -551,12 +565,14 @@ public sealed partial class Workspace
                 result.Drafts > 0 ? Tr("Drafts: {0}", result.Drafts) :
                 result.Pending > 0 ? Tr("Waiting to send: {0}", result.Pending) :
                 result.Held > 0 ? Tr("Needs attention") : Tr("Synced");
+            syncNeedsHelp = result.Conflicts > 0 || result.Drafts > 0 || result.Held > 0;
             if (result.Received > 0) { rescan = true; ScheduleCheck(); }
         }
         catch (Exception ex)
         {
             lastSyncError = ex.Message;
             retryHelps = ex is TemporaryException;
+            syncNeedsHelp = !retryHelps;
             syncLabel = retryHelps ? Tr("Waiting to send") : ex is UnauthorizedAccessException ? Tr("Sign in again") : Tr("Needs attention");
         }
         finally

@@ -763,6 +763,21 @@ public sealed partial class Workspace
 
     private async Task CheckOrganization(Action<bool, string> check)
     {
+        var (left, right, narrow) = (prefs.Left, prefs.Right, showNarrowRail);
+        foreach (bool shown in new[] { true, false })
+        {
+            prefs.Left = shown;
+            ToggleFocus();
+            check(focused && Rail.Visibility == Visibility.Collapsed, "Focus mode hides the sidebar");
+            ToggleLeft();
+            check(!focused && Rail.Visibility == Visibility.Visible && prefs.Right == right, "The button of the sidebar shows it in focus mode");
+        }
+        (prefs.Left, showNarrowRail) = (left, narrow);
+        Layout();
+        State.Text = Tr("Cannot save");
+        check(StateIcon.Glyph == "\uE7BA" && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(SyncButton).EndsWith("保存できません"),
+            "The state has a sign and stands in the name of its button");
+        UpdateTitle();
         var original = session.Tabs.ToArray();
         MoveActiveTab(-1);
         check(session.Tabs.IndexOf(ActiveTab!) == original.Length - 2, "Move the active tab to the left");
@@ -818,6 +833,9 @@ public sealed partial class Workspace
                 target = Inside(panel).OfType<Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "文書.md");
             return Task.FromResult(target != null);
         }, "Local graph shows the linked note");
+        check(Inside(graphWindow!.Content).OfType<Button>().Count(b => b.BorderThickness.Left == 2 &&
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == Tr("{0}, open now", note.Path)) == 1,
+            "A ring and its name mark the open note in the graph");
         ((IInvokeProvider)new ButtonAutomationPeer(target!)).Invoke();
         await Until(() => Task.FromResult(!navigating && current?.Path == "文書.md"), "Open a linked note from the graph");
         graphWindow!.Close();

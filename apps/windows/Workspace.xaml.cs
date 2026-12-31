@@ -45,6 +45,8 @@ public sealed partial class Workspace : UserControl
 
     // The size the window opens with and the smallest it can take, in pixels.
     private readonly Windows.Graphics.SizeInt32 opened, smallest;
+    private readonly OverlappedPresenter presenter;
+    private readonly bool maximized;
 
     internal Workspace(Window host, Task<Resume> preparation)
     {
@@ -55,16 +57,27 @@ public sealed partial class Workspace : UserControl
         window.Title = "Sanukite";
         // The presenter is made here. Native AOT hands out the one a new window has as its base
         // type, which carries neither limit, and a test for the overlapped type fails on it.
-        var presenter = OverlappedPresenter.Create();
+        presenter = OverlappedPresenter.Create();
+        Windows.Graphics.RectInt32? kept = prefs.Window is { } last ? new(last.X, last.Y, last.Width, last.Height) : null;
+        maximized = prefs.Window is { Maximized: true };
+        var work = (kept is { } before ? DisplayArea.GetFromRect(before, DisplayAreaFallback.Nearest)
+            : DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary)).WorkArea;
+        // The window takes the scale of its screen, so it goes there before its size counts.
+        if (kept != null) AppWindow.Move(new(work.X, work.Y));
         double scale = Math.Max(1, GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96d);
-        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         int width = Math.Min((int)(1220 * scale), (int)(work.Width * .96));
         int height = Math.Min((int)(805 * scale), (int)(work.Height * .95));
         presenter.PreferredMinimumWidth = Math.Min(width, (int)(570 * scale));
         presenter.PreferredMinimumHeight = Math.Min(height, (int)(480 * scale));
         AppWindow.SetPresenter(presenter);
-        AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height));
-        opened = new(width, height);
+        var place = kept is { } wanted ? OnScreen(wanted, work, (int)(8 * scale))
+            : new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height);
+        AppWindow.MoveAndResize(place);
+        AppWindow.Changed += (_, change) =>
+        {
+            if (change.DidPositionChange || change.DidSizeChange || change.DidPresenterChange) KeepPlace();
+        };
+        opened = new(place.Width, place.Height);
         smallest = new(presenter.PreferredMinimumWidth.Value, presenter.PreferredMinimumHeight.Value);
         Shell.RequestedTheme = prefs.Theme;
         Shell.ActualThemeChanged += (_, _) => ApplyTheme();
@@ -137,6 +150,30 @@ public sealed partial class Workspace : UserControl
         AppWindow.Closing += Closing;
         ConfigureSync();
         ApplyTheme();
+    }
+
+    // The nearest place where the whole window can be seen. The frame around it, which is not drawn,
+    // may stand a little outside, as it does when the window takes half of the screen.
+    private static Windows.Graphics.RectInt32 OnScreen(Windows.Graphics.RectInt32 window, Windows.Graphics.RectInt32 work, int frame)
+    {
+        int width = Math.Min(window.Width, work.Width + 2 * frame), height = Math.Min(window.Height, work.Height + frame);
+        return new(Math.Clamp(window.X, work.X - frame, work.X + work.Width + frame - width),
+            Math.Clamp(window.Y, work.Y, work.Y + work.Height + frame - height), width, height);
+    }
+
+    private void KeepPlace()
+    {
+        if (closed || presenter.State == OverlappedPresenterState.Minimized) return;
+        var (at, size) = (AppWindow.Position, AppWindow.Size);
+        if (presenter.State == OverlappedPresenterState.Maximized)
+            prefs.Window = (prefs.Window ?? new(at.X, at.Y, opened.Width, opened.Height, true)) with { Maximized = true };
+        else prefs.Window = new(at.X, at.Y, size.Width, size.Height, false);
+    }
+
+    internal void Open()
+    {
+        if (maximized) presenter.Maximize();
+        window.Activate();
     }
 
     private void ApplyTheme()

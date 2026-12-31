@@ -313,6 +313,7 @@ internal sealed class Preferences
     public const int DefaultLeftWidth = 244, DefaultRightWidth = 238;
     public int LeftWidth { get; set; } = DefaultLeftWidth;
     public int RightWidth { get; set; } = DefaultRightWidth;
+    public WindowPlace? Window { get; set; }
     public bool Left { get; set; } = true;
     public bool Right { get; set; } = true;
     public string Mode { get; set; } = "live";
@@ -419,6 +420,8 @@ internal sealed class VaultSession
 }
 
 internal record Position(int Caret, double Scroll);
+// In pixels of the whole desktop. A maximized window keeps the size that it returns to.
+internal sealed record WindowPlace(int X, int Y, int Width, int Height, bool Maximized);
 
 internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>? Read)
 {

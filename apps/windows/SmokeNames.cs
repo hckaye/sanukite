@@ -516,6 +516,14 @@ public sealed partial class Workspace
         graphWindow!.Close();
         await ReturnToPrevious();
         await vault.Save(new("夏休み.md", "🌸 [[旅行]] 家族のお出かけ", ""));
+        await UpdateBacklinks();
+        var linking = References.Children.OfType<Button>().Single(b =>
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "🌸 旅行 家族のお出かけ");
+        ((IInvokeProvider)new ButtonAutomationPeer(linking)).Invoke();
+        await Until(() => Task.FromResult(!navigating && current?.Path == "夏休み.md"), "Open a linking sentence");
+        doc.Selection.GetText(Microsoft.UI.Text.TextGetOptions.None, out var link);
+        check(link == "[[旅行]]", "Select the link inside its sentence");
+        await ReturnToPrevious();
         await LoadMentions();
         var mention = MentionList.Children.OfType<Button>().Single();
         ((IInvokeProvider)new ButtonAutomationPeer(mention)).Invoke();

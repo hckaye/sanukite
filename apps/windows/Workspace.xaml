@@ -256,7 +256,7 @@
                             <StackPanel x:Name="Outline" Spacing="2"/>
                             <TextBlock Text="{x:Bind local:UiText.Get('Links')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="Links" Spacing="2"/>
-                            <TextBlock Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
+                            <TextBlock x:Name="ReferenceTitle" Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="References" Spacing="2"/>
                             <Expander x:Name="Mentions" Margin="0,14,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                       Padding="0,4" Header="{x:Bind local:UiText.Get('Unlinked mentions')}">

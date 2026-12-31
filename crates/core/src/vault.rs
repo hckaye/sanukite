@@ -720,7 +720,7 @@ impl Vault {
         let version = || field(r, "version");
         match op {
             "exportVault" => self.export(field(r, "directory")?),
-            "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
+            "list" => self.ordered_files(r["includeAttachments"] != true, r["sort"].as_str()),
             "bookmarks" | "setBookmark" | "dailyNote" | "templateList" | "templateText"
             | "noteOptions" | "setNoteOptions" => self.shortcuts(op, r),
             "folders" | "createFolder" | "deleteFolder" | "moveFolder" => self.folder_op(op, r),

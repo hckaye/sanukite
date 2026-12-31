@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -203,7 +204,7 @@ class MainActivity : ComponentActivity() {
         editor.snapshot()
         when (shortcut) {
             Shortcut.NEW, Shortcut.NEW_TAB -> desk.go()
-            Shortcut.OPEN -> desk.showNotes(search = true)
+            Shortcut.OPEN -> desk.panel = Panel.OPEN
             Shortcut.SEARCH -> desk.showNotes(search = true, term = if (editor.hasFocus()) desk.selectedQuery() else null)
             Shortcut.COMMANDS -> desk.showCommands(focus = true)
             Shortcut.SETTINGS -> desk.panel = Panel.SETTINGS
@@ -308,6 +309,19 @@ private fun EditorToolbar(editor: NativeEditor, pickers: Pickers) {
     }
 }
 
+/** The way to all commands. A number tells that suggested changes wait there. */
+@Composable
+private fun CommandsButton(waiting: Int, open: () -> Unit) {
+    IconButton(open) {
+        if (waiting == 0) Icon(Icons.Default.MoreVert, tr("Commands"))
+        else BadgedBox(badge = {
+            Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                Text(waiting.toString(), Modifier.clearAndSetSemantics { contentDescription = tr("Suggested changes: {0}", waiting) })
+            }
+        }) { Icon(Icons.Default.MoreVert, tr("Commands")) }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
@@ -392,7 +406,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                 }
                             }
                         }
-                        Action(tr("Commands"), Icons.Default.MoreVert) { checked { d.showCommands() } }
+                        CommandsButton(d.waitingChanges) { checked { d.showCommands() } }
                     }
                     if (wide && d.tabs.size > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
@@ -462,6 +476,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp)) {
                 Notices(d)
                 if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
+                else if (d.panel == Panel.OPEN) OpenNote(d)
                 else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
                 else if (d.panel == Panel.TAGS) Tags(d)
                 else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
@@ -558,7 +573,8 @@ private fun WordCount(d: Desk) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
-private class PaletteAction(val label: String, val enabled: Boolean, val run: () -> Unit)
+/** [detail] says a number or a state at the end of the line. */
+private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val run: () -> Unit)
 
 @Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, pickers: Pickers) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -566,9 +582,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     val commands = mutableListOf<PaletteAction>()
     // The commands that write Markdown are many. They have a list of their own.
     var formatting by remember { mutableStateOf(false) }
-    fun command(label: String, enabled: Boolean = true, writes: Boolean = false, run: () -> Unit) {
+    fun command(label: String, enabled: Boolean = true, writes: Boolean = false, detail: String = "", run: () -> Unit) {
         if (formatting && !writes || !label.contains(query.trim(), ignoreCase = true)) return
-        commands.add(PaletteAction(label, enabled && !d.busy, run))
+        commands.add(PaletteAction(label, enabled && !d.busy, detail, run))
     }
     if (formatting) command(tr("Back"), writes = true) { formatting = false }
     fun find(replace: Boolean) {
@@ -576,6 +592,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         d.findOpen = true
         d.closePanel()
     }
+    val waiting = d.waitingChanges
+    fun changes() = command(tr("Suggested changes"), detail = if (waiting > 0) waiting.toString() else "") { d.openReview(false) }
+    if (waiting > 0) changes()
     command(tr("Find in note")) { find(replace = false) }
     if (d.mode != Mode.READ) command(tr("Replace")) { find(replace = true) }
     command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
@@ -596,6 +615,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Tags")) { d.showIndex(Panel.TAGS) }
     command(tr("Graph")) { d.showIndex(Panel.GRAPH) }
     command(tr("Outline and links")) { d.panel = Panel.OUTLINE }
+    command(tr("Open note")) { d.panel = Panel.OPEN }
     command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("New note")) { d.go() }
     command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
@@ -629,7 +649,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         command(item.title, canRun) { d.command(item, start, end) }
     }
     if (d.lastApproved != null) command(tr("Undo last change")) { d.undoCommand() }
-    command(tr("Suggested changes")) { d.openReview(false) }
+    if (waiting == 0) changes()
     command(tr("Approval history")) { d.openReview(true) }
     command(tr("Drafts and history")) { d.recoveries() }
     command(tr("Restore deleted notes")) { d.panel = Panel.MISSING }
@@ -679,16 +699,20 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
             val highlight = index == i && (keyboard || query.isNotBlank())
-            Text(item.label, Modifier.fillMaxWidth()
+            val colour = when {
+                !item.enabled -> LocalContentColor.current.copy(alpha = .38f)
+                item.label == tr("Delete") -> MaterialTheme.colorScheme.error
+                highlight -> MaterialTheme.colorScheme.onPrimaryContainer
+                else -> LocalContentColor.current
+            }
+            Row(Modifier.fillMaxWidth()
                 .background(if (highlight) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                     MaterialTheme.shapes.small)
                 .clickable(enabled = item.enabled, onClick = item.run).padding(horizontal = 8.dp, vertical = 14.dp),
-                color = when {
-                    !item.enabled -> LocalContentColor.current.copy(alpha = .38f)
-                    item.label == tr("Delete") -> MaterialTheme.colorScheme.error
-                    highlight -> MaterialTheme.colorScheme.onPrimaryContainer
-                    else -> LocalContentColor.current
-                })
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(item.label, Modifier.weight(1f), color = colour)
+                if (item.detail.isNotEmpty()) Text(item.detail, color = colour, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
     action?.let {

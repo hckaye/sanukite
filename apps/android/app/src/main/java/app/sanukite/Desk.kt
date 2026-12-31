@@ -21,7 +21,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class Panel { CLOSED, NOTES, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
+enum class Panel { CLOSED, NOTES, OPEN, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
 enum class Mode(private val label: String) {
     LIVE("Live preview"), RAW("Source"), READ("Reading view");
     val title get() = tr(label)
@@ -109,9 +109,25 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var relations: Job? = null
     private var files by mutableStateOf(emptyList<Hit>(), referentialEqualityPolicy())
     /** True once the whole list was read. */
-    private var listed by mutableStateOf(false)
+    var listed by mutableStateOf(false)
+        private set
     val emptyVault get() = listed && files.isEmpty()
     internal val notePaths get() = files.map { it.path }
+    /** The notes before the open one, the last one first, then the other tabs. */
+    internal val recentPaths get() = (stack.map { it.path }.asReversed() + tabs.asReversed()).distinct() - note.path
+    /** Other names of notes, by their path. */
+    internal suspend fun aliases(): Map<String, List<String>> = try {
+        io { it.list("aliases").objects() }.groupBy({ it.getString("path") }, { it.getString("title") })
+    } catch (cancel: CancellationException) { throw cancel }
+    catch (_: Exception) { emptyMap() }
+    /** The number of suggested changes that wait for a decision. */
+    var waitingChanges by mutableIntStateOf(0)
+        private set
+    private fun countChanges() = viewModelScope.launch {
+        try { waitingChanges = io { it.list("proposals").length() } }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { }
+    }
     private var inventoryRevision = 0
     private var syncing: Job? = null
     private var exporting = false
@@ -843,6 +859,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     if (build) io { it.run("index") }
                     build = false
                 } while (generation != inventoryRevision)
+                countChanges()
                 refresh()
             } finally { if (owner === vault) indexing = false }
         }
@@ -1500,6 +1517,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         when (command) {
             BundledCommand.MARKDOWN_LIST -> {
                 proposal = result
+                countChanges()
                 panel = Panel.PREVIEW
             }
             BundledCommand.TASK_LIST -> {
@@ -1515,6 +1533,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             lastApproved = id
             show(value, current)
         } else io { it.run("reject", "id" to id) }
+        countChanges()
         proposal = null
         panel = Panel.CLOSED
     }
@@ -1580,6 +1599,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         reviewSelected = selected
         reviewStatus = status
         reviewDone = done
+        countChanges()
         panel = Panel.REVIEW
         if (changed.isNotEmpty()) {
             if (reloaded == null) refresh()
@@ -1769,6 +1789,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         captureJob?.cancel()
         analysis?.cancel()
         files = emptyList()
+        waitingChanges = 0
         listed = false
         backlinksFor = null
         backlinks = LinkedMentions()

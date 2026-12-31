@@ -26,6 +26,30 @@ internal enum class SortOrder(val id: String, private val label: String) {
     val title get() = tr(label)
 }
 
+/** Notes for a typed name or alias. Without one the notes opened last come first, and with one the best match. */
+internal fun openChoices(typed: String, recent: List<String>, notes: List<String>, aliases: Map<String, List<String>>): List<String> {
+    val name = typed.trim()
+    val known = notes.toHashSet()
+    val paths = (recent.filter { it in known } + notes).distinct()
+    if (name.isEmpty()) return paths.take(100)
+    fun rank(path: String): Int {
+        val title = Entry(path).title
+        val others = aliases[path].orEmpty()
+        return when {
+            title.equals(name, ignoreCase = true) -> 0
+            title.startsWith(name, ignoreCase = true) -> 1
+            others.any { it.startsWith(name, ignoreCase = true) } -> 2
+            title.contains(name, ignoreCase = true) -> 3
+            path.contains(name, ignoreCase = true) || others.any { it.contains(name, ignoreCase = true) } -> 4
+            else -> 5
+        }
+    }
+    return paths.map { it to rank(it) }.filter { it.second < 5 }.sortedBy { it.second }.take(100).map { it.first }
+}
+
+/** The name of a note that can be made of what was typed. A link could not hold the other characters. */
+internal fun newNoteName(typed: String) = typed.trim().takeIf { name -> name.isNotEmpty() && name.none { it in "#|[]" } }
+
 /** Folders first, each with what it holds. Notes and folders keep the order in which they come. */
 internal class Library(notes: List<Hit>, folders: List<String>) {
     private val children = buildList<Entry> {

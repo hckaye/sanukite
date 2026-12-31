@@ -23,6 +23,21 @@ class LibraryTest {
         assertEquals("A/朝.MD", notePath(childPath("A", "朝.MD")))
     }
 
+    @Test fun notesOpenByTheirNameAndTheLastOnesComeFirst() {
+        val notes = listOf("仕事/会議.md", "会議の準備.md", "日誌.md", "旅.md", "A/会.md")
+        val aliases = mapOf("日誌.md" to listOf("会報", "Diary"))
+        fun found(typed: String, recent: List<String> = emptyList()) = openChoices(typed, recent, notes, aliases)
+        assertEquals(notes, found(""))
+        assertEquals(listOf("旅.md") + (notes - "旅.md"), found(" ", listOf("消えた.md", "旅.md")))
+        assertEquals(listOf("A/会.md", "仕事/会議.md", "会議の準備.md", "日誌.md"), found("会"))
+        assertEquals(listOf("会議の準備.md", "仕事/会議.md"), found("会議", listOf("会議の準備.md")).reversed())
+        assertEquals(listOf("日誌.md"), found("diary"))
+        assertEquals(listOf("仕事/会議.md"), found("仕事/"))
+        assertEquals(emptyList<String>(), found("無い"))
+        assertEquals("新しい題", newNoteName(" 新しい題 "))
+        for (typed in listOf(" ", "a#b", "[[a", "a|b")) assertEquals(null, newNoteName(typed))
+    }
+
     @Test fun aTypedFolderStaysInTheVaultAndHasANameForEverySystem() {
         for (path in listOf("添付", "資料/2026", "a b")) assertEquals(path, true, folderName(path))
         for (path in listOf("", "/", "a//b", "..", "a/../b", ".git", "a:b", "a|b", "a\nb")) assertEquals(path, false, folderName(path))

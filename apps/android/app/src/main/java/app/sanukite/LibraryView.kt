@@ -397,6 +397,49 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     request?.let { (entry, action) -> FileDialog(d, entry, action) { request = null } }
 }
 
+/** Goes to a note by its name. A name that no note has makes one. */
+@Composable
+internal fun ColumnScope.OpenNote(d: Desk) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val aliases by produceState(emptyMap<String, List<String>>(), d.vaultName) { value = d.aliases() }
+    val recent = remember { d.recentPaths }
+    val notes = d.notePaths
+    val found = remember(query, notes, aliases) { openChoices(query, recent, notes, aliases) }
+    val name = if (found.isEmpty() && d.listed) newNoteName(query) else null
+    var selected by remember(query) { mutableIntStateOf(0) }
+    val rows = if (name != null) 1 else found.size
+    fun choose(at: Int) {
+        if (d.busy) return
+        if (name != null) d.createNote(name) else found.getOrNull(at)?.let { d.go(it) }
+    }
+    PanelTitle(tr("Open note"), d::closePanel)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    val list = rememberLazyListState()
+    LaunchedEffect(selected, query) {
+        if (rows > 0 && list.layoutInfo.visibleItemsInfo.none { it.index == selected }) list.scrollToItem(selected)
+    }
+    ResultField(tr("Note name or alias"), query, { query = it }, focus,
+        step = { if (rows > 0) selected = (selected + it).mod(rows) }, submit = { choose(selected) }, escape = d::closePanel) {
+        if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { query = "" }
+    }
+    if (d.busy || !d.listed) LinearProgressIndicator(Modifier.fillMaxWidth())
+    @Composable fun row(title: String, subtitle: String, at: Int) = Column(Modifier.fillMaxWidth()
+        .background(if (at == selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
+        .clickable { choose(at) }.semantics { this.selected = at == selected }
+        .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.Center) {
+        Text(title, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            color = if (at == selected) MaterialTheme.colorScheme.onPrimaryContainer else LocalContentColor.current)
+        if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state = list) {
+        itemsIndexed(found, key = { _, path -> path }) { at, path -> row(Entry(path).title, Entry(path).parent, at) }
+        if (name != null) item { row(tr("Create “{0}”", name), "", 0) }
+        else if (found.isEmpty() && d.listed) item { Hint(if (d.emptyVault) tr("No notes yet. Start writing: the first line becomes the name of the note.") else tr("No matches")) }
+    }
+}
+
 @Composable
 internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     val template = d.panel == Panel.TEMPLATES

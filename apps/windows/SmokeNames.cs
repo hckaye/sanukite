@@ -562,7 +562,7 @@ public sealed partial class Workspace
         int at = note.Text.IndexOf('\n');
         doc.Selection.SetRange(at, at);
         check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n- [ ] \n記録", "Enter continues completed tasks as unchecked tasks");
-        check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n\n記録", "Enter on an empty task ends the list");
+        check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n\n\n記録", "Enter on an empty task ends the list and leaves a line empty");
         await Save();
         await ToggleBookmark(note.Path);
         check(bookmarks.Contains(note.Path) && Has(new Row(note.Path, ""), "ブックマークを解除"),

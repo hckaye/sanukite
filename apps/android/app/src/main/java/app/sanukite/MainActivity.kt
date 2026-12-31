@@ -339,9 +339,17 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     if (wide && d.tabs.size > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
                     if (d.findOpen) FindBar(d, editor)
-                    AndroidView(factory = { editor }, modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally)
+                    Box(Modifier.weight(1f).align(Alignment.CenterHorizontally)
                         .then(if (prefs.limitWidth) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxWidth()) {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds, pictures)
+                        AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize()) {
+                            it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds, pictures)
+                        }
+                        // A hardware keyboard keeps the on-screen keyboard hidden.
+                        val keys = LocalConfiguration.current.let {
+                            it.keyboard == Configuration.KEYBOARD_QWERTY &&
+                                it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+                        }
+                        if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
                     }
                 }
                 if (outline) {
@@ -357,21 +365,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(d.problem, Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Action(tr("Close"), Icons.Default.Close) { d.problem = "" }
-                }
-            }
-        }
-        // A hardware keyboard keeps the on-screen keyboard hidden. Tab inserts the first candidate.
-        val keys = LocalConfiguration.current.let {
-            it.keyboard == Configuration.KEYBOARD_QWERTY && it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
-        }
-        if (d.matching.isNotEmpty() && d.mode != Mode.READ && !d.findOpen && d.panel == Panel.CLOSED &&
-            (WindowInsets.isImeVisible || keys)) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                d.matching.forEach { candidate ->
-                    TextButton(onClick = { editor.complete(candidate) }) {
-                        Text(if (candidate.detail.isEmpty()) candidate.label else candidate.label + "　" + candidate.detail,
-                            maxLines = 1)
-                    }
                 }
             }
         }

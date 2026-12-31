@@ -14,7 +14,9 @@
 .inspector button.linking-sentence { padding:4px 8px 4px 14px; font-weight:normal; }
 .tab.active { background:#ceefdf; border-radius:7px; color:#164c38; }
 .tab.active button { color:#164c38; }
-.completion-active { background:#ceefdf; color:#164c38; }
+.candidates contents { padding:4px; }
+.candidates button { padding:5px 10px; min-height:0; border:none; background:none; box-shadow:none; font-weight:normal; }
+.candidates button.completion-active { background:#ceefdf; color:#164c38; }
 .note-embed { border-left:3px solid #438d7e; background:alpha(currentColor,0.045); padding:8px 12px; margin:5px 0; }
 .note-embed button { padding:2px 0; }
 .rule { background:alpha(currentColor,0.28); min-height:1px; margin:9px 0; }

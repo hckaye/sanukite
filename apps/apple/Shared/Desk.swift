@@ -111,6 +111,8 @@ private struct VaultSnapshot {
     func redo()
     func focus()
     func find(replace: Bool)
+    /// The line at a UTF-16 offset of the text, in the visible part of the editor.
+    func line(at offset: Int) -> CGRect?
 }
 
 @MainActor final class Desk: ObservableObject {
@@ -179,7 +181,11 @@ private struct VaultSnapshot {
     @Published var deletion: PendingDeletion?
     private var choiceHeading: String?
     @Published private(set) var matching: [LinkCandidate] = []
+    @Published private(set) var matchingIndex = 0
+    /// The line where the typed name begins. The candidates open next to it.
+    @Published private(set) var suggestionLine: CGRect?
     private var matchingCaret = 0
+    private var matchingQuery = ""
     // Quick Look reads the file after the bridge call returns. A selected folder
     // stays accessible until the preview closes.
     @Published private(set) var quickLook: URL?
@@ -567,7 +573,7 @@ private struct VaultSnapshot {
         ready = true
         if !keepPanel || panel == .commandList { panel = nil }
         composing = false
-        matching = []
+        dismissMatching()
         choices = []
         missingLink = nil
         deletion = nil
@@ -681,7 +687,6 @@ private struct VaultSnapshot {
         if reading != nil { reading = nil }
         revision += 1
         if !dirty { dirty = true }
-        if !matching.isEmpty { matching = [] }
         if status != "Editing" { status = "Editing" }
     }
     func snapshot(_ text: String, marked: Bool) {
@@ -773,17 +778,18 @@ private struct VaultSnapshot {
                     try Task.checkCancellation()
                     parsed.toUTF16(in: text)
                     try Task.checkCancellation()
-                    var options: [LinkCandidate] = []
+                    var options: [LinkCandidate] = [], typed = ""
                     // The core ranks notes, aliases and headings identically on every OS.
                     if completing, let query = Markdown.completionQuery(in: text as NSString, caret: caret) {
+                        typed = query
                         var request: [String: Any] = ["query": query, "path": path, "limit": 8]
                         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
                         if text.utf16.count <= 200_000 { request["text"] = text }
                         options = (try? current.decoded([LinkCandidate].self, "linkCandidates", request)) ?? []
                     }
-                    return (parsed, options)
+                    return (parsed, options, typed)
                 }
-                let (parsed, options) = try await withTaskCancellationHandler {
+                let (parsed, options, typed) = try await withTaskCancellationHandler {
                     try await parse.value
                 } onCancel: { parse.cancel() }
                 guard !Task.isCancelled, revision == rev, !needsSnapshot, !composing else { return }
@@ -793,20 +799,58 @@ private struct VaultSnapshot {
                 if let heading { followHeading(heading, remember: false); return }
                 if selection.location == caret {
                     matchingCaret = caret
+                    if typed != matchingQuery { matchingIndex = 0 }
+                    matchingQuery = typed
                     if matching != options { matching = options }
-                }
+                    if !matching.indices.contains(matchingIndex) { matchingIndex = 0 }
+                    locateMatching()
+                } else { dismissMatching() }
             } catch { }
         }
     }
+    var canComplete: Bool { !matching.isEmpty && mode != .read && panel == nil && !busy }
     func complete(_ candidate: LinkCandidate) {
+        guard canComplete else { return }
         editor?.insert("[[" + candidate.insert + "]]", completion: true)
+        dismissMatching()
     }
-    // Tab accepts the first candidate only at the caret it was computed for.
-    func completeFirst(at caret: NSRange) -> Bool {
-        guard let first = matching.first, caret.length == 0, caret.location == matchingCaret,
-              !composing, !busy, mode != .read, panel == nil else { return false }
-        complete(first)
+    // A key accepts the chosen candidate only at the caret it was computed for.
+    func completeChosen(at caret: NSRange) -> Bool {
+        guard canChoose(at: caret) else { return false }
+        complete(matching[matchingIndex])
         return true
+    }
+    func stepMatching(_ step: Int, at caret: NSRange) -> Bool {
+        guard canChoose(at: caret) else { return false }
+        matchingIndex = (matchingIndex + step + matching.count) % matching.count
+        return true
+    }
+    func canChoose(at caret: NSRange) -> Bool {
+        canComplete && !composing && caret.length == 0 && caret.location == matchingCaret
+            && matching.indices.contains(matchingIndex)
+    }
+    func dismissMatching() {
+        if !matching.isEmpty { matching = [] }
+        if matchingIndex != 0 { matchingIndex = 0 }
+        if suggestionLine != nil { suggestionLine = nil }
+    }
+    /// The candidates follow the line of the link while the note scrolls.
+    func locateMatching() {
+        guard canComplete else { return }
+        let line = editor?.line(at: max(0, matchingCaret - matchingQuery.utf16.count))
+        let caret = editor?.line(at: matchingCaret)
+        // A name that wrapped continues on the next line.
+        let place = line.flatMap { start in caret.map { start.midY < $0.minY ? $0 : start } }
+        if suggestionLine != place { suggestionLine = place }
+    }
+    /// A caret that moves without an edit leaves the link that the candidates are for.
+    func caretMoved() {
+        guard !matching.isEmpty else { return }
+        Task {
+            // An edit moves the caret first and reports its change right after.
+            guard annotationsReady, !composing, selection.length > 0 || selection.location != matchingCaret else { return }
+            dismissMatching()
+        }
     }
     func toggleFolder(_ path: String) {
         if !collapsed.insert(path).inserted { collapsed.remove(path) }

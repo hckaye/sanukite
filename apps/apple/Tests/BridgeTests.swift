@@ -698,8 +698,27 @@ final class BridgeTests: XCTestCase {
         }
         XCTAssertEqual(name("![[添付/海.png]]"), ["海.png", "海.png"])
         XCTAssertEqual(name("![[海.png|200]]"), ["海.png", "海.png"])
+        XCTAssertEqual(name("![[海.png|夏の海|200x100]]"), ["海.png", "夏の海"])
         XCTAssertEqual(name("![夏の海](<添付/海 2.png>)"), ["海 2.png", "夏の海"])
         XCTAssertEqual(name("![](a%20b.png#x)"), ["a%20b.png", "a b.png"])
+    }
+
+    @MainActor
+    func testAPictureTakesTheWidthThatTheNoteGives() throws {
+        func width(_ raw: String) -> CGFloat? { Markdown.pictureWidth(raw as NSString) }
+        XCTAssertEqual(width("![[海.png|200]]"), 200)
+        XCTAssertEqual(width("![[添付/海.png|夏の海|320x100]]"), 320)
+        for raw in ["![[海.png]]", "![[海.png|夏 2026]]", "![[海.png|0]]", "![[海.png|x]]", "![200](海.png)"] { XCTAssertNil(width(raw), raw) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let small = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 50), format: format).image { page in
+            UIColor.systemBlue.setFill()
+            page.fill(CGRect(x: 0, y: 0, width: 100, height: 50))
+        }
+        let picture = try XCTUnwrap(NotePicture.decode(try XCTUnwrap(small.pngData()), room: 200))
+        XCTAssertEqual(PlacedPicture(picture, room: 200, exact: true, label: "").attachment.bounds.size, CGSize(width: 200, height: 100))
+        XCTAssertEqual(PlacedPicture(picture, room: 200, exact: false, label: "").attachment.bounds.size, CGSize(width: 100, height: 50))
+        XCTAssertEqual(PlacedPicture(picture, room: 40, exact: true, label: "").attachment.bounds.size, CGSize(width: 40, height: 20))
     }
 
     private func content(_ storage: NSTextStorage) -> NSTextContentStorage {

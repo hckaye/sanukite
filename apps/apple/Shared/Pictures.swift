@@ -22,8 +22,9 @@ final class NotePicture: NSObject {
     /// A wider page shows more of a picture that was made smaller for the width.
     func fits(_ room: CGFloat) -> Bool { whole || room <= self.room }
 
-    @MainActor func attachment(in room: CGFloat, label: String) -> NSTextAttachment {
-        let scale = min(1, room / max(size.width, 1))
+    /// An exact width comes from the note, and also makes a small picture larger.
+    @MainActor func attachment(in room: CGFloat, exact: Bool, label: String) -> NSTextAttachment {
+        let whole = room / max(size.width, 1), scale = exact ? whole : min(1, whole)
         let result = NSTextAttachment()
         #if os(iOS)
         result.image = image
@@ -111,6 +112,11 @@ final class NotePicture: NSObject {
         await Task.yield()
         var drawn = ContinuousClock.now
         while !Task.isCancelled, let wish = wishes.first {
+            // The same picture can stand on the page in two widths. The larger one serves both.
+            if case .drawn(let picture) = known[wish.target], picture.fits(wish.room) {
+                wishes.removeFirst()
+                continue
+            }
             let picture = await Task.detached(priority: .userInitiated) { () -> NotePicture? in
                 guard let file = try? core.decoded(Reply.self, "image", ["path": wish.target]) else { return nil }
                 return NotePicture.decode(file.base64, room: wish.room)
@@ -135,10 +141,10 @@ final class PlacedPicture: NSObject {
     let picture: NotePicture
     let label: String
     let attachment: NSTextAttachment
-    @MainActor init(_ picture: NotePicture, room: CGFloat, label: String) {
+    @MainActor init(_ picture: NotePicture, room: CGFloat, exact: Bool, label: String) {
         self.picture = picture
         self.label = label
-        attachment = picture.attachment(in: room, label: label)
+        attachment = picture.attachment(in: room, exact: exact, label: label)
         super.init()
     }
 }
@@ -158,6 +164,18 @@ extension Markdown {
                 && Self.isPicture(link.target) && !tables.contains { $0.start <= link.start && link.start < $0.end }
         }.prefix(60))
     }
+    /// A number behind the bar of a picture is its width, as other programs write it: `200` or `200x100`.
+    private static func width(_ words: Substring) -> CGFloat? {
+        let sizes = words.split(separator: "x", omittingEmptySubsequences: false)
+        guard sizes.count <= 2, let first = sizes.first, let width = Int(first), width > 0,
+              sizes.allSatisfy({ size in size.allSatisfy { $0.isASCII && $0.isNumber } }) else { return nil }
+        return CGFloat(width)
+    }
+    static func pictureWidth(_ raw: NSString) -> CGFloat? {
+        guard raw.hasPrefix("![["), raw.hasSuffix("]]") else { return nil }
+        let parts = raw.substring(with: NSRange(location: 3, length: raw.length - 5)).split(separator: "|").dropFirst()
+        return parts.lazy.compactMap { width($0) }.first
+    }
     /// Where the source of a picture names its file, without the folders, and the words for it.
     static func pictureName(_ raw: NSString) -> (file: NSRange, label: String) {
         let whole = NSRange(location: 0, length: raw.length)
@@ -176,8 +194,7 @@ extension Markdown {
         var words = wiki ? "" : raw.substring(with: NSRange(location: 2, length: max(0, open.location - 2)))
         if wiki, stop != NSNotFound, raw.character(at: stop) == 124 {
             words = raw.substring(from: stop + 1).replacingOccurrences(of: "]]", with: "")
-            // A number is a width, as other programs write it.
-            if words.allSatisfy({ $0.isNumber || $0 == "x" }) { words = "" }
+                .split(separator: "|").filter { width($0) == nil }.joined(separator: " ")
         }
         words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = raw.substring(with: file).trimmingCharacters(in: .whitespaces)
@@ -188,7 +205,7 @@ extension Markdown {
 extension ReadingLayout {
     /// The picture takes the place of the first character. One that cannot be read leaves its name.
     static func draw(_ link: NoteLink, _ state: NotePicture.State, to storage: NSTextStorage,
-                     room: CGFloat, clear: [NSAttributedString.Key: Any], name: [NSAttributedString.Key: Any]) {
+                     room: CGFloat, exact: Bool, clear: [NSAttributedString.Key: Any], name: [NSAttributedString.Key: Any]) {
         let text = storage.mutableString
         let whole = NSRange(location: link.start, length: link.end - link.start)
         let (file, label) = Markdown.pictureName(text.substring(with: whole) as NSString)
@@ -197,7 +214,7 @@ extension ReadingLayout {
             storage.addAttributes(name, range: NSRange(location: whole.location + file.location, length: file.length))
             return
         }
-        storage.addAttribute(.picture, value: PlacedPicture(picture, room: room, label: label),
+        storage.addAttribute(.picture, value: PlacedPicture(picture, room: room, exact: exact, label: label),
                              range: NSRange(location: whole.location, length: 1))
     }
 }

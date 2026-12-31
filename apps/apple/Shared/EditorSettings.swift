@@ -139,9 +139,10 @@ struct NoteTypography: Equatable, Codable {
                 let place = NSRange(location: link.start, length: link.end - link.start)
                 guard NSIntersectionRange(window, place).length == place.length else { continue }
                 let indent = (storage.attribute(.paragraphStyle, at: link.start, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
-                let room = min(NotePicture.widest, max(80, (width > 0 ? width : 600) - indent))
+                let wanted = Markdown.pictureWidth(storage.mutableString.substring(with: place) as NSString)
+                let room = min(NotePicture.widest, max(80, (width > 0 ? width : 600) - indent), wanted ?? .infinity)
                 if let state = picture(link, room) {
-                    ReadingLayout.draw(link, state, to: storage, room: room, clear: hidden(foreground),
+                    ReadingLayout.draw(link, state, to: storage, room: room, exact: wanted != nil, clear: hidden(foreground),
                                        name: [.font: body, .foregroundColor: accent, .underlineStyle: 1])
                 }
             }

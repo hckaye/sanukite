@@ -70,7 +70,7 @@ public sealed partial class Workspace
             var original = new Note("長文.md", longText.Replace("🌸", "🌷"), "before");
             LoadNote(original);
             LoadNote(original with { Text = longText, Version = "after" }, Here);
-            Check(!dirty && !Editor.TextDocument.CanUndo() && Source() == longText,
+            Check(!dirty && Editor.TextDocument.CanUndo() && Source() == longText,
                 "Long note update keeps RTF-like markup, supplementary Unicode, tabs and trailing newlines");
             var late = await vault.Parse(longText, current!.Path);
             var link = late.Links.Single();
@@ -83,6 +83,8 @@ public sealed partial class Workspace
             Check(Snapshot() == longText.Replace("[ ]", "[x]"), "Edit after long note load");
             Editor.TextDocument.Undo();
             Check(Snapshot() == longText && Source() == longText, "Undo invalidates delayed render and save snapshot");
+            Editor.TextDocument.Undo();
+            Check(Source() == original.Text && !Editor.TextDocument.CanUndo(), "A long note from outside is one step of Undo");
             session.Tabs.Remove(original.Path);
             LoadNote(Blank());
             var place = current!.Path;
@@ -215,8 +217,10 @@ public sealed partial class Workspace
             await Open(restoredMorning.Path);
             await vault.Run("delete", new() { ["path"] = restoredMorning.Path, ["version"] = restoredMorning.Version });
             await CheckExternal();
-            Check(current is { Version.Length: 0 } && session.Active == null &&
-                !session.Tabs.Contains(restoredMorning.Path), "A confirmed deletion closes the clean note");
+            Check(current is { Version.Length: > 0 } && current.Path != restoredMorning.Path && session.Active == current.Path &&
+                !session.Tabs.Contains(restoredMorning.Path) && Notice is { IsOpen: true, Message: "「夜明け」は削除されました。" },
+                "A confirmed deletion closes the clean note and opens the one beside it");
+            Notice.IsOpen = false;
             await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
             // The note was written here, so its steps came back with it.
@@ -303,8 +307,9 @@ public sealed partial class Workspace
             Check(slots.Length == 3 && slots[0].Child is Microsoft.UI.Xaml.Controls.Image &&
                 slots[1].Child is Microsoft.UI.Xaml.Controls.Image { Source: SvgImageSource } &&
                 slots[2].Child is Microsoft.UI.Xaml.Controls.TextBlock &&
-                inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1,
-                "GIF and SVG render inline, PDF becomes an attachment link, a missing image keeps its Markdown");
+                inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Single() is { Inlines: [Microsoft.UI.Xaml.Documents.Run { Text: "報告.pdf" }] } &&
+                ((Microsoft.UI.Xaml.Controls.TextBlock)slots[2].Child).Inlines is [Microsoft.UI.Xaml.Documents.Run { Text: "ない.png" }, Microsoft.UI.Xaml.Documents.Run { Text: "  画像がありません。" }],
+                "GIF and SVG render inline, a PDF is a link with its name, and a missing image says so beside its name");
             const string page = "# 表\n\n- **一**\n  - 二\n\n| 名前 | 数 |\n|:--|--:|\n| [[次回]] | 2 |\n\n---\n\n本文[^1]\n\n[^1]: 脚注";
             previewState = default;
             await DrawPreview(page, await vault.Parse(page, current!.Path));

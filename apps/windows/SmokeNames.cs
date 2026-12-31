@@ -521,6 +521,8 @@ public sealed partial class Workspace
         await CheckLooks(check);
         await CheckOutline(check);
         await CheckSteps(check);
+        await CheckFolds(check);
+        await CheckChanges(check);
         await CheckNaming(check);
         await CheckUndo(check);
         await CheckPast(check);

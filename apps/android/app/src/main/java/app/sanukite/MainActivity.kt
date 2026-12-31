@@ -53,6 +53,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val desk by viewModels<Desk>()
@@ -364,7 +367,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                         }
                         Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
                             checked { d.asking = Entry(d.note.path) to FileAction.RENAME }
-                        }) {
+                        }.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
                             // The first line names the note when it is finished.
                             val unnamed = d.note.version.isEmpty()
                             Text(if (unnamed) tr("New note") else d.note.path.substringAfterLast('/').dropLast(3),
@@ -502,6 +505,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
 @Composable
 private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     PanelTitle(tr("Outline"), close)
+    WordCount(d)
     if (d.structure.outline.isEmpty()) Hint(tr("Headings of the note appear here."))
     for ((title, start) in d.structure.outline) Item(title) { checked { d.jump(start) } }
     if (d.choices.isNotEmpty()) {
@@ -516,6 +520,23 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     UnlinkedMentions(d, checked)
     Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
     Item(tr("Graph view")) { checked { d.showIndex(Panel.GRAPH) } }
+}
+
+/** The size of the selection, or of the whole note. It is counted only where it is shown, and after a pause. */
+@Composable
+private fun WordCount(d: Desk) {
+    val source = d.source
+    val from = minOf(d.cursor, d.cursorEnd).coerceIn(0, source.length)
+    val to = maxOf(d.cursor, d.cursorEnd).coerceIn(0, source.length)
+    var count by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(source, from, to) {
+        if (count != null) delay(400)
+        count = withContext(Dispatchers.Default) { countText(if (from == to) source else source.substring(from, to)) }
+    }
+    val (words, characters) = count ?: return
+    Text(if (from == to) tr("{0} words · {1} characters", words, characters)
+        else tr("Selection: {0} words · {1} characters", words, characters),
+        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable internal fun Header(title: String) {

@@ -139,6 +139,12 @@ class EditingTest {
         for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
     }
 
+    @Test fun wordsAndCharactersAreCountedWithoutMarksAndLineBreaks() {
+        assertEquals(0 to 0, countText(""))
+        assertEquals(3 to 15, countText("one, two\nthree 😀"))
+        assertEquals(1 to 3, countText("# a"))
+    }
+
     @Test fun everyShortcutHasKeysOfItsOwn() {
         val keys = Shortcut.entries.map { it.keys }
         assertEquals(keys.distinct(), keys)

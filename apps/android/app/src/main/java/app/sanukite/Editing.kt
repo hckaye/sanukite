@@ -1,5 +1,6 @@
 package app.sanukite
 
+import java.text.BreakIterator
 import org.json.JSONObject
 import uniffi.sanukite.call
 
@@ -36,6 +37,21 @@ internal fun startsWithMarker(line: CharSequence): Boolean {
 }
 
 internal data class TextMatch(val start: Int, val number: Int, val count: Int, val previous: Int, val next: Int)
+
+/** Words as the system divides them, also in Japanese, and characters without line breaks. */
+internal fun countText(text: String): Pair<Int, Int> {
+    val breaks = BreakIterator.getWordInstance()
+    breaks.setText(text)
+    var words = 0
+    var start = breaks.first()
+    var end = breaks.next()
+    while (end != BreakIterator.DONE) {
+        if ((start until end).any { text[it].isLetterOrDigit() }) words++
+        start = end
+        end = breaks.next()
+    }
+    return words to text.count { it != '\n' && !it.isLowSurrogate() }
+}
 
 /** Keep only the two neighbouring offsets even when a large note has millions of matches. */
 internal fun findText(text: String, query: String, from: Int, matchCase: Boolean): TextMatch? {

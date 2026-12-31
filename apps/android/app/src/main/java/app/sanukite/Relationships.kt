@@ -123,7 +123,7 @@ internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(sentence.name) }
                 append(sentence.tail)
             }, Modifier.fillMaxWidth().clickable { checked { d.go(path, mention = sentence.hit) } }
-                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp).heightIn(min = 32.dp),
+                .heightIn(min = 48.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
                 maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -225,8 +225,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun inform(text: String, action: String? = null, run: () -> Unit = {}) { news = Notice(text, action, run) }
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
     var ready by mutableStateOf(false)
-    var cursor = 0
-    var cursorEnd = 0
+    var cursor by mutableIntStateOf(0)
+    var cursorEnd by mutableIntStateOf(0)
     var scroll = 0
     val source get() = edit.text
     var display by mutableIntStateOf(0)

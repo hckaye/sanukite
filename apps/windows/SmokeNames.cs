@@ -201,8 +201,16 @@ public sealed partial class Workspace
         // The panel leaves room for a part of the list, which need not begin at the first note.
         if (visibleRows.FirstOrDefault(row => row.Path == "調べもの 000.md") is { } listed)
         {
-            FileList.ScrollIntoView(listed);
-            await Until(() => Task.FromResult(FileList.ContainerFromItem(listed) is FrameworkElement { ActualHeight: > 0 }), "A note in the list");
+            bool Heard() => Hear(FileList).Any(item => item.Keyboard && item.Name.StartsWith("調べもの 000", StringComparison.Ordinal));
+            for (int turn = 0; turn < 40 && !Heard(); turn++)
+            {
+                FileList.ScrollIntoView(listed);
+                FileList.UpdateLayout();
+                await Task.Delay(50);
+            }
+            var place = FileList.ContainerFromItem(listed) as FrameworkElement;
+            check(Heard(), $"The list reads the note out: {listed}, height {place?.ActualHeight} in {FileList.ActualHeight}, " +
+                string.Join(", ", Hear(FileList).Take(14).Select(item => $"{item.Type} {item.Keyboard} \"{item.Name}\"")));
         }
         else check(false, $"The note is in the list ({Query.Text}, {displayedQuery}, {visibleRows.Count}: {string.Join(", ", visibleRows.Take(12).Select(row => row.Path))})");
         CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",

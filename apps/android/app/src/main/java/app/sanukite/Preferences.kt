@@ -1,5 +1,7 @@
 package app.sanukite
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
@@ -83,6 +85,16 @@ class EditorPreferences(private val prefs: SharedPreferences) {
         textSize(DEFAULT_SIZE)
         lineHeight(DEFAULT_SPACING)
     }
+}
+
+/** Android draws the first moment of a start by itself. It follows the theme of the app from Android 12 on. */
+internal fun startInTheme(context: Context, theme: String) {
+    if (Build.VERSION.SDK_INT < 31) return
+    context.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(when (theme) {
+        "light" -> UiModeManager.MODE_NIGHT_NO
+        "dark" -> UiModeManager.MODE_NIGHT_YES
+        else -> UiModeManager.MODE_NIGHT_AUTO
+    })
 }
 
 private class FontOption(val key: String, val name: String, val file: File? = null, val index: Int = 0) {

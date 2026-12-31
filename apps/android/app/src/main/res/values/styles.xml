@@ -1,9 +1,10 @@
 <resources>
   <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
       <item name="android:windowLightStatusBar">true</item>
-      <item name="android:windowBackground">#F8F8F4</item>
+      <!-- The colours of the page, so that nothing flashes before the first frame. -->
+      <item name="android:windowBackground">@color/page</item>
       <item name="android:fontFamily">sans</item>
-      <item name="android:colorAccent">#215F52</item>
+      <item name="android:colorAccent">@color/accent</item>
   </style>
   <!-- Shows nothing while shared content is copied. -->
   <style name="ShareTheme" parent="@android:style/Theme.Translucent.NoTitleBar" />

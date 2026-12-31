@@ -122,6 +122,9 @@ class MainActivity : ComponentActivity() {
                         desk.sync()
                     }
                 }
+                LaunchedEffect(desk.ready, desk.preferences.theme) {
+                    if (desk.ready) startInTheme(applicationContext, desk.preferences.theme)
+                }
             }
         }
     }

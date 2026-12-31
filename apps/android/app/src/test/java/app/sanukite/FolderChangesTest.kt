@@ -20,6 +20,29 @@ class FolderChangesTest {
         assertEquals(FolderChange.CONFLICT, folderChange(baseline, "a", "b"))
         assertEquals(FolderChange.SAME, folderChange(baseline, "new", "new"))
     }
+    @Test fun openedFoldersKeepTheirOwnName() {
+        assertEquals("日記", folderTitle("日記", emptyList()))
+        assertEquals("日記 3", folderTitle("日記", listOf("日記", "日記 2")))
+        assertEquals("notes 2", folderTitle("notes", listOf("Notes")))
+        assertEquals("がく", folderTitle("か\u3099く", emptyList()))
+        assertEquals("a b", folderTitle(" a\n\u202Eb ", emptyList()))
+        for (unnamed in listOf(null, "", " ")) assertTrue(folderTitle(unnamed, emptyList()).isNotBlank())
+        // Reopening a vault accepts only these characters and lengths.
+        val valid = Regex("[\\p{L}\\p{N}_ -]{1,64}")
+        val long = "あ".repeat(300)
+        for (name in listOf("Work (2026).old", "../..", "..", "🗂", "a/b\\c", long, "𠮷".repeat(40), "a" + "𠮷".repeat(40))) {
+            val title = folderTitle(name, emptyList())
+            val vault = folderVault(title, emptyList())
+            assertTrue(vault, vault.matches(valid) && vault.isNotBlank())
+            assertTrue(folderVault(title, listOf(vault)).let { it != vault && it.matches(valid) })
+        }
+        assertEquals("Work (2026).old", folderTitle("Work (2026).old", emptyList()))
+        assertEquals("Work 2026 old", folderVault("Work (2026).old", emptyList()))
+    }
+    @Test fun onlyTheCodedVaultsOfEarlierReleasesAreRenamed() {
+        assertTrue(codedVault("取込-1a2b3c4d") && codedVault("Import-00ff00ff"))
+        assertFalse(codedVault("取込-メモ") || codedVault("Import-2026") || codedVault("日記"))
+    }
     @Test fun missingPreviouslySyncedEntriesDoNotTriggerWrites() {
         assertEquals(FolderChange.MISSING, folderChange("a|a", "b", null))
         assertEquals(FolderChange.MISSING, folderChange("a|a", null, "c"))

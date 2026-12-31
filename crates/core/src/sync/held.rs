@@ -329,6 +329,75 @@ impl Vault {
         }
         Ok(())
     }
+    /// The visible files that never sync, whatever their state. Hidden ones, like the settings
+    /// of another app, are left out here too. Every client shows the texts as they are.
+    pub(super) fn outside(&self) -> Result<Value> {
+        let mut total = 0;
+        let mut kinds: HashMap<String, usize> = HashMap::new();
+        let mut items = vec![];
+        let visible = |e: &walkdir::DirEntry| {
+            let name = e.file_name().to_string_lossy();
+            e.depth() == 0 || !name.starts_with('.') && !name.starts_with("~$")
+        };
+        for entry in walkdir::WalkDir::new(&self.root)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(visible)
+        {
+            // The scan reports what it cannot read.
+            let Ok(entry) = entry else { continue };
+            let link = entry.file_type().is_symlink();
+            let path = self.shown_path(entry.path());
+            let name = entry.file_name().to_string_lossy();
+            // Windows puts these into folders by itself.
+            let system = ["desktop.ini", "thumbs.db"]
+                .iter()
+                .any(|own| name.eq_ignore_ascii_case(own));
+            if !link && (!entry.file_type().is_file() || sanukite_transport::allowed(&path))
+                || system
+            {
+                continue;
+            }
+            total += 1;
+            let kind = if link {
+                crate::t("links").to_owned()
+            } else {
+                std::path::Path::new(name.as_ref())
+                    .extension()
+                    .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
+                    .unwrap_or_else(|| crate::t("no file type").to_owned())
+            };
+            *kinds.entry(kind).or_default() += 1;
+            if items.len() < 50 {
+                let bytes = if link {
+                    0
+                } else {
+                    entry.metadata().map_or(0, |m| m.len())
+                };
+                let reason = if link { "link" } else { "type" };
+                items.push(json!({"path":path,"bytes":bytes,"note":explain(reason)}));
+            }
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let more = kinds.len() > 6;
+        let mut summary = kinds
+            .iter()
+            .take(6)
+            .map(|(kind, count)| format!("{kind} {count}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if more {
+            summary.push_str(" · …");
+        }
+        Ok(json!({
+            "total":total,
+            "title":crate::tr!("Files that do not sync ({0})", total),
+            "summary":summary,
+            "about":crate::t("Only Markdown, images, PDF, audio and video sync. Copy other files to your devices yourself."),
+            "items":items,
+        }))
+    }
     /// Give the local file that uses this name another one, so that a received file fits.
     pub(super) fn free_name(&self, path: &str, entry: &str) -> Result<()> {
         let Some(other) = self
@@ -366,6 +435,8 @@ pub(super) fn explain(reason: &str) -> &'static str {
         "name" => "Other systems cannot store this name",
         "duplicate" => "Another file has the same name in different case",
         "size" => "Too large to sync",
+        "type" => "This type of file does not sync",
+        "link" => "Links to other places do not sync",
         _ => "Cannot be read",
     })
 }

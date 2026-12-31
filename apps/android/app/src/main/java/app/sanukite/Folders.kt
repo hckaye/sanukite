@@ -126,10 +126,30 @@ class Folders(private val context: Context) {
         visit(DocumentsContract.getTreeDocumentId(tree), "", 0)
         return files
     }
-    fun copyIn(uri: Uri, name: String, live: Boolean): Pair<Bridge, String> {
+    /** The names of opened folders by vault. A folder may use characters that a vault may not. */
+    fun titles(): Map<String, String> = trees.all.mapNotNull { (key, value) ->
+        if (key.startsWith("title/") && value is String) key.removePrefix("title/") to value else null
+    }.toMap()
+    private fun vaultNames() = vaultHome(context).list()?.filter { !it.startsWith('.') }.orEmpty()
+    /** Give the folders opened by an earlier release their own names. The vaults stay where they are. */
+    fun nameEarlierFolders(): Map<String, String> {
+        val known = titles().toMutableMap()
+        for (name in vaultNames()) {
+            if (name in known || !codedVault(name) || !linked(name)) continue
+            // Without the permission or the provider, the code stays until a later start.
+            val folder = runCatching { selected(linkedTree(name)).name }.getOrNull() ?: continue
+            val title = folderTitle(folder, vaultNames() + known.values)
+            if (trees.edit().putString("title/$name", title).commit()) known[name] = title
+        }
+        return known
+    }
+    fun copyIn(uri: Uri, live: Boolean): Pair<Bridge, String> {
         val tree = selected(uri)
         if (live) requireWritable(tree)
         val parent = vaultHome(context)
+        val vaults = vaultNames()
+        val title = folderTitle(tree.name, vaults + titles().values)
+        val name = folderVault(title, vaults)
         val target = File(parent, name)
         check(target.parentFile == parent && !linked(name))
         val files = inventory(uri)
@@ -147,7 +167,7 @@ class Folders(private val context: Context) {
                 }
             }
             remember(uri, live)
-            val prefs = trees.edit().putString("last", uri.toString())
+            val prefs = trees.edit().putString("last", uri.toString()).putString("title/$name", title)
             if (versions != null) {
                 check(versions.commit())
                 prefs.putString("folder/$name", uri.toString())

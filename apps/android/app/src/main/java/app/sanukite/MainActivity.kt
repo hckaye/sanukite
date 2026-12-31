@@ -499,8 +499,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         d.findOpen = true
         d.closePanel()
     }
-    if (!d.external) command(tr("Rename")) { action = FileAction.RENAME }
-    if (!d.external && d.note.version.isNotEmpty()) command(tr("Move to")) { action = FileAction.MOVE }
+    command(tr("Rename"), !d.external) { action = FileAction.RENAME }
+    if (d.note.version.isNotEmpty()) command(tr("Move to"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
     if (d.mode != Mode.READ) command(tr("Insert attachment")) { d.closePanel(); attach() }
     if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
@@ -513,7 +513,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Outline and links")) { d.panel = Panel.OUTLINE }
     command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("New note")) { d.go() }
-    if (!d.external) command(tr("New folder")) { action = FileAction.FOLDER }
+    command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
     if (d.canGoBack) command(tr("Back")) { d.closePanel(); d.back() }
     if (d.canGoForward) command(tr("Forward")) { d.forward() }
     if (d.tabs.isNotEmpty()) command(tr("Tabs")) { d.panel = Panel.TABS }
@@ -553,7 +553,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Vaults")) { d.panel = Panel.VAULT }
     command(tr("Sync")) { d.panel = Panel.SYNC }
     command(tr("Settings")) { d.panel = Panel.SETTINGS }
-    if (!d.external && d.note.version.isNotEmpty()) command(tr("Delete")) { action = FileAction.DELETE }
+    if (d.note.version.isNotEmpty()) command(tr("Delete"), !d.external) { action = FileAction.DELETE }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }
     LaunchedEffect(Unit) {
@@ -582,6 +582,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     }
     if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
+        Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (commands.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
     LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
@@ -643,7 +646,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     d.vaults.forEach { name ->
         Row(Modifier.fillMaxWidth().clickable { if (name == d.vaultName) d.closePanel() else d.openVault(name) }
             .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text(d.title(name))
+                if (d.opensFolder(name)) Text(tr("Device folder"), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (name == d.vaultName) Icon(Icons.Default.Check, tr("Current vault"))
         }
     }
@@ -701,9 +708,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     var pin by remember(invite) { mutableStateOf("") }
     val context = LocalContext.current
     Header(tr("Sync location"))
-    Text(d.vaultName + " · " + tr(d.connection))
+    Text(d.title() + " · " + tr(d.connection))
     if (d.linked && d.syncFailure.isNotEmpty()) Text(d.syncFailure)
     if (d.external) {
+        Text(tr("To rename, move or delete files here, or to add a folder, use a file manager. This app keeps its copy, and Compare entire folder lists the difference under Needs review."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)
         }

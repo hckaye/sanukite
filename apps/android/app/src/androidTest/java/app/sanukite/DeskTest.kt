@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.graphics.Typeface
 import android.util.TypedValue
@@ -301,6 +302,44 @@ class DeskTest {
             onMain { editor.onTextContextMenuItem(android.R.id.undo) }
             assertEquals("- 牛乳\n- 卵", text())
             onMain { editor.snapshot(); desk.trash() }
+            until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
+    @Test fun turningTheDeviceKeepsTheUndoHistory() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            fun editor() = root.descendants.filterIsInstance<NativeEditor>().first()
+            until("editor") { onMain { desk.ready && !desk.busy && root.descendants.any { it is NativeEditor } && editor().isEnabled } }
+            val path = "回転-" + UUID.randomUUID() + ".md"
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path).writeText("朝")
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && editor().isEnabled && editor().text.toString() == "朝" } }
+            onMain { editor().append("食") }
+            var width = 0
+            scenario.onActivity {
+                width = it.resources.configuration.screenWidthDp
+                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+            // A device that is wide already stays as it is.
+            until("the other side up", 15) {
+                var now = 0
+                scenario.onActivity { now = it.resources.configuration.screenWidthDp }
+                now != width || width >= 600
+            }
+            onMain {
+                assertEquals("朝食", editor().text.toString())
+                assertTrue(editor().onTextContextMenuItem(android.R.id.undo))
+                assertEquals("朝", editor().text.toString())
+                editor().snapshot()
+            }
+            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+            onMain { desk.trash() }
             until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
         }
     }

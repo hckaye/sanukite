@@ -2,12 +2,14 @@ package app.sanukite
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import android.text.format.Formatter
 import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import org.json.JSONObject
@@ -69,10 +70,11 @@ class MainActivity : ComponentActivity() {
                 "dark" -> true
                 else -> isSystemInDarkTheme()
             }
-            SideEffect {
-                val bars = WindowCompat.getInsetsController(window, window.decorView)
-                bars.isAppearanceLightStatusBars = !dark
-                bars.isAppearanceLightNavigationBars = !dark
+            DisposableEffect(dark) {
+                val clear = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT) { dark }
+                enableEdgeToEdge(clear, SystemBarStyle.auto(AndroidColor.argb(0xE6, 0xFF, 0xFF, 0xFF),
+                    AndroidColor.argb(0x80, 0x1B, 0x1B, 0x1B)) { dark })
+                onDispose { }
             }
             val colors = if (dark) darkColorScheme(
                 primary = Color(0xFFA5DFCD), onPrimary = Color(0xFF123530),

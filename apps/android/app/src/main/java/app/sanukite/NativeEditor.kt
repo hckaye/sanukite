@@ -240,6 +240,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             highlightColor = androidx.core.graphics.ColorUtils.setAlphaComponent(primary, 76)
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 textCursorDrawable?.mutate()?.let { it.setTint(primary); textCursorDrawable = it }
+                textSelectHandle?.mutate()?.let { it.setTint(primary); setTextSelectHandle(it) }
+                textSelectHandleLeft?.mutate()?.let { it.setTint(primary); setTextSelectHandleLeft(it) }
+                textSelectHandleRight?.mutate()?.let { it.setTint(primary); setTextSelectHandleRight(it) }
             }
         }
         if (typeface != face) typeface = face

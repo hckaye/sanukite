@@ -114,24 +114,75 @@ final class BridgeTests: XCTestCase {
         XCTAssertTrue(desk.problem.isEmpty)
     }
 
+    @MainActor
     func testPaletteSearchAndLineEditsKeepTheSelection() throws {
         XCTAssertEqual(CommandFilter(" ＳＶ ").rank("保管庫を検索", "Search Vault"), 3)
         XCTAssertEqual(CommandFilter("タグ").rank("タグ", "Tags"), 0)
         XCTAssertNil(CommandFilter("link").rank("Bookmarks"))
 
+        func edit(_ action: String, _ source: String, _ selection: NSRange) throws -> NoteEdit? {
+            let desk = Desk(), editor = InsertRecorder()
+            desk.ready = true
+            desk.source = source
+            desk.selection = selection
+            desk.editor = editor
+            XCTAssertEqual(desk.format(action), !editor.edits.isEmpty)
+            return editor.edits.first
+        }
+        func applied(_ edit: NoteEdit, to source: String) -> String {
+            (source as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+        }
         let source = "前\r\n一👩🏽‍💻\r\n二e\u{301}\r\n後"
         let selected = (source as NSString).range(of: "一👩🏽‍💻\r\n二e\u{301}")
-        let indent = try XCTUnwrap(NoteEdit.lines(.indent, in: source, selection: selected))
-        let result = (source as NSString).replacingCharacters(in: indent.range, with: indent.replacement)
+        let indent = try XCTUnwrap(edit("indent", source, selected))
+        let result = applied(indent, to: source)
         XCTAssertEqual(result, "前\r\n    一👩🏽‍💻\r\n    二e\u{301}\r\n後")
         XCTAssertEqual((result as NSString).substring(with: indent.selection), "一👩🏽‍💻\r\n    二e\u{301}")
-        let reverse = try XCTUnwrap(NoteEdit.lines(.outdent, in: result, selection: indent.selection))
+        let reverse = try XCTUnwrap(edit("outdent", result, indent.selection))
         XCTAssertEqual(reverse.selection, selected)
-        let restored = (result as NSString).replacingCharacters(in: reverse.range, with: reverse.replacement)
+        let restored = applied(reverse, to: result)
         XCTAssertTrue(restored.utf8.elementsEqual(source.utf8))
-        XCTAssertNil(NoteEdit.lines(.outdent, in: source, selection: selected))
-        let task = try XCTUnwrap(NoteEdit.lines(.task, in: source, selection: selected))
-        XCTAssertEqual(task.replacement, "- [ ] 一👩🏽‍💻\r\n- [ ] 二e\u{301}\r\n")
+        XCTAssertNil(try edit("outdent", source, selected))
+        let task = try XCTUnwrap(edit("tasks", source, selected))
+        XCTAssertEqual(applied(task, to: source), "前\r\n- [ ] 一👩🏽‍💻\r\n- [ ] 二e\u{301}\r\n後")
+        // Only what differs is replaced, and the same format again takes the marks away.
+        XCTAssertEqual(task.range.location, selected.location)
+
+        let words = "海と空", sea = NSRange(location: 0, length: 1)
+        let bold = try XCTUnwrap(edit("bold", words, sea))
+        XCTAssertEqual(applied(bold, to: words), "**海**と空")
+        XCTAssertEqual(bold.selection, NSRange(location: 2, length: 1))
+        let plain = try XCTUnwrap(edit("bold", "**海**と空", bold.selection))
+        XCTAssertEqual(applied(plain, to: "**海**と空"), words)
+        let heading = try XCTUnwrap(edit("heading1", "一\n## 海", NSRange(location: 6, length: 0)))
+        XCTAssertEqual(heading.range, NSRange(location: 3, length: 1))
+        XCTAssertEqual(heading.replacement, "")
+        // Whole lines that are selected do not take the line below them along.
+        let list = try XCTUnwrap(edit("bullets", "海\n空", NSRange(location: 0, length: 2)))
+        XCTAssertEqual(applied(list, to: "海\n空"), "- 海\n空")
+        XCTAssertEqual(Set(NoteStyle.groups.joined()), Set(NoteStyle.allCases))
+    }
+
+    @MainActor
+    func testEnterGoesOnWithListsAndKeepsItsMeaningElsewhere() {
+        func enter(_ text: String) -> String? {
+            let desk = Desk(), editor = InsertRecorder()
+            desk.ready = true
+            desk.editor = editor
+            let caret = NSRange(location: text.utf16.count, length: 0)
+            guard desk.format("enter", at: caret, in: text as NSString), let edit = editor.edits.first else { return nil }
+            let result = (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+            XCTAssertEqual(edit.selection, NSRange(location: result.utf16.count, length: 0))
+            return result
+        }
+        XCTAssertEqual(enter("本文\n- 海"), "本文\n- 海\n- ")
+        XCTAssertEqual(enter("  9. 海"), "  9. 海\n  10. ")
+        XCTAssertEqual(enter("- [x] 海"), "- [x] 海\n- [ ] ")
+        XCTAssertEqual(enter("> 海"), "> 海\n> ")
+        XCTAssertEqual(enter("- 海\n- "), "- 海\n")
+        XCTAssertNil(enter("本文"))
+        XCTAssertNil(enter("2026年の海"))
+        XCTAssertFalse(NoteLines(before: "本文 - ", selected: "", after: "").mayContinue)
     }
 
     @MainActor

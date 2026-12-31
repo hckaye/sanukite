@@ -91,6 +91,15 @@ struct WorkspaceCommands: Commands {
             Button(tr("Focus Mode")) { desk?.focusMode.toggle() }
                 .keyboardShortcut("f", modifiers: [.command, .control, .shift]).disabled(sidebar == nil)
             Divider()
+            // The editor of the iPad has the keys of these itself: its system may use them in a menu.
+            #if os(macOS)
+            Group {
+                Button(tr("Larger Text")) { preferences.resizeText(1) }.keyboardShortcut("+")
+                Button(tr("Smaller Text")) { preferences.resizeText(-1) }.keyboardShortcut("-")
+                Button(tr("Default Text Size")) { preferences.resizeText(0) }.keyboardShortcut("0")
+                Divider()
+            }
+            #endif
         }
         CommandGroup(after: .pasteboard) {
             Group {
@@ -109,9 +118,7 @@ struct WorkspaceCommands: Commands {
         }
         #if os(macOS)
         CommandGroup(replacing: .textFormatting) {
-            Button(tr("Bold")) { desk?.wrap("**") }.keyboardShortcut("b")
-            Button(tr("Italic")) { desk?.wrap("*") }.keyboardShortcut("i")
-            Button(tr("Inline Code")) { desk?.wrap("`") }.keyboardShortcut("e")
+            FormatItems(desk: desk, keys: true)
         }
         #endif
         CommandMenu(tr("Note")) {
@@ -138,7 +145,7 @@ struct WorkspaceCommands: Commands {
             Group {
                 Button(tr("Back")) { desk?.back() }.keyboardShortcut("[")
                 Button(tr("Insert Link")) { desk?.insertLink() }.keyboardShortcut("k")
-                Button(tr("Insert Task")) { desk?.editLines(.task) }
+                Button(tr("Insert Task")) { desk?.format("tasks") }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
                 Button(tr("Commands")) { show(.commands) }.keyboardShortcut("p")
@@ -147,8 +154,8 @@ struct WorkspaceCommands: Commands {
                 Button(tr("Sync")) { desk?.syncNow() }.keyboardShortcut("r")
             }.disabled(desk == nil)
             Group {
-                Button(tr("Indent")) { desk?.editLines(.indent) }
-                Button(tr("Outdent")) { desk?.editLines(.outdent) }
+                Button(tr("Indent")) { desk?.format("indent") }
+                Button(tr("Outdent")) { desk?.format("outdent") }
             }.disabled(desk == nil)
         }
     }
@@ -321,6 +328,15 @@ struct Workspace: View {
                 }
                 Spacer()
                 if !compact {
+                    Menu { FormatItems(desk: desk) } label: {
+                        Image(systemName: "textformat").frame(minWidth: 40, minHeight: 40)
+                    }
+                    .fixedSize()
+                    #if os(macOS)
+                    .menuStyle(.borderlessButton)
+                    #endif
+                    .disabled(!desk.editable)
+                    .accessibilityLabel(tr("Format")).help(tr("Format"))
                     #if os(macOS)
                     icon("rectangle.split.2x1", tr("Split Preview")) { desk.togglePreview() }
                     #endif
@@ -408,26 +424,24 @@ struct Workspace: View {
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 if desk.panel == nil && desk.editable && desk.editorFocused {
-                    Button("[[") { desk.insertLink() }.accessibilityLabel(tr("Links"))
+                    Button("[[") { desk.insertLink() }.accessibilityLabel(tr("Insert Link"))
                     Spacer()
                     Menu {
-                        Button(tr("Bold")) { desk.wrap("**") }
-                        Button(tr("Italic")) { desk.wrap("*") }
-                        Button(tr("Strikethrough")) { desk.wrap("~~") }
-                        Button(tr("Inline Code")) { desk.wrap("`") }
+                        FormatItems(desk: desk)
+                        Divider()
                         Button(tr("Search Vault")) { desk.searchVault() }
                     } label: {
                         Image(systemName: "textformat")
                     }.accessibilityLabel(tr("Format"))
                     Spacer()
                     Group {
-                        Button { desk.editLines(.task) } label: { Image(systemName: "checklist") }
+                        Button { desk.format("tasks") } label: { Image(systemName: "checklist") }
                             .accessibilityLabel(tr("Task"))
                         Spacer()
-                        Button { desk.editLines(.outdent) } label: { Image(systemName: "decrease.indent") }
+                        Button { desk.format("outdent") } label: { Image(systemName: "decrease.indent") }
                             .accessibilityLabel(tr("Outdent"))
                         Spacer()
-                        Button { desk.editLines(.indent) } label: { Image(systemName: "increase.indent") }
+                        Button { desk.format("indent") } label: { Image(systemName: "increase.indent") }
                             .accessibilityLabel(tr("Indent"))
                     }
                     Spacer()

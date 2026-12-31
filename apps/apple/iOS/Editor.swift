@@ -1,12 +1,33 @@
 import SwiftUI
 import UIKit
 
-/// A hardware keyboard moves through the open link candidates. An on-screen Return stays a line break.
+/// A hardware keyboard formats the text and moves through the open link candidates. An on-screen
+/// Return stays a line break there.
 private final class NoteTextView: UITextView {
     weak var desk: Desk?
+    /// Makes the text larger or smaller by steps, or gives it the default size for 0.
+    var resize: ((Int) -> Void)?
+    private lazy var sizeKeys: [UIKeyCommand] = [
+        own("+", .command, tr("Larger Text"), #selector(changeSize(_:)), 1),
+        own("-", .command, tr("Smaller Text"), #selector(changeSize(_:)), -1),
+        own("0", .command, tr("Default Text Size"), #selector(changeSize(_:)), 0),
+    ]
+    private lazy var styleKeys: [UIKeyCommand] = NoteStyle.allCases.compactMap { style -> UIKeyCommand? in
+        guard let key = style.key else { return nil }
+        var flags: UIKeyModifierFlags = .command
+        if key.more.contains(.shift) { flags.insert(.shift) }
+        if key.more.contains(.option) { flags.insert(.alternate) }
+        return own(String(key.input), flags, tr(style.name), #selector(applyFormat(_:)), style.rawValue)
+    } + [own("\t", .shift, tr("Outdent"), #selector(applyFormat(_:)), "outdent")]
+
+    private func own(_ input: String, _ flags: UIKeyModifierFlags, _ title: String, _ action: Selector, _ value: Any) -> UIKeyCommand {
+        let command = UIKeyCommand(title: title, action: action, input: input, modifierFlags: flags, propertyList: value)
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+    }
 
     override var keyCommands: [UIKeyCommand]? {
-        let own = super.keyCommands
+        let own = (super.keyCommands ?? []) + sizeKeys + (desk == nil ? [] : styleKeys)
         guard let desk, markedTextRange == nil, desk.canChoose(at: selectedRange) else { return own }
         let keys = [(UIKeyCommand.inputDownArrow, #selector(chooseNext)), (UIKeyCommand.inputUpArrow, #selector(choosePrevious)),
                     ("\r", #selector(acceptChosen)), (UIKeyCommand.inputEscape, #selector(closeCandidates))]
@@ -14,7 +35,19 @@ private final class NoteTextView: UITextView {
             let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
             command.wantsPriorityOverSystemBehavior = true
             return command
-        } + (own ?? [])
+        } + own
+    }
+    @objc private func applyFormat(_ command: UIKeyCommand) {
+        guard let action = command.propertyList as? String, markedTextRange == nil else { return }
+        _ = desk?.format(action, at: selectedRange, in: textStorage.mutableString)
+    }
+    @objc private func changeSize(_ command: UIKeyCommand) {
+        if let steps = command.propertyList as? Int { resize?(steps) }
+    }
+    @objc func pinched(_ pinch: UIPinchGestureRecognizer) {
+        guard pinch.state == .changed, abs(pinch.scale - 1) > 0.1 else { return }
+        resize?(pinch.scale > 1 ? 1 : -1)
+        pinch.scale = 1
     }
     @objc private func chooseNext() { _ = desk?.stepMatching(1, at: selectedRange) }
     @objc private func choosePrevious() { _ = desk?.stepMatching(-1, at: selectedRange) }
@@ -31,6 +64,8 @@ struct Editor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let editor = NoteTextView(usingTextLayoutManager: true)
         if reading == nil { editor.desk = desk }
+        editor.resize = { [weak preferences = self.preferences] in preferences?.resizeText($0) }
+        editor.addGestureRecognizer(UIPinchGestureRecognizer(target: editor, action: #selector(NoteTextView.pinched(_:))))
         editor.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.cancelsTouchesInView = false
@@ -43,6 +78,8 @@ struct Editor: UIViewRepresentable {
         editor.keyboardDismissMode = .interactive
         editor.smartQuotesType = .no
         editor.smartDashesType = .no
+        // A format takes exactly its marks away, not a space beside them.
+        editor.smartInsertDeleteType = .no
         editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 80, right: 18)
         desk.editor?.capture()
         context.coordinator.view = editor
@@ -157,16 +194,13 @@ struct Editor: UIViewRepresentable {
                 capture()
             }
         }
-        // Tab accepts the chosen link candidate. Any other input passes through.
+        // Tab accepts the chosen link candidate or indents, and Return goes on with a list. Any other
+        // input passes through.
         func textView(_ editor: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            guard text == "\t", !applying, document == desk.document, desk.editor === self,
-                  editor.markedTextRange == nil else { return true }
-            if desk.completeChosen(at: editor.selectedRange) { return false }
-            if editor.selectedRange.length > 0 {
-                desk.editLines(.indent)
-                return false
-            }
-            return true
+            guard text == "\t" || text == "\n", !applying, document == desk.document, desk.editor === self,
+                  editor.markedTextRange == nil, range == editor.selectedRange else { return true }
+            if text == "\t", desk.completeChosen(at: range) { return false }
+            return !desk.format(text == "\t" ? "indent" : "enter", at: range, in: editor.textStorage.mutableString)
         }
         func textViewDidChange(_ editor: UITextView) {
             guard reading == nil, !applying, document == desk.document, desk.editor === self else { return }

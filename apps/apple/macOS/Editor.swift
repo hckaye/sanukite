@@ -3,6 +3,32 @@ import AppKit
 
 private final class NoteTextView: NSTextView {
     var activate: ((Int, Bool) -> Bool)?
+    /// Makes the text larger or smaller by steps.
+    var resize: ((Int) -> Void)?
+    private var travel: CGFloat = 0
+    // A view with a wheel of its own otherwise loses the smooth scrolling of the system.
+    override class var isCompatibleWithResponsiveScrolling: Bool { true }
+
+    // Command with the wheel and the gesture of two fingers change the size of the text.
+    override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
+            super.scrollWheel(with: event)
+            return
+        }
+        guard event.momentumPhase.isEmpty else { return }
+        step(event.scrollingDeltaY, by: event.hasPreciseScrollingDeltas ? 24 : 1)
+    }
+    override func magnify(with event: NSEvent) {
+        if event.phase == .began { travel = 0 }
+        step(event.magnification, by: 0.08)
+    }
+    private func step(_ distance: CGFloat, by size: CGFloat) {
+        travel += distance
+        let steps = Int(travel / size)
+        guard steps != 0 else { return }
+        travel = 0
+        resize?(steps.signum())
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 1, let window, let text = textStorage?.mutableString {
@@ -34,6 +60,7 @@ struct Editor: NSViewRepresentable {
         editor.activate = { [weak coordinator = context.coordinator] index, command in
             coordinator?.activate(at: index, command: command) ?? false
         }
+        editor.resize = { [weak preferences = self.preferences] in preferences?.resizeText($0) }
         editor.isRichText = false
         editor.isEditable = !preview && reading == nil
         editor.allowsUndo = !preview && reading == nil
@@ -159,28 +186,25 @@ struct Editor: NSViewRepresentable {
         // The keys of the open link candidates. Otherwise the text view handles them itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             guard !applying, document == desk.document, desk.editor === self, desk.editable,
-                  !textView.hasMarkedText() else { return false }
-            if commandSelector == #selector(NSStandardKeyBindingResponding.insertBacktab(_:)) {
-                desk.editLines(.outdent)
-                return true
-            }
+                  !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
             let caret = textView.selectedRange()
             switch commandSelector {
             case #selector(NSStandardKeyBindingResponding.moveDown(_:)): return desk.stepMatching(1, at: caret)
             case #selector(NSStandardKeyBindingResponding.moveUp(_:)): return desk.stepMatching(-1, at: caret)
-            case #selector(NSStandardKeyBindingResponding.insertNewline(_:)): return desk.completeChosen(at: caret)
+            case #selector(NSStandardKeyBindingResponding.insertNewline(_:)):
+                return desk.completeChosen(at: caret) || desk.format("enter", at: caret, in: text)
+            case #selector(NSStandardKeyBindingResponding.insertTab(_:)):
+                return desk.completeChosen(at: caret) || desk.format("indent", at: caret, in: text)
+            case #selector(NSStandardKeyBindingResponding.insertBacktab(_:)):
+                _ = desk.format("outdent", at: caret, in: text)
+                return true
             case #selector(NSStandardKeyBindingResponding.cancelOperation(_:)),
                  #selector(NSStandardKeyBindingResponding.complete(_:)):
                 guard desk.canChoose(at: caret) else { return false }
                 desk.dismissMatching()
                 return true
-            default: break
+            default: return false
             }
-            guard commandSelector == #selector(NSStandardKeyBindingResponding.insertTab(_:)) else { return false }
-            if desk.completeChosen(at: caret) { return true }
-            guard textView.selectedRange().length > 0 else { return false }
-            desk.editLines(.indent)
-            return true
         }
         @objc func scrolled(_ notification: Notification) {
             guard let view, !applying else { return }

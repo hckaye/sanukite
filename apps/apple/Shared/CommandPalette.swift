@@ -103,6 +103,9 @@ struct CommandPalette: View {
         add("Live Preview") { desk.switchMode(.live); desk.closePanel() }
         add("Reading View") { desk.switchMode(.read); desk.closePanel() }
         add("Source Mode") { desk.switchMode(.source); desk.closePanel() }
+        for style in NoteStyle.allCases {
+            add(style.name, enabled: desk.editable) { desk.closePanel(); desk.format(style.rawValue); desk.editor?.focus() }
+        }
         add("Delete Note") { desk.requestDeletion() }
         #if os(macOS)
         add("Settings") { desk.closePanel(); openSettings() }

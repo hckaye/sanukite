@@ -242,6 +242,13 @@ struct NoteTypography: Equatable, Codable {
             try? JSONDecoder().decode(NoteTypography.self, from: $0)
         } ?? NoteTypography()
     }
+    static let textSizes = 10...40
+    /// Makes the text of the notes larger or smaller, or gives it the default size for 0.
+    func resizeText(_ steps: Int) {
+        let wanted = steps == 0 ? NoteTypography().size : typography.size + steps
+        let size = min(max(wanted, Self.textSizes.lowerBound), Self.textSizes.upperBound)
+        if size != typography.size { typography.size = size }
+    }
     var locale: Locale {
         language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)
     }
@@ -335,7 +342,7 @@ struct EditorSettings: View {
             if matches("Editor", "Font Size · {0} pt") {
                 HStack {
                     Stepper(tr("Font Size · {0} pt", preferences.typography.size),
-                            value: $preferences.typography.size, in: 10...40)
+                            value: $preferences.typography.size, in: EditorPreferences.textSizes)
                     reset(tr("Font Size"), preferences.typography.size != defaults.size) {
                         preferences.typography.size = defaults.size
                     }

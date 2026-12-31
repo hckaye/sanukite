@@ -351,14 +351,6 @@ private struct VaultSnapshot {
         query = "tag:#" + tag
         panel = .library
     }
-    func wrap(_ delimiter: String) {
-        editor?.capture()
-        guard editable, !composing, panel == nil, let range = Range(selection, in: source),
-              let editor else { return }
-        let target = NSRange(location: selection.location + delimiter.utf16.count, length: selection.length)
-        editor.replace(NoteEdit(range: selection, replacement: delimiter + String(source[range]) + delimiter,
-                                selection: target))
-    }
     func syncNow() {
         if syncPhase == .active { sync() }
         else if core.selectedFolder && syncPhase == .unlinked { sync(); refreshLibrary() }

@@ -2,7 +2,6 @@ import Foundation
 
 // One replacement keeps TextKit's Undo stack and the original line endings.
 struct NoteEdit {
-    enum Lines { case indent, outdent, task }
     let range: NSRange
     let replacement: String
     let selection: NSRange
@@ -12,46 +11,6 @@ struct NoteEdit {
         return text.length == originalLength - range.length + inserted.length &&
             NSMaxRange(selection) <= text.length && NSMaxRange(inserted) <= text.length &&
             text.substring(with: inserted).utf8.elementsEqual(replacement.utf8)
-    }
-
-    static func lines(_ operation: Lines, in source: String, selection: NSRange) -> Self? {
-        let text = source as NSString
-        guard Range(selection, in: source) != nil else { return nil }
-        let area = text.lineRange(for: selection)
-        var output = ""
-        var start = selection.location, end = NSMaxRange(selection)
-        var offset = area.location
-        repeat {
-            let row = text.lineRange(for: NSRange(location: offset, length: 0))
-            let raw = text.substring(with: row)
-            let indent = raw.prefix { $0 == " " || $0 == "\t" }
-            let inserted: String
-            let removed: Int
-            switch operation {
-            case .indent:
-                inserted = "    "
-                removed = 0
-            case .outdent:
-                inserted = ""
-                removed = indent.first == "\t" ? 1 : indent.prefix(4).prefix(while: { $0 == " " }).count
-            case .task:
-                let body = raw.dropFirst(indent.count)
-                let marker = ["- ", "* ", "+ "].first { body.hasPrefix($0) }
-                let checkbox = ["- [ ] ", "- [x] ", "- [X] "].first { body.hasPrefix($0) }
-                inserted = String(indent) + (checkbox == nil ? "- [ ] " : "")
-                removed = indent.count + (checkbox?.count ?? marker?.count ?? 0)
-            }
-            output += inserted + String(raw.dropFirst(removed))
-            func shift(_ position: Int) -> Int {
-                guard position >= offset else { return 0 }
-                return inserted.utf16.count - min(removed, position - offset)
-            }
-            start += shift(selection.location)
-            end += shift(NSMaxRange(selection))
-            offset = NSMaxRange(row)
-        } while offset < NSMaxRange(area)
-        guard !output.utf8.elementsEqual(text.substring(with: area).utf8) else { return nil }
-        return Self(range: area, replacement: output, selection: NSRange(location: start, length: end - start))
     }
 
     static func propertyChange(from before: String, to after: String, selection: NSRange) -> Self? {
@@ -75,16 +34,6 @@ struct NoteEdit {
 }
 
 extension Desk {
-    func editLines(_ action: NoteEdit.Lines) {
-        editor?.capture()
-        guard editable, !composing, panel == nil, let editor else { return }
-        if action == .task && selection.length == 0 {
-            editor.insert("- [ ] ", completion: false)
-        } else if let edit = NoteEdit.lines(action, in: source, selection: selection) {
-            editor.replace(edit)
-        }
-    }
-
     func insertLink() {
         editor?.capture()
         guard editable, !composing, panel == nil, let editor, let range = Range(selection, in: source) else { return }

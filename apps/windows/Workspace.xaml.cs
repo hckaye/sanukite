@@ -101,8 +101,13 @@ public sealed partial class Workspace : UserControl
             e.Handled = true;
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => Guard(PastePlainText));
         };
+        Editor.LostFocus += (_, _) => CloseCompletions();
+        Editor.SizeChanged += (_, _) => PlaceCompletions();
         Editor.SelectionChanged += (_, _) =>
         {
+            // The candidates belong to one place of the caret in one version of the text.
+            if (candidates.Length > 0 && serial == candidatesAt.Serial &&
+                Editor.TextDocument.Selection.StartPosition != candidatesAt.Caret) CloseCompletions();
             if (!injecting && !composing && ready && !dirty)
                 Schedule(syntax, 150);
         };

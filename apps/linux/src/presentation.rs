@@ -482,8 +482,10 @@ impl Ui {
         self.reader.set_buffer(Some(&preview));
         for pane in [&self.source_pane, &self.read_pane] {
             let ui = self.clone();
-            pane.vadjustment()
-                .connect_value_changed(move |_| ui.schedule_styles());
+            pane.vadjustment().connect_value_changed(move |_| {
+                ui.schedule_styles();
+                ui.place_suggestions();
+            });
             let ui = self.clone();
             pane.vadjustment()
                 .connect_page_size_notify(move |_| ui.schedule_styles());

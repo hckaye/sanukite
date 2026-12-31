@@ -153,8 +153,9 @@ struct Editor: NSViewRepresentable {
             guard let view, !applying, document == desk.document, desk.editor === self else { return }
             desk.selection = reading?.sourceRange(view.selectedRange()) ?? view.selectedRange()
             if desk.composing && !view.hasMarkedText() { textDidChange(notification) }
+            desk.caretMoved()
         }
-        // Tab accepts the first link candidate. Otherwise the text view inserts the tab itself.
+        // The keys of the open link candidates. Otherwise the text view handles them itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             guard !applying, document == desk.document, desk.editor === self, desk.editable,
                   !textView.hasMarkedText() else { return false }
@@ -162,15 +163,30 @@ struct Editor: NSViewRepresentable {
                 desk.editLines(.outdent)
                 return true
             }
+            let caret = textView.selectedRange()
+            switch commandSelector {
+            case #selector(NSStandardKeyBindingResponding.moveDown(_:)): return desk.stepMatching(1, at: caret)
+            case #selector(NSStandardKeyBindingResponding.moveUp(_:)): return desk.stepMatching(-1, at: caret)
+            case #selector(NSStandardKeyBindingResponding.insertNewline(_:)): return desk.completeChosen(at: caret)
+            case #selector(NSStandardKeyBindingResponding.cancelOperation(_:)),
+                 #selector(NSStandardKeyBindingResponding.complete(_:)):
+                guard desk.canChoose(at: caret) else { return false }
+                desk.dismissMatching()
+                return true
+            default: break
+            }
             guard commandSelector == #selector(NSStandardKeyBindingResponding.insertTab(_:)) else { return false }
-            if desk.completeFirst(at: textView.selectedRange()) { return true }
+            if desk.completeChosen(at: caret) { return true }
             guard textView.selectedRange().length > 0 else { return false }
             desk.editLines(.indent)
             return true
         }
         @objc func scrolled(_ notification: Notification) {
             guard let view, !applying else { return }
-            if !preview && desk.editor === self { desk.scroll = view.visibleRect.minY }
+            if !preview && desk.editor === self {
+                desk.scroll = view.visibleRect.minY
+                desk.locateMatching()
+            }
             guard let storage = view.textStorage, storage.length > Markdown.windowThreshold, scrollTask == nil else { return }
             scrollTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(45))
@@ -181,6 +197,15 @@ struct Editor: NSViewRepresentable {
                 defer { self.applying = false }
                 self.decorate(force: false)
             }
+        }
+        func line(at offset: Int) -> CGRect? {
+            guard let view, let window = view.window, let scroll = view.enclosingScrollView,
+                  offset <= view.textStorage?.length ?? 0 else { return nil }
+            let screen = view.firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil)
+            guard screen.height > 0 else { return nil }
+            var rect = scroll.convert(window.convertFromScreen(screen), from: nil)
+            if !scroll.isFlipped { rect.origin.y = scroll.bounds.height - rect.maxY }
+            return rect
         }
         func capture() {
             guard let view, let storage = view.textStorage, !applying, document == desk.document,

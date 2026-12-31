@@ -1021,15 +1021,39 @@ final class BridgeTests: XCTestCase {
         try await edit(text, caret: caret.location)
         XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"])
         XCTAssertEqual(desk.matching.first?.detail, "仕事")
-        // Tab accepts the first candidate only at the caret it was computed for.
-        XCTAssertFalse(desk.completeFirst(at: NSRange(location: 0, length: 0)))
+        // The list opens next to the line where the typed name begins.
+        XCTAssertEqual(desk.suggestionLine, CGRect(x: 60, y: 0, width: 1, height: 20))
+        // A key accepts the chosen candidate only at the caret it was computed for.
+        XCTAssertFalse(desk.completeChosen(at: NSRange(location: 0, length: 0)))
+        XCTAssertFalse(desk.stepMatching(1, at: NSRange(location: 0, length: 0)))
+        XCTAssertTrue(desk.stepMatching(1, at: caret))
+        XCTAssertEqual(desk.matchingIndex, 0)
         XCTAssertTrue(recorder.inserted.isEmpty)
-        XCTAssertTrue(desk.completeFirst(at: caret))
+        XCTAssertTrue(desk.completeChosen(at: caret))
         XCTAssertEqual(recorder.inserted, ["[[仕事/会議]]"])
+        XCTAssertTrue(desk.matching.isEmpty)
+        // The list closes when the caret leaves the link without an edit.
+        try await edit(text, caret: caret.location)
+        XCTAssertEqual(desk.matching.count, 1)
+        desk.selection = NSRange(location: 1, length: 0)
+        desk.caretMoved()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertNil(desk.suggestionLine)
         // Outside an open link the core is not asked and nothing is offered.
         try await edit(text + "]] の件", caret: caret.location + 5)
         XCTAssertTrue(desk.matching.isEmpty)
-        XCTAssertFalse(desk.completeFirst(at: NSRange(location: caret.location + 5, length: 0)))
+        XCTAssertFalse(desk.completeChosen(at: NSRange(location: caret.location + 5, length: 0)))
+    }
+
+    func testSuggestionsStayInsideTheEditorNextToTheLine() {
+        let room = CGSize(width: 400, height: 300), list = CGSize(width: 320, height: 120)
+        let top = CGRect(x: 40, y: 20, width: 1, height: 20), bottom = CGRect(x: 390, y: 260, width: 1, height: 20)
+        XCTAssertEqual(suggestionPlace(line: top, list: list, in: room), CGRect(x: 40, y: 44, width: 320, height: 120))
+        XCTAssertEqual(suggestionPlace(line: bottom, list: list, in: room), CGRect(x: 80, y: 136, width: 320, height: 120))
+        // A narrow place, such as a phone with its keyboard open, shortens the list instead of covering the line.
+        let small = suggestionPlace(line: CGRect(x: 0, y: 50, width: 1, height: 20), list: list, in: CGSize(width: 300, height: 140))
+        XCTAssertEqual(small, CGRect(x: 0, y: 74, width: 300, height: 66))
     }
 
     @MainActor
@@ -1267,4 +1291,5 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     func focus() {}
     func find(replace: Bool) {}
+    func line(at offset: Int) -> CGRect? { CGRect(x: offset * 10, y: 0, width: 1, height: 20) }
 }

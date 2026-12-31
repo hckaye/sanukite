@@ -627,7 +627,7 @@ attempt 'Inserting a link from the menu, completing it with Tab, opening a note 
 fresh
 keys menu 'リンクを挿入'
 keys type 'from the comm'
-await ui has AXButton 'from the command line　Tab'
+await ui has AXButton 'from the command line'
 keys tab
 keys menu '保存'
 await saved '[[from the command line]]' "$vault"

@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use sanukite_providers as providers;
 use sanukite_transport::{Change, Client, Error};
 use std::fs::File;
-mod compare;
+pub(crate) mod compare;
 mod held;
 mod review;
 mod run;

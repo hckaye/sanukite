@@ -1388,7 +1388,27 @@ impl Ui {
             while at < bottom && at.starts_tag(Some(&tag)) {
                 let mut end = at;
                 end.forward_to_tag_toggle(Some(&tag));
+                // A callout has a bar of its own. It begins at the last mark in front of its text.
+                let mut callout = false;
+                if name.starts_with("quote") {
+                    let mut mark = at;
+                    while !callout && mark < end && matches!(mark.char(), ' ' | '\t' | '>') {
+                        callout = mark.toggled_tags(true).iter().any(|tag| {
+                            tag.name().is_some_and(|name| {
+                                name.starts_with("callout-") || INNER.contains(&name.as_str())
+                            })
+                        });
+                        mark.forward_char();
+                    }
+                }
                 let shape = match name {
+                    _ if callout => {
+                        at = end;
+                        if !at.starts_tag(Some(&tag)) && !at.forward_to_tag_toggle(Some(&tag)) {
+                            break;
+                        }
+                        continue;
+                    }
                     "quote1" => canvas::Shape::Quote(0),
                     "quote2" => canvas::Shape::Quote(1),
                     "quote3" => canvas::Shape::Quote(2),

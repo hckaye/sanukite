@@ -423,6 +423,7 @@ public sealed partial class Workspace
         await CheckLinks(check);
         await CheckUndo(check);
         await CheckVersions(check);
+        await CheckAttachments(folder, check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(6, 8);
@@ -597,6 +598,45 @@ public sealed partial class Workspace
         review.Hide();
         await choosing;
         await vault.Run("reject", new() { ["id"] = item.Id });
+    }
+
+    private async Task CheckAttachments(string folder, Action<bool, string> check)
+    {
+        var note = await vault.Save(new("添付の確認.md", "絵：", ""));
+        await Open(note.Path);
+        Editor.TextDocument.Selection.SetRange(2, 2);
+        string outside = Directory.CreateDirectory(Path.Combine(folder, "別の場所")).FullName, place = Path.Combine(outside, "報告.pdf");
+        File.WriteAllText(place, "%PDF-1.7\n");
+        await AttachAll([new("報告.pdf", place)]);
+        File.WriteAllText(place, "%PDF-1.7\n%2\n");
+        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md"))]);
+        check(Snapshot() == "絵：![[添付/報告.pdf]]![[添付/報告 2.pdf]]" && File.ReadAllText(Path.Combine(vault.Root, "添付/報告.pdf")) == "%PDF-1.7\n",
+            "Another file of the same name gets a number");
+        check(Notice.IsOpen && Notice.Severity == InfoBarSeverity.Error && Notice.Message.StartsWith("外.md: "), "A file that cannot be attached is named with the reason");
+        while (Editor.TextDocument.CanUndo()) Editor.TextDocument.Undo();
+        await AttachAll([new("報告.pdf", Path.Combine(vault.Root, "添付", "報告.pdf")), new("版.md", Path.Combine(vault.Root, "版.md"))]);
+        check(Snapshot().Contains("![[添付/報告.pdf]]\n[[./版]]"), "A file of the vault is linked where it is");
+        await Save();
+
+        // The clipboard of a test belongs to whoever uses the computer, so the package is read directly.
+        byte[] pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        using (var writer = new Windows.Storage.Streams.DataWriter(stream.GetOutputStreamAt(0)))
+        {
+            writer.WriteBytes(pixel);
+            await writer.StoreAsync();
+        }
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromStream(stream));
+        check(Brings(package.GetView()), "A picture of the clipboard is taken");
+        var picture = (await ReadIncoming(package.GetView())).Single();
+        await AttachAll([picture]);
+        check(picture.Name.StartsWith("画像 ") && Snapshot().Contains($"![[添付/{picture.Name}]]") &&
+            File.ReadAllBytes(Path.Combine(vault.Root, "添付", picture.Name)).AsSpan().StartsWith(new byte[] { 0x89, 0x50, 0x4E, 0x47 }),
+            "A pasted picture becomes a file and a link");
+        package.SetText("表");
+        check(!Brings(package.GetView()), "Text goes before a picture of the same text");
+        await Save();
     }
 
     private async Task CheckLinks(Action<bool, string> check)

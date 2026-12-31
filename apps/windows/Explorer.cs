@@ -158,12 +158,15 @@ public sealed partial class Workspace
         {
             HighlightDrop(null);
             e.Handled = true;
-            e.AcceptedOperation = CanEdit && dragged is { IsFolder: false } ? DataPackageOperation.Link : DataPackageOperation.None;
-            if (e.AcceptedOperation == DataPackageOperation.Link) e.DragUIOverride.Caption = Tr("Insert link");
+            bool files = CanEdit && dragged == null && Brings(e.DataView);
+            e.AcceptedOperation = files ? DataPackageOperation.Copy
+                : CanEdit && dragged is { IsFolder: false } ? DataPackageOperation.Link : DataPackageOperation.None;
+            if (e.AcceptedOperation != DataPackageOperation.None) e.DragUIOverride.Caption = files ? Tr("Attach") : Tr("Insert link");
         }), true);
         Editor.AddHandler(UIElement.DropEvent, new DragEventHandler((_, e) =>
         {
             e.Handled = true;
+            if (CanEdit && dragged == null && Brings(e.DataView)) { DropFiles(e); return; }
             if (!CanEdit || dragged is not { IsFolder: false } row) return;
             e.AcceptedOperation = DataPackageOperation.Link;
             DropLink(row, e.GetPosition(Editor));

@@ -644,23 +644,4 @@ public sealed partial class Workspace
     internal sealed record RenameResult(string Path, string Text, string Version, Proposal[] Proposals, string[] Skipped);
 
     private Task Delete() => current == null ? Task.CompletedTask : DeleteEntry(new Row(current.Path, ""));
-
-    private void Attach(object sender, RoutedEventArgs e) => Guard(async () =>
-    {
-        if (composing || current == null) return;
-        var note = current;
-        var picker = new FileOpenPicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
-        foreach (var ext in await vault.Call<string[]>("attachmentTypes"))
-            picker.FileTypeFilter.Add("." + ext);
-        var file = await picker.PickSingleFileAsync();
-        if (file is null || current?.Path != note.Path || composing) return;
-        if ((await file.GetBasicPropertiesAsync()).Size > 50u*1024*1024)
-            throw new IOException(Tr("Attachments cannot exceed 50 MiB."));
-        var owner = vault;
-        var path = JoinPath(session.AttachmentFolder, file.Name);
-        var base64 = await Task.Run(() => Convert.ToBase64String(File.ReadAllBytes(file.Path)));
-        var result = await owner.Call<Attached>("attach", new() { ["path"] = path, ["base64"] = base64 });
-        if (owner == vault && current?.Path == note.Path && !composing) Insert("![[" + result.Path + "]]");
-    });
 }

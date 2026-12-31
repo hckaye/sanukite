@@ -110,18 +110,6 @@ public sealed partial class Workspace
         selection.SetRange(end, end);
         FocusEditor();
     }
-    // Only the text of the clipboard, never embedded OLE or RTF.
-    private async Task PastePlainText()
-    {
-        var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-        if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return;
-        string text = await content.GetTextAsync();
-        if (closed || composing || navigating || !ready || Editor.IsReadOnly) return;
-        var selection = Editor.TextDocument.Selection;
-        selection.SetText(TextSetOptions.None, text);
-        selection.StartPosition = selection.EndPosition;
-        selection.ScrollIntoView(PointOptions.None);
-    }
     private void Jump(int offset, int length = 0)
     {
         if (composing) return;

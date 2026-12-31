@@ -36,10 +36,16 @@ pub(crate) struct Live {
     /// By target, width and scale. None is a picture that cannot be shown.
     pictures: RefCell<HashMap<String, Known<(gdk::Texture, (i32, i32))>>>,
     /// By note and target.
-    notes: RefCell<HashMap<String, Known<(String, String)>>>,
+    notes: RefCell<HashMap<String, Known<Quoted>>>,
     tables: RefCell<HashMap<String, Rc<Grid>>>,
     cards: RefCell<HashMap<String, Rc<Card>>>,
     loading: Cell<bool>,
+}
+/// The words of the link, and the path and the text of the note.
+struct Quoted {
+    target: String,
+    path: String,
+    text: String,
 }
 struct Known<T> {
     found: Option<T>,
@@ -90,7 +96,7 @@ fn share(wanted: &[f32], room: f32) -> Vec<f32> {
 }
 
 impl Grid {
-    fn new(view: &gtk::TextView, table: &Table, room: f32, link: &str) -> Self {
+    fn new(view: &gtk::TextView, table: &Table, room: f32, link: &str, dark: bool) -> Self {
         let count = table.rows.iter().map(Vec::len).max().unwrap_or(0);
         let mut wanted = vec![0f32; count];
         let mut cells = vec![];
@@ -98,7 +104,7 @@ impl Grid {
             let mut line = vec![];
             for (x, cell) in row.iter().enumerate() {
                 let layout = view.create_pango_layout(None);
-                let mut text = cell_markup(cell, Some(link));
+                let mut text = cell_markup(cell, Some(link), dark);
                 if y == 0 {
                     text = format!("<b>{text}</b>");
                 }
@@ -226,15 +232,16 @@ pub(crate) struct Card {
     height: f32,
 }
 impl Card {
-    fn new(view: &gtk::TextView, title: &str, text: &str, room: f32) -> Self {
+    fn new(view: &gtk::TextView, note: &Quoted, ink: embed::Ink, room: f32) -> Self {
         let width = ((room - 30.).max(60.) as i32) * pango::SCALE;
-        let title = view.create_pango_layout(Some(title));
+        let title = view.create_pango_layout(Some(&note.target));
         let styles = pango::AttrList::new();
         styles.insert(pango::AttrInt::new_weight(pango::Weight::Bold));
         title.set_attributes(Some(&styles));
         title.set_width(width);
         title.set_ellipsize(pango::EllipsizeMode::Middle);
-        let text = view.create_pango_layout(Some(text));
+        let text = view.create_pango_layout(None);
+        text.set_markup(&embed::markup(&note.text, &note.path, ink, false).0);
         text.set_width(width);
         text.set_wrap(pango::WrapMode::WordChar);
         let height = (title.pixel_size().1 + text.pixel_size().1) as f32 + 22.;
@@ -416,6 +423,7 @@ impl Ui {
         let font = view.pango_context().font_description();
         let font = font.map(|font| font.to_string()).unwrap_or_default();
         let link = self.palette.get().jade;
+        let dark = self.palette.get().dark();
         let key = format!("{room} {font} {link} {source}");
         let mut known = self.live.tables.borrow_mut();
         if known.len() > 80 && !known.contains_key(&key) {
@@ -423,7 +431,7 @@ impl Ui {
         }
         let grid = known
             .entry(key)
-            .or_insert_with(|| Rc::new(Grid::new(view, table, room, link)));
+            .or_insert_with(|| Rc::new(Grid::new(view, table, room, link, dark)));
         Art::Table(grid.clone())
     }
 
@@ -452,19 +460,23 @@ impl Ui {
         if entry.is_none_or(|known| !known.fresh) {
             wanted.notes.push((target.to_owned(), key));
         }
-        let (title, text) = entry?.found.as_ref()?;
+        let note = entry?.found.as_ref()?;
+        let ink = self.card_ink();
         let view: &gtk::TextView = self.edit.upcast_ref();
         let room = self.live_room();
         let font = view.pango_context().font_description();
         let font = font.map(|font| font.to_string()).unwrap_or_default();
-        let key = format!("{room} {font} {title}\n{text}");
+        let key = format!(
+            "{room} {font} {} {} {}\n{}",
+            ink.link, note.path, note.target, note.text
+        );
         let mut cards = self.live.cards.borrow_mut();
         if cards.len() > 40 && !cards.contains_key(&key) {
             cards.clear();
         }
         let card = cards
             .entry(key)
-            .or_insert_with(|| Rc::new(Card::new(view, title, text, room)));
+            .or_insert_with(|| Rc::new(Card::new(view, note, ink, room)));
         Some(Art::Note(card.clone()))
     }
 
@@ -533,7 +545,11 @@ impl Ui {
                 let found = found.map(|note| {
                     let text = note["text"].as_str().unwrap_or_default().trim_end();
                     let more = if note["truncated"] == true { "…" } else { "" };
-                    (target.clone(), format!("{text}{more}"))
+                    Quoted {
+                        target: target.clone(),
+                        path: note["path"].as_str().unwrap_or_default().to_owned(),
+                        text: format!("{text}{more}"),
+                    }
                 });
                 notes.insert(key.clone(), Known { found, fresh: true });
             }

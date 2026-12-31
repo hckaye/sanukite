@@ -101,6 +101,10 @@ pub(crate) enum Shape {
     Quote(i32),
     Block,
     Code,
+    /// Words that are marked as with a pen.
+    Mark,
+    /// The line below the properties of a note.
+    Edge,
     Task(bool),
     Bullet,
     Rule,
@@ -161,7 +165,12 @@ impl Brush<'_> {
                 let ground = rectangle(left - 6.0, top, width + 12.0, (bottom - top).max(0.0));
                 self.fill(ground, 8.0, &self.faded(ink, 0.06));
             }
-            Shape::Code => {
+            Shape::Code | Shape::Mark => {
+                let ground = match shape {
+                    Shape::Code => self.faded(ink, 0.08),
+                    _ => look::color(embed::marker(self.palette.dark())),
+                };
+                let radius = if shape == Shape::Code { 4.0 } else { 3.0 };
                 let mut at = *start;
                 for _ in 0..12 {
                     let mut next = at;
@@ -181,7 +190,7 @@ impl Brush<'_> {
                         (to.x() + to.width() - from.x()) as f32 + 4.0,
                         from.height() as f32,
                     );
-                    self.fill(area, 4.0, &self.faded(ink, 0.08));
+                    self.fill(area, radius, &ground);
                     at = stop;
                     if at >= *end {
                         break;
@@ -206,6 +215,13 @@ impl Brush<'_> {
                     dot,
                 );
                 self.fill(area, dot / 2.0, &look::color(self.palette.muted));
+            }
+            Shape::Edge => {
+                let (_, bottom) = self.rows(start, end);
+                self.snapshot.append_color(
+                    &self.faded(self.palette.muted, 0.3),
+                    &rectangle(left, bottom.round() - 1.0, width, 1.0),
+                );
             }
             Shape::Rule => {
                 let at = self.view.iter_location(start);

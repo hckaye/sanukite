@@ -24,6 +24,7 @@ mod commands;
 mod connections;
 mod counts;
 mod editor;
+mod embed;
 mod explorer;
 mod find;
 mod focus;

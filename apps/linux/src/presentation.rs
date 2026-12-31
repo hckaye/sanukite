@@ -64,7 +64,13 @@ struct EmbeddedNote {
 }
 
 impl EmbeddedNote {
-    fn show(&self, reader: &gtk::TextView, link: &Link, follow: impl Fn(String) + 'static) {
+    fn show(
+        &self,
+        reader: &gtk::TextView,
+        link: &Link,
+        ink: embed::Ink,
+        follow: impl Fn(Way) + Clone + 'static,
+    ) {
         let block = gtk::Box::new(Vertical, 3);
         block.add_css_class("note-embed");
         let open = button("", &self.path);
@@ -75,17 +81,31 @@ impl EmbeddedNote {
         title.set_max_width_chars(24);
         open.set_child(Some(&title));
         let target = self.target.clone();
-        open.connect_clicked(move |_| follow(target.clone()));
+        let title = follow.clone();
+        open.connect_clicked(move |_| title(Way::Note(target.clone())));
         block.append(&open);
-        let body = gtk::Label::new(Some(self.text.trim_end()));
+        let more = if self.truncated { "…" } else { "" };
+        let text = format!("{}{more}", self.text.trim_end());
+        let (text, ways) = embed::markup(&text, &self.path, ink, true);
+        let body = gtk::Label::new(None);
+        body.set_markup(&text);
+        let path = self.path.clone();
+        body.connect_activate_link(move |_, link| {
+            match link.parse().ok().and_then(|n: usize| ways.get(n)) {
+                // A heading of the note that the card shows.
+                Some(Way::Note(target)) if target.starts_with('#') => {
+                    follow(Way::Note(format!("{}{target}", explorer::note_title(&path))));
+                }
+                Some(way) => follow(way.clone()),
+                None => {}
+            }
+            glib::Propagation::Stop
+        });
         body.set_max_width_chars(50);
         body.set_xalign(0.);
         body.set_wrap(true);
         body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         body.set_selectable(true);
-        if self.truncated {
-            body.set_text(&format!("{}…", self.text.trim_end()));
-        }
         block.append(&body);
         link.preview(&reader.buffer(), |iter| {
             let anchor = reader.buffer().create_child_anchor(iter);
@@ -106,6 +126,7 @@ fn cover(buffer: &gtk::TextBuffer, start: i32, end: i32, replace: impl FnOnce(&m
     let mut at = buffer.iter_at_offset(start);
     buffer.delete(&mut at, &mut buffer.iter_at_offset(start + 1));
     replace(&mut at);
+    buffer.apply_tag_by_name("covered", &buffer.iter_at_offset(start), &at);
     buffer.apply_tag_by_name("preview-tail", &at, &buffer.iter_at_offset(end));
 }
 
@@ -270,9 +291,31 @@ impl Presentation {
                 });
             }
         }
+        // The properties at the top of a note are no code, though they stand in a block.
+        let top = doc.spans.iter().find(|s| s.kind == "properties");
+        let top = top.map(|s| s.start..s.end);
+        if let Some(top) = &top {
+            let text = &source[top.clone()];
+            let first = text.find('\n').map_or(text.len(), |i| i + 1);
+            let last = text.rfind('\n').map_or(0, |i| i + 1);
+            for (a, b) in [(0, first), (last, text.len())] {
+                for list in [&mut view.marks, &mut view.reading] {
+                    list.push(Style {
+                        tag: "fence",
+                        start: offsets.at(top.start + a),
+                        end: offsets.at((top.start + b + usize::from(a > 0)).min(source.len())),
+                    });
+                }
+            }
+        }
         // The ends of the quotes around the current place.
         let mut quotes: Vec<usize> = vec![];
         for span in doc.spans {
+            if top.as_ref().is_some_and(|top| top.start == span.start)
+                && matches!(span.kind.as_str(), "block" | "code")
+            {
+                continue;
+            }
             if span.kind == "quote" {
                 quotes.retain(|end| *end > span.start);
                 quotes.push(span.end);
@@ -294,7 +337,7 @@ impl Presentation {
             let Style { tag, start, end } = *style;
             if tag == "footnote" {
                 view.marks.push(Style { tag, start, end });
-            } else if tag.starts_with("callout-") || INNER.contains(&tag) || TITLES.contains(&tag) {
+            } else if tag == "property" || tag.starts_with("callout-") || INNER.contains(&tag) || TITLES.contains(&tag) {
                 view.tints.push(Style { tag, start, end });
             }
         }
@@ -483,7 +526,7 @@ impl Presentation {
                 }
                 "ref"
             }
-            "strong" | "italic" | "strike" | "code" => {
+            "strong" | "italic" | "strike" | "code" | "mark" => {
                 let n = match kind {
                     "code" => (raw.len() - raw.trim_start_matches(char::from(96)).len()) as i32,
                     "italic" => 1,
@@ -497,6 +540,7 @@ impl Presentation {
                     "code" => "code",
                     "italic" => "italic",
                     "strike" => "strike",
+                    "mark" => "mark",
                     _ => "bold",
                 }
             }
@@ -510,11 +554,18 @@ impl Presentation {
                     end,
                 });
             }
-            "footnote" | "continued" => {
-                let tag = if kind == "footnote" {
-                    "footnote"
-                } else {
-                    "continued"
+            "properties" => {
+                return self.frames.push(Style {
+                    tag: "properties",
+                    start,
+                    end,
+                });
+            }
+            "footnote" | "continued" | "property" => {
+                let tag = match kind {
+                    "footnote" => "footnote",
+                    "continued" => "continued",
+                    _ => "property",
                 };
                 return self.reading.push(Style { tag, start, end });
             }
@@ -567,6 +618,9 @@ const TAGS: &[&str] = &[
     "strike",
     "italic",
     "code",
+    "mark",
+    "property",
+    "fence",
     "task",
     "box",
     "dot",
@@ -635,7 +689,9 @@ pub const CODE: [(&str, &str, &str); 7] = [
     ("code-removed", "#b3261e", "#ff9d94"),
 ];
 // These stay on a line when the caret comes to it.
-const FRAMES: &[&str] = &["quote1", "quote2", "quote3", "block", "listing"];
+const FRAMES: &[&str] = &[
+    "quote1", "quote2", "quote3", "block", "properties", "listing",
+];
 pub(crate) const HANGS: [&str; 16] = [
     "hang1", "hang2", "hang3", "hang4", "hang5", "hang6", "hang7", "hang8", "hang9", "hang10",
     "hang11", "hang12", "hang13", "hang14", "hang15", "hang16",
@@ -645,7 +701,7 @@ const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
 
 // A table keeps the order and the alignment of its columns. A wide one scrolls by itself.
 /// The text of a cell for Pango. A link is a span of this colour, or one that a label follows.
-pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>) -> String {
+pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>, dark: bool) -> String {
     let safe = |text: &str| glib::markup_escape_text(text).to_string();
     if cell.pieces.is_empty() {
         return safe(cell.text.trim());
@@ -654,6 +710,10 @@ pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>) -> String {
     for (index, piece) in cell.pieces.iter().enumerate() {
         let mut text = safe(&piece.text);
         for look in &piece.look {
+            if *look == "mark" {
+                text = format!("<span background=\"{}\">{text}</span>", embed::marker(dark));
+                continue;
+            }
             let name = match *look {
                 "strong" => "b",
                 "italic" => "i",
@@ -689,21 +749,23 @@ impl Way {
     }
 }
 
-fn grid(table: &markdown::Table, follow: impl Fn(Way) + Clone + 'static) -> gtk::Widget {
+fn grid(table: &markdown::Table, dark: bool, follow: impl Fn(Way) + Clone + 'static) -> gtk::Widget {
     let grid = gtk::Grid::new();
     grid.add_css_class("table");
     for (y, row) in table.rows.iter().enumerate() {
         for (x, cell) in row.iter().enumerate() {
             let label = gtk::Label::new(None);
-            label.set_markup(&cell_markup(cell, None));
+            label.set_markup(&cell_markup(cell, None, dark));
             label.set_wrap(true);
             label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             label.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
-            label.set_xalign(match table.align.get(x) {
-                Some(&"center") => 0.5,
-                Some(&"right") => 1.,
-                _ => 0.,
-            });
+            let (at, lines) = match table.align.get(x) {
+                Some(&"center") => (0.5, gtk::Justification::Center),
+                Some(&"right") => (1., gtk::Justification::Right),
+                _ => (0., gtk::Justification::Left),
+            };
+            label.set_xalign(at);
+            label.set_justify(lines);
             label.set_selectable(true);
             let ways: Vec<Option<Way>> = cell.pieces.iter().map(Way::of).collect();
             let follow = follow.clone();
@@ -821,6 +883,18 @@ impl Ui {
             &[("family", &"monospace"), ("scale", &0.94f64)],
         );
         buffer.create_tag(Some("strike"), &[("strikethrough", &true)]);
+        for name in ["mark", "properties", "property"] {
+            buffer.create_tag(Some(name), &[]);
+        }
+        // The lines around the properties are room and no more.
+        buffer.create_tag(
+            Some("fence"),
+            &[
+                ("scale", &0.3f64),
+                ("pixels-above-lines", &0i32),
+                ("pixels-below-lines", &0i32),
+            ],
+        );
         // The view draws a box, a dot or a line in the place of these. A box is as wide for an
         // open task as for a done one.
         // Pango takes an alpha of zero for a color without one, so a trace of it stays.
@@ -880,6 +954,11 @@ impl Ui {
         buffer.create_tag(
             Some("formula"),
             &[("justification", &gtk::Justification::Center)],
+        );
+        // A picture or a card in the place of a link is not underlined.
+        buffer.create_tag(
+            Some("covered"),
+            &[("underline", &gtk::pango::Underline::None)],
         );
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
         preview.set_enable_undo(false);
@@ -1109,6 +1188,15 @@ impl Ui {
         } else {
             self.marker_between(offset, offset + 1)
                 .map(InlineAction::Task)
+        }
+    }
+
+    pub(crate) fn card_ink(&self) -> embed::Ink {
+        let palette = self.palette.get();
+        embed::Ink {
+            link: palette.jade,
+            muted: palette.muted,
+            dark: palette.dark(),
         }
     }
 
@@ -1478,7 +1566,7 @@ impl Ui {
         let start = buffer.iter_at_offset(a.offset().max(buffer.iter_at_mark(from).offset()));
         let end = buffer.iter_at_offset(b.offset().min(buffer.iter_at_mark(to).offset()));
         if start < end {
-            for name in ["syntax", "line", "footnote"] {
+            for name in ["syntax", "line", "footnote", "fence"] {
                 buffer.remove_tag_by_name(name, &start, &end);
             }
         }
@@ -1755,7 +1843,7 @@ impl Ui {
         }
         let mark = buffer.tag_table().lookup("syntax");
         let tail = buffer.tag_table().lookup("preview-tail");
-        for &name in FRAMES.iter().chain(&["code", "box", "dot", "line"]) {
+        for &name in FRAMES.iter().chain(&["code", "mark", "box", "dot", "line"]) {
             let Some(tag) = buffer.tag_table().lookup(name) else {
                 continue;
             };
@@ -1799,12 +1887,14 @@ impl Ui {
                         canvas::Shape::Task(mark.char() != ' ')
                     }
                     "code" => canvas::Shape::Code,
+                    "mark" => canvas::Shape::Mark,
+                    "properties" => canvas::Shape::Edge,
                     "dot" => canvas::Shape::Bullet,
                     "line" => canvas::Shape::Rule,
                     _ => break,
                 };
                 let (mut from, mut to) = (at, end);
-                if name == "code"
+                if matches!(name, "code" | "mark")
                     && let Some(mark) = &mark
                 {
                     // The ground is as high as the text, not as a hidden mark beside it.
@@ -1839,7 +1929,7 @@ impl Ui {
                 break;
             }
             let ui = self.clone();
-            let block = grid(table, move |way| ui.go_along(way));
+            let block = grid(table, self.palette.get().dark(), move |way| ui.go_along(way));
             cover(&buffer, *start, *end, |at| {
                 let anchor = buffer.create_child_anchor(at);
                 self.reader.add_child_at_anchor(&block, &anchor);
@@ -2055,8 +2145,8 @@ impl Ui {
                     for link in notes {
                         if let Some(note) = resolved.iter().find(|n| n.target == link.target) {
                             let owner = ui.clone();
-                            note.show(&ui.reader, &link, move |target| {
-                                owner.spawn(move |ui| async move { ui.follow(target).await });
+                            note.show(&ui.reader, &link, ui.card_ink(), move |way| {
+                                owner.go_along(way);
                             });
                         }
                     }
@@ -2481,9 +2571,10 @@ mod tests {
         let window = gtk::Window::builder().child(&reader).build();
         let buffer = reader.buffer();
         buffer.create_tag(Some("preview-tail"), &[("invisible", &true)]);
+        buffer.create_tag(Some("covered"), &[]);
         buffer.set_text(source);
         let (start, end, table) = &view.tables[0];
-        let block = grid(table, |_| {});
+        let block = grid(table, false, |_| {});
         cover(&buffer, *start, *end, |at| {
             let anchor = buffer.create_child_anchor(at);
             reader.add_child_at_anchor(&block, &anchor);
@@ -2505,6 +2596,7 @@ mod tests {
         let reader = gtk::TextView::builder().editable(false).build();
         let buffer = reader.buffer();
         buffer.create_tag(Some("preview-tail"), &[("invisible", &true)]);
+        buffer.create_tag(Some("covered"), &[]);
         buffer.set_text(source);
         let note = EmbeddedNote {
             target: "資料#今週".into(),
@@ -2512,7 +2604,12 @@ mod tests {
             text: "本文 <b>文字</b>\n![[予定]]".into(),
             truncated: true,
         };
-        note.show(&reader, &view.links[0], |_| {});
+        let ink = embed::Ink {
+            link: "#057253",
+            muted: "#665E5C",
+            dark: false,
+        };
+        note.show(&reader, &view.links[0], ink, |_| {});
         assert_eq!(buffer.char_count(), source.chars().count() as i32);
         let anchor = buffer
             .iter_at_offset(view.links[0].start)
@@ -2520,7 +2617,7 @@ mod tests {
             .unwrap();
         let block = anchor.widgets();
         let text = block[0].last_child().and_downcast::<gtk::Label>().unwrap();
-        assert_eq!(text.text(), "本文 <b>文字</b>\n![[予定]]…");
+        assert_eq!(text.text(), "本文 <b>文字</b>\n予定…");
         let next = &view.links[1];
         assert_eq!(
             buffer.text(

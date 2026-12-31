@@ -75,22 +75,14 @@ function Try-It([string]$Name, [scriptblock]$Do, [int]$Watch = 8) {
         if ($script:process.HasExited) {
             Write-Host ("$Name ENDED {0:X8} {1:N1} s after the last key" -f $script:process.ExitCode, ($script:process.ExitTime - $typed).TotalSeconds)
         } else { Write-Host "$Name runs"; Shot "$Name-2" }
-        Write-Host "text: $(Kept 'しるし123')"
+        Write-Host "text: $(Kept 'mark123')"
         if ($script:process.HasExited) { Start-Client $Name $false; Shot "$Name-again" }
     } catch { Write-Host "$Name $_" }
     finally { Stop-Client }
 }
-Try-It 'paste' { Key '^n' 1200; Paste '[['; Start-Sleep -Seconds 1 }
-Try-It 'paste-after-text' { Key '^n' 1200; Paste "しるし123 [["; Start-Sleep -Seconds 1 }
-Try-It 'paste-later' { Key '^n' 1200; Paste "しるし123 "; Start-Sleep -Seconds 4; Paste '[[' }
-Try-It 'typed' { Key '^n' 1200; Key '{[}' 120; Key '{[}' 120 }
-Try-It 'typed-old-note' { Key '^{END}' 500; Key '{ENTER}{[}' 120; Key '{[}' 120 }
-Try-It 'pick' { Key '^n' 1200; Paste "しるし123 "; Key '{[}' 120; Key '{[}' 1500; Key '{DOWN}' 300; Key '{ENTER}' 300 }
-Try-It 'no-list' { Key '^n' 1200; Paste "しるし123 本文"; Start-Sleep -Seconds 1 }
+Try-It 'old-note' { Key '^{END}' 500; Paste 'zzz' } 3
+Try-It 'typed-then-paste-at-once' { Key '^n' 1200; Key 'mark123 ' 60; Paste 'zzz' } 3
+Try-It 'typed-then-paste-later' { Key '^n' 1200; Key 'mark123 ' 5000; Paste 'zzz' } 3
+Try-It 'typed-more-then-paste' { Key '^n' 1200; Key 'first ' 5000; Key 'mark123 ' 60; Paste 'zzz' } 3
 if (Test-Path $log) { Write-Host '--- unhandled'; Get-Content $log | Select-Object -First 120; Copy-Item $log $target }
 Get-ChildItem $dumps
-$cdb = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
-$dump = Get-ChildItem $dumps -Filter *.dmp | Select-Object -First 1
-if ($dump -and (Test-Path $cdb)) {
-    & $cdb -z $dump.FullName -y 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols' -c '!analyze -v; .ecxr; k 60; ~0s; k 80; q' 2>&1 | Tee-Object (Join-Path $target 'cdb.txt') | Select-Object -Last 260
-} else { Write-Host "cdb: $(Test-Path $cdb), dump: $dump" }

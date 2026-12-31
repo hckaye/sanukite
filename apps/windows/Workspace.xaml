@@ -250,9 +250,13 @@
                     </Button>
                     <Button x:Name="ForwardButton" Style="{StaticResource Tool}" Click="GoForward" AutomationProperties.Name="{x:Bind local:UiText.Get('Forward')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Forward  Alt+→')}"><FontIcon Glyph="&#xE72A;" FontSize="15"/></Button>
                 </StackPanel>
-                <ScrollViewer Grid.Column="1" x:Name="TabScroller" HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled">
-                    <StackPanel Orientation="Horizontal" x:Name="Tabs" Spacing="2"/>
-                </ScrollViewer>
+                <Grid Grid.Column="1" x:Name="TabStrip">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <ScrollViewer x:Name="TabScroller" HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Enabled" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel Orientation="Horizontal" x:Name="Tabs" Spacing="2"/>
+                    </ScrollViewer>
+                    <Button Grid.Column="1" x:Name="TabList" Visibility="Collapsed" Style="{StaticResource Tool}" Click="TabListClick" AutomationProperties.Name="{x:Bind local:UiText.Get('All open tabs')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('All open tabs')}"><FontIcon Glyph="&#xE70D;" FontSize="12"/></Button>
+                </Grid>
                 <Button Grid.Column="2" x:Name="ModeButton" Style="{StaticResource Tool}" Click="ModeMenu" ToolTipService.ToolTip="{x:Bind local:UiText.Get('View mode  Ctrl+E')}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon x:Name="ModeIcon" Glyph="&#xE70F;" FontSize="14"/>

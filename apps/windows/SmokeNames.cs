@@ -878,6 +878,15 @@ public sealed partial class Workspace
         var names = Hear(Tabs).Select(item => item.Name).ToArray();
         check(names.Contains($"{NoteTitle(original[0])}、固定") && names.Contains($"{NoteTitle(original[^1])}、開いています") &&
             names.Contains($"「{NoteTitle(original[0])}」を閉じる"), "The tabs tell which one is open and which one is pinned");
+        TabStrip.Width = 90;
+        await Until(() => Task.FromResult(TabList.Visibility == Visibility.Visible), "Tabs that do not fit offer their list");
+        var every = ListTabs();
+        check(every.Items.Count == session.Tabs.Count && every.Items.OfType<RadioMenuFlyoutItem>().Single(item => item.IsChecked) is { } here &&
+            session.Tabs[every.Items.IndexOf(here)] == ActiveTab, "The list has every open tab and marks the one in front");
+        every.Hide();
+        TabStrip.Width = 4000;
+        await Until(() => Task.FromResult(TabList.Visibility == Visibility.Collapsed), "Tabs that fit need no list");
+        TabStrip.Width = double.NaN;
         await CloseOthers(original[^1]);
         check(session.Tabs.SequenceEqual([original[0], original[^1]]), "Closing the other tabs keeps the pinned one");
         TogglePin(original[0]);

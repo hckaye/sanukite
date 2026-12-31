@@ -87,14 +87,40 @@ public sealed partial class Workspace
         };
     }
 
-    // The strip shows no scroll bar. The wheel moves it sideways.
-    private void ConfigureTabs() => TabScroller.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, e) =>
+    // The strip shows no scroll bar. The wheel moves it sideways, and a button lists what does not fit.
+    private void ConfigureTabs()
     {
-        int turn = e.GetCurrentPoint(TabScroller).Properties.MouseWheelDelta;
-        if (TabScroller.ScrollableWidth <= 0 || turn == 0) return;
-        e.Handled = true;
-        TabScroller.ChangeView(TabScroller.HorizontalOffset - turn, null, null);
-    }), true);
+        TabScroller.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, e) =>
+        {
+            int turn = e.GetCurrentPoint(TabScroller).Properties.MouseWheelDelta;
+            if (TabScroller.ScrollableWidth <= 0 || turn == 0) return;
+            e.Handled = true;
+            TabScroller.ChangeView(TabScroller.HorizontalOffset - turn, null, null);
+        }), true);
+        // The width of the strip holds the button too, so showing it does not change the answer.
+        void Fit() => TabList.Visibility = Visible(Tabs.ActualWidth > TabStrip.ActualWidth + 1);
+        Tabs.SizeChanged += (_, _) => Fit();
+        TabStrip.SizeChanged += (_, _) => Fit();
+    }
+
+    private void TabListClick(object sender, RoutedEventArgs e) => ListTabs();
+    private MenuFlyout ListTabs()
+    {
+        var menu = new MenuFlyout();
+        foreach (string path in session.Tabs)
+        {
+            bool shown = path == ActiveTab, unnamed = current is { Version.Length: 0 } && current.Path == path;
+            string name = unnamed ? Tr("Untitled") : NoteTitle(path), folder = unnamed ? "" : ParentPath(path);
+            var item = new RadioMenuFlyoutItem { Text = folder == "" ? name : $"{name}  ·  {folder}", IsChecked = shown, GroupName = "tabs" };
+            if (session.Pinned.Contains(path)) item.Icon = new FontIcon { Glyph = "\uE718" };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item,
+                session.Pinned.Contains(path) ? Tr("{0}, pinned", item.Text) : item.Text);
+            item.Click += (_, _) => Guard(() => OpenTab(path));
+            menu.Items.Add(item);
+        }
+        menu.ShowAt(TabList.Visibility == Visibility.Visible ? TabList : TabStrip);
+        return menu;
+    }
 
     private async Task ReopenTab()
     {

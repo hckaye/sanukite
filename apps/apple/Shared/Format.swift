@@ -154,7 +154,7 @@ extension Desk {
     /// A command of a menu.
     @discardableResult
     func format(_ action: String) -> Bool {
-        editor?.capture()
+        takeWord()
         guard panel == nil else { return false }
         return format(action, at: selection, in: source as NSString)
     }

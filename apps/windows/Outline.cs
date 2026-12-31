@@ -20,6 +20,10 @@ public sealed partial class Workspace
     private void ConfigureOutline()
     {
         Outline.ItemsSource = outlineRows;
+        Outline.ContainerContentChanging += (_, e) =>
+        {
+            if (!e.InRecycleQueue && e.Item is Row heading && e.ItemContainer.ContentTemplateRoot is TextBlock row) HintRow(row, heading.Title);
+        };
         // The links below have room however many headings there are.
         Inspector.SizeChanged += (_, _) => Outline.MaxHeight = Math.Max(96, Inspector.ActualHeight * 0.45);
     }

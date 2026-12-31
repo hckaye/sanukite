@@ -114,10 +114,13 @@ public sealed partial class Workspace
         if (!CanEdit || before == after || Snapshot() != before) return;
         var (start, end, next) = ChangedRange(before, after);
         var doc = Editor.TextDocument;
+        long tick = serial;
         int Shift(int n) => Math.Clamp(n < start ? n : n >= end ? n + next - end : next, 0, after.Length);
         var a = Shift(doc.Selection.StartPosition);
         var b = Shift(doc.Selection.EndPosition);
         doc.GetRange(start, end).SetText(TextSetOptions.None, after[start..next]);
         doc.Selection.SetRange(a, b);
+        // The reading view hides the text control, which may then not tell that it changed.
+        if (tick == serial) Edited();
     }
 }

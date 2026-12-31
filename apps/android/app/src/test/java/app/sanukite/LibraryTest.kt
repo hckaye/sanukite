@@ -57,6 +57,43 @@ class LibraryTest {
         assertEquals(listOf("表.md", "宿 予定 表.md"), found("表.md"))
     }
 
+    @Test fun aNameIsFoundAmongTenThousand() {
+        val notes = List(10_000) { "棚${it % 100}/記録 $it.md" }
+        val aliases = notes.filterIndexed { at, _ -> at % 10 == 0 }.associateWith { listOf("別名 " + Entry(it).title) }
+        val found = openChoices("記録 777", notes.takeLast(20), notes, aliases)
+        assertEquals("棚77/記録 777.md", found.first())
+        assertEquals((7770..7779).map { "棚${it % 100}/記録 $it.md" }.toSet(), found.drop(1).take(10).toSet())
+        assertEquals("No more than a person looks through", 100, openChoices("記録", emptyList(), notes, aliases).size)
+        assertEquals(null, nameToCreate("記録 9999", notes, aliases))
+        assertEquals("記録 10000", nameToCreate("記録 10000", notes, aliases))
+        assertEquals("棚77/記録 777.md", notes.namedLike("777 棚77", ::noteName).first())
+    }
+
+    @Test fun aWindowNeedsWidthAndHeightForItsLists() {
+        assertEquals(listOf(true, true, false, false),
+            listOf(1280 to 800, 800 to 480, 915 to 412, 600 to 960).map { (width, height) -> isWide(width, height) })
+    }
+
+    @Test fun everyPageKnowsTheSheetThatLedToIt() {
+        fun trail(vararg way: Panel) = way.toList().zipWithNext().fold(emptyList<Panel>()) { trail, (from, to) -> trailTo(trail, from, to) }
+        assertEquals(emptyList<Panel>(), trail(Panel.CLOSED, Panel.SETTINGS))
+        assertEquals(listOf(Panel.SETTINGS, Panel.ABOUT), trail(Panel.CLOSED, Panel.SETTINGS, Panel.ABOUT, Panel.LICENCES))
+        assertEquals(listOf(Panel.SETTINGS), trail(Panel.CLOSED, Panel.SETTINGS, Panel.ABOUT, Panel.LICENCES, Panel.ABOUT))
+        assertEquals("What asks for a review is the sheet before it", listOf(Panel.SETTINGS),
+            trail(Panel.CLOSED, Panel.SETTINGS, Panel.SYNC, Panel.SYNC_REVIEW, Panel.SYNC))
+        assertEquals("A command is chosen and gone", emptyList<Panel>(), trail(Panel.CLOSED, Panel.COMMANDS, Panel.SETTINGS))
+        assertEquals(emptyList<Panel>(), trail(Panel.CLOSED, Panel.NOTES, Panel.VAULT, Panel.CLOSED))
+    }
+
+    @Test fun aNoticeLeavesTheLineThatIsWritten() {
+        assertEquals(900, noticeTop(100, 1000, null))
+        assertEquals("The line above is no reason to move", 900, noticeTop(100, 1000, 800..899))
+        assertEquals(850, noticeTop(100, 1000, 950..990))
+        assertEquals(780, noticeTop(100, 1000, 880..920))
+        assertEquals("No room above it", 50, noticeTop(100, 150, 60..100))
+        assertEquals(0, noticeTop(200, 150, null))
+    }
+
     @Test fun commandsAndFoldersAreFoundByTheirWords() {
         val commands = listOf("Close other tabs", "Move tab left", "Open note", "Close tab")
         assertEquals(commands, commands.namedLike(" ") { it })

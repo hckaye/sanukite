@@ -8,12 +8,25 @@ import AppKit
 /// A part of the source that live preview draws while the caret is not in it.
 struct LiveBlock: Equatable {
     /// The place in the list of the parser.
-    enum Kind: Equatable { case table(Int), formula(Int), picture(Int), note(Int), properties }
+    enum Kind: Equatable { case table(Int), formula(Int), picture(Int), note(Int), name(Int), properties }
     let kind: Kind
     let start, end: Int
     /// Nothing else stands on its lines, so the caret opens it from everywhere on them.
     let alone: Bool
     var range: NSRange { NSRange(location: start, length: end - start) }
+}
+
+/// A picture, a file or a note that stands in the text, and the part of its source that is its name.
+struct EmbedName: Equatable {
+    var start, end: Int
+    var name: NSRange
+    /// Nil for something of the web.
+    let target: String?
+    var range: NSRange { NSRange(location: start, length: end - start) }
+    func moved(_ place: (Int) -> Int) -> EmbedName {
+        EmbedName(start: place(start), end: place(end),
+                  name: NSRange(location: place(name.location), length: place(NSMaxRange(name)) - place(name.location)), target: target)
+    }
 }
 
 extension Array {
@@ -66,7 +79,24 @@ extension Markdown {
                 found.append(LiveBlock(kind: .note(index), start: link.start, end: link.end, alone: true))
             }
         }
+        // The others show their name.
+        let known = Set(found.map(\.start))
+        for (index, name) in names.enumerated()
+        where !known.contains(name.start) && name.end <= text.length && !inTable(name.start) {
+            let range = NSRange(location: name.start, length: name.end - name.start)
+            found.append(LiveBlock(kind: .name(index), start: name.start, end: name.end, alone: Self.alone(range, in: text)))
+        }
         blocks = found.sorted { $0.start < $1.start }
+    }
+    /// What stands for the pictures, files and notes in a part of the text.
+    func names(in window: NSRange) -> [EmbedName] {
+        let first = names.firstPlace { $0.end > window.location }
+        return Array(names[first...].prefix { $0.start < NSMaxRange(window) })
+    }
+    /// What stands for a picture, a file or a note that begins here.
+    func name(at start: Int) -> EmbedName? {
+        let place = names.firstPlace { $0.start >= start }
+        return place < names.count && names[place].start == start ? names[place] : nil
     }
     private static func isEmbed(_ range: NSRange, in text: NSString) -> Bool {
         text.substring(with: NSRange(location: range.location, length: 3)) == "![["
@@ -120,6 +150,8 @@ extension LiveReveal {
     func opens(_ block: LiveBlock) -> Bool {
         block.alone ? shows(block.range) : block.start <= to && block.end >= from
     }
+    /// Whether the caret is in a callout. Its lines show then.
+    func touches(_ callout: FoldingCallout) -> Bool { callout.touches(from, to) }
 }
 
 extension NSAttributedString.Key {
@@ -280,7 +312,7 @@ extension ReadingLayout {
             guard let begin = row.first?.location else { continue }
             var cells: [(NSAttributedString, CGFloat)] = []
             for (column, cell) in row.enumerated() where column < widths.count {
-                let words = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: cell))
+                let words = self.words(of: cell, in: storage)
                 let style = NSMutableParagraphStyle()
                 style.lineSpacing = base.lineSpacing
                 style.alignment = table.align[column] == "right" ? .right : table.align[column] == "center" ? .center : .left
@@ -300,6 +332,23 @@ extension ReadingLayout {
                   storage: storage, clear: clear)
         }
         return edges.map { $0 * zoom }
+    }
+
+    /// The text of a cell. Where the source has the sign for a line break, a new line begins. The length stays the
+    /// same, so that a place in it still belongs to the source.
+    static func words(of cell: NSRange, in storage: NSTextStorage) -> NSMutableAttributedString {
+        let words = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: cell))
+        var from = 0
+        while words.length - from >= 4 {
+            let tag = (words.string as NSString).range(of: "<br\\s*/?>", options: [.regularExpression, .caseInsensitive],
+                                                       range: NSRange(location: from, length: words.length - from))
+            guard tag.location != NSNotFound else { break }
+            from = NSMaxRange(tag)
+            // One that is a part of some code is shown.
+            guard let font = words.attribute(.font, at: tag.location, effectiveRange: nil) as? NoteFont, font.pointSize < 1 else { continue }
+            words.replaceCharacters(in: tag, with: "\u{2028}" + String(repeating: "\u{200B}", count: tag.length - 1))
+        }
+        return words
     }
 
     /// Outside of a page, the text draws the ground of its marked words itself.

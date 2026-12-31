@@ -156,6 +156,8 @@ struct EmbeddedReading {
         display.headings = parsed.headings.map { Heading(title: $0.title, plain: $0.plain, start: shifted($0.start)) }
         display.tables = parsed.tables.compactMap { $0.moved(shifted) }
         display.math = parsed.math.compactMap { $0.moved(shifted) }
+        display.names = parsed.names.map { $0.moved(shifted) }
+        display.callouts = parsed.callouts.map { $0.moved(shifted) }
         // The looks of the other notes. A note inside one of them stays a link, and the outline is that of the open one.
         for (note, place) in notes {
             func moved(_ index: Int) -> Int { index + place }
@@ -164,8 +166,10 @@ struct EmbeddedReading {
             display.web += note.looks.web.map { WebLink(address: $0.address, start: moved($0.start), end: moved($0.end)) }
             display.tables += note.looks.tables.compactMap { $0.moved(moved) }
             display.math += note.looks.math.compactMap { $0.moved(moved) }
+            display.names += note.looks.names.map { $0.moved(moved) }
         }
         display.links.sort { $0.start < $1.start }
+        display.names.sort { $0.start < $1.start }
         display.missing = parsed.missing
         display.buildPaintIndex(length: source.length + extra)
         markdown = display

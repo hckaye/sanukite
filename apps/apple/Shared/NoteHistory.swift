@@ -74,6 +74,7 @@ extension Desk {
     /// Writes an earlier text into its note. What the note says now becomes a version itself.
     func returnTo(_ record: Version, instead now: Note) {
         guard !busy, panel == .history, let text = record.text else { return }
+        takeWord()
         guard !composing else { problem = tr("Finish text input first."); return }
         busy = true
         perform {

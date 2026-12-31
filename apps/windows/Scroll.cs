@@ -45,6 +45,9 @@ public sealed partial class Workspace
             {
                 FollowPage(false);
                 MarkHeadingSoon();
+                // The marks of a search move at once, and those of the lines that come follow.
+                foundShift.Y = foundScroll - view.VerticalOffset;
+                MarkFoundSoon();
                 // The room below the last line is only for writing there.
                 if (!args.IsIntermediate && Editor.Padding.Bottom > UsualRoom &&
                     view.VerticalOffset < view.ScrollableHeight - Editor.Padding.Bottom - 8) LeaveRoom(UsualRoom);
@@ -56,6 +59,7 @@ public sealed partial class Workspace
     private bool readerLeads;
     private void ConfigureReader()
     {
+        Preview.Tapped += (_, e) => TapTitle(e.GetPosition(Preview));
         PreviewBox.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
         PreviewBox.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => readerLeads = true), true);
         PreviewBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => { readerLeads = true; ReleaseHolds(); }), true);
@@ -63,6 +67,7 @@ public sealed partial class Workspace
         {
             FollowPage(true);
             MarkHeadingSoon();
+            MarkFoundSoon();
         };
     }
     // What is at the top of one side comes to the top of the other.
@@ -223,9 +228,7 @@ public sealed partial class Workspace
     // Where a character went that stood here before the text changed.
     private static int Moved(string before, string after, int at)
     {
-        if (ReferenceEquals(before, after)) return at;
-        var (start, end, next) = ChangedRange(before, after);
-        return Math.Clamp(at < start ? at : at >= end ? at + next - end : next, 0, after.Length);
+        return ReferenceEquals(before, after) ? at : Math.Clamp(TextChange.Moved(TextChange.Parts(before, after), at), 0, after.Length);
     }
 
     // A piece of the note in the reading view: where it comes from, and where its first character is.

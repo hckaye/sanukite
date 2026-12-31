@@ -17,8 +17,8 @@ public sealed partial class Workspace
         if (current?.Path != note.Path) RememberBack();
         RevealFolder(ParentPath(note.Path));
         LoadNote(note);
-        if (prefs.Mode == "read") ToggleReading();
-        await Refresh();
+        StartWriting();
+        ListNote(note.Path);
         ScheduleSync();
     });
 
@@ -43,44 +43,40 @@ public sealed partial class Workspace
     private async Task QuickOpen()
     {
         var owner = vault;
-        var aliases = await owner.Call<NoteAlias[]>("aliases");
-        if (closed || owner != vault) return;
+        // The list opens at once with the names that are known. The other names of the notes follow.
+        async Task<ILookup<string, string>> Others()
+        {
+            NoteAlias[] aliases;
+            try { aliases = await owner.Call<NoteAlias[]>("aliases"); }
+            // The notes are still found by their names.
+            catch (IOException) { aliases = []; }
+            return aliases.ToLookup(alias => alias.Path, alias => alias.Title);
+        }
+        var others = Others();
         var names = files.ToHashSet();
-        var recent = back.Select(visit => visit.Path).Concat(session.Tabs.AsEnumerable().Reverse()).Concat(recentlyClosed)
+        var recent = back.Select(visit => visit.Path).Concat(session.Tabs.AsEnumerable().Reverse()).Concat(recentlyClosed.Select(tab => tab.Path))
             .Where(p => p != current?.Path && names.Contains(p));
         var paths = recent.Concat(files).Distinct().ToArray();
-        var titles = aliases.ToLookup(a => a.Path, a => a.Title);
-        const StringComparison ignore = StringComparison.CurrentCultureIgnoreCase;
         string? create = null, creating = null;
         // Notes that were found by another name are shown with that name.
-        var called = new Dictionary<string, string>();
-        // A note that has this very name is opened and not made again.
-        bool Named(string name) => paths.Any(path => Path.GetFileNameWithoutExtension(path).Equals(name, ignore) ||
-            path[..^3].Equals(name, ignore) || titles[path].Any(title => title.Equals(name, ignore)));
-        string[] Choices(string filter)
+        Dictionary<string, string> called = [];
+        int asked = 0;
+        async Task<string[]> Choices(string filter)
         {
-            create = creating = null;
-            called.Clear();
-            if (filter.Length == 0) return paths.Take(100).ToArray();
-            var words = Typed.Words(filter);
-            var found = paths.Select(p => (path: p, rank: Typed.Rank(p, titles[p], filter, words))).Where(x => x.rank < Typed.Unlike)
-                .OrderBy(x => x.rank).Take(100).ToArray();
-            foreach (var (path, rank) in found)
+            int ticket = ++asked;
+            if (filter.Length == 0)
             {
-                var other = rank switch
-                {
-                    2 or 4 => titles[path].FirstOrDefault(a => a.StartsWith(filter, ignore)) ?? titles[path].FirstOrDefault(a => a.Contains(filter, ignore)),
-                    6 => titles[path].FirstOrDefault(a => words.Any(word => a.Contains(word, ignore) && !path.Contains(word, ignore))),
-                    _ => null
-                };
-                if (other != null) called[path] = other;
+                (create, creating, called) = (null, null, []);
+                return [.. paths.Take(100)];
             }
-            string[] hits = [.. found.Select(x => x.path)];
-            string name = filter.EndsWith(".md", ignore) ? filter[..^3] : filter;
-            if (name.Length == 0 || name.IndexOfAny(['#', '|', '[', ']']) >= 0 || Named(name)) return hits;
-            create = name;
-            creating = Tr("Create “{0}”", name);
-            return [.. hits, creating];
+            var titles = await others;
+            // Thousands of names are compared away from the window, and only for the last letter.
+            var hits = await Task.Run(() => Typed.Notes(paths, titles, filter, () => ticket != Volatile.Read(ref asked)));
+            if (hits == null || ticket != asked) return [];
+            string name = filter.EndsWith(".md", StringComparison.CurrentCultureIgnoreCase) ? filter[..^3] : filter;
+            bool makes = name.Length > 0 && name.IndexOfAny(['#', '|', '[', ']']) < 0 && !hits.Named;
+            (create, creating, called) = makes ? (name, Tr("Create “{0}”", name), hits.Called) : (null, null, hits.Called);
+            return creating == null ? hits.Paths : [.. hits.Paths, creating];
         }
         var selected = await FilterList(Tr("Open note"), Tr("Note name or alias"), Choices, choice => choice == creating ? (choice, "")
             : called.TryGetValue(choice, out var other) ? (other, PlainPath(choice)) : NoteRow(choice));
@@ -132,7 +128,9 @@ public sealed partial class Workspace
         var now = DateTime.Now;
         var template = await owner.Call<JsonElement>("templateText", new JsonObject
         {
-            ["path"] = path, ["title"] = Path.GetFileNameWithoutExtension(original.Path),
+            ["path"] = path,
+            // The provisional name of a new note says nothing.
+            ["title"] = original.Version.Length == 0 ? "" : Path.GetFileNameWithoutExtension(original.Path),
             ["date"] = CalendarDate(now), ["time"] = ClockTime(now)
         });
         if (!Valid() || template.GetProperty("text").GetString() is not { Length: >0 } text) return;

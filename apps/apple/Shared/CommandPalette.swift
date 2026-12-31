@@ -101,7 +101,7 @@ struct CommandPalette: View {
         VStack(spacing: 0) {
             ResultSearch(title: tr("Search Commands"), query: $query,
                          paths: results.filter(\.enabled).map(\.id), selected: $selection,
-                         autofocus: autofocus) { id in
+                         autofocus: autofocus, spoken: { id in results.first { $0.id == id }?.title ?? id }) { id in
                 guard !desk.busy, desk.ready else { return }
                 results.first { $0.id == id && $0.enabled }?.perform()
             }

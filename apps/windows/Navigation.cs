@@ -454,7 +454,18 @@ public sealed partial class Workspace
     {
         if (current?.Path != path || current.Version == "")
         {
-            var note = await vault.Read(path);
+            Note note;
+            try { note = await vault.Read(path); }
+            catch (IOException)
+            {
+                if (!await vault.Lacks(path)) throw;
+                // Another program took it away, and the list still has it.
+                Message(Tr("“{0}” was deleted.", NoteTitle(path)));
+                RemoveTab(path);
+                UpdateTitle();
+                Guard(Refresh);
+                return;
+            }
             RememberBack(path);
             LoadNote(note);
         }
@@ -475,6 +486,12 @@ public sealed partial class Workspace
             var found = parsed.Headings.FirstOrDefault(h => h.Title.Equals(heading, StringComparison.OrdinalIgnoreCase));
             if (found != null) Jump(found.Start);
             else Message(Tr("Heading not found."), InfoBarSeverity.Warning);
+        }
+        // The list shows all notes again. The way back brings the search with it.
+        if (panelsReady && Query.Text.Length > 0)
+        {
+            returningTo = null;
+            Query.Text = "";
         }
         RevealNotes();
         LeavePanel();
@@ -577,10 +594,7 @@ public sealed partial class Workspace
         }
         else if (current?.Path == path)
         {
-            string? next = null;
-            foreach (string tab in session.Tabs.Where(p => p != path && !IsSource(p)).Reverse())
-                if (!await vault.Lacks(tab)) { next = tab; break; }
-            var note = next is null ? Blank() : await vault.Read(next);
+            var note = await Neighbour(path);
             RemoveTab(path);
             LoadNote(note);
         }
@@ -610,8 +624,10 @@ public sealed partial class Workspace
     }
     private async Task ExportVault()
     {
+        if (exporting) { Message(Tr("Export in progress.")); return; }
         var owner = vault;
-        if (await PickFolder() is not { } folder || closed || vault != owner) return;
+        if (await PickFolder() is not { } folder || closed || vault != owner || exporting) return;
+        bool saved = false;
         await Navigate(async () =>
         {
             if (sheetVisible && sheet is { Dirty: true } source)
@@ -619,12 +635,25 @@ public sealed partial class Workspace
                 await SaveSource();
                 if (source.Dirty || source.Saving) return;
             }
-            Message(Tr("Exporting vault…"), stays: true);
-            var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
-            if (!closed && owner == vault)
-                Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
+            saved = true;
         });
+        if (!saved || closed || vault != owner) return;
+        // The copying needs nothing of the window, so reading and writing go on.
+        exporting = true;
+        string words = Tr("Exporting vault…");
+        Message(words, stays: true);
+        try
+        {
+            var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
+            if (!closed) Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
+        }
+        finally
+        {
+            exporting = false;
+            if (!closed) CloseNotice(words);
+        }
     }
+    private bool exporting;
     private void NoteMenu(object sender, RoutedEventArgs e)
     {
         if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }

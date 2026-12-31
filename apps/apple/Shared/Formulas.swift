@@ -166,12 +166,21 @@ final class CalloutMarks: NSObject {
 final class BlockFragment: NSTextLayoutFragment {
     var marks = CalloutMarks([])
     var marked: [NSRange] = []
-    var drawing: (place: Int, picture: LineDrawing)?
+    var drawings: [(place: Int, picture: LineDrawing)] = []
+    /// Whether the lines below this title are hidden, or nil where it does not fold.
+    var closed: Bool?
     private var breadth: CGFloat {
         let page = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
         guard page > 100_000 else { return page }
         // Long lines that do not wrap have a page without an end.
         return textLineFragments.reduce(2_000) { max($0, $1.typographicBounds.maxX) }
+    }
+    /// The middle of the arrow of a title, from the corner of the fragment. A page without an end has it behind the words.
+    var arrowPlace: CGPoint? {
+        guard closed != nil, let line = textLineFragments.first?.typographicBounds else { return nil }
+        let padding = textLayoutManager?.textContainer?.lineFragmentPadding ?? 0, page = textLayoutManager?.textContainer?.size.width ?? 0
+        let right = page > 100_000 ? line.maxX + FoldArrow.room : breadth - padding - layoutFragmentFrame.minX
+        return CGPoint(x: right - FoldArrow.room / 2, y: line.midY)
     }
     override var renderingSurfaceBounds: CGRect {
         guard !marks.kinds.isEmpty else { return super.renderingSurfaceBounds }
@@ -193,7 +202,11 @@ final class BlockFragment: NSTextLayoutFragment {
         }
         for range in marked { ground(range, at: point, in: context) }
         context.restoreGState()
-        if let drawing, let line = textLineFragments.first(where: { NSLocationInRange(drawing.place, $0.characterRange) }) {
+        if let closed, let arrow = arrowPlace {
+            FoldArrow.draw(at: CGPoint(x: point.x + arrow.x, y: point.y + arrow.y), closed: closed, in: context)
+        }
+        for drawing in drawings {
+            guard let line = textLineFragments.first(where: { NSLocationInRange(drawing.place, $0.characterRange) }) else { continue }
             let bounds = line.typographicBounds
             drawing.picture.draw(at: CGPoint(x: point.x + bounds.minX + line.locationForCharacter(at: drawing.place).x,
                                              y: point.y + bounds.minY), in: context)
@@ -223,20 +236,20 @@ extension GlyphParagraphs: NSTextLayoutManagerDelegate {
         let plain = { NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange) }
         guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0 else { return plain() }
         let marks = text.attribute(.callout, at: 0, effectiveRange: nil) as? CalloutMarks
-        var drawing: (place: Int, picture: LineDrawing)?
-        text.enumerateAttribute(.drawing, in: NSRange(location: 0, length: text.length)) { value, place, stop in
-            guard let value = value as? LineDrawing else { return }
-            drawing = (place.location, value)
-            stop.pointee = true
+        let closed = text.attribute(.foldArrow, at: 0, effectiveRange: nil) as? Bool
+        var drawings: [(place: Int, picture: LineDrawing)] = []
+        text.enumerateAttribute(.drawing, in: NSRange(location: 0, length: text.length)) { value, place, _ in
+            if let value = value as? LineDrawing { drawings.append((place.location, value)) }
         }
         var marked: [NSRange] = []
         text.enumerateAttribute(.marked, in: NSRange(location: 0, length: text.length)) { value, place, _ in
             if value != nil { marked.append(place) }
         }
-        guard marks != nil || drawing != nil || !marked.isEmpty else { return plain() }
+        guard marks != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty else { return plain() }
         let fragment = BlockFragment(textElement: textElement, range: textElement.elementRange)
         if let marks { fragment.marks = marks }
-        fragment.drawing = drawing
+        fragment.drawings = drawings
+        fragment.closed = closed
         fragment.marked = marked
         return fragment
     }

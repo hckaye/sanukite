@@ -35,7 +35,7 @@ struct NoteEdit {
 
 extension Desk {
     func insertLink() {
-        editor?.capture()
+        takeWord()
         guard editable, !composing, panel == nil, let editor, let range = Range(selection, in: source) else { return }
         guard !range.isEmpty else { editor.insert("[[", completion: false); return }
         let title = String(source[range])

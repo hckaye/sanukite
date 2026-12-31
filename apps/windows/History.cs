@@ -159,6 +159,8 @@ public sealed partial class Workspace
         async Task Show()
         {
             int stamp = ++ticket;
+            // The buttons are about the version that is shown, so they wait for the one that comes.
+            if (shown != null) shown.IsPrimaryButtonEnabled = shown.IsSecondaryButtonEnabled = discard.IsEnabled = false;
             if (list.SelectedIndex < 0 || list.SelectedIndex >= entries.Count) return;
             var entry = entries[list.SelectedIndex];
             Note? note = null;
@@ -176,6 +178,7 @@ public sealed partial class Workspace
                 page.SelectedIndex = changes == null ? 1 : 0;
             }
             discard.Visibility = Visible(entry.Draft != null);
+            discard.IsEnabled = true;
             shown.IsPrimaryButtonEnabled = note != null && note.Text != entry.Text;
             shown.IsSecondaryButtonEnabled = true;
             ShowPage();

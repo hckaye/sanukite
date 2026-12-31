@@ -244,65 +244,136 @@ public sealed partial class Workspace
     private async Task<string?> Pick(string title, string[] options, Func<string, (string Name, string Place)>? describe = null)
     {
         if (options.Length == 0) { Message(Tr("No results")); return null; }
-        return await FilterList(title, Tr("Filter"), filter => Typed.Find(options, describe, filter), describe);
+        // Thousands of names are compared away from the window.
+        return await FilterList(title, Tr("Filter"), filter => options.Length > 500
+            ? Task.Run(() => Typed.Find(options, describe, filter)) : Task.FromResult(Typed.Find(options, describe, filter)), describe);
     }
 
-    private async Task<string?> FilterList(string title, string hint, Func<string,string[]> load, Func<string, (string Name, string Place)>? describe = null)
+    private Task<string?> FilterList(string title, string hint, Func<string, string[]> load) =>
+        FilterList(title, hint, filter => Task.FromResult(load(filter)), null);
+
+    private async Task<string?> FilterList(string title, string hint, Func<string, Task<string[]>> load, Func<string, (string Name, string Place)>? describe)
     {
+        describe ??= option => (option, "");
         var field = new TextBox { PlaceholderText = hint, IsSpellCheckEnabled = false };
-        var choices = new ListView { MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true };
+        var choices = new ListView { MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true, ItemTemplate = (DataTemplate)Shell.Resources["ChoiceRow"] };
         var muted = Themed("MutedBrush");
         var none = new TextBlock { Text = Tr("No results"), Foreground = muted, Visibility = Visibility.Collapsed,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         var area = new Grid();
         area.Children.Add(choices);
         area.Children.Add(none);
-        if (describe != null)
+        string Spoken(string option)
         {
-            choices.ItemTemplate = (DataTemplate)Shell.Resources["ChoiceRow"];
-            choices.ContainerContentChanging += (_, e) =>
-            {
-                if (e.InRecycleQueue || e.Item is not string option || e.ItemContainer.ContentTemplateRoot is not TextBlock row) return;
-                var (name, place) = describe(option);
-                row.Inlines.Clear();
-                row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = name });
-                if (place != "") row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "   " + place, FontSize = 12, Foreground = muted });
-                AutomationProperties.SetName(e.ItemContainer, place == "" ? name : name + "  " + place);
-            };
+            var (name, place) = describe(option);
+            return place == "" ? name : name + "  " + place;
         }
+        choices.ContainerContentChanging += (_, e) =>
+        {
+            if (e.InRecycleQueue || e.Item is not string option || e.ItemContainer.ContentTemplateRoot is not TextBlock row) return;
+            var (name, place) = describe(option);
+            row.Inlines.Clear();
+            row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = name });
+            if (place != "") row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "   " + place, FontSize = 12, Foreground = muted });
+            AutomationProperties.SetName(e.ItemContainer, Spoken(option));
+            HintRow(row, Spoken(option));
+        };
         AutomationProperties.SetName(field, hint);
         AutomationProperties.SetName(choices, title);
         string? chosen = null;
         bool typing = false;
+        int asked = 0;
+        var updating = Task.CompletedTask;
+        // The keyboard stays in the field, so a screen reader is told which row Enter takes.
+        void Say() { if (choices.SelectedItem is string option) Announce(choices, Spoken(option)); }
+        ExpectKeys();
         var result = await Ask(title, Column(field, area), Tr("Select"), init: dialog =>
         {
-            void Update()
+            async Task Update()
             {
                 if (typing) return;
-                choices.ItemsSource = load(field.Text.Trim());
-                choices.SelectedIndex = choices.Items.Count > 0 ? 0 : -1;
-                none.Visibility = Visible(choices.Items.Count == 0);
-                dialog.IsPrimaryButtonEnabled = choices.SelectedIndex >= 0;
+                int ticket = ++asked;
+                // The rows stay until the answer comes.
+                var found = await load(field.Text.Trim());
+                if (ticket != asked || closed) return;
+                var before = choices.SelectedItem as string;
+                choices.ItemsSource = found;
+                choices.SelectedIndex = found.Length > 0 ? 0 : -1;
+                none.Visibility = Visible(found.Length == 0);
+                dialog.IsPrimaryButtonEnabled = found.Length > 0;
                 if (choices.SelectedItem != null) choices.ScrollIntoView(choices.SelectedItem);
+                if (before != null && choices.SelectedItem as string != before) Say();
             }
-            field.TextChanged += (_, _) => Update();
+            void Narrow() => Guard(() => updating = Update());
+            field.TextChanged += (_, _) => Narrow();
             field.TextCompositionStarted += (_, _) => { typing = true; dialog.IsPrimaryButtonEnabled = false; };
-            field.TextCompositionEnded += (_, _) => { typing = false; Update(); };
+            field.TextCompositionEnded += (_, _) => { typing = false; Narrow(); };
             dialog.Tag = FilterTag;
             dialog.DefaultButton = ContentDialogButton.Primary;
-            dialog.Opened += (_, _) => field.Focus(FocusState.Keyboard);
+            dialog.Opened += (_, _) =>
+            {
+                field.Focus(FocusState.Keyboard);
+                if (TakeKeys() is not { Length: > 0 } early) return;
+                field.Text = early + field.Text;
+                field.Select(field.Text.Length, 0);
+            };
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                // Enter can come before the answer about the last letter.
+                if (updating.IsCompleted) return;
+                var deferral = args.GetDeferral();
+                try { await updating; }
+                catch (IOException) { }
+                finally
+                {
+                    args.Cancel = choices.SelectedIndex < 0;
+                    deferral.Complete();
+                }
+            };
             field.KeyDown += (_, e) =>
             {
                 if (typing || choices.Items.Count == 0 || e.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
                 int delta = e.Key == VirtualKey.Down ? 1 : -1;
                 choices.SelectedIndex = (choices.SelectedIndex + delta + choices.Items.Count) % choices.Items.Count;
                 choices.ScrollIntoView(choices.SelectedItem);
+                Say();
                 e.Handled = true;
             };
             choices.ItemClick += (_, e) => { chosen = (string)e.ClickedItem; dialog.Hide(); };
-            Update();
+            Narrow();
         });
+        TakeKeys();
         return chosen ?? (result == ContentDialogResult.Primary ? (string?)choices.SelectedItem : null);
+    }
+
+    // A dialog needs a moment to open. Letters that are typed in it belong to its field and not to the
+    // note, so an unseen field has the keyboard until then.
+    private void ExpectKeys()
+    {
+        if (dialogOpen || composing || closed) return;
+        if (EarlyKeys == null) FindName(nameof(EarlyKeys));
+        EarlyKeys!.Text = "";
+        EarlyKeys.Visibility = Visibility.Visible;
+        EarlyKeys.UpdateLayout();
+        EarlyKeys.Focus(FocusState.Programmatic);
+    }
+    private string TakeKeys()
+    {
+        if (EarlyKeys is not { Visibility: Visibility.Visible }) return "";
+        string typed = EarlyKeys.Text;
+        EarlyKeys.Text = "";
+        bool here = EarlyKeys.FocusState != FocusState.Unfocused;
+        EarlyKeys.Visibility = Visibility.Collapsed;
+        if (here) ReturnFocus();
+        return typed;
+    }
+
+    // A tooltip for a row whose words are cut. The rows of a list are used again for other words.
+    private static void HintRow(TextBlock row, string words)
+    {
+        if (row.Tag == null) row.IsTextTrimmedChanged += (_, _) => ToolTipService.SetToolTip(row, row.IsTextTrimmed ? row.Tag : null);
+        row.Tag = words;
+        ToolTipService.SetToolTip(row, row.IsTextTrimmed ? words : null);
     }
     private void PaletteClick(object sender, RoutedEventArgs e) => Guard(Palette);
     private async Task Palette()

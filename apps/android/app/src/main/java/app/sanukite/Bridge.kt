@@ -71,6 +71,9 @@ class Proposal(data: JSONObject) {
     val after: String = data.getString("after")
 }
 data class Span(val kind: String, override val start: Int, override val end: Int) : MarkRange
+/** A picture, a file or a note that stands in the text. From [name] to [nameEnd] is what a person reads where it cannot be
+ *  shown. */
+data class Embed(override val start: Int, override val end: Int, val name: Int, val nameEnd: Int) : MarkRange
 data class NoteLink(val target: String, override val start: Int, override val end: Int) : MarkRange
 internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
     val path get() = note.path
@@ -86,13 +89,20 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
                      val web: List<NoteLink> = emptyList(), val drawn: List<Span> = emptyList(),
-                     val drawable: List<LiveBlock> = emptyList()) {
+                     val drawable: List<LiveBlock> = emptyList(), val folds: List<Fold> = emptyList()) {
     val styles = MarkIndex(spans)
     val live = MarkIndex(drawn)
     val blocks = MarkIndex(drawable)
     val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
     val addresses = MarkIndex(web)
+    /** The signs of the callouts that fold. The kind is the key of the fold. */
+    val signs = MarkIndex(folds.map { Span(it.key, it.sign, it.sign + 1) })
+    /** What the Tab key reaches in the reading view: links, boxes of tasks and the titles of callouts that fold. */
+    val stops by lazy {
+        (targets + web).map { Span("link", it.start, it.end) } + spans.filter { it.kind == "task" }.map { Span("task", it.end - 3, it.end) } +
+            folds.map { Span("fold", it.title, it.start - 1) }
+    }
     /** The box of the task in a line, as [taskAt] gives it. */
     fun taskIn(text: CharSequence, start: Int, end: Int): Pair<Int, String>? {
         var box = -1
@@ -315,9 +325,19 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             Formula(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("display"),
                 it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
         }
+        val comments = parsed.getJSONArray("comments").objects().map {
+            Span("comment", offsets[it.getInt("start")], offsets[it.getInt("end")])
+        }
+        val embeds = parsed.getJSONArray("embeds").objects().map {
+            val name = it.getJSONObject("name")
+            Embed(offsets[it.getInt("start")], offsets[it.getInt("end")], offsets[name.getInt("start")], offsets[name.getInt("end")])
+        }
+        val folds = foldsOf(text, parsed.getJSONArray("folds").objects().map {
+            Triple(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("closed"))
+        })
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links + web, tables), tables, math, web,
-            liveMarks(text, spans, hidden, links + web), liveBlocks(text, tables, math, links))
+            readingMarks(text, spans, hidden, links + web, tables, embeds, comments), tables, math, web,
+            liveMarks(text, spans, hidden, links + web, embeds), liveBlocks(text, tables, math, links), folds)
     }
 }
 

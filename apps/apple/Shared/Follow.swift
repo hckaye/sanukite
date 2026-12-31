@@ -49,13 +49,16 @@ extension Desk {
               let (range, value) = structure.taskAt(offset, in: source as NSString) else { return false }
         return sourceEditor.tick(range, value)
     }
-    /// The link at the caret, or the task of its line.
+    /// The link at the caret, or the task of its line, or the title of a callout that folds.
     func toggleOrFollow() {
-        editor?.capture()
+        takeWord()
         guard ready, !busy, !composing, panel == nil, annotationsReady else { return }
         let caret = selection.location
         if let link = structure.links.first(where: { $0.start <= caret && caret <= $0.end }) { resolve(link.target) }
         else if let link = structure.web.first(where: { $0.start <= caret && caret <= $0.end }) { open(link) }
         else if let box = structure.box(onLineOf: caret, in: source as NSString) { _ = toggleTask(at: box) }
+        else if let title = structure.callouts.first(where: { $0.title <= caret && caret < $0.body.location }) {
+            (sourceEditor as? Editor.Coordinator)?.turn(title)
+        }
     }
 }

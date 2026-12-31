@@ -12,8 +12,8 @@ struct QuickEntryGate: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onOpenURL { entry = QuickEntry(url: $0) ?? entry }
-            .task(id: Turn(open: phase == .active && desk.ready && !desk.busy && !desk.composing, entry: entry)) {
-                guard phase == .active, desk.ready, !desk.busy, !desk.composing else { return }
+            .task(id: Turn(open: phase == .active && desk.ready && !desk.busy, entry: entry)) {
+                guard phase == .active, desk.ready, !desk.busy else { return }
                 if let next = entry {
                     entry = nil
                     if next == .daily { desk.openDailyNote() } else { desk.startNote() }

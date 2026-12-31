@@ -14,8 +14,17 @@ public sealed partial class Workspace
         try { await Save(finished); }
         catch (Exception error) when (dirty && !composing)
         {
-            Message(Tr("Could not save: {0}", error.Message), InfoBarSeverity.Error, Tr("Save as another note…"), SaveAsAnother);
+            saveProblem = Tr("Could not save: {0}", error.Message);
+            Message(saveProblem, InfoBarSeverity.Error, Tr("Save as another note…"), SaveAsAnother);
         }
+    }
+    // What the notice says about the open note while it cannot be saved. It goes once the note is saved.
+    private string? saveProblem;
+    private void ForgetProblem()
+    {
+        if (saveProblem is not { } words) return;
+        saveProblem = null;
+        CloseNotice(words);
     }
 
     private async Task SaveAsAnother()
@@ -51,7 +60,8 @@ public sealed partial class Workspace
         string reason;
         try
         {
-            await Save().WaitAsync(TimeSpan.FromSeconds(5));
+            // An export holds the files until all are copied. It goes on, and the text waits for it.
+            await (exporting && !closing ? Save() : Save().WaitAsync(TimeSpan.FromSeconds(5)));
             return true;
         }
         catch (Exception error) when (dirty && !composing)
@@ -82,9 +92,11 @@ public sealed partial class Workspace
         if (unsaved is not var (owner, note, reason)) return;
         unsaved = null;
         // Whoever is still on this note goes on with text that is not saved.
-        if (ReferenceEquals(current, note)) dirty = true;
+        bool here = ReferenceEquals(current, note);
+        if (here) dirty = true;
         string words = Tr("Could not save: {0}", reason) + "\n" +
             Tr("Your text is kept as a draft on this device. It is under “Drafts and history”.");
+        if (here) saveProblem = words;
         // In another vault its drafts cannot be seen.
         if (owner == vault) Message(words, InfoBarSeverity.Error, Tr("Review"), Versions);
         else Message(words, InfoBarSeverity.Error);
@@ -139,7 +151,7 @@ public sealed partial class Workspace
         try
         {
             // An open dialog is canceled. Work that goes on gets a few seconds to end.
-            for (int i = 0; i < 100 && (dialogOpen || navigating || savingSettings); ++i)
+            for (int i = 0; i < 100 && (dialogOpen || navigating || savingSettings || exporting); ++i)
             {
                 openDialog?.Hide();
                 await Task.Delay(50);

@@ -10,6 +10,9 @@ private final class NoteTextView: UITextView {
     var resize: ((Int) -> Void)?
     /// Escape goes back one step.
     var escape: (() -> Void)?
+    /// Goes to the next title that folds, or to the one before, or folds it for 0. Only while the text is read.
+    var fold: ((Int) -> Void)?
+    var hasFolds = false
     /// The widest line, or nil where the lines are as wide as the view. The column stands in its middle.
     var column: CGFloat? { didSet { if column != oldValue { setNeedsLayout() } } }
     /// The keyboard or a bar takes a part of the page. It gets the height from before.
@@ -64,7 +67,13 @@ private final class NoteTextView: UITextView {
         guard let desk, desk.canChoose(at: selectedRange) else {
             let back = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(goBack))
             back.wantsPriorityOverSystemBehavior = true
-            return own + [back]
+            guard !isEditable, hasFolds else { return own + [back] }
+            let folds: [(String, UIKeyModifierFlags, Int)] = [("\t", [], 1), ("\t", .shift, -1), ("\r", [], 0), (" ", [], 0)]
+            return own + [back] + folds.map { input, flags, step -> UIKeyCommand in
+                let command = UIKeyCommand(title: "", action: #selector(foldKey(_:)), input: input, modifierFlags: flags, propertyList: step)
+                command.wantsPriorityOverSystemBehavior = true
+                return command
+            }
         }
         let keys = [(UIKeyCommand.inputDownArrow, #selector(chooseNext)), (UIKeyCommand.inputUpArrow, #selector(choosePrevious)),
                     ("\r", #selector(acceptChosen)), (UIKeyCommand.inputEscape, #selector(closeCandidates))]
@@ -101,6 +110,9 @@ private final class NoteTextView: UITextView {
     @objc private func acceptChosen() { _ = desk?.completeChosen(at: selectedRange) }
     @objc private func closeCandidates() { desk?.dismissMatching() }
     @objc private func goBack() { escape?() }
+    @objc private func foldKey(_ command: UIKeyCommand) {
+        if let step = command.propertyList as? Int { fold?(step) }
+    }
 }
 
 extension NoteTextView: NotePage {
@@ -133,6 +145,9 @@ struct Editor: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.delegate = context.coordinator
         editor.addGestureRecognizer(tap)
+        context.coordinator.arrowTap.addTarget(context.coordinator, action: #selector(Coordinator.arrowTapped(_:)))
+        context.coordinator.arrowTap.delegate = context.coordinator
+        editor.addGestureRecognizer(context.coordinator.arrowTap)
         editor.font = preferences.typography.font
         editor.adjustsFontForContentSizeCategory = true
         editor.isFindInteractionEnabled = true
@@ -145,6 +160,9 @@ struct Editor: UIViewRepresentable {
         editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 32, right: 18)
         editor.shrunk = { [weak coordinator = context.coordinator] in coordinator?.shrunk(from: $0) }
         editor.escape = { [weak coordinator = context.coordinator] in coordinator?.stepBack() }
+        editor.fold = { [weak coordinator = context.coordinator] step in
+            if step == 0 { _ = coordinator?.turnChosenFold() } else { _ = coordinator?.stepFold(step) }
+        }
         if preview { desk.scrolling.preview = context.coordinator } else { desk.editor?.capture() }
         context.coordinator.view = editor
         context.coordinator.hold.page = editor
@@ -166,6 +184,7 @@ struct Editor: UIViewRepresentable {
         coordinator.capture()
         coordinator.scrollTask?.cancel()
         coordinator.moveTask?.cancel()
+        coordinator.stopSearch()
         coordinator.hold.release()
         editor.delegate = nil
     }
@@ -228,6 +247,7 @@ struct Editor: UIViewRepresentable {
             coordinator.mode = desk.mode
             coordinator.lastPaint = desk.paint
             coordinator.decorate(keepingCaret: writes)
+            coordinator.offerFolds()
         }
     }
     /// The reading view beside the text. It follows each pause in the typing.
@@ -248,6 +268,7 @@ struct Editor: UIViewRepresentable {
         if moved || switched { coordinator.hold.land(desk, reading: reading, newText: switched) }
         else if let place { coordinator.hold.stay(place, reading: reading, enough: 8) }
         coordinator.decorate()
+        coordinator.offerFolds()
     }
     @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIDropInteractionDelegate,
                                         EditorLink, JournalView {
@@ -273,6 +294,17 @@ struct Editor: UIViewRepresentable {
         let hold = PageHold()
         private var revealed = LiveReveal.nothing
         private var revealTask: Task<Void, Never>?
+        /// The match that the search bar of the system shows, in the text of the view.
+        private var match: NSRange?
+        private var searchTask: Task<Void, Never>?
+        /// The places of the words that are looked for, with the state that they were looked up for.
+        private var matches: (key: SearchKey, places: [NSRange])?
+        private struct SearchKey: Equatable {
+            let words: String
+            let count, note, length: Int
+        }
+        /// Takes a tap on the arrow of a title, before the text view brings the caret there.
+        let arrowTap = UITapGestureRecognizer()
         /// The attributes of plain text.
         private var plain: [NSAttributedString.Key: Any]?
         /// The drawn block under the finger, as it was when the finger came down.
@@ -322,6 +354,8 @@ struct Editor: UIViewRepresentable {
                 desk.dismissMatching()
             }
             turnMarks()
+            // The search bar of the system may have taken the keyboard.
+            followSearch()
         }
         /// The line that is written does not go under the keyboard or a bar that comes up below it.
         func shrunk(from before: CGFloat) {
@@ -331,17 +365,32 @@ struct Editor: UIViewRepresentable {
             if below >= 0, below < before { Task { [weak self] in self?.hold.followCaret() } }
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let view else { return false }
+            if gestureRecognizer === arrowTap {
+                return mode == .live && view.markedTextRange == nil && callout(at: touch.location(in: view)) != nil
+            }
             landing = nil
             pressed = nil
-            guard let view else { return false }
-            if mode == .live, !preview, reading == nil, desk.editor === self, document == desk.document, desk.annotationsReady {
+            if document == desk.document, desk.annotationsReady,
+               mode == .read || (mode == .live && !preview && reading == nil && desk.editor === self) {
                 pressed = hold.page?.block(at: touch.location(in: view))
             }
             return (preview || desk.mode != .source) && view.markedTextRange == nil && view.selectedRange.length == 0 &&
                 desk.annotationsReady && !desk.busy
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            gestureRecognizer !== arrowTap && otherGestureRecognizer !== arrowTap
+        }
+        // Otherwise the caret would come to the title, and open what is to be folded.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            gestureRecognizer === arrowTap
+        }
+        @objc func arrowTapped(_ tap: UITapGestureRecognizer) {
+            guard let view, !desk.busy, desk.panel == nil, let callout = callout(at: tap.location(in: view)) else { return }
+            turn(callout)
+        }
         @objc func tapped(_ tap: UITapGestureRecognizer) {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
                   desk.annotationsReady, view.markedTextRange == nil, view.selectedRange.length == 0 else { return }
@@ -351,7 +400,9 @@ struct Editor: UIViewRepresentable {
             // A link in a drawn table opens, like the others. A picture or a note shows its source.
             let index = hit?.wraps == true ? hit?.index : character(at: tap.location(in: view))
             if hit?.table != false, let index, follow(index) { return }
-            if let hit { land(hit) }
+            if mode == .read {
+                if let callout = callout(at: tap.location(in: view)) { turn(callout) }
+            } else if let hit { land(hit) }
         }
         private func character(at point: CGPoint) -> Int? {
             guard let view, let character = view.characterRange(at: point),
@@ -481,6 +532,48 @@ struct Editor: UIViewRepresentable {
             guard let reading else { return place }
             return PageSpot(line: reading.sourceRange(NSRange(location: place.line, length: 0)).location, below: place.below)
         }
+        func takeWord() {
+            guard reading == nil, let view, !applying, view.markedTextRange != nil else { return }
+            // The keyboard hears that its word is a part of the text now.
+            view.inputDelegate?.selectionWillChange(view)
+            view.unmarkText()
+            view.inputDelegate?.selectionDidChange(view)
+            guard document == desk.document, desk.sourceEditor === self else { return }
+            buffer.changed(desk, in: view.textStorage, marked: view.markedTextRange != nil)
+            buffer.capture(desk, in: view.textStorage, marked: view.markedTextRange != nil)
+        }
+        var chosen: NSRange {
+            get { view?.selectedRange ?? NSRange(location: 0, length: 0) }
+            set {
+                guard let view, NSMaxRange(newValue) <= view.textStorage.length else { return }
+                view.selectedRange = newValue
+            }
+        }
+        func nameActions(_ items: [(name: String, act: () -> Bool)]) {
+            (view as? NoteTextView)?.hasFolds = !items.isEmpty
+            guard let view, !items.isEmpty || view.accessibilityCustomActions?.isEmpty == false else { return }
+            view.accessibilityCustomActions = items.map { item in UIAccessibilityCustomAction(name: item.name) { _ in item.act() } }
+        }
+        func take(_ change: TextMove) -> Bool {
+            guard reading == nil, let view, !applying, document == desk.document, view.markedTextRange == nil,
+                  NSMaxRange(change.range) <= view.textStorage.length else { return false }
+            let place = hold.target ?? hold.page?.spot(withCaret: mode != .read)
+            let selection = change.place(view.selectedRange), editable = view.isEditable
+            applying = true
+            if !editable { view.isEditable = true }
+            view.selectedRange = change.range
+            if change.replacement.isEmpty {
+                if change.range.length > 0 { view.deleteBackward() }
+            } else { view.insertText(change.replacement) }
+            if NSMaxRange(selection) <= view.textStorage.length { view.selectedRange = selection }
+            if !editable { view.isEditable = false }
+            applying = false
+            desk.selection = view.selectedRange
+            desk.changed()
+            buffer.capture(desk, in: view.textStorage, marked: false)
+            if let place { hold.stay(change.place(place), reading: nil, enough: 8) }
+            return true
+        }
         func capture() {
             guard let view, !applying, document == desk.document, desk.editor === self else { return }
             desk.selection = reading?.sourceRange(view.selectedRange) ?? view.selectedRange
@@ -545,10 +638,12 @@ struct Editor: UIViewRepresentable {
             return true
         }
         func undo() {
+            takeWord()
             guard desk.editable, let view, view.markedTextRange == nil else { return }
             view.undoManager?.undo()
         }
         func redo() {
+            takeWord()
             guard desk.editable, let view, view.markedTextRange == nil else { return }
             view.undoManager?.redo()
         }
@@ -557,6 +652,7 @@ struct Editor: UIViewRepresentable {
             guard let view, view.markedTextRange == nil else { return }
             focus()
             view.findInteraction?.presentFindNavigator(showingReplace: replace)
+            followSearch()
         }
         func stepBack() {
             if let search = view?.findInteraction, search.isFindNavigatorVisible {
@@ -569,10 +665,70 @@ struct Editor: UIViewRepresentable {
             guard let search = view?.findInteraction, search.isFindNavigatorVisible else { find(replace: false); return }
             if step > 0 { search.findNext() } else { search.findPrevious() }
         }
+        /// The system does not tell which match it shows, and what is drawn hides the words under it. So this looks for
+        /// the place as long as the search bar is there, and opens what is drawn or folded over it.
+        private func followSearch() {
+            guard !preview, searchTask == nil else { return }
+            searchTask = Task { [weak self] in
+                // The bar comes a moment after the keyboard went to it.
+                try? await Task.sleep(for: .milliseconds(400))
+                while self?.searches == true, !Task.isCancelled {
+                    self?.showMatch()
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.searchTask = nil
+                self.matches = nil
+                guard self.match != nil else { return }
+                self.match = nil
+                self.showMarks()
+            }
+        }
+        func stopSearch() {
+            searchTask?.cancel()
+            searchTask = nil
+        }
+        private var searches: Bool { view?.findInteraction?.isFindNavigatorVisible == true }
+        private func showMatch() {
+            guard let view, !applying, document == desk.document, desk.looksReady, let search = view.findInteraction,
+                  let session = search.activeFindSession else { return }
+            let words = search.searchText ?? "", index = session.highlightedResultIndex
+            let text = view.textStorage.mutableString
+            let key = SearchKey(words: words, count: session.resultCount, note: desk.textGeneration, length: text.length)
+            if matches?.key != key { matches = (key, Self.places(of: words, count: key.count, in: text)) }
+            guard let places = matches?.places else { return }
+            let next = places.indices.contains(index) ? places[index] : nil
+            guard next != match else { return }
+            match = next
+            guard let next else { showMarks(); return }
+            let place = reading?.sourceRange(next).location ?? next.location
+            if mode == .read {
+                if desk.unfold(around: place) { desk.paint += 1 } else { return }
+            } else { showMarks() }
+            hold.hold(next.location, .show)
+        }
+        /// Where the words stand. The bar does not say how it compares letters, so the number of its matches tells.
+        static func places(of words: String, count: Int, in text: NSString) -> [NSRange] {
+            guard !words.isEmpty, count > 0 else { return [] }
+            let ways: [NSString.CompareOptions] = [[.caseInsensitive], [.caseInsensitive, .diacriticInsensitive],
+                                                   [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], []]
+            for way in ways {
+                var found: [NSRange] = [], rest = NSRange(location: 0, length: text.length)
+                while found.count <= count {
+                    let next = text.range(of: words, options: way, range: rest)
+                    guard next.location != NSNotFound, next.length > 0 else { break }
+                    found.append(next)
+                    rest = NSRange(location: NSMaxRange(next), length: text.length - NSMaxRange(next))
+                }
+                if found.count == count { return found }
+            }
+            return []
+        }
         /// What live preview shows as it is written, or nil in the other views. Without the keyboard
-        /// no line has a caret that could be seen.
-        private func reveal() -> LiveReveal? {
+        /// no line has a caret that could be seen. The search bar brings its matches to light.
+        func reveal() -> LiveReveal? {
             guard mode == .live, !preview, reading == nil, let view else { return nil }
+            if let match, searches { return LiveReveal(match, in: view.textStorage.mutableString, of: desk.structure) }
             guard view.isFirstResponder else { return .nothing }
             return settled(LiveReveal(view.selectedRange, in: view.textStorage.mutableString, of: desk.structure))
         }
@@ -599,8 +755,8 @@ struct Editor: UIViewRepresentable {
         private func showMarks() {
             guard let view, !applying, view.markedTextRange == nil, !desk.composing, document == desk.document,
                   desk.looksReady, let next = reveal(), next != revealed else { return }
-            let storage = view.textStorage
-            let parts = [NSIntersectionRange(revealed.lines, NSRange(location: 0, length: storage.length)), next.lines].map(painted.clip)
+            let storage = view.textStorage, all = NSRange(location: 0, length: storage.length)
+            let parts = LookChange.joined(LiveReveal.parts(from: revealed, to: next).map { painted.clip(NSIntersectionRange($0, all)) })
             revealed = next
             applying = true
             defer { applying = false }
@@ -657,7 +813,8 @@ struct Editor: UIViewRepresentable {
                                          width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding,
                                          formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
                                          picture: { [desk] in desk.picture($0, room: $1) },
-                                         note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) })
+                                         note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) },
+                                         folded: { [desk] in desk.isClosed($0) })
             self.plain = plain
             // While somebody types, this comes with every key and seldom changes.
             if !(view.typingAttributes as NSDictionary).isEqual(plain as NSDictionary) { view.typingAttributes = plain }

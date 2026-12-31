@@ -77,6 +77,10 @@ fn lists_have_markers_and_depth() {
     // Four spaces are more than an item needs here.
     assert_eq!(spans("- a\n    - b\n", "bullet"), ["-", "-"]);
     assert_eq!(spans("10) a\n", "number"), ["10)"]);
+    // Obsidian indents with a tab.
+    let tabs = "- a\n\t- b\n\t\t- c\n\t- [ ] d\n1. e\n\t1. f\n";
+    assert_eq!(spans(tabs, "bullet"), ["-", "-", "-"]);
+    assert_eq!(read(tabs), "- a\n- b\n- c\n[ ] d\n1. e\n1. f\n");
 }
 
 #[test]

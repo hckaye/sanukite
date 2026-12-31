@@ -40,7 +40,6 @@
   "Automatic": "自動",
   "Awaiting sync approval": "同期の承認待ち",
   "Back": "戻る",
-  "Back to list": "一覧に戻る",
   "Back to suggested changes": "変更の提案に戻る",
   "Background sync": "バックグラウンド同期",
   "Backlinks ({0})": "バックリンク（{0}）",
@@ -233,6 +232,7 @@
   "High": "高",
   "Horizontal line": "区切り線",
   "I saved the recovery key in a separate, secure location": "復旧キーを別の安全な場所に保管しました",
+  "Image not found.": "画像がありません。",
   "Import a copy": "コピーを取り込む",
   "Import last folder again": "前回のフォルダーを再度取り込む",
   "Import paused while editing.": "編集中のため、取り込みを保留しました。",
@@ -352,7 +352,6 @@
   "Not enough space for split view.": "分割表示にはウィンドウの幅が足りません。",
   "Not in the PDF: {0}": "PDF に入らなかった画像：{0}",
   "Not saved · {0}": "未保存 · {0}",
-  "Note deleted": "削除済み",
   "Note deleted. Choose an earlier version.": "削除済みです。以前の版を選んでください。",
   "Note name or alias": "ノート名または別名",
   "Note not found.": "ノートが見つかりません。",
@@ -373,6 +372,7 @@
   "Open folder": "フォルダーを開く",
   "Open folder…": "フォルダーを開く…",
   "Open in another app": "別のアプリで開く",
+  "Open link": "リンクを開く",
   "Open note": "ノートを開く",
   "Open source": "ソースを開く",
   "Open tasks in selection": "選択範囲の未完了タスク",
@@ -494,7 +494,6 @@
   "Search shortcuts": "ショートカットを検索",
   "Search tags": "タグを検索",
   "Search timed out": "検索がタイムアウトしました",
-  "Searching…": "検索中…",
   "Select or clear all": "すべて選択／解除",
   "Select some text.": "テキストを選択してください。",
   "Select the changes again.": "提案を選び直してください。",
@@ -661,5 +660,6 @@
   "{0} · {1}": "{0}件 · {1}",
   "{0}: {1}": "{0}　{1}",
   "{0}–{1}": "{0}–{1}件",
-  "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。"
+  "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
+  "“{0}” was deleted.": "「{0}」は削除されました。"
 }

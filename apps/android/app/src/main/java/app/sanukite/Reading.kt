@@ -27,6 +27,7 @@ import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import java.util.Locale
 import kotlin.math.ceil
 
 /* The reading view changes only how the source is measured and drawn. Every character stays in the
@@ -48,6 +49,7 @@ internal fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it < 0) lengt
 /** Kinds of the parser that say how a line is laid out. Live preview draws some of them in its own way. */
 fun inlineStyle(kind: String) = kind != "bullet" && kind != "number" && kind != "rule" && kind != "block" &&
     kind != "footnote" && kind != "continued" && kind != "properties" && kind != "property" &&
+    kind != "comment" && kind != "titlecase" &&
     !kind.startsWith("item") && !kind.startsWith("code-") && !kind.startsWith("callout-")
 
 private val CALLOUTS = listOf("blue", "teal", "green", "orange", "red", "purple", "gray").map { "callout-$it" }
@@ -79,9 +81,21 @@ private fun propertyMarks(spans: List<Span>, hidden: List<Span>, live: Boolean):
 /** The words of a callout are no quotation. */
 private fun quotes(span: Span, callouts: List<Span>) = callouts.none { it.start <= span.start && span.start < it.end }
 
-/** Everything the reading view paints outside of tables, with layout given for whole lines. */
-fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>,
-                 tables: List<NoteTable>): List<Span> {
+/** Around the name of what is embedded there are only signs. The [links] tell a picture, whose last signs are a "tail":
+ *  words can stand there when the picture is missing. */
+private fun embedMarks(embeds: List<Embed>, links: List<NoteLink>): List<Span> {
+    if (embeds.isEmpty()) return emptyList()
+    val targets = links.associate { it.start to it.target }
+    return embeds.flatMap {
+        val picture = linkExtension(targets[it.start].orEmpty()) in PREVIEW_IMAGES
+        listOf(Span("hidden", it.start, it.name), Span(if (picture) "tail" else "hidden", it.nameEnd, it.end))
+    }.filter { it.start < it.end }
+}
+
+/** Everything the reading view paints outside of tables, with layout given for whole lines. It leaves out the
+ *  [comments], and shows the name of [embeds] until something else takes their place. */
+fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>, tables: List<NoteTable>,
+                 embeds: List<Embed> = emptyList(), comments: List<Span> = emptyList()): List<Span> {
     val (spans, hidden) = propertyMarks(all, left, live = false)
     val covered = MarkIndex(tables)
     val result = ArrayList<Span>(spans.size + hidden.size)
@@ -92,7 +106,8 @@ fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<No
     for (span in spans) {
         if (covered.at(span.start) != null) continue
         when (span.kind) {
-            "callout-title", in CALLOUTS -> Unit
+            "callout-title", "comment", in CALLOUTS -> Unit
+            "titlecase" -> add("capital", span.start, span.start + 1)
             "bullet", "number" -> {
                 line("hang", span.start)
                 if (span.kind == "bullet") result.add(span)
@@ -110,14 +125,19 @@ fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<No
             else -> result.add(span)
         }
     }
-    hidden.filterTo(result) { covered.at(it.start) == null }
+    (hidden + embedMarks(embeds, links)).filterTo(result) { covered.at(it.start) == null }
+    for (part in comments) if (covered.at(part.start) == null) {
+        val lines = part.start == text.lineStart(part.start) && (part.end == text.length || text[part.end - 1] == '\n')
+        if (lines) result.addAll(goneMarks(text, part.start, part.end)) else add("hidden", part.start, part.end)
+    }
     for (link in links) if (covered.at(link.start) == null) add("underline", link.start, link.end)
     return result.sortedBy { it.start }
 }
 
 /** Everything live preview paints. Marks are kinds of their own: "hidden", the "lead" before a box, and the drawn
  *  bullets, boxes and lines. The view leaves them out where the caret is. */
-fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>): List<Span> {
+fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>,
+              embeds: List<Embed> = emptyList()): List<Span> {
     val (spans, hidden) = propertyMarks(all, left, live = true)
     val result = ArrayList<Span>(spans.size + hidden.size)
     fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
@@ -126,7 +146,8 @@ fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteL
     val callouts = spans.filter { it.kind in CALLOUTS }
     result.addAll(calloutMarks(text, spans))
     for (span in spans) when (span.kind) {
-        "bullet", "rule", "block", "footnote", "properties", "property" -> result.add(span)
+        "bullet", "rule", "block", "footnote", "properties", "property", "comment" -> result.add(span)
+        "titlecase" -> add("capital", span.start, span.start + 1)
         "task" -> {
             result.add(span)
             val box = (span.end - 3).coerceAtLeast(span.start)
@@ -157,6 +178,7 @@ fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteL
         if (start < end && start == line && (start until text.lineEnd(start)).all { text[it] in "=- \t" } && headings.at(start) != null) continue
         add("hidden", start, end)
     }
+    result.addAll(embedMarks(embeds, links))
     for (link in links) add("underline", link.start, link.end)
     return result.sortedBy { it.start }
 }
@@ -164,11 +186,38 @@ fun liveMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteL
 /** The share of the text colour, of 255, that a line of a table or a rule has. It gives a contrast of 3:1 on both pages. */
 private const val LINE = 140
 
-/** Leaves out a delimiter without taking it from the text. */
-internal class HiddenSpan : ReplacementSpan() {
+/** Leaves out a delimiter without taking it from the text. What it [says] is for a screen reader. */
+internal class HiddenSpan(says: String? = null) : ReplacementSpan() {
+    init { if (Build.VERSION.SDK_INT >= 30 && says != null) contentDescription = says }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) = 0
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
                       top: Int, y: Int, bottom: Int, paint: Paint) = Unit
+}
+
+/** The colour that the text has at a place. Android gives a drawing the looks of the text, but not its colour. */
+private fun Paint.inkAt(text: CharSequence, start: Int, end: Int): Paint {
+    val ink = (text as? Spanned)?.getSpans(start, end, ForegroundColorSpan::class.java)?.lastOrNull() ?: return this
+    return Paint(this).apply { color = ink.foregroundColor }
+}
+
+/** A letter that is written small and shown large. */
+internal class CapitalSpan : ReplacementSpan() {
+    private fun letter(text: CharSequence, start: Int, end: Int) = text.subSequence(start, end).toString().uppercase(Locale.ROOT)
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) =
+        ceil(paint.measureText(letter(text, start, end))).toInt()
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) =
+        canvas.drawText(letter(text, start, end), x, y.toFloat(), paint.inkAt(text, start, end))
+}
+
+/** Says something in a [color] of its own in the place of a marker. */
+internal class WordsSpan(private val words: String, private val color: Int) : ReplacementSpan() {
+    init { if (Build.VERSION.SDK_INT >= 30) contentDescription = words }
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) =
+        ceil(paint.measureText(words)).toInt()
+    override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
+                      top: Int, y: Int, bottom: Int, paint: Paint) =
+        canvas.drawText(words, x, y.toFloat(), Paint(paint).also { it.color = color })
 }
 
 /** Draws something else in the place of a marker. With [keeps], it is no narrower than the source, so that the line
@@ -180,7 +229,8 @@ internal class GlyphSpan(private val glyph: String, private val keeps: Boolean =
     }
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
                       top: Int, y: Int, bottom: Int, paint: Paint) =
-        canvas.drawText(glyph, x + (getSize(paint, text, start, end, null) - paint.measureText(glyph)) / 2, y.toFloat(), paint)
+        canvas.drawText(glyph, x + (getSize(paint, text, start, end, null) - paint.measureText(glyph)) / 2, y.toFloat(),
+            paint.inkAt(text, start, end))
 }
 
 internal class RuleSpan(private val width: () -> Int, private val thickness: Float) : ReplacementSpan() {
@@ -233,9 +283,15 @@ internal class Pen(private val accent: Int, private val muted: Int, private val 
         "code" -> listOf(TypefaceSpan(code), BackgroundColorSpan(0x2283A595))
         "mark" -> listOf(MarkSpan(markGround(dark), density, page))
         "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
-        "missing", "property" -> listOf(ForegroundColorSpan(muted))
+        "missing", "property", "comment" -> listOf(ForegroundColorSpan(muted))
         "underline" -> listOf(UnderlineSpan())
-        "hidden", "lead" -> listOf(HiddenSpan())
+        "hidden", "lead", "tail" -> listOf(HiddenSpan())
+        "absent" -> listOf(WordsSpan("  " + tr("Image not found."), muted))
+        "capital" -> listOf(CapitalSpan())
+        "gone" -> listOf(GoneSpan())
+        "sign-open" -> listOf(HiddenSpan(tr("Expanded") + " "))
+        "sign-closed" -> listOf(HiddenSpan(tr("Collapsed") + " "))
+        "fold-open", "fold-closed" -> listOf(ArrowSpan(muted, density, kind == "fold-closed"))
         "spent" -> listOf(SpentLineSpan())
         "bullet" -> listOf(GlyphSpan("•", live))
         "unchecked" -> listOf(GlyphSpan("☐", live), ForegroundColorSpan(accent))
@@ -402,6 +458,7 @@ internal class TableLayout(private val look: TableLook, base: TextPaint, private
                 "italic" -> mark(StyleSpan(Typeface.ITALIC))
                 "strike" -> mark(StrikethroughSpan())
                 "code" -> mark(TypefaceSpan(code))
+                "underline" -> mark(UnderlineSpan())
                 "mark" -> mark(MarkSpan(markGround(lightInk(body.color)), body.density) { null })
             }
             if (piece.leads) mark(Link(piece))
@@ -409,7 +466,7 @@ internal class TableLayout(private val look: TableLook, base: TextPaint, private
         return words
     }
     fun height(row: Int) = ceil((cells[row].maxOf { it.height } + padding * 2) * zoom).toInt()
-    fun words(row: Int) = look.rows[row].joinToString(", ") { it.text.trim() }
+    fun words(row: Int) = look.rows[row].joinToString(", ") { it.text.trim().replace('\n', ' ') }
     /** The column at a place, or the nearest one. */
     fun columnAt(x: Int): Int {
         var edge = 0f

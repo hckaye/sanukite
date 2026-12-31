@@ -97,6 +97,7 @@
   "Choose another folder.": "別のフォルダーを選んでください。",
   "Choose the folder again.": "フォルダーを選び直してください。",
   "Choose: {0}": "選択：{0}",
+  "Clear Search": "検索をクリア",
   "Close": "閉じる",
   "Close Other Tabs": "他のタブを閉じる",
   "Close Tab": "タブを閉じる",
@@ -220,6 +221,7 @@
   "History on Sanukite Sync…": "Sanukite Sync の履歴…",
   "Horizontal Line": "区切り線",
   "I saved a copy of the recovery key.": "復旧キーを保存しました。",
+  "Image not found.": "画像がありません。",
   "In Sanukite on this device": "この端末の Sanukite の中",
   "In the Files app": "「ファイル」アプリの中",
   "Include Unlinked Notes": "リンクのないノートを含める",
@@ -315,7 +317,6 @@
   "Not saved · {0}": "未保存 · {0}",
   "Note": "ノート",
   "Note Body": "Markdown 本文",
-  "Note deleted": "削除済み",
   "Note not found.": "ノートが見つかりません。",
   "Notes": "ノート",
   "Notes and attachments are sent to the provider. GitHub retains their history.": "ノートと添付を同期先に送信します。GitHub では変更履歴も残ります。",
@@ -621,10 +622,13 @@
   "{0} · Renews automatically. Cancel in Manage Subscription. Downloads remain available for 30 days after expiry. Backups expire within the following 30 days.": "{0} · 自動更新。解約は「契約を管理」から行えます。満了後30日間は受信でき、その後30日以内にバックアップも削除します。",
   "{0} · Renews automatically. Cancel in the App Store. Data is deleted 30 days after expiry. Backups expire within the following 30 days.": "{0} · 自動更新。解約は App Store で行えます。満了から30日後にデータを削除し、さらに30日以内にバックアップも削除します。",
   "{0} · {1}": "{0}件 · {1}",
+  "{0}, collapsed": "{0}、折りたたみ",
+  "{0}, expanded": "{0}、展開",
   "{0}, open now": "{0}、開いています",
   "{0}, pinned": "{0}、固定",
   "{0}–{1}": "{0}–{1}件",
   "“Restore Deleted Notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
   "“{0}” could not be saved ({1}). Your text is kept in the scratchpad.": "「{0}」を保存できませんでした（{1}）。書いた文章は、一時ノートに残っています。",
-  "“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.": "「{0}」を保存できませんでした（{1}）。書いた文章は残っています。「下書きと履歴」から戻せます。"
+  "“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.": "「{0}」を保存できませんでした（{1}）。書いた文章は残っています。「下書きと履歴」から戻せます。",
+  "“{0}” was deleted.": "「{0}」は削除されました。"
 }

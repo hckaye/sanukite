@@ -115,7 +115,7 @@ class NamesTest {
             onMain { desk.go("$name/一覧.md") }
             until("the note") { onMain { desk.note.path == "$name/一覧.md" && desk.structure.links.isNotEmpty() } }
 
-            val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 800
+            val wide = instrumentation.targetContext.resources.configuration.run { isWide(screenWidthDp, screenHeightDp) }
             look("window", tr(if (wide) "Sidebar" else "Notes"), tr("Commands"), tr("Markdown body"),
                 tr("Back"), tr("Search"), tr("New note"), tr("Outline and links"), tr("Settings"))
             onMain { desk.refreshLibrary() }
@@ -146,7 +146,7 @@ class NamesTest {
             panel(Panel.AI, tr("Endpoint URL"), tr("API key (optional)"), tr("Model ID"), tr("Fetch models"), tr("Save"))
             panel(Panel.COMMANDS, tr("Search commands"), tr("New tab"), tr("Open today’s note"), tr("Bookmarks"),
                 tr("Insert template…"), tr("Unlinked mentions"), tr("Next match"), tr("Horizontal line"), tr("Insert link"),
-                tr("Attach file…"), tr("Add photo…"), tr("Toggle task"), tr("Save"), tr("Rename…"), tr("Copy path"),
+                tr("Attach file…"), tr("Add photo…"), tr("Toggle task"), tr("Undo"), tr("Save"), tr("Rename…"), tr("Copy path"),
                 tr("Delete…"), tr("All open tabs"), tr("Reading view"), tr("Default text size"), tr("Switch vault…"),
                 tr("Sync and conflicts"), tr("Approval history"), tr("AI settings"), tr("About Sanukite"))
             // Other tests leave Vaults behind.

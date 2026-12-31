@@ -131,24 +131,43 @@ struct NotePathPicker: View {
     var folders: [String]?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    /// The names that fit, and the words that they belong to.
+    @State private var matches: [String] = []
+    @State private var answered: String?
 
     var body: some View {
-        let matches = found
         List {
             if query.isEmpty { row("") }
             ForEach(matches, id: \.self) { row($0) }
         }
         .overlay {
-            if matches.isEmpty && desk.indexing { ProgressView() }
+            if matches.isEmpty && (desk.indexing || answered == nil) { ProgressView() }
             else if matches.isEmpty && !query.isEmpty { EmptyLine(tr("No results")) }
         }
         .searchable(text: $query, prompt: Text(tr("Search")))
-        .onSubmit(of: .search) { if !query.isEmpty, let first = found.first { choose(first) } }
+        .onSubmit(of: .search) {
+            let words = query
+            guard !words.isEmpty else { return }
+            Task { @MainActor in
+                var names = matches
+                if answered != words { names = await found(words) }
+                if let first = names.first, words == query { choose(first) }
+            }
+        }
+        .task(id: [query, desk.syncID.uuidString, String(desk.indexing)]) {
+            let words = query, names = await found(words)
+            guard !Task.isCancelled else { return }
+            matches = names
+            answered = words
+        }
     }
-    private var found: [String] {
-        let filter = CommandFilter(query)
-        if notes { return filter.notes(desk.tree.notes, most: filter.isEmpty ? .max : 100) }
-        return filter.sorted(folders ?? desk.tree.folders) { filter.rank(($0 as NSString).lastPathComponent, $0) }
+    /// A vault can have thousands of names, so they are compared away from the main thread.
+    private func found(_ words: String) async -> [String] {
+        let filter = CommandFilter(words), tree = desk.tree, folders = self.folders ?? tree.folders, notes = self.notes
+        return await Task.detached(priority: .userInitiated) { () -> [String] in
+            if notes { return filter.notes(tree.notes, most: filter.isEmpty ? .max : 100) }
+            return filter.sorted(folders) { filter.rank(($0 as NSString).lastPathComponent, $0) }
+        }.value
     }
     private func choose(_ path: String) {
         selection = path

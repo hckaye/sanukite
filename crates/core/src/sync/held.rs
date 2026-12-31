@@ -380,6 +380,16 @@ pub(super) fn local_copy(path: &str, entry: &str) -> String {
     )
 }
 
+pub(super) fn other_copy(path: &str, entry: &str) -> String {
+    let (prefix, ext) = path.rsplit_once('.').unwrap_or((path, "md"));
+    crate::tr!(
+        "{0} (other device {1}).{2}",
+        prefix,
+        &entry[entry.len() - 8..],
+        ext
+    )
+}
+
 fn only_folders(path: &std::path::Path) -> bool {
     std::fs::read_dir(path).is_ok_and(|mut entries| {
         entries.all(|entry| {

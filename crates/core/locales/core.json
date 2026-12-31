@@ -264,5 +264,6 @@
   "Version not found in history.": "指定の版は履歴にありません",
   "Wait for the response to finish.": "応答を受信中です",
   "{0} (local {1}).{2}": "{0} (端末版 {1}).{2}",
+  "{0} (other device {1}).{2}": "{0} (ほかの端末版 {1}).{2}",
   "{0} CLI not found. Install it and sign in.": "{0} CLIが見つかりません。インストール後にログインしてください"
 }

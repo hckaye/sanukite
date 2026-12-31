@@ -23,6 +23,30 @@
                 <data android:scheme="${applicationId}.oauth" android:host="callback"/>
             </intent-filter>
         </activity>
+        <!-- Its own empty task, so that a share never opens a second editor inside the other app. -->
+        <activity android:name=".ShareActivity" android:exported="true" android:label="${appLabel}"
+            android:theme="@style/ShareTheme" android:taskAffinity="" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="image/*"/>
+                <data android:mimeType="application/pdf"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="image/*"/>
+                <data android:mimeType="application/pdf"/>
+            </intent-filter>
+        </activity>
+        <receiver android:name=".QuickNoteWidget" android:exported="false" android:label="@string/new_note">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/quick_note"/>
+        </receiver>
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.attachments"
             android:exported="false" android:grantUriPermissions="true">

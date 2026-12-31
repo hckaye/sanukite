@@ -5,4 +5,15 @@
       <item name="android:fontFamily">sans</item>
       <item name="android:colorAccent">#215F52</item>
   </style>
+  <!-- Shows nothing while shared content is copied. -->
+  <style name="ShareTheme" parent="@android:style/Theme.Translucent.NoTitleBar" />
+  <style name="QuickNoteButton">
+      <item name="android:layout_width">0dp</item>
+      <item name="android:layout_height">match_parent</item>
+      <item name="android:layout_weight">1</item>
+      <item name="android:gravity">center</item>
+      <item name="android:maxLines">1</item>
+      <item name="android:ellipsize">end</item>
+      <item name="android:textSize">15sp</item>
+  </style>
 </resources>

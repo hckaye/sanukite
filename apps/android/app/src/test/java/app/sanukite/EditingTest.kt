@@ -184,3 +184,25 @@ class ReadingTest {
         assertEquals(true, fitColumns(List(12) { 90 }, 300, 60).sum() <= 300)
     }
 }
+
+class SharedNoteTest {
+    @Test fun aSharedPageBecomesALink() {
+        assertEquals("[\\[速報\\] 会議の 記録](<https://example.com/a(b)>)",
+            sharedNote("[速報] 会議の\n記録", "https://example.com/a(b)"))
+        assertEquals("https://example.com/", sharedNote(null, " https://example.com/ "))
+        assertEquals("題名\n\n一行目\n二行目", sharedNote("題名", "一行目\r\n二行目\n"))
+        assertEquals("題名と本文", sharedNote("題名", "題名と本文"))
+        assertEquals("題名", sharedNote("題名", null))
+        assertEquals("", sharedNote(null, "  "))
+    }
+
+    @Test fun aSharedFileGetsANameThatEverySystemCanStore() {
+        val stamp = "2026-12-31 101112-013"
+        assertEquals("写真 $stamp.jpg", sharedFileName("写真.jpg", "jpg", stamp))
+        assertEquals("a-b-c $stamp.png", sharedFileName("a/b:c.png", "png", stamp))
+        assertEquals("$stamp.pdf", sharedFileName(null, "pdf", stamp))
+        assertEquals("$stamp.pdf", sharedFileName("...pdf", "pdf", stamp))
+        assertEquals("a-b- $stamp.gif", sharedFileName("a|b].gif", "gif", stamp))
+        assertEquals(60, sharedFileName("長".repeat(90) + ".png", "png", "").substringBefore(' ').length)
+    }
+}

@@ -1,0 +1,5 @@
+<!-- Text that the launcher reads by itself. Everything inside the app comes from crates/core/locales. -->
+<resources>
+    <string name="new_note">New note</string>
+    <string name="todays_note">Today’s note</string>
+</resources>

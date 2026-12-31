@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.text.format.Formatter
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
@@ -58,6 +59,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         editor = NativeEditor(this, desk)
+        QuickNoteWidget.refresh(applicationContext)
+        // A rotation or a start from the recent apps brings the old intent once more.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) accept(intent)
         setContent {
             val dark = when (desk.preferences.theme) {
                 "light" -> false
@@ -93,6 +97,19 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(foreground, desk.canTransfer, desk.provider, desk.vaultName) {
                     if (foreground) desk.watch()
                 }
+                LaunchedEffect(desk.ready, desk.busy, Inbox.waiting) {
+                    if (desk.ready && !desk.busy && !editor.composing) Inbox.take()?.let {
+                        editor.snapshot()
+                        desk.receive(it)
+                    }
+                }
+                LaunchedEffect(desk.typing) {
+                    if (desk.typing > 0) {
+                        withFrameNanos { }
+                        editor.requestFocus()
+                        getSystemService(InputMethodManager::class.java)?.showSoftInput(editor, 0)
+                    }
+                }
                 LaunchedEffect(desk.ready, desk.vaultName) {
                     if (desk.ready) {
                         withFrameNanos { }
@@ -104,8 +121,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    private fun accept(intent: Intent) = when (intent.action) {
+        NEW_NOTE -> Inbox.add(Inbox.Blank)
+        DAILY_NOTE -> Inbox.add(Inbox.Daily)
+        else -> Unit
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        accept(intent)
         val uri = intent.data ?: return
         if (intent.action == Intent.ACTION_VIEW && uri.scheme == OAuthScheme && uri.host == "callback") {
             desk.completeOAuth(uri.toString())

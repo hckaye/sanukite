@@ -35,9 +35,31 @@ fn resolve_aliases_and_rewrite_only_known_links() {
         );
     }
     assert_eq!(
+        request(
+            json!({"op":"missingLinks","targets":["まだない","まだない#節","https://example.com","絵.png"]})
+        ),
+        json!(["まだない", "まだない#節"])
+    );
+    assert_eq!(
         request(json!({"op":"newLinkPath","target":"./予定/v1.2 リリース#概要|公開"})),
         json!({"path":"予定/v1.2 リリース.md"})
     );
+    let problem = |path: &str, from: &str| {
+        let answer = request(json!({"op":"checkName","path":path,"from":from,"language":"en"}));
+        answer.as_str().unwrap_or_default().to_owned()
+    };
+    for (path, from, text) in [
+        ("予定/新しい.md", "", ""),
+        ("folder/Old Name.md", "folder/Old Name.md", ""),
+        ("folder/Old Name.md", "a.md", "That name is already in use."),
+        ("folder/old name.md", "a.md", "This name is already in use."),
+        ("何？/a:b.md", "", "A name cannot contain “:”."),
+        ("a/.md", "", "Enter a name."),
+        ("a..md", "", "A name cannot begin or end with a period."),
+        ("con.md", "", "“con” cannot be a name."),
+    ] {
+        assert_eq!(problem(path, from), text, "{path}");
+    }
     assert!(!root.join("予定").exists());
     assert_eq!(
         request(json!({"op":"resolve","target":"議事, 録#題"})),

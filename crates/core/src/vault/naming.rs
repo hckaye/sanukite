@@ -25,6 +25,36 @@ fn now() -> u128 {
         .map_or(0, |time| time.as_millis())
 }
 
+impl Vault {
+    /// Why no file or folder can take this path, so that a client can say it beside the field.
+    pub(super) fn name_problem(&self, path: &str, from: Option<&str>) -> Option<String> {
+        const REFUSED: [char; 9] = ['\\', ':', '*', '?', '"', '<', '>', '|', '\0'];
+        for part in path.split('/') {
+            let name = part.strip_suffix(".md").unwrap_or(part);
+            if name.is_empty() {
+                return Some(t("Enter a name.").into());
+            }
+            if let Some(refused) = part.chars().find(|c| REFUSED.contains(c)) {
+                return Some(tr!("A name cannot contain “{0}”.", refused));
+            }
+            if name.starts_with('.') || name.ends_with('.') {
+                return Some(t("A name cannot begin or end with a period.").into());
+            }
+            if !safe_component(part) {
+                return Some(tr!("“{0}” cannot be a name.", name));
+            }
+        }
+        if from == Some(path) {
+            return None;
+        }
+        match self.walk(path, true) {
+            Ok(place) if place.exists() => Some(t("That name is already in use.").into()),
+            Ok(_) => None,
+            Err(problem) => Some(format!("{problem:#}")),
+        }
+    }
+}
+
 /// The first line that can name the note, and whether the person has gone on to another line.
 pub(crate) fn title(text: &str) -> (Option<String>, bool) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);

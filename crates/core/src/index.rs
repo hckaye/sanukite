@@ -210,13 +210,13 @@ impl Vault {
             format!("{name}.md")
         };
         // Preview only. The caller must still use an empty version when creating the note.
+        if !self.resolve(db, target)?.is_empty() {
+            return Ok(None);
+        }
         let Ok(dest) = self.walk(&path, true) else {
             return Ok(None);
         };
-        if dest.try_exists()?
-            || !self.resolve(db, target)?.is_empty()
-            || self.has_unresolved_changes(&path)?
-        {
+        if dest.try_exists()? || self.has_unresolved_changes(&path)? {
             return Ok(None);
         }
         Ok(Some(path))
@@ -561,6 +561,16 @@ impl Vault {
         }
         if op == "newLinkPath" {
             return Ok(json!({"path":self.new_link_path(&db, field(r, "target")?)?}));
+        }
+        if op == "missingLinks" {
+            let targets: BTreeSet<String> = serde_json::from_value(r["targets"].clone())?;
+            let mut missing = vec![];
+            for target in targets.into_iter().take(500) {
+                if self.new_link_path(&db, &target)?.is_some() {
+                    missing.push(target);
+                }
+            }
+            return Ok(json!(missing));
         }
         if op == "backlinks" {
             return Ok(json!(self.inbound(&db, field(r, "path")?)?));

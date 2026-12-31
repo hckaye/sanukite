@@ -761,6 +761,7 @@ impl Vault {
                 let _guard = self.lock()?;
                 self.read_note(p()?, true)
             }
+            "checkName" => Ok(json!(self.name_problem(p()?, r["from"].as_str()))),
             "movedFrom" => Ok(json!(self.from)),
             "missingNotes" => self.missing_notes(),
             "missingNote" => self.missing_note(p()?, None),

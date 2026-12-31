@@ -140,10 +140,14 @@ struct NoteTabs: View {
                 }
             }
             .frame(height: height)
-            .onChange(of: desk.note.path, initial: true) { _, path in
-                proxy.scrollTo(path, anchor: .center)
-            }
+            .onChange(of: desk.note.path, initial: true) { _, path in show(path, proxy) }
+            .onChange(of: desk.visibleTabs.count) { _, _ in show(desk.note.path, proxy) }
         }
+    }
+    private func show(_ path: String, _ proxy: ScrollViewProxy) {
+        proxy.scrollTo(path, anchor: .center)
+        // A tab that has just come has no place yet.
+        Task { @MainActor in proxy.scrollTo(path, anchor: .center) }
     }
 
     private func tab(_ path: String) -> some View {
@@ -173,7 +177,7 @@ struct NoteTabs: View {
         .buttonStyle(.plain)
         .background(selected ? Color.jade.opacity(0.12) : Color.clear)
         .overlay(alignment: .bottom) { if selected { Color.jade.frame(height: 2) } }
-        .help(path)
+        .help(blank ? "" : VaultEntry(path: path, kind: .note).hint)
         .contextMenu {
             Button(tr("Close Tab")) { desk.closeTab(path) }
             Button(tr("Close Other Tabs")) { desk.closeOtherTabs(path) }.disabled(desk.tabs.count < 2)

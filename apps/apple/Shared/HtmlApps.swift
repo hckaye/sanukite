@@ -234,12 +234,12 @@ struct SourceList: View {
     var body: some View {
         List {
             Section {
-                if desk.sources.isEmpty { Text(tr("No HTML apps or source files.")) }
                 ForEach(desk.sources, id: \.self) { path in
                     Button(path) { desk.openSource(path) }
                 }
             }
         }
+        .overlay { if desk.sources.isEmpty { EmptyLine(tr("No HTML apps or source files.")) } }
     }
 }
 

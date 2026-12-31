@@ -64,6 +64,7 @@ struct EmbeddedReading {
         display.headings = parsed.headings.map { Heading(title: $0.title, start: shifted($0.start)) }
         display.tables = parsed.tables.compactMap { $0.moved(shifted) }
         display.math = parsed.math.compactMap { $0.moved(shifted) }
+        display.missing = parsed.missing
         display.buildPaintIndex(length: source.length + extra)
         markdown = display
     }

@@ -36,24 +36,50 @@ struct SettingFilter {
     func shows(_ group: SettingGroup) -> Bool { finds(group.rawValue) || group.lines.contains { finds($0) } }
 }
 
-/// One line of the settings, with a button that brings back what the app begins with.
+/// Brings back what the app begins with.
+struct ResetArrow: View {
+    let name: String
+    let reset: () -> Void
+    var body: some View {
+        Button(action: reset) {
+            Image(systemName: "arrow.counterclockwise").frame(minWidth: Look.target, minHeight: Look.target)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(tr("Reset {0}", tr(name))).help(tr("Reset {0}", tr(name)))
+    }
+}
+
+/// One line of the settings. The controls of all lines end at the same edge, and a changed one has a
+/// button before it that brings back what the app begins with.
 struct SettingRow<Content: View>: View {
     let name: String
+    /// The words of the line, where they say more than the name.
+    var title: String?
     let changed: Bool
     let reset: () -> Void
     @ViewBuilder let content: () -> Content
+    @Environment(\.dynamicTypeSize) private var size
     var body: some View {
-        HStack {
-            content().frame(maxWidth: .infinity, alignment: .leading)
-            if changed {
-                Button(action: reset) {
-                    Image(systemName: "arrow.counterclockwise").frame(minWidth: Look.target, minHeight: Look.target)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(tr("Reset {0}", tr(name))).help(tr("Reset {0}", tr(name)))
+        // Large letters need the whole width.
+        if size.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                label
+                HStack(spacing: 6) { Spacer(minLength: 0); control }
+            }
+        } else {
+            HStack(spacing: 6) {
+                label
+                Spacer(minLength: 8)
+                control
             }
         }
+    }
+    // The control says its name itself.
+    private var label: some View { Text(verbatim: title ?? tr(name)).accessibilityHidden(true) }
+    @ViewBuilder private var control: some View {
+        if changed { ResetArrow(name: name, reset: reset) }
+        content().labelsHidden()
     }
 }
 
@@ -84,10 +110,9 @@ struct EditorSettings: View {
                     }
                 }
                 if filter.shows(.help) { HelpSection(desk: desk) }
-                if !SettingGroup.allCases.contains(where: { filter.shows($0) }) {
-                    Text(tr("No results")).foregroundStyle(.muted)
-                }
-            }.formStyle(.grouped)
+            }
+            .formStyle(.grouped)
+            .overlay { if !SettingGroup.allCases.contains(where: { filter.shows($0) }) { EmptyLine(tr("No results")) } }
         }
         .sheet(item: $fontRole) { role in
             FontPicker(title: tr(role.rawValue), defaultName: role.fallback, family: preferences.family(role))
@@ -145,14 +170,14 @@ private struct AppearanceSettings: View {
         }
     }
     private var size: some View {
-        SettingRow(name: "Font Size", changed: preferences.typography.size != usual.size,
+        SettingRow(name: "Font Size", title: tr("Font Size · {0} pt", preferences.typography.size), changed: preferences.typography.size != usual.size,
                    reset: { preferences.typography.size = usual.size }) {
             Stepper(tr("Font Size · {0} pt", preferences.typography.size),
                     value: $preferences.typography.size, in: EditorPreferences.textSizes)
         }
     }
     private var spacing: some View {
-        SettingRow(name: "Line Spacing", changed: preferences.typography.spacing != usual.spacing,
+        SettingRow(name: "Line Spacing", title: tr("Line Spacing · {0} pt", preferences.typography.spacing), changed: preferences.typography.spacing != usual.spacing,
                    reset: { preferences.typography.spacing = usual.spacing }) {
             Stepper(tr("Line Spacing · {0} pt", preferences.typography.spacing),
                     value: $preferences.typography.spacing, in: 0...18)
@@ -174,25 +199,13 @@ private struct AppearanceSettings: View {
         let name = preferences.family(role)
         let current = name.wrappedValue.isEmpty ? role.fallback : name.wrappedValue
         return SettingRow(name: role.rawValue, changed: !name.wrappedValue.isEmpty, reset: { name.wrappedValue = "" }) {
-            #if os(iOS)
             Button { fontRole = role } label: {
-                HStack {
-                    Text(tr(role.rawValue))
-                    Spacer()
-                    Text(verbatim: current).foregroundStyle(.jade).lineLimit(2).multilineTextAlignment(.trailing)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                Text(verbatim: current).lineLimit(2).multilineTextAlignment(.trailing)
+                    .frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
+            .accessibilityLabel(tr(role.rawValue)).accessibilityValue(current)
             .accessibilityIdentifier(role == .text ? "editor.font" : "editor.codeFont")
-            #else
-            LabeledContent(tr(role.rawValue)) {
-                Button(current) { fontRole = role }
-                    .buttonStyle(.borderless).lineLimit(1)
-                    .accessibilityIdentifier(role == .text ? "editor.font" : "editor.codeFont")
-            }
-            #endif
         }
     }
 }
@@ -203,7 +216,10 @@ private struct SettingSwitch: View {
     let usual: Bool
     var body: some View {
         SettingRow(name: name, changed: value != usual, reset: { value = usual }) {
-            Toggle(tr(name), isOn: $value)
+            Toggle(tr(name), isOn: $value).toggleStyle(.switch)
+                #if os(macOS)
+                .controlSize(.mini)
+                #endif
         }
     }
 }
@@ -291,18 +307,16 @@ private struct FileSettings: View {
         }
     }
     private var attachments: some View {
-        SettingRow(name: "Attachment Folder", changed: folder != Desk.usualAttachments, reset: { folder = Desk.usualAttachments }) {
-            VStack(alignment: .leading) {
-                LabeledContent(tr("Attachment Folder")) {
-                    TextField(tr("Attachment Folder"), text: $folder, prompt: Text(tr("Vault Root")))
-                        .labelsHidden().multilineTextAlignment(.trailing).autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                }
-                if Desk.folderPath(folder) == nil {
-                    Text(tr("Invalid folder name")).font(.footnote).foregroundStyle(.danger)
-                }
+        VStack(alignment: .leading) {
+            SettingRow(name: "Attachment Folder", changed: folder != Desk.usualAttachments, reset: { folder = Desk.usualAttachments }) {
+                TextField(tr("Attachment Folder"), text: $folder, prompt: Text(tr("Vault Root")))
+                    .multilineTextAlignment(.trailing).autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+            }
+            if Desk.folderPath(folder) == nil {
+                Text(tr("Invalid folder name")).font(.footnote).foregroundStyle(.danger)
             }
         }
         // A name that no folder can have is not kept.

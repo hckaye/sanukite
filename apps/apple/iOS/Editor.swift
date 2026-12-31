@@ -10,10 +10,26 @@ private final class NoteTextView: UITextView {
     var resize: ((Int) -> Void)?
     /// The widest line, or nil where the lines are as wide as the view. The column stands in its middle.
     var column: CGFloat? { didSet { if column != oldValue { setNeedsLayout() } } }
+    /// The keyboard or a bar takes a part of the page. It gets the height from before.
+    var shrunk: ((CGFloat) -> Void)?
+    private var height: CGFloat = 0
+    /// The last key of a hardware keyboard. After a tap the page stays as it is.
+    private var lastKey = Date.distantPast
+    var hasKeys: Bool { Date().timeIntervalSince(lastKey) < 1 }
     override func layoutSubviews() {
         let side = max(18, column.map { ((bounds.width - $0) / 2).rounded(.down) } ?? 18)
-        if textContainerInset.left != side { textContainerInset = UIEdgeInsets(top: 20, left: side, bottom: 80, right: side) }
+        if textContainerInset.left != side { textContainerInset = UIEdgeInsets(top: 20, left: side, bottom: 32, right: side) }
+        // The system keeps the caret out of this room, so the line that is written has two lines below it.
+        let room = min(48, (bounds.height / 4).rounded(.down))
+        if contentInset.bottom != room { contentInset.bottom = room }
         super.layoutSubviews()
+        let before = height
+        height = bounds.height
+        if before > height { shrunk?(before) }
+    }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        lastKey = Date()
+        super.pressesBegan(presses, with: event)
     }
 
     /// The keys that this view takes itself, as the person has set them.
@@ -78,6 +94,18 @@ private final class NoteTextView: UITextView {
     @objc private func closeCandidates() { desk?.dismissMatching() }
 }
 
+extension NoteTextView: NotePage {
+    var pageTop: CGFloat { contentOffset.y + adjustedContentInset.top }
+    var pageHeight: CGFloat { bounds.height - adjustedContentInset.top - (adjustedContentInset.bottom - contentInset.bottom) }
+    var lastTop: CGFloat { contentSize.height + contentInset.bottom - pageHeight }
+    var textTop: CGFloat { textContainerInset.top }
+    var caretPlace: Int { NSMaxRange(selectedRange) }
+    var handMoves: Bool { isDragging || isDecelerating }
+    func turn(to top: CGFloat) {
+        setContentOffset(CGPoint(x: contentOffset.x, y: top - adjustedContentInset.top), animated: false)
+    }
+}
+
 struct Editor: UIViewRepresentable {
     @ObservedObject var desk: Desk
     @EnvironmentObject private var preferences: EditorPreferences
@@ -104,9 +132,11 @@ struct Editor: UIViewRepresentable {
         editor.smartDashesType = .no
         // A format takes exactly its marks away, not a space beside them.
         editor.smartInsertDeleteType = .no
-        editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 80, right: 18)
+        editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 32, right: 18)
+        editor.shrunk = { [weak coordinator = context.coordinator] in coordinator?.shrunk(from: $0) }
         if !preview { desk.editor?.capture() }
         context.coordinator.view = editor
+        context.coordinator.hold.page = editor
         (editor.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = context.coordinator.glyphs
         editor.textLayoutManager?.delegate = context.coordinator.glyphs
         if preview {
@@ -124,6 +154,7 @@ struct Editor: UIViewRepresentable {
     static func dismantleUIView(_ editor: UITextView, coordinator: Coordinator) {
         coordinator.capture()
         coordinator.scrollTask?.cancel()
+        coordinator.hold.release()
         editor.delegate = nil
     }
     func updateUIView(_ editor: UITextView, context: Context) {
@@ -138,12 +169,18 @@ struct Editor: UIViewRepresentable {
             if !desk.composing, !desk.needsSnapshot { showPreview(editor, coordinator, again: updated || arranged) }
             return
         }
+        // Another version of the reading view, with other notes in it, stays where the last one was.
+        let stay = updated && coordinator.document == desk.document && coordinator.loaded == desk.textGeneration
+            ? coordinator.spot : nil
         coordinator.reading = reading
         let covered = reading == nil && desk.mode == .read && desk.reading != nil
         let uncovered = coordinator.covered && !covered
+        // The reading view that covers the text begins where the text stands.
+        if covered, let place = coordinator.spot { desk.spot = place }
         let fresh = coordinator.document != desk.document || updated || uncovered
         coordinator.covered = covered
         if fresh {
+            let newText = coordinator.loaded != desk.textGeneration
             coordinator.document = desk.document
             if coordinator.loaded != desk.textGeneration || updated {
                 coordinator.loaded = desk.textGeneration
@@ -155,29 +192,30 @@ struct Editor: UIViewRepresentable {
                 }
             }
             let selected = reading?.displayRange(desk.selection) ?? desk.selection
-            let y = desk.scroll
             editor.selectedRange = selected
-            let shifted = selected != desk.selection || (uncovered && selected.location > 0)
-            if y > 0 && !shifted {
-                editor.setContentOffset(CGPoint(x: 0, y: y), animated: false)
-            } else { editor.scrollRangeToVisible(selected) }
+            if let stay { coordinator.hold.stay(stay, reading: reading) }
+            else { coordinator.hold.land(desk, reading: reading, newText: newText) }
         }
+        coordinator.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
         if editor.isEditable != editable { editor.isEditable = editable }
         if fresh || arranged || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint ||
             coordinator.typography != preferences.typography {
             coordinator.typography = preferences.typography
             coordinator.dynamicType = dynamicType
+            // The line with the caret stays in its place while the marks around it come and go.
+            let writes = coordinator.mode != .read && reading == nil
             coordinator.mode = desk.mode
             coordinator.lastPaint = desk.paint
-            coordinator.decorate()
+            coordinator.decorate(keepingCaret: writes)
         }
     }
     /// The reading view beside the text. It follows each pause in the typing.
     private func showPreview(_ editor: UITextView, _ coordinator: Coordinator, again: Bool) {
         guard again || coordinator.document != desk.document || coordinator.lastPaint != desk.paint
                 || coordinator.typography != preferences.typography else { return }
-        let switched = coordinator.loaded != desk.textGeneration
+        let place = coordinator.spot
+        let switched = coordinator.loaded != desk.textGeneration, moved = coordinator.document != desk.document
         coordinator.reading = reading
         coordinator.document = desk.document
         coordinator.loaded = desk.textGeneration
@@ -185,11 +223,11 @@ struct Editor: UIViewRepresentable {
         coordinator.typography = preferences.typography
         coordinator.dynamicType = dynamicType
         coordinator.mode = .read
-        let place = switched ? CGPoint(x: 0, y: desk.scroll) : editor.contentOffset
         let content = reading?.text ?? desk.source
         if switched || editor.text != content { editor.text = content }
+        if moved || switched { coordinator.hold.land(desk, reading: reading, newText: switched) }
+        else if let place { coordinator.hold.stay(place, reading: reading, enough: 8) }
         coordinator.decorate()
-        editor.setContentOffset(place, animated: false)
     }
     @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIDropInteractionDelegate,
                                         EditorLink, JournalView {
@@ -209,6 +247,11 @@ struct Editor: UIViewRepresentable {
         let glyphs = GlyphParagraphs()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
+        let hold = PageHold()
+        private var revealed = LiveReveal.nothing
+        private var revealTask: Task<Void, Never>?
+        private var shownParts: [Bool] = []
+        private var ticked: Int?
         private var spelling: Bool?
         private var keys: [String: KeyChord]?
         init(_ desk: Desk, preview: Bool) { self.desk = desk; self.preview = preview }
@@ -232,12 +275,21 @@ struct Editor: UIViewRepresentable {
         }
         func textViewDidBeginEditing(_ editor: UITextView) {
             if desk.editor === self { desk.editorFocused = true }
+            turnMarks()
         }
         func textViewDidEndEditing(_ editor: UITextView) {
             if desk.editor === self {
                 desk.editorFocused = false
                 desk.dismissMatching()
             }
+            turnMarks()
+        }
+        /// The line that is written does not go under the keyboard or a bar that comes up below it.
+        func shrunk(from before: CGFloat) {
+            guard !preview, reading == nil, let view, view.isFirstResponder, let page = hold.page,
+                  let line = page.place(of: page.caretPlace) else { return }
+            let below = line.top - page.pageTop
+            if below >= 0, below < before { Task { [weak self] in self?.hold.followCaret() } }
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let view else { return false }
@@ -269,6 +321,7 @@ struct Editor: UIViewRepresentable {
                   NSMaxRange(range) <= view.textStorage.length else { return false }
             let selection = view.selectedRange, editable = view.isEditable
             applying = true
+            ticked = range.location - 1
             if !editable { view.isEditable = true }
             view.selectedRange = range
             view.insertText(value)
@@ -308,13 +361,17 @@ struct Editor: UIViewRepresentable {
         func textViewDidChange(_ editor: UITextView) {
             guard reading == nil, !applying, document == desk.document, desk.editor === self else { return }
             buffer.changed(desk, in: editor.textStorage, marked: editor.markedTextRange != nil)
+            hold.followCaret()
         }
         func textViewDidChangeSelection(_ editor: UITextView) {
             guard !applying, document == desk.document, desk.editor === self else { return }
             desk.selection = reading?.sourceRange(editor.selectedRange) ?? editor.selectedRange
             if desk.composing && editor.markedTextRange == nil { textViewDidChange(editor) }
             desk.caretMoved()
+            if (editor as? NoteTextView)?.hasKeys == true { hold.followCaret() }
+            turnMarks()
         }
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { hold.release() }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !applying, preview || desk.editor === self else { return }
             if !preview {
@@ -339,10 +396,17 @@ struct Editor: UIViewRepresentable {
             guard !rect.isNull, !rect.isInfinite, rect.height > 0 else { return nil }
             return rect.offsetBy(dx: -view.bounds.minX, dy: -view.bounds.minY)
         }
+        var spot: PageSpot? {
+            guard document == desk.document, !covered,
+                  let place = hold.target ?? hold.page?.spot(withCaret: mode != .read && reading == nil) else { return nil }
+            guard let reading else { return place }
+            return PageSpot(line: reading.sourceRange(NSRange(location: place.line, length: 0)).location, below: place.below)
+        }
         func capture() {
             guard let view, !applying, document == desk.document, desk.editor === self else { return }
             desk.selection = reading?.sourceRange(view.selectedRange) ?? view.selectedRange
             desk.scroll = view.contentOffset.y
+            if let spot { desk.spot = spot }
             guard reading == nil else { return }
             buffer.capture(desk, in: view.textStorage, marked: view.markedTextRange != nil)
         }
@@ -364,7 +428,7 @@ struct Editor: UIViewRepresentable {
                   desk.editable, view.markedTextRange == nil, NSMaxRange(edit.range) <= view.textStorage.length else { return false }
             guard edit.range.length > 0 || !edit.replacement.isEmpty else {
                 view.selectedRange = edit.selection
-                view.scrollRangeToVisible(edit.selection)
+                hold.followCaret()
                 return true
             }
             let length = view.textStorage.length
@@ -376,7 +440,7 @@ struct Editor: UIViewRepresentable {
             let applied = edit.applied(to: view.textStorage.mutableString, originalLength: length)
             if applied {
                 view.selectedRange = edit.selection
-                view.scrollRangeToVisible(edit.selection)
+                hold.followCaret()
             }
             applying = false
             if applied || !view.textStorage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
@@ -392,7 +456,7 @@ struct Editor: UIViewRepresentable {
             view.inputDelegate?.textDidChange(view)
             if let caret {
                 view.selectedRange = caret
-                view.scrollRangeToVisible(caret)
+                hold.hold(caret.location, .show)
             }
             applying = false
             guard let caret else { return false }
@@ -420,7 +484,51 @@ struct Editor: UIViewRepresentable {
             guard let search = view?.findInteraction, search.isFindNavigatorVisible else { find(replace: false); return }
             if step > 0 { search.findNext() } else { search.findPrevious() }
         }
-        func decorate(force: Bool = true) {
+        /// What live preview shows as it is written, or nil in the other views. Without the keyboard
+        /// no line has a caret that could be seen.
+        private func reveal() -> LiveReveal? {
+            guard mode == .live, !preview, reading == nil, let view else { return nil }
+            guard view.isFirstResponder else { return .nothing }
+            return settled(LiveReveal(view.selectedRange, in: view.textStorage.mutableString, of: desk.structure))
+        }
+        /// A box that was just ticked stays a box, although the tap brought the caret to it.
+        private func settled(_ wanted: LiveReveal) -> LiveReveal {
+            guard wanted.marker >= 0, wanted.marker == ticked else {
+                ticked = nil
+                return wanted
+            }
+            var result = wanted
+            result.marker = -1
+            return result
+        }
+        /// Shows the marks on the line with the caret, and hides those of the line that it left.
+        private func turnMarks() {
+            guard mode == .live, revealTask == nil else { return }
+            revealTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(20))
+                guard let self else { return }
+                self.revealTask = nil
+                self.showMarks()
+            }
+        }
+        private func showMarks() {
+            guard let view, !applying, view.markedTextRange == nil, !desk.composing, document == desk.document,
+                  desk.annotationsReady, let next = reveal(), next != revealed else { return }
+            let storage = view.textStorage
+            let parts = [NSIntersectionRange(revealed.lines, NSRange(location: 0, length: storage.length)), next.lines]
+            revealed = next
+            applying = true
+            defer { applying = false }
+            hold.keep(withCaret: true) {
+                for part in parts where part.length > 0 { paint(storage.mutableString.lineRange(for: part), in: storage) }
+            }
+        }
+        /// Other parts of the window take room from the page or give it back, and its lines break elsewhere.
+        func keepPlace(besides parts: [Bool]) {
+            defer { shownParts = parts }
+            if parts != shownParts, let place = spot { hold.stay(place, reading: reading) }
+        }
+        func decorate(force: Bool = true, keepingCaret: Bool? = nil) {
             guard let view, view.markedTextRange == nil, document == desk.document,
                   force || desk.annotationsReady || desk.mode == .source else { return }
             let storage = view.textStorage
@@ -433,9 +541,15 @@ struct Editor: UIViewRepresentable {
                 return (offset(CGPoint(x: rect.minX, y: rect.minY)), offset(CGPoint(x: rect.maxX, y: rect.maxY)))
             }
             guard let window = target else { return }
+            revealed = reveal() ?? .nothing
+            hold.keep(withCaret: keepingCaret ?? (mode != .read && reading == nil)) { paint(window, in: storage) }
+        }
+        private func paint(_ window: NSRange, in storage: NSTextStorage) {
+            guard let view else { return }
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
-                                                     reading: mode == .read, embeds: reading?.blocks ?? [],
+                                                     reading: mode == .read, live: mode == .live ? revealed : nil,
+                                                     embeds: reading?.blocks ?? [],
                                                      width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding,
                                                      formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
                                                      picture: { [desk] in desk.picture($0, room: $1) })

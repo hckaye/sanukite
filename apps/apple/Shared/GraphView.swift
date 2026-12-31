@@ -68,8 +68,7 @@ struct GraphView: View {
                         List(graph.nodes) { node in
                             Button { desk.go(node.path) } label: {
                                 HStack {
-                                    Text(verbatim: node.path).lineLimit(2)
-                                    Spacer()
+                                    EntryName(node.path)
                                     Text(verbatim: String(node.degree)).foregroundStyle(.muted)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain)
@@ -79,7 +78,7 @@ struct GraphView: View {
                             .id(request)
                     }
                 } else if !loading {
-                    Text(tr("No results")).foregroundStyle(.muted)
+                    EmptyLine(tr("No results"))
                 } else { Color.clear }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -203,9 +202,9 @@ private struct GraphCanvas: View {
                 .frame(width: 30, height: 30).contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: node.path))
+        .accessibilityLabel(Text(verbatim: VaultEntry(file: node.path).shown))
         .accessibilityValue(tr("Links: {0}", node.degree))
-        .help(node.path)
+        .help(VaultEntry(file: node.path).shown)
         .onHover { inside in
             if inside { hovered = index }
             else if hovered == index { hovered = nil }

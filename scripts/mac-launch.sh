@@ -637,13 +637,13 @@ keys menu 'ノートを開く'
 await opened
 ui focus AXTextField 'ノートを検索'
 keys type 'written by the command'
-await ui press AXButton 'from the command line.md, written by the command line'
+await ui press AXButton 'from the command line, written by the command line'
 await closed
 await ui has AXTextArea 'written by the command line' within
 # Going back shows the note with the link, and the list of notes over it again.
 keys menu '戻る'
 await opened
-await ui has AXButton 'from the command line.md, written by the command line'
+await ui has AXButton 'from the command line, written by the command line'
 await ui press AXButton '閉じる' last
 await closed
 await ui has AXTextArea '[[from the command line]]' within

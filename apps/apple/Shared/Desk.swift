@@ -487,7 +487,7 @@ private struct VaultSnapshot {
         saving = nil
         perform {
             defer { self.busy = false }
-            let copy = try await target.get(Note.self, "save", ["path": path, "text": text, "version": ""])
+            let copy = try await target.get(Note.self, "saveNew", ["path": path, "text": text, "finished": true])
             self.defaults.set(try JSONEncoder().encode(Position(path: copy.path, index: 0, scroll: 0)),
                               forKey: "position." + target.root.path)
             try await self.open(target)
@@ -507,6 +507,10 @@ private struct VaultSnapshot {
             self.problem = tr("Folder exported.")
         }
     }
+    /// The provisional path of the last note that got its name, and that name.
+    private var named = (from: "", to: "")
+    /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile.
+    private func settled(_ path: String) -> String { path == named.from ? named.to : path }
     private func untitled() -> Note {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
@@ -609,7 +613,7 @@ private struct VaultSnapshot {
         guard panel == nil, !busy else { return }
         guard path == note.path else { forget(path); return }
         transition {
-            let current = self.core
+            let current = self.core, path = self.settled(path)
             let index = self.tabs.firstIndex(of: path) ?? self.tabs.count
             let candidates = Array(self.tabs.dropFirst(index + 1)) + Array(self.tabs.prefix(index).reversed())
             for other in candidates {
@@ -701,11 +705,17 @@ private struct VaultSnapshot {
             do {
                 try await Task.sleep(for: .milliseconds(300))
                 guard revision == rev else { return }
+                checkpoint(finished: false)
+                // A new note whose first line rests gets its name without another key.
+                guard !marked, note.version.isEmpty else { return }
+                try await Task.sleep(for: .seconds(30))
+                guard revision == rev else { return }
                 checkpoint()
             } catch { }
         }
     }
-    func checkpoint() {
+    /// Leaving a new note finishes it. Until then it stays a draft while its first line is written.
+    func checkpoint(finished: Bool = true) {
         remember()
         guard dirty else { return }
         if needsSnapshot { editor?.capture() }
@@ -715,10 +725,10 @@ private struct VaultSnapshot {
             let fields = ["path": note.path, "text": source, "version": note.version]
             perform { try await current.run("draft", fields) }
         } else {
-            perform { try await self.flush() }
+            perform { try await self.flush(finished: finished) }
         }
     }
-    func flush() async throws {
+    func flush(finished: Bool = true) async throws {
         while let saving { try await saving.value }
         guard dirty && !composing else { return }
         saveGeneration += 1
@@ -726,25 +736,34 @@ private struct VaultSnapshot {
         let job = Task {
             defer { if generation == saveGeneration { saving = nil } }
             try Task.checkCancellation()
-            try await saveRevision()
+            try await saveRevision(finished: finished)
         }
         saving = job
         try await job.value
     }
-    private func saveRevision() async throws {
+    private func saveRevision(finished: Bool) async throws {
         // A previous write can finish between a keystroke and the delayed capture.
         // Never label the earlier buffer with the newer TextKit revision.
         if needsSnapshot { editor?.capture() }
         guard !needsSnapshot, !composing else { throw CancellationError() }
         let rev = revision
         let current = core
-        let created = note.version.isEmpty
-        let fields = ["path": note.path, "text": source, "version": note.version]
+        let created = note.version.isEmpty, path = note.path, text = source
+        let fields: [String: Any] = created ? ["path": path, "text": text, "finished": finished]
+            : ["path": path, "text": text, "version": note.version]
         status = "Saving…"
         do {
-            let result = try await current.get(Note.self, "save", fields)
+            let result = try await current.get(Note.self, created ? "saveNew" : "save", fields)
             try Task.checkCancellation()
-            guard current.root == core.root && result.path == note.path else { throw CancellationError() }
+            guard current.root == core.root && path == note.path else { throw CancellationError() }
+            if result.version.isEmpty {
+                if revision == rev {
+                    dirty = text.contains { !$0.isWhitespace }
+                    status = dirty ? "Draft saved" : "New Note"
+                }
+                return
+            }
+            if created { named = (path, result.path) }
             note = result
             if revision == rev {
                 dirty = false
@@ -1076,6 +1095,7 @@ private struct VaultSnapshot {
         }
     }
     private func read(_ path: String) async throws -> Note {
+        let path = settled(path)
         if path == note.path { return note }
         return try await core.get(Note.self, "read", ["path": path])
     }
@@ -1138,6 +1158,7 @@ private struct VaultSnapshot {
         guard ready, deletion == nil, entry.kind == .note || entry.kind == .folder else { return }
         let vault = syncID, session = panelSession, generation = document
         transition {
+            let entry = entry.kind == .note ? VaultEntry(path: self.settled(entry.path), kind: .note) : entry
             let version: String
             if entry.kind == .folder { version = "" }
             else { version = try await self.read(entry.path).version }
@@ -1239,8 +1260,8 @@ private struct VaultSnapshot {
                             ["path": tr("Attachments/") + file.lastPathComponent, "base64": data])
                         parts.append("![[" + result.path + "]]")
                     }
-                    let saved = try await self.core.get(Note.self, "save",
-                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "version": ""])
+                    let saved = try await self.core.get(Note.self, "saveNew",
+                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "finished": true])
                     SharedInbox.remove(item)
                     self.openInTab(saved)
                 } catch { problem = error }
@@ -1326,9 +1347,9 @@ private struct VaultSnapshot {
                         try await current.run("reject", ["id": item.id])
                         message = tr("Rejected")
                     case .copy:
-                        let name = tr("Restored-") + UUID().uuidString + ".md"
-                        try await current.run("save", ["path": name, "version": "", "text": item.before])
-                        message = tr("Saved as ") + name
+                        let copy = try await current.get(Note.self, "saveNew",
+                            ["path": self.untitled().path, "text": item.before, "finished": true])
+                        message = tr("Saved as ") + copy.path
                         refresh = true
                     case .approve, .undo:
                         guard protected != item.path, self.note.path != item.path || !self.hasUnfinishedEdits else {
@@ -1430,8 +1451,8 @@ private struct VaultSnapshot {
             if unsaved {
                 try await self.core.run("draft", ["path": old.path, "text": body, "version": old.version])
             }
-            let copy = try await self.core.get(Note.self, "save",
-                ["path": self.untitled().path, "version": "", "text": text])
+            let copy = try await self.core.get(Note.self, "saveNew",
+                ["path": self.untitled().path, "finished": true, "text": text])
             // The text is a note now. A draft of it would hold back the sync of the note it was made for.
             if let draft { try await self.core.run("discard", ["id": draft]) }
             if unsaved && body.utf8.elementsEqual(text.utf8) {

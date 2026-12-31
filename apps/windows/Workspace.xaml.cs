@@ -28,7 +28,7 @@ public sealed partial class Workspace : UserControl
     private readonly Stack<Visit> back = [], forward = [];
     private readonly SemaphoreSlim saveGate = new(1, 1);
     private FileSystemWatcher? watcher;
-    private readonly DispatcherTimer autosave = new(), syntax = new(), monitor = new(), lookup = new();
+    private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new();
     private bool ready, navigating, dirty, composing, injecting, dialogOpen, closed, closing;
     private bool focused, showNarrowRail, showNarrowDetails;
     private long serial;
@@ -117,7 +117,8 @@ public sealed partial class Workspace : UserControl
         ConfigureDivider(RightDivider, false);
         Shell.SizeChanged += (_, _) => Layout();
         Shell.Loaded += Start;
-        autosave.Tick += (_, _) => { autosave.Stop(); Guard(Save); };
+        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => Save(finished: false)); };
+        naming.Tick += (_, _) => { naming.Stop(); Guard(Save); };
         syntax.Tick += (_, _) => { syntax.Stop(); Guard(Render); };
         monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); Guard(CheckSheet); };
         lookup.Tick += (_, _) =>
@@ -302,7 +303,7 @@ public sealed partial class Workspace : UserControl
                 await EndAgent();
                 watcher?.Dispose();
                 searchToken?.Cancel();
-                foreach (var timer in new[]{ autosave, syntax, monitor, lookup, syncTimer, agentTimer })
+                foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer })
                     timer.Stop();
                 closed = true;
                 settingsWindow?.Close();
@@ -451,7 +452,9 @@ public sealed partial class Workspace : UserControl
         Guard(UpdateBacklinks);
     }
 
-    private Note Blank(string folder = "") => new(AvailableName(folder, Tr("Untitled"), ".md"), "", "");
+    // A new note has a provisional path until its first line names it. Its draft is found by this path.
+    private Note Blank(string folder = "") =>
+        new(AvailableName(folder, $"{Tr("Untitled")} {DateTime.Now:yyyy-MM-dd HHmmss-fff}", ".md"), "", "");
     private void NewNote(object? sender = null, RoutedEventArgs? e = null) => Guard(() =>
         CreateNote(session.NewNoteInFolder && current != null ? ParentPath(current.Path) : ""));
 
@@ -533,6 +536,7 @@ public sealed partial class Workspace : UserControl
     {
         syntax.Stop();
         autosave.Stop();
+        naming.Stop();
         HideFind();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
@@ -625,7 +629,14 @@ public sealed partial class Workspace : UserControl
         Schedule(syntax, 180);
     }
 
-    private async Task Save()
+    // The provisional path of the last note that got its name, and that name. A menu may still hold the first.
+    private (string From, string To) named = ("", "");
+    private string Settled(string path) => path == named.From ? named.To : path;
+    private Row Settled(Row row) => row.Path == named.From && !row.IsFolder ? row with { Path = named.To } : row;
+
+    // Leaving a new note finishes it. The timer keeps a draft until the first line is finished.
+    private Task Save() => Save(finished: true);
+    private async Task Save(bool finished)
     {
         if (!ready || composing) return;
         await saveGate.WaitAsync();
@@ -634,22 +645,28 @@ public sealed partial class Workspace : UserControl
             if (composing || !dirty || current == null) return;
             var note = current with { Text = Snapshot() };
             long tick = serial;
-            if (note.Text != current.Text)
+            var isNew = note.Version.Length == 0;
+            if (isNew || note.Text != current.Text)
             {
-                var isNew = note.Version.Length == 0;
-                if (isNew && await Task.Run(() => File.Exists(Path.Combine(vault.Root, note.Path))))
-                {
-                    files = await vault.Call<string[]>("list");
-                    var unique = AvailableName(ParentPath(note.Path), Tr("Untitled"), ".md");
-                    session.Tabs.Remove(note.Path);
-                    if (!session.Tabs.Contains(unique)) session.Tabs.Add(unique);
-                    current = current with { Path = unique };
-                    note = note with { Path = unique };
-                }
                 try
                 {
-                    current = await vault.Save(note);
+                    var saved = isNew ? await vault.SaveNew(note, finished) : await vault.Save(note);
+                    if (saved.Version.Length == 0)
+                    {
+                        bool blank = string.IsNullOrWhiteSpace(note.Text), settled = serial == tick;
+                        if (blank) current = saved;
+                        dirty = !blank || !settled;
+                        blockedReason = null;
+                        if (!settled) return;
+                        State.Text = blank ? "" : Tr("Draft saved");
+                        if (!blank) Schedule(naming, 30_000);
+                        return;
+                    }
+                    int tab = session.Tabs.IndexOf(note.Path);
+                    current = saved;
                     session.Active = current.Path;
+                    if (isNew) named = (note.Path, current.Path);
+                    if (isNew && tab >= 0) session.Tabs[tab] = current.Path;
                     if (isNew)
                     {
                         if (vault.IsOfflineFolder) prefs.Select(vault.Root);

@@ -268,7 +268,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val prefs = d.preferences
     val embeds = readingEmbeds(d)
     val pictures = readingPictures(d)
-    var renaming by remember(d.note.path, d.vaultName) { mutableStateOf(false) }
+    var renaming by remember(d.vaultName) { mutableStateOf<String?>(null) }
     fun checked(run: () -> Unit) {
         editor.snapshot()
         when {
@@ -313,12 +313,13 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             } else checked { d.showNotes(search = false) }
                         }
                         Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
-                            checked { renaming = true }
+                            checked { renaming = d.note.path }
                         }) {
-                            val blank = d.note.version.isEmpty() && !d.dirty
-                            Text(if (blank) tr("New note") else d.note.path.substringAfterLast('/').dropLast(3),
+                            // The first line names the note when it is finished.
+                            val unnamed = d.note.version.isEmpty()
+                            Text(if (unnamed) tr("New note") else d.note.path.substringAfterLast('/').dropLast(3),
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (!blank) Text(tr(d.status), style = MaterialTheme.typography.labelSmall,
+                            if (!unnamed || d.dirty) Text(tr(d.status), style = MaterialTheme.typography.labelSmall,
                                 color = color.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (d.linked || d.external) TextButton(onClick = { panel(Panel.SYNC) }) {
@@ -392,7 +393,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             }
         }
     }
-    if (renaming) FileDialog(d, Entry(d.note.path), FileAction.RENAME) { renaming = false }
+    renaming?.let { FileDialog(d, Entry(it), FileAction.RENAME) { renaming = null } }
     d.missingLink?.let { path ->
         AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
             title = { Text(tr("Create “{0}”?", path)) },

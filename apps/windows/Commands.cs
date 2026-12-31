@@ -317,7 +317,7 @@ public sealed partial class Workspace
     }
     private async Task CopyRevision(string text)
     {
-        var saved = await vault.Save(Blank() with { Text = text });
+        var saved = await vault.SaveNew(Blank() with { Text = text });
         LoadNote(saved);
         ScheduleSync();
         Guard(Refresh);

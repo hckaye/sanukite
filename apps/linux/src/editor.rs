@@ -660,6 +660,13 @@ impl Ui {
         self.update_tabs();
         self.jump(caret);
         self.state.set_label(&self.status.borrow());
+        self.watch_page();
+        self.spawn(|ui| async move {
+            ui.render().await?;
+            ui.backlinks().await
+        });
+    }
+    fn watch_page(&self) {
         if let Some(m) = self.monitor.take() {
             m.cancel();
         }
@@ -672,10 +679,6 @@ impl Ui {
             monitor.connect_changed(move |_, _, _, _| ui.defer_check());
             self.monitor.replace(Some(monitor));
         }
-        self.spawn(|ui| async move {
-            ui.render().await?;
-            ui.backlinks().await
-        });
     }
     pub fn update_tabs(&self) {
         let page = self.page.borrow();
@@ -881,6 +884,11 @@ impl Ui {
         Ok(())
     }
     pub async fn save(&self) -> Result<()> {
+        self.store(true).await
+    }
+    /// Saves the page. A new note stays a draft until its first line is finished, which names
+    /// the file. Leaving the note finishes it.
+    async fn store(&self, finished: bool) -> Result<()> {
         while self.saving.get() {
             glib::timeout_future(Duration::from_millis(18)).await;
         }
@@ -903,19 +911,40 @@ impl Ui {
         // Use the same core draft + version-checked commit, without cloning
         // the previous body and serializing the new one on GTK's main loop.
         let result = gio::spawn_blocking(move || {
-            sanukite::Vault::open(&json!({"root":root}))?.save(&path, &version, source.as_str())
+            let vault = sanukite::Vault::open(&json!({"root":root}))?;
+            if version.is_empty() {
+                vault.save_new(&path, source.as_str(), finished)
+            } else {
+                vault.save(&path, &version, source.as_str())
+            }
         })
         .await;
         self.saving.set(false);
         match result.map_err(|_| anyhow::anyhow!(t("Saving stopped.")))? {
             Ok(data) => {
-                *self.page.borrow_mut() = serde_json::from_value(data)?;
-                self.dirty.set(generation != self.generation.get());
+                let page: Page = serde_json::from_value(data)?;
+                let settled = generation == self.generation.get();
+                if page.version.is_empty() {
+                    let blank = page.text.trim().is_empty();
+                    let status = self.status.borrow().clone();
+                    self.dirty.set(!blank || !settled);
+                    if settled {
+                        self.state
+                            .set_label(if blank { &status } else { t("Draft saved") });
+                        self.finish_later();
+                    }
+                    return Ok(());
+                }
+                *self.page.borrow_mut() = page;
+                self.dirty.set(!settled);
                 if first {
+                    self.watch_page();
                     self.update_tabs();
-                    self.filenames
-                        .borrow_mut()
-                        .push(self.page.borrow().path.clone());
+                    let path = self.page.borrow().path.clone();
+                    let mut names = self.filenames.borrow_mut();
+                    let at = names.partition_point(|name| *name < path);
+                    names.insert(at, path);
+                    drop(names);
                     self.show_filenames();
                     self.remember()?;
                 }
@@ -933,6 +962,16 @@ impl Ui {
                 Err(e)
             }
         }
+    }
+    /// A new note whose first line rests gets its name without another key.
+    fn finish_later(&self) {
+        let ui = self.clone();
+        let generation = self.generation.get();
+        glib::timeout_add_local_once(Duration::from_secs(30), move || {
+            if generation == ui.generation.get() && ui.dirty.get() && !ui.composing.get() {
+                ui.spawn(|ui| async move { ui.save().await });
+            }
+        });
     }
     pub async fn refresh(&self) -> Result<()> {
         let root = self.root();
@@ -1058,7 +1097,7 @@ impl Ui {
                 }
                 if !ui.composing.get() {
                     ui.spawn(|ui| async move { ui.render().await });
-                    ui.spawn(|ui| async move { ui.save().await });
+                    ui.spawn(|ui| async move { ui.store(false).await });
                 }
             },
         )));

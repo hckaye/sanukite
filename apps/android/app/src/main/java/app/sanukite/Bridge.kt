@@ -190,6 +190,9 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             File(found.getString("file")))
     }
     fun sources() = list("sourceList").strings()
+    /** Keeps a note without a name. The reply has no version until its first line names the file. */
+    fun saveNew(path: String, text: String, finished: Boolean = true) =
+        obj("saveNew", "path" to path, "text" to text, "finished" to finished).note()
     fun source(path: String) = obj("sourceRead", "path" to path).note()
     fun saveSource(file: Note, text: String) =
         obj("sourceSave", "path" to file.path, "version" to file.version, "text" to text).note()

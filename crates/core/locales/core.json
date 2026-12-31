@@ -258,7 +258,6 @@
   "This command is read-only.": "このコマンドは読み取り専用です。",
   "This file cannot be overwritten or merged. Choose Keep both.": "上書きや統合はできません。「両方を保持」を選択してください。",
   "This file is not part of the app.": "アプリの一覧にないファイルです。",
-  "This name is already in use.": "その名前は使用中です。",
   "This note": "このノート",
   "This note is in the folder. Delete it first.": "このノートはフォルダーにあります。先に削除してください。",
   "This plugin cannot suggest edits.": "このプラグインには変更を提案する権限がありません。",

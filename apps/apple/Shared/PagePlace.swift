@@ -60,6 +60,8 @@ extension NotePage {
     /// The line to come back to: the one with the caret when it can be seen, or else the top one.
     func spot(withCaret: Bool) -> PageSpot? {
         guard pageHeight > 1 else { return nil }
+        // Heights that were only guessed until now would move the lines while they are looked up.
+        textLayoutManager?.ensureLayout(for: CGRect(x: 0, y: max(0, pageTop - textTop), width: 1, height: pageHeight))
         if withCaret, let line = place(of: caretPlace) {
             let below = line.top - pageTop
             if below >= 0, below + line.height <= pageHeight { return PageSpot(line: caretPlace, below: Double(below)) }

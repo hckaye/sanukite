@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -359,7 +360,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 }
                 Column(Modifier.weight(1f)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Action(if (wide) tr("Toggle sidebar") else tr("Files"), Icons.Default.Menu) {
+                        Action(if (wide) tr("Sidebar") else tr("Notes"), Icons.Default.Menu) {
                             if (wide) {
                                 if (!sidebar && !bothPanes) prefs.showOutline(false)
                                 prefs.showSidebar(!sidebar)
@@ -519,7 +520,7 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     Backlinks(d, checked)
     UnlinkedMentions(d, checked)
     Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
-    Item(tr("Graph view")) { checked { d.showIndex(Panel.GRAPH) } }
+    Item(tr("Graph")) { checked { d.showIndex(Panel.GRAPH) } }
 }
 
 /** The size of the selection, or of the whole note. It is counted only where it is shown, and after a pause. */
@@ -567,13 +568,15 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         commands.add(PaletteAction(label, enabled && !d.busy, run))
     }
     if (formatting) command(tr("Back"), writes = true) { formatting = false }
-    command(if (d.mode == Mode.READ) tr("Find") else tr("Find and replace")) {
-        d.replaceOpen = false
+    fun find(replace: Boolean) {
+        d.replaceOpen = replace
         d.findOpen = true
         d.closePanel()
     }
-    command(tr("Rename"), !d.external) { action = FileAction.RENAME }
-    if (d.note.version.isNotEmpty()) command(tr("Move to"), !d.external) { action = FileAction.MOVE }
+    command(tr("Find in note")) { find(replace = false) }
+    if (d.mode != Mode.READ) command(tr("Replace")) { find(replace = true) }
+    command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
+    if (d.note.version.isNotEmpty()) command(tr("Move…"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
     if (d.mode != Mode.READ) command(tr("Formatting…")) { query = ""; formatting = true }
@@ -582,13 +585,13 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
         pickers.photo?.let { command(tr("Take photo…")) { d.closePanel(); it() } }
     }
-    if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
+    if (d.mode != Mode.READ) command(tr("Insert template…")) { d.showTemplates() }
     command(tr("Open today’s note")) { d.openDailyNote() }
     if (d.note.version.isNotEmpty()) command(d.bookmarkAction(d.note.path)) { d.toggleBookmark(d.note.path) }
     command(tr("Bookmarks")) { d.panel = Panel.BOOKMARKS }
     command(tr("Properties")) { d.panel = Panel.PROPERTIES }
     command(tr("Tags")) { d.showIndex(Panel.TAGS) }
-    command(tr("Graph view")) { d.showIndex(Panel.GRAPH) }
+    command(tr("Graph")) { d.showIndex(Panel.GRAPH) }
     command(tr("Outline and links")) { d.panel = Panel.OUTLINE }
     command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("New note")) { d.go() }
@@ -623,7 +626,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         command(item.title, canRun) { d.command(item, start, end) }
     }
     if (d.lastApproved != null) command(tr("Undo last change")) { d.undoCommand() }
-    command(tr("Pending changes")) { d.openReview(false) }
+    command(tr("Suggested changes")) { d.openReview(false) }
     command(tr("Approval history")) { d.openReview(true) }
     command(tr("Drafts and history")) { d.recoveries() }
     command(tr("Restore deleted notes")) { d.panel = Panel.MISSING }
@@ -658,7 +661,10 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             Mode.entries.forEachIndexed { i, mode ->
                 SegmentedButton(selected = d.mode == mode, shape = SegmentedButtonDefaults.itemShape(i, Mode.entries.size),
-                    onClick = { d.mode = mode; d.closePanel() }) { Text(mode.title) }
+                    onClick = { d.mode = mode; d.closePanel() }, modifier = Modifier.heightIn(min = 52.dp)) {
+                    // The longest name takes two lines on a phone.
+                    Text(mode.title, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
+                }
             }
         }
     }
@@ -739,11 +745,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     var invite by remember { mutableStateOf("") }
     var pin by remember(invite) { mutableStateOf("") }
     val context = LocalContext.current
-    Header(tr("Sync location"))
+    Header(tr("Sync destination"))
     Text(d.title() + " · " + tr(d.connection))
     if (d.linked && d.syncFailure.isNotEmpty()) Text(d.syncFailure)
     if (d.external) {
-        Text(tr("To rename, move or delete files here, or to add a folder, use a file manager. This app keeps its copy, and Compare entire folder lists the difference under Needs review."),
+        Text(tr("To rename, move or delete files here, or to add a folder, use a file manager. This app keeps its copy, and Compare entire folder lists the difference under Needs attention."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)
@@ -764,7 +770,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
             var restoring by remember(d.vaultName, d.folderIssues) { mutableStateOf<FolderIssue?>(null) }
             var page by remember(d.folderIssues) { mutableIntStateOf(0) }
             val pageSize = 20
-            Header(tr("Needs review ({0})", d.folderIssues.size))
+            Header(tr("Needs attention ({0})", d.folderIssues.size))
             if (d.folderIssues.size > pageSize) Row {
                 TextButton({ page-- }, enabled = page > 0) { Text(tr("Previous")) }
                 TextButton({ page++ }, enabled = (page + 1) * pageSize < d.folderIssues.size) { Text(tr("Next")) }
@@ -828,11 +834,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     val history = d.reviewHistory
     val proposals = d.reviewItems
     var open by remember(proposals) { mutableStateOf<String?>(null) }
-    Header(if (history) tr("Undo approvals") else tr("Proposed changes"))
+    Header(if (history) tr("Approval history") else tr("Suggested changes"))
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (proposals.isEmpty()) item {
-            Text(if (history) tr("No approvals to undo") else tr("No pending changes"),
+            Text(if (history) tr("No approvals to undo") else tr("No suggested changes. Changes to links after a new name or place wait here for your approval."),
                 Modifier.padding(vertical = 20.dp))
         }
         items(proposals, key = { it.id }) { item ->
@@ -920,21 +926,21 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         }
         if (full) {
             Compare(tr("This device"), version("local"))
-            Compare(tr("Remote"), version("remote"))
+            Compare(tr("Sync destination"), version("remote"))
         }
         val choices = record.getJSONArray("choices").let { items ->
             List(items.length()) { items.getString(it) }
         }
         var merged by remember(id) { mutableStateOf(if (record.isNull("local")) version("remote") else version("local")) }
         var saving by remember(id) { mutableStateOf<String?>(null) }
-        if ("manual" in choices) OutlinedTextField(merged, { merged = it }, label = { Text(tr("Manual merge")) })
+        if ("manual" in choices) OutlinedTextField(merged, { merged = it }, label = { Text(tr("Merge by hand")) })
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             for (choice in choices) {
                 val title = when (choice) {
                     "both" -> tr("Keep both")
-                    "local" -> tr("Local")
-                    "remote" -> tr("Remote")
-                    else -> tr("Merge")
+                    "local" -> tr("Use this device’s")
+                    "remote" -> tr("Use the synced one")
+                    else -> tr("Merge by hand")
                 }
                 TextButton({
                     if (choice == "both") d.resolveConflict(id, choice, merged) else saving = choice
@@ -943,8 +949,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
         }
         saving?.let { choice ->
             val title = when (choice) {
-                "local" -> tr("Use the local version?")
-                "remote" -> tr("Use the remote version?")
+                "local" -> tr("Use this device’s version?")
+                "remote" -> tr("Use the synced version?")
                 else -> tr("Save the merged version?")
             }
             AlertDialog(onDismissRequest = { saving = null }, title = { Text(title) },

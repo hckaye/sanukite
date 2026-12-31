@@ -115,7 +115,7 @@ class NamesTest {
             until("the note") { onMain { desk.note.path == "$name/一覧.md" && desk.structure.links.isNotEmpty() } }
 
             val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 800
-            look("window", tr(if (wide) "Toggle sidebar" else "Files"), tr("Commands"), tr("Markdown body"),
+            look("window", tr(if (wide) "Sidebar" else "Notes"), tr("Commands"), tr("Markdown body"),
                 tr("Back"), tr("Search"), tr("New note"), tr("Outline and links"), tr("Settings"))
             onMain { desk.refreshLibrary() }
             until("the new folder") { onMain { !desk.indexing && name in desk.folderPaths } }
@@ -131,7 +131,7 @@ class NamesTest {
                 automation.rootInActiveWindow?.let(::openMenu) == true
             }
             look("NOTE MENU", tr("Open"), tr("Add bookmark"), tr("Duplicate"), tr("Copy path"), tr("Rename"),
-                tr("Move to"), tr("Delete"))
+                tr("Move…"), tr("Delete"))
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             onMain { desk.search("") }
             panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧.md"))

@@ -195,7 +195,7 @@ internal fun GraphPanel(d: Desk) {
     Dialog(onDismissRequest = d::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-                PanelTitle(tr("Graph view"), d::closePanel)
+                PanelTitle(tr("Graph"), d::closePanel)
                 SearchBox(tr("Search notes"), query) { query = it }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(!local, { local = false }, label = { Text(tr("All notes")) })
@@ -221,7 +221,7 @@ internal fun GraphPanel(d: Desk) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(tr("{0} notes · {1} links", graph.nodes.size, graph.edges.size),
                                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton({ list = !list }) { Text(if (list) tr("Graph view") else tr("List")) }
+                            TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                         }
                     }
                 }
@@ -250,7 +250,7 @@ private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (St
         graph.nodes.sortedWith(compareByDescending<GraphNode> { it.path == current }.thenByDescending { it.degree })
     }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
-    val title = tr("Graph view")
+    val title = tr("Graph")
     Canvas(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(colors.surfaceContainerLow, MaterialTheme.shapes.medium)
         .semantics { contentDescription = title }.onSizeChanged { bounds = it }
         .pointerInput(graph, bounds) {

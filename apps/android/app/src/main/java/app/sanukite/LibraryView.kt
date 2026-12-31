@@ -39,7 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 internal enum class FileAction(val label: String) {
-    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move to"), DELETE("Delete")
+    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move…"), DELETE("Delete")
 }
 
 @Composable
@@ -163,7 +163,8 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
     @Composable fun action(which: FileAction, enabled: Boolean = true) {
         DropdownMenuItem(text = {
             val color = if (enabled && which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
-            Text(tr(which.label), color = color)
+            // Three dots say that a dialog asks for more first.
+            Text(tr(if (which == FileAction.RENAME) "Rename…" else which.label), color = color)
         }, onClick = { close(); request(which) }, enabled = enabled)
     }
     DropdownMenu(expanded, onDismissRequest = close) {
@@ -290,7 +291,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                     onClick = { expanded = false; d.panel = Panel.BOOKMARKS })
                 DropdownMenuItem(text = { Text(tr("Tags")) },
                     onClick = { expanded = false; d.showIndex(Panel.TAGS) })
-                DropdownMenuItem(text = { Text(tr("Graph view")) },
+                DropdownMenuItem(text = { Text(tr("Graph")) },
                     onClick = { expanded = false; d.showIndex(Panel.GRAPH) })
                 HorizontalDivider()
                 for (order in SortOrder.entries) DropdownMenuItem(text = { Text(order.title) },

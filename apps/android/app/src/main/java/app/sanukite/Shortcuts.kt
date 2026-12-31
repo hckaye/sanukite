@@ -13,7 +13,7 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
     SETTINGS("Settings", KeyEvent.KEYCODE_COMMA),
     SHORTCUTS("Keyboard shortcuts", KeyEvent.KEYCODE_SLASH),
     MANUAL("Manual", KeyEvent.KEYCODE_F1, ctrl = false),
-    FIND("Find", KeyEvent.KEYCODE_F),
+    FIND("Find in note", KeyEvent.KEYCODE_F),
     NEXT_MATCH("Next match", KeyEvent.KEYCODE_F3, ctrl = false),
     PREVIOUS_MATCH("Previous match", KeyEvent.KEYCODE_F3, shift = true, ctrl = false),
     REPLACE("Replace", KeyEvent.KEYCODE_H),
@@ -31,7 +31,7 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
     BACK("Back", KeyEvent.KEYCODE_DPAD_LEFT, alt = true, ctrl = false),
     FORWARD("Forward", KeyEvent.KEYCODE_DPAD_RIGHT, alt = true, ctrl = false),
     READING("Toggle reading view", KeyEvent.KEYCODE_E),
-    SIDEBAR("Toggle sidebar", KeyEvent.KEYCODE_B, shift = true),
+    SIDEBAR("Sidebar", KeyEvent.KEYCODE_B, shift = true),
     OUTLINE("Outline and links", KeyEvent.KEYCODE_O, shift = true),
     BOLD("Bold", KeyEvent.KEYCODE_B),
     ITALIC("Italic", KeyEvent.KEYCODE_I),
@@ -51,8 +51,8 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
     SMALLER("Smaller text", KeyEvent.KEYCODE_MINUS),
     DEFAULT_SIZE("Default text size", KeyEvent.KEYCODE_0),
     PROPERTIES("Properties", KeyEvent.KEYCODE_SEMICOLON),
-    GRAPH("Graph view", KeyEvent.KEYCODE_G),
-    GRAPH_SHIFT("Graph view", KeyEvent.KEYCODE_G, shift = true);
+    GRAPH("Graph", KeyEvent.KEYCODE_G),
+    GRAPH_SHIFT("Graph", KeyEvent.KEYCODE_G, shift = true);
 
     /** What the core calls the command, for those that write Markdown. */
     val format get() = when (this) {

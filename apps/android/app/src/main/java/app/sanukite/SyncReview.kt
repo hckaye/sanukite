@@ -88,10 +88,10 @@ class SyncDetails(data: JSONObject) {
             else -> tr("Change")
         }
         val reason = when (data.getString("reason")) {
-            "pending" -> tr("Pending upload")
+            "pending" -> tr("Waiting to send")
             "conflict" -> tr("Conflict")
             "draft" -> tr("Draft pending review")
-            else -> tr("Needs review")
+            else -> tr("Needs attention")
         }
         private val note = data.optString("note")
         // A file that sync leaves out has an explanation from the core in place of an operation.

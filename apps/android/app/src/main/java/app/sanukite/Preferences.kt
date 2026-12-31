@@ -342,9 +342,9 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
     add("Files", "Daily notes and templates", aliases = NoteLocation.entries.map { it.label } + "Date format") {
         Item(it, d.title()) { noteOptions = true }
     }
-    add("Storage", "Vaults") { Item(it, d.title()) { d.panel = Panel.VAULT } }
-    add("Storage", "Sync") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
-    if (store.enabled || store.removed) add("Storage", "Remove ads") {
+    add("Save and sync", "Vaults") { Item(it, d.title()) { d.panel = Panel.VAULT } }
+    add("Save and sync", "Sync") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
+    if (store.enabled || store.removed) add("Save and sync", "Remove ads") {
         Item(it, if (store.removed) tr("Purchased") else null) { d.panel = Panel.AD }
     }
     add("Help", "Keyboard shortcuts") { Item(it) { d.panel = Panel.SHORTCUTS } }

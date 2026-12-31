@@ -23,7 +23,7 @@ import java.util.Locale
 
 enum class Panel { CLOSED, NOTES, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
 enum class Mode(private val label: String) {
-    LIVE("Edit"), RAW("Source"), READ("Read");
+    LIVE("Live preview"), RAW("Source"), READ("Reading view");
     val title get() = tr(label)
 }
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
@@ -1837,11 +1837,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                         if (uri != null) folders.reconnect(selected.name, uri)
                         folders.scan(selected, ::editing)
                     }
-                    connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs review"
+                    connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs attention"
                 }
             } catch (cancel: CancellationException) { connection = "Comparison stopped"; throw cancel }
             catch (e: Exception) {
-                connection = if (e is SecurityException) "Reconnect folder" else "Needs review"
+                connection = if (e is SecurityException) "Reconnect folder" else "Needs attention"
                 problem = if (e is SecurityException) tr("Select the same folder again.") else e.forDisplay("Check the destination.")
             } finally {
                 if (selected === vault) {
@@ -1863,7 +1863,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(external && !scanningFolder)
         val copy = folderLock.withLock { checkNotNull(io { folders.reconcile(it, path, keepBoth = true) }) }
         folderIssues = folderIssues.filterNot { it.path == path }
-        connection = if (folderIssues.isEmpty()) "Both versions saved locally" else "Needs review"
+        connection = if (folderIssues.isEmpty()) "Both versions saved locally" else "Needs attention"
         if (path == note.path) show(read(path), current, keepPanel = true)
         refreshLibrary(index = false)
         inform(tr("Local copy saved as {0}. Compare the entire folder to upload it.", copy))
@@ -1874,7 +1874,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             check(external && !scanningFolder && issue in folderIssues) { tr("Files changed. Compare again.") }
             io { folders.reconcile(it, issue.path, restore = missing, skip = ::editing) }
             folderIssues = folderIssues.filterNot { it.path == issue.path }
-            connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs review"
+            connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs attention"
         }
         if (!missing.external) {
             refreshLibrary(index = false)
@@ -1893,14 +1893,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 try {
                     io { folders.reconcile(it, path, skip = ::editing) }
                     folderIssues = folderIssues.filterNot { it.path == path }
-                    connection = if (folderIssues.isEmpty()) "Saved to folder" else "Needs review"
+                    connection = if (folderIssues.isEmpty()) "Saved to folder" else "Needs attention"
                     if (path == note.path && !dirty) {
                         refreshCurrent(path)
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    connection = if (error is SecurityException) "Reconnect folder" else "Needs review"
+                    connection = if (error is SecurityException) "Reconnect folder" else "Needs attention"
                     val known = folderIssues.any { it.path == path }
                     val missing = (error as? MissingOriginal)?.copy
                     val reason = if (error is FolderSizeException || missing != null) error.message else null
@@ -2110,7 +2110,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 backoff = 2000L
                 delay(300)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Unauthorized) { if (selected === vault && canTransfer) connection = "Reconnect"; return }
+            catch (_: Unauthorized) { if (selected === vault && canTransfer) connection = "Sign in again"; return }
             catch (_: Exception) {
                 delay(backoff)
                 backoff = minOf(60000, backoff * 2)
@@ -2165,10 +2165,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (problem == syncFailure) problem = ""
                 syncFailure = ""
                 connection = when {
-                    state.getInt("conflicts") > 0 -> "Needs review"
-                    state.getInt("drafts") > 0 -> "Review draft"
-                    state.getInt("pending") > 0 -> "Pending upload"
-                    state.optInt("held") > 0 -> "Needs review"
+                    state.getInt("conflicts") > 0 || state.getInt("drafts") > 0 -> "Needs attention"
+                    state.getInt("pending") > 0 -> "Waiting to send"
+                    state.optInt("held") > 0 -> "Needs attention"
                     else -> "Synced"
                 }
                 if (state.optInt("received") > 0) refreshLibrary(index = false)
@@ -2177,8 +2176,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (e is CancellationException || selected !== vault) throw e
                 connection = when {
                     !canTransfer -> "Check connection"
-                    e is TemporaryFailure -> "Upload pending · Retry"
-                    else -> "Needs review"
+                    e is TemporaryFailure -> "Waiting to send"
+                    else -> "Needs attention"
                 }
                 val known = syncFailure
                 syncFailure = e.forDisplay()

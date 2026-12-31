@@ -87,7 +87,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Text(tr("Deleted and moved notes"), style = MaterialTheme.typography.titleLarge)
+    Text(tr("Restore deleted notes"), style = MaterialTheme.typography.titleLarge)
     if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())

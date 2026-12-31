@@ -66,7 +66,7 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it; from = 0 },
                 Modifier.weight(1f).focusRequester(focus), singleLine = true,
-                label = { Text(tr("Find")) },
+                label = { Text(tr("Find in note")) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { selected?.let { from = it.next } }))
             if (query.isNotEmpty()) Text((selected?.number ?: 0).toString() + "/" + count,

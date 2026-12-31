@@ -206,14 +206,24 @@ mod tests {
     #[test]
     fn a_card_shows_no_marks() {
         assert_eq!(
-            plain("---\ntags: x\n---\n# 題 **名**\n\n- [ ] 一\n  - 二 ==大事==\n\n> 引用\n> 続き\n"),
+            plain(
+                "---\ntags: x\n---\n# 題 **名**\n\n- [ ] 一\n  - 二 ==大事==\n\n> 引用\n> 続き\n"
+            ),
             "題 名\n\n☐ 一\n\u{2003}• 二 大事\n\n▎ 引用\n▎ 続き"
         );
         assert_eq!(
-            plain("[[資料#今週|先]] と <b> & `a*b*`\n\n| 甲 | 乙 |\n|--|--|\n| **一** | 二 |\n\n---\n"),
-            format!("先 と <b> & a*b*\n\n甲  │  乙\n一  │  二\n\n{}", "―".repeat(12))
+            plain(
+                "[[資料#今週|先]] と <b> & `a*b*`\n\n| 甲 | 乙 |\n|--|--|\n| **一** | 二 |\n\n---\n"
+            ),
+            format!(
+                "先 と <b> & a*b*\n\n甲  │  乙\n一  │  二\n\n{}",
+                "―".repeat(12)
+            )
         );
-        assert_eq!(plain("![[予定]] ![[海.png|200]] ![絵](a.png)"), "予定 海.png 絵");
+        assert_eq!(
+            plain("![[予定]] ![[海.png|200]] ![絵](a.png)"),
+            "予定 海.png 絵"
+        );
         assert_eq!(plain("> [!warning] 満潮\n> 岩場\n"), "▎ 満潮\n▎ 岩場");
     }
 
@@ -230,8 +240,28 @@ mod tests {
     #[test]
     fn any_text_makes_valid_markup() {
         let parts = [
-            "**", "*", "- ", "> ", "\n", "[[", "]]", "a & b", "<i>", "`", "| x | y |\n|--|--|\n", "==",
-            "![[", "# ", "[ ] ", "日本", "~~", "[a](b.md)", "---\n", "1. ", "[^1]", "$x$",
+            "**",
+            "*",
+            "- ",
+            "> ",
+            "\n",
+            "[[",
+            "]]",
+            "a & b",
+            "<i>",
+            "`",
+            "| x | y |\n|--|--|\n",
+            "==",
+            "![[",
+            "# ",
+            "[ ] ",
+            "日本",
+            "~~",
+            "[a](b.md)",
+            "---\n",
+            "1. ",
+            "[^1]",
+            "$x$",
         ];
         let mut seed = 11u64;
         for _ in 0..4000 {
@@ -246,7 +276,10 @@ mod tests {
                 let (markup, _) = markup(&text, "a.md", INK, label);
                 // A plain layout knows no links, so they are taken out before the check.
                 let markup = regex_free(&markup);
-                assert!(gtk::pango::parse_markup(&markup, '\0').is_ok(), "{text:?}\n{markup}");
+                assert!(
+                    gtk::pango::parse_markup(&markup, '\0').is_ok(),
+                    "{text:?}\n{markup}"
+                );
             }
         }
     }

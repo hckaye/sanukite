@@ -94,6 +94,8 @@ fn folders(root: &Path) -> Vec<PathBuf> {
 
 /// The pause in typing after which the text is laid out again, in milliseconds.
 const RENDER: u64 = 300;
+/// The least time between a key and the looks of what it wrote.
+const QUICK: Duration = Duration::from_millis(12);
 
 #[derive(Clone)]
 pub(crate) struct ReturnPoint {
@@ -1059,9 +1061,8 @@ impl Ui {
         }
         // It may have become a note, or have been thrown away.
         if !self.drafts_of(&kept).await?.is_empty() {
-            let words = t(
-                "Your text is kept as a draft on this device. It is under “Drafts and history”.",
-            );
+            let words =
+                t("Your text is kept as a draft on this device. It is under “Drafts and history”.");
             self.report_with(
                 &format!("{}\n{words}", tr!("Could not save: {0}", error)),
                 t("Review"),
@@ -1380,6 +1381,45 @@ impl Ui {
             self.go(path, String::new());
         }
     }
+    /// Gives what is typed its look without waiting for a pause. One parse is under way at a time,
+    /// and the longer the last one took, the longer the next one waits.
+    fn style_soon(&self) {
+        if self.mode.get() != Mode::Live || self.composing.get() || self.styling.replace(true) {
+            return;
+        }
+        let ui = self.clone();
+        let wait = self
+            .styled_in
+            .get()
+            .clamp(QUICK, Duration::from_millis(RENDER));
+        glib::timeout_add_local_once(wait, move || {
+            ui.spawn(|ui| async move {
+                let begin = std::time::Instant::now();
+                let view = ui.parsed().await;
+                if let Ok(Some(view)) = view {
+                    ui.present_source(view);
+                }
+                ui.styled_in.set(begin.elapsed());
+                ui.styling.set(false);
+                if ui.display.borrow().generation() != ui.generation.get() && !ui.close.get() {
+                    ui.style_soon();
+                }
+                Ok(())
+            });
+        });
+    }
+    /// The looks of the text as it is now, or nothing when it has changed in the meantime.
+    async fn parsed(&self) -> Result<Option<Presentation>> {
+        let generation = self.generation.get();
+        let source = self.snapshot();
+        let path = self.page.borrow().path.clone();
+        let view =
+            gio::spawn_blocking(move || Presentation::parse(source.as_str(), &path, generation))
+                .await
+                .map_err(|_| anyhow::anyhow!(t("Could not parse Markdown.")))?;
+        let stale = self.generation.get() != generation || self.composing.get() || self.close.get();
+        Ok((!stale).then_some(view))
+    }
     fn schedule_edit(&self) {
         if let Some(old) = self.debounce.take() {
             old.remove()
@@ -1434,6 +1474,7 @@ impl Ui {
             self.state.set_label(t("Editing"));
         }
         self.schedule_edit();
+        self.style_soon();
     }
     pub fn wire_editor(&self) {
         self.wire_display();
@@ -1482,17 +1523,13 @@ impl Ui {
             return Ok(());
         }
         let generation = self.generation.get();
-        let source = self.snapshot();
-        let path = self.page.borrow().path.clone();
-        let view =
-            gio::spawn_blocking(move || Presentation::parse(source.as_str(), &path, generation))
-                .await
-                .map_err(|_| anyhow::anyhow!(t("Could not parse Markdown.")))?;
-        if self.generation.get() != generation || self.composing.get() || self.close.get() {
-            return Ok(());
+        if self.display.borrow().generation() != generation {
+            let Some(view) = self.parsed().await? else {
+                return Ok(());
+            };
+            self.present_source(view);
         }
         self.count_soon();
-        self.present_source(view);
         self.spawn(|ui| async move { ui.check_links().await });
         self.suggest(generation).await
     }

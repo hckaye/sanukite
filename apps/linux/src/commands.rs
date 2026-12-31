@@ -413,9 +413,7 @@ impl Ui {
                 return Ok(());
             }
             1 => Some(0),
-            _ => {
-                self.pick(t("Link target"), explorer::titles(&paths)).await
-            },
+            _ => self.pick(t("Link target"), explorer::titles(&paths)).await,
         };
         if let Some(i) = path
             && self.generation.get() == origin
@@ -822,7 +820,9 @@ impl Ui {
                     serde_json::from_value(self.call("bookmarks", json!({})).await?)?;
                 if paths.is_empty() {
                     self.inform(t("No bookmarks."));
-                } else if let Some(index) = self.pick(t("Bookmarks"), explorer::titles(&paths)).await {
+                } else if let Some(index) =
+                    self.pick(t("Bookmarks"), explorer::titles(&paths)).await
+                {
                     self.navigate(&paths[index], "", None).await?;
                 }
             }

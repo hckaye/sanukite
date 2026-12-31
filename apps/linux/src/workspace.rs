@@ -49,6 +49,10 @@ pub(crate) struct Desktop {
     pub outline_pane: gtk::ScrolledWindow,
     pub marking: Cell<bool>,
     pub laid_out: Cell<(i32, i32)>,
+    /// A parse for the looks of what is typed is under way or about to be, and how long the last
+    /// one took with what followed from it.
+    pub styling: Cell<bool>,
+    pub styled_in: Cell<Duration>,
     pub panels: panels::Panels,
     pub links: gtk::Box,
     pub back_title: gtk::Label,
@@ -611,10 +615,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .max_content_height(300)
         .build();
     summary.append(&outline_pane);
-    for (title, block) in [
-        (&caption(t("Links")), &links),
-        (&back_title, &back_refs),
-    ] {
+    for (title, block) in [(&caption(t("Links")), &links), (&back_title, &back_refs)] {
         title.add_css_class("section");
         sections.append(title);
         sections.append(block);
@@ -740,6 +741,8 @@ pub(crate) fn start(app: &gtk::Application) {
         outline_pane,
         marking: Default::default(),
         laid_out: Default::default(),
+        styling: Default::default(),
+        styled_in: Default::default(),
         panels,
         links,
         back_title,
@@ -1001,7 +1004,8 @@ impl Ui {
             // The window is being laid out right now.
             let ui = self.clone();
             glib::idle_add_local_once(move || {
-                ui.outline_pane.set_max_content_height((height * 2 / 5).max(120));
+                ui.outline_pane
+                    .set_max_content_height((height * 2 / 5).max(120));
                 ui.arrange_for_width();
             });
         }

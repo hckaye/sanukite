@@ -654,15 +654,17 @@ impl Ui {
         let (x, y) = (x as f32, y as f32);
         let places = self.live_places();
         let items = self.live.items.borrow();
-        places.into_iter().find_map(|(index, area)| match &items[index].art {
-            Art::Table(grid)
-                if (area.x()..area.x() + grid.width()).contains(&x)
-                    && (area.y()..area.y() + area.height()).contains(&y) =>
-            {
-                grid.way_at(x - area.x(), y - area.y())
-            }
-            _ => None,
-        })
+        places
+            .into_iter()
+            .find_map(|(index, area)| match &items[index].art {
+                Art::Table(grid)
+                    if (area.x()..area.x() + grid.width()).contains(&x)
+                        && (area.y()..area.y() + area.height()).contains(&y) =>
+                {
+                    grid.way_at(x - area.x(), y - area.y())
+                }
+                _ => None,
+            })
     }
 
     /// Where the caret goes with a click on a drawn block: into the cell of a table, and else to

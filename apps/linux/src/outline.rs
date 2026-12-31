@@ -72,10 +72,7 @@ impl Ui {
             self.outline.remove(entry);
         }
         if view.headings.is_empty() {
-            Self::hint(
-                &self.outline,
-                t("The headings of this note appear here."),
-            );
+            Self::hint(&self.outline, t("The headings of this note appear here."));
         }
         drop(view);
         self.mark_soon();

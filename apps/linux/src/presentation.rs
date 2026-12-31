@@ -94,7 +94,10 @@ impl EmbeddedNote {
             match link.parse().ok().and_then(|n: usize| ways.get(n)) {
                 // A heading of the note that the card shows.
                 Some(Way::Note(target)) if target.starts_with('#') => {
-                    follow(Way::Note(format!("{}{target}", explorer::note_title(&path))));
+                    follow(Way::Note(format!(
+                        "{}{target}",
+                        explorer::note_title(&path)
+                    )));
                 }
                 Some(way) => follow(way.clone()),
                 None => {}
@@ -205,6 +208,12 @@ impl<'a> Offsets<'a> {
 // Only syntax confirmed by the shared parser receives display tags. GTK indices
 // count Unicode scalars. Keep the original UTF-8 bytes solely for inspecting delimiters.
 impl Presentation {
+    /// What the note links to, each once.
+    fn targets(&self) -> Vec<&str> {
+        let mut seen = std::collections::HashSet::new();
+        let all = self.links.iter().map(|link| link.target.as_str());
+        all.filter(|target| seen.insert(*target)).take(70).collect()
+    }
     fn mark_missing(&mut self, targets: &std::collections::HashSet<String>) {
         self.styles.retain(|style| style.tag != "missing");
         for link in &self.links {
@@ -242,6 +251,9 @@ impl Presentation {
                 caret >= s.start - lead && caret <= s.end
             })
             .map_or(-1, |s| s.start)
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
     pub fn parse(source: &str, path: &str, generation: u64) -> Self {
         let doc = markdown::layout_at(source, Some(path));
@@ -344,7 +356,11 @@ impl Presentation {
             let Style { tag, start, end } = *style;
             if tag == "footnote" {
                 view.marks.push(Style { tag, start, end });
-            } else if tag == "property" || tag.starts_with("callout-") || INNER.contains(&tag) || TITLES.contains(&tag) {
+            } else if tag == "property"
+                || tag.starts_with("callout-")
+                || INNER.contains(&tag)
+                || TITLES.contains(&tag)
+            {
                 view.tints.push(Style { tag, start, end });
             }
         }
@@ -701,7 +717,12 @@ pub const CODE: [(&str, &str, &str); 7] = [
 ];
 // These stay on a line when the caret comes to it.
 const FRAMES: &[&str] = &[
-    "quote1", "quote2", "quote3", "block", "properties", "listing",
+    "quote1",
+    "quote2",
+    "quote3",
+    "block",
+    "properties",
+    "listing",
 ];
 pub(crate) const HANGS: [&str; 16] = [
     "hang1", "hang2", "hang3", "hang4", "hang5", "hang6", "hang7", "hang8", "hang9", "hang10",
@@ -760,7 +781,11 @@ impl Way {
     }
 }
 
-fn grid(table: &markdown::Table, dark: bool, follow: impl Fn(Way) + Clone + 'static) -> gtk::Widget {
+fn grid(
+    table: &markdown::Table,
+    dark: bool,
+    follow: impl Fn(Way) + Clone + 'static,
+) -> gtk::Widget {
     let grid = gtk::Grid::new();
     grid.add_css_class("table");
     for (y, row) in table.rows.iter().enumerate() {
@@ -1091,7 +1116,8 @@ impl Ui {
         click.connect_released(move |_, _, x, y| {
             if let Some((version, action)) = release.take()
                 && version == ui.generation.get()
-                && ui.inline_action(x as i32, y as i32, !matches!(action, InlineAction::Task(_)))
+                && ui
+                    .inline_action(x as i32, y as i32, !matches!(action, InlineAction::Task(_)))
                     .as_ref()
                     == Some(&action)
             {
@@ -1456,16 +1482,12 @@ impl Ui {
         let old = self.display.replace(view);
         {
             let current = self.display.borrow();
-            if current.links.iter().take(70).map(|l| &l.target).ne(old
-                .links
-                .iter()
-                .take(70)
-                .map(|l| &l.target))
-            {
+            let (now, before) = (current.targets(), old.targets());
+            if now != before {
                 clear(&self.links);
-                for link in current.links.iter().take(70) {
-                    let target = link.target.clone();
-                    self.section(&self.links, &link.target, move |ui| {
+                for target in now {
+                    let target = target.to_owned();
+                    self.section(&self.links, &target.clone(), move |ui| {
                         let target = target.clone();
                         ui.close_over();
                         ui.spawn(|ui| async move { ui.follow(target).await });
@@ -1932,7 +1954,9 @@ impl Ui {
                 break;
             }
             let ui = self.clone();
-            let block = grid(table, self.palette.get().dark(), move |way| ui.go_along(way));
+            let block = grid(table, self.palette.get().dark(), move |way| {
+                ui.go_along(way)
+            });
             cover(&buffer, *start, *end, |at| {
                 let anchor = buffer.create_child_anchor(at);
                 self.reader.add_child_at_anchor(&block, &anchor);

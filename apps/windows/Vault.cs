@@ -96,7 +96,9 @@ internal record SyncResult(int Pending, int Conflicts, int Drafts, int Sent, int
 internal record SyncPreview(string Token, int LocalCount, long LocalBytes, int RemoteCount, long RemoteBytes,
     int Overlap, string[] Samples, string Action);
 internal record SyncItem(string Path, string Operation, long Bytes, string Reason, string? Note = null);
-internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total, int Missing = 0);
+internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total, int Missing = 0, Outside? Outside = null);
+internal record OutsideItem(string Path, string Note);
+internal record Outside(int Total, string Title, string Summary, string About, OutsideItem[] Items);
 internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
 internal record AgentOptions(string[] Models, string[] Efforts);

@@ -104,6 +104,14 @@ struct SyncStatus: Decodable {
     // Only syncDetails includes the file list. Startup uses the small status response.
     let items: [Item]?
     let total: Int?
+    let outside: Outside?
+    /// Files that never sync. The core words all of it.
+    struct Outside: Decodable {
+        struct Item: Decodable { let path, note: String }
+        let total: Int
+        let title, summary, about: String
+        let items: [Item]
+    }
 }
 struct SyncPreview: Decodable {
     enum Action: String, Decodable { case create, open, merge }

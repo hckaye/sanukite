@@ -87,6 +87,15 @@ public sealed partial class Workspace
         }
         if (status.Total > status.Items.Length)
             body.Children.Add(Label(Tr("{0} more", (status.Total - status.Items.Length).ToString("N0"))));
+        if (status.Outside is { Total: > 0 } outside)
+        {
+            body.Children.Add(Subheading(outside.Title));
+            body.Children.Add(Label(outside.About));
+            body.Children.Add(Label(outside.Summary));
+            foreach (var item in outside.Items) body.Children.Add(Label($"{item.Path}\n{item.Note}"));
+            if (outside.Total > outside.Items.Length)
+                body.Children.Add(Label(Tr("{0} more", (outside.Total - outside.Items.Length).ToString("N0"))));
+        }
         return new ScrollViewer { Content = body, MaxHeight = 400 };
     }
 

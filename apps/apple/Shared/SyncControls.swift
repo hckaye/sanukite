@@ -96,6 +96,21 @@ struct SyncControls: View {
                         if total > items.count { Text(tr("Showing first {0}", items.count)).font(.footnote) }
                     }
                 }
+                if let outside = details.outside, outside.total > 0 {
+                    DisclosureGroup(outside.title) {
+                        Text(outside.about).font(.footnote)
+                        Text(verbatim: outside.summary)
+                        ForEach(outside.items.indices, id: \.self) { index in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: outside.items[index].path).textSelection(.enabled)
+                                Text(outside.items[index].note).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if outside.total > outside.items.count {
+                            Text(tr("Showing first {0}", outside.items.count)).font(.footnote)
+                        }
+                    }
+                }
             } else {
                 Text(tr("Cannot get sync status."))
             }

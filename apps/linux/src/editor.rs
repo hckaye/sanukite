@@ -391,7 +391,7 @@ impl Ui {
                     .iter_at_mark(&self.text().selection_bound())
                     .offset(),
                 offset: cfg.offset,
-                place: self.spot(self.mode.get() == Mode::Read),
+                place: self.resting_place(),
             };
             cfg.positions.insert(page.path.clone(), pos);
         }
@@ -449,7 +449,7 @@ impl Ui {
             blank: here.version.is_empty() && !self.dirty.get(),
             caret: self.text().cursor_position(),
             scroll: self.scroll_position().value(),
-            place: self.spot(self.mode.get() == Mode::Read),
+            place: self.resting_place(),
             query: self.query.text().to_string(),
             position: self.pager.position.borrow().clone(),
             list_scroll: self.pager.scroller.vadjustment().value(),

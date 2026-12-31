@@ -109,10 +109,12 @@ fn cover(buffer: &gtk::TextBuffer, start: i32, end: i32, replace: impl FnOnce(&m
     buffer.apply_tag_by_name("preview-tail", &at, &buffer.iter_at_offset(end));
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum InlineAction {
     Task(i32),
     Link(i32),
+    /// A link in a drawn table.
+    Cell(Way),
 }
 
 #[derive(Default)]
@@ -536,6 +538,7 @@ impl Presentation {
             s if s.starts_with("code-") => {
                 if let Some((tag, ..)) = CODE.iter().find(|(tag, ..)| *tag == s) {
                     self.reading.push(Style { tag, start, end });
+                    self.tints.push(Style { tag, start, end });
                 }
                 return;
             }
@@ -641,35 +644,78 @@ const QUOTES: [&str; 3] = ["quote1", "quote2", "quote3"];
 const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
 
 // A table keeps the order and the alignment of its columns. A wide one scrolls by itself.
-fn grid(table: &markdown::Table, follow: impl Fn(String) + Clone + 'static) -> gtk::Widget {
+/// The text of a cell for Pango. A link is a span of this colour, or one that a label follows.
+pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>) -> String {
+    let safe = |text: &str| glib::markup_escape_text(text).to_string();
+    if cell.pieces.is_empty() {
+        return safe(cell.text.trim());
+    }
+    let mut out = String::new();
+    for (index, piece) in cell.pieces.iter().enumerate() {
+        let mut text = safe(&piece.text);
+        for look in &piece.look {
+            let name = match *look {
+                "strong" => "b",
+                "italic" => "i",
+                "strike" => "s",
+                _ => "tt",
+            };
+            text = format!("<{name}>{text}</{name}>");
+        }
+        if piece.target.is_some() || piece.web.is_some() {
+            text = match link {
+                Some(color) => {
+                    format!("<span foreground=\"{color}\" underline=\"single\">{text}</span>")
+                }
+                None => format!("<a href=\"{index}\">{text}</a>"),
+            };
+        }
+        out.push_str(&text);
+    }
+    out
+}
+
+/// Where a link in a table leads.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Way {
+    Note(String),
+    Web(String),
+}
+
+impl Way {
+    pub fn of(piece: &markdown::Piece) -> Option<Self> {
+        let note = piece.target.clone().map(Self::Note);
+        note.or_else(|| piece.web.clone().map(Self::Web))
+    }
+}
+
+fn grid(table: &markdown::Table, follow: impl Fn(Way) + Clone + 'static) -> gtk::Widget {
     let grid = gtk::Grid::new();
     grid.add_css_class("table");
     for (y, row) in table.rows.iter().enumerate() {
         for (x, cell) in row.iter().enumerate() {
-            let label = gtk::Label::new(Some(cell.text.trim()));
+            let label = gtk::Label::new(None);
+            label.set_markup(&cell_markup(cell, None));
             label.set_wrap(true);
             label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             label.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
-            label.set_yalign(0.);
             label.set_xalign(match table.align.get(x) {
                 Some(&"center") => 0.5,
                 Some(&"right") => 1.,
                 _ => 0.,
             });
-            let widget: gtk::Widget = if let Some(target) = cell.target.clone() {
-                let open = gtk::Button::new();
-                open.add_css_class("flat");
-                open.set_child(Some(&label));
-                label.add_css_class("cell-link");
-                let follow = follow.clone();
-                open.connect_clicked(move |_| follow(target.clone()));
-                open.upcast()
-            } else {
-                label.set_selectable(true);
-                label.upcast()
-            };
-            widget.add_css_class(if y == 0 { "table-head" } else { "table-cell" });
-            grid.attach(&widget, x as i32, y as i32, 1, 1);
+            label.set_selectable(true);
+            let ways: Vec<Option<Way>> = cell.pieces.iter().map(Way::of).collect();
+            let follow = follow.clone();
+            label.connect_activate_link(move |_, link| {
+                let way = link.parse().ok().and_then(|n: usize| ways.get(n)?.clone());
+                if let Some(way) = way {
+                    follow(way);
+                }
+                glib::Propagation::Stop
+            });
+            label.add_css_class(if y == 0 { "table-head" } else { "table-cell" });
+            grid.attach(&label, x as i32, y as i32, 1, 1);
         }
     }
     let area = gtk::ScrolledWindow::builder()
@@ -953,11 +999,13 @@ impl Ui {
         click.connect_released(move |_, _, x, y| {
             if let Some((version, action)) = release.take()
                 && version == ui.generation.get()
-                && ui.inline_action(x as i32, y as i32, matches!(action, InlineAction::Link(_)))
-                    == Some(action)
+                && ui.inline_action(x as i32, y as i32, !matches!(action, InlineAction::Task(_)))
+                    .as_ref()
+                    == Some(&action)
             {
                 match action {
                     InlineAction::Task(marker) => ui.toggle_marker(marker),
+                    InlineAction::Cell(way) => ui.go_along(way),
                     InlineAction::Link(offset) => {
                         ui.follow_at(offset);
                     }
@@ -1048,6 +1096,9 @@ impl Ui {
         if !self.can_edit() || !link && self.mode.get() != Mode::Live {
             return None;
         }
+        if link && let Some(way) = self.block_link(x, y) {
+            return Some(InlineAction::Cell(way));
+        }
         let (x, y) = self
             .edit
             .window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
@@ -1058,6 +1109,13 @@ impl Ui {
         } else {
             self.marker_between(offset, offset + 1)
                 .map(InlineAction::Task)
+        }
+    }
+
+    fn go_along(&self, way: Way) {
+        match way {
+            Way::Note(target) => self.spawn(|ui| async move { ui.follow(target).await }),
+            Way::Web(address) => self.open_web(&address),
         }
     }
 
@@ -1213,7 +1271,7 @@ impl Ui {
         if self.composing.get() {
             return;
         }
-        let place = self.spot(self.mode.get() == Mode::Read);
+        let place = self.resting_place();
         let previous = self.mode.replace(mode);
         if mode != previous {
             self.hide_find();
@@ -1696,6 +1754,7 @@ impl Ui {
             self.paint_blocks(snapshot);
         }
         let mark = buffer.tag_table().lookup("syntax");
+        let tail = buffer.tag_table().lookup("preview-tail");
         for &name in FRAMES.iter().chain(&["code", "box", "dot", "line"]) {
             let Some(tag) = buffer.tag_table().lookup(name) else {
                 continue;
@@ -1756,7 +1815,10 @@ impl Ui {
                         to.backward_to_tag_toggle(Some(mark));
                     }
                 }
-                brush.draw(shape, &from, &to);
+                // A table stands where its source was, with the ground of its own.
+                if tail.as_ref().is_none_or(|tail| !from.has_tag(tail)) {
+                    brush.draw(shape, &from, &to);
+                }
                 at = end;
                 if !at.starts_tag(Some(&tag)) && !at.forward_to_tag_toggle(Some(&tag)) {
                     break;
@@ -1777,9 +1839,7 @@ impl Ui {
                 break;
             }
             let ui = self.clone();
-            let block = grid(table, move |target| {
-                ui.spawn(|ui| async move { ui.follow(target).await });
-            });
+            let block = grid(table, move |way| ui.go_along(way));
             cover(&buffer, *start, *end, |at| {
                 let anchor = buffer.create_child_anchor(at);
                 self.reader.add_child_at_anchor(&block, &anchor);

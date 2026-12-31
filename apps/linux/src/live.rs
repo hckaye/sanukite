@@ -67,11 +67,14 @@ pub(crate) struct Place {
     pub cells: Vec<Vec<i32>>,
 }
 
+/// The bytes of the text of a cell that lead somewhere.
+type Ways = Vec<(std::ops::Range<i32>, Way)>;
+
 /// A table with the place of every cell.
 pub(crate) struct Grid {
     columns: Vec<f32>,
     rows: Vec<f32>,
-    cells: Vec<Vec<(pango::Layout, f32, bool)>>,
+    cells: Vec<Vec<(pango::Layout, f32, Ways)>>,
     /// Less than 1 where even the narrowest columns are too many for the page.
     zoom: f32,
 }
@@ -87,22 +90,26 @@ fn share(wanted: &[f32], room: f32) -> Vec<f32> {
 }
 
 impl Grid {
-    fn new(view: &gtk::TextView, table: &Table, room: f32) -> Self {
+    fn new(view: &gtk::TextView, table: &Table, room: f32, link: &str) -> Self {
         let count = table.rows.iter().map(Vec::len).max().unwrap_or(0);
         let mut wanted = vec![0f32; count];
         let mut cells = vec![];
         for (y, row) in table.rows.iter().enumerate() {
             let mut line = vec![];
             for (x, cell) in row.iter().enumerate() {
-                let layout = view.create_pango_layout(Some(cell.text.trim()));
-                let styles = pango::AttrList::new();
+                let layout = view.create_pango_layout(None);
+                let mut text = cell_markup(cell, Some(link));
                 if y == 0 {
-                    styles.insert(pango::AttrInt::new_weight(pango::Weight::Bold));
+                    text = format!("<b>{text}</b>");
                 }
-                if cell.target.is_some() {
-                    styles.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+                layout.set_markup(&text);
+                let mut ways = vec![];
+                let mut at = 0;
+                for piece in &cell.pieces {
+                    let end = at + piece.text.len() as i32;
+                    ways.extend(Way::of(piece).map(|way| (at..end, way)));
+                    at = end;
                 }
-                layout.set_attributes(Some(&styles));
                 layout.set_wrap(pango::WrapMode::WordChar);
                 layout.set_alignment(match table.align.get(x) {
                     Some(&"center") => pango::Alignment::Center,
@@ -111,7 +118,7 @@ impl Grid {
                 });
                 let width = layout.pixel_size().0 as f32 + 2. * PAD.0 + 2.;
                 wanted[x] = wanted[x].max(width);
-                line.push((layout, cell.target.is_some()));
+                line.push((layout, ways));
             }
             cells.push(line);
         }
@@ -128,11 +135,11 @@ impl Grid {
                 let line: Vec<_> = line
                     .into_iter()
                     .enumerate()
-                    .map(|(x, (layout, link))| {
+                    .map(|(x, (layout, ways))| {
                         let width = columns[x + 1] - columns[x] - 2. * PAD.0 - 1.;
                         layout.set_width((width.max(8.) as i32) * pango::SCALE);
                         height = height.max(layout.pixel_size().1 as f32);
-                        (layout, columns[x] + PAD.0 + 1., link)
+                        (layout, columns[x] + PAD.0 + 1., ways)
                     })
                     .collect();
                 rows.push(rows.last().unwrap_or(&0.) + height + 2. * PAD.1 + 1.);
@@ -164,9 +171,25 @@ impl Grid {
             find(&self.columns, x / self.zoom),
         )
     }
+    /// Where a text stands in its row: in the middle.
+    fn inside(&self, row: usize, layout: &pango::Layout) -> f32 {
+        let room = self.rows[row + 1] - self.rows[row] - 1.;
+        self.rows[row] + 1. + ((room - layout.pixel_size().1 as f32) / 2.).floor()
+    }
+    fn way_at(&self, x: f32, y: f32) -> Option<Way> {
+        let (row, column) = self.cell_at(x, y);
+        let (layout, left, ways) = self.cells.get(row)?.get(column)?;
+        let units = |at: f32| (at * pango::SCALE as f32) as i32;
+        let (inside, byte, _) = layout.xy_to_index(
+            units(x / self.zoom - left),
+            units(y / self.zoom - self.inside(row, layout)),
+        );
+        let way = ways.iter().find(|(place, _)| place.contains(&byte));
+        way.filter(|_| inside).map(|(_, way)| way.clone())
+    }
     fn draw(&self, to: &gtk::Snapshot, left: f32, top: f32, room: f32, look: &look::Palette) {
         let (width, height) = (self.width() / self.zoom, self.height() / self.zoom);
-        let (ink, link, rule) = (color(look.ink), color(look.jade), color(look.rule));
+        let (ink, rule) = (color(look.ink), color(look.rule));
         to.save();
         to.translate(&gtk::graphene::Point::new(left, top));
         to.scale(self.zoom, self.zoom);
@@ -181,13 +204,13 @@ impl Grid {
             to.append_color(&rule, &Rect::new(left, top + y, width, 1.));
         }
         for (y, line) in self.cells.iter().enumerate() {
-            for (layout, x, linked) in line {
+            for (layout, x, _) in line {
                 to.save();
                 to.translate(&gtk::graphene::Point::new(
                     left + x,
-                    top + self.rows[y] + PAD.1 + 1.,
+                    top + self.inside(y, layout),
                 ));
-                to.append_layout(layout, if *linked { &link } else { &ink });
+                to.append_layout(layout, &ink);
                 to.restore();
             }
         }
@@ -392,14 +415,15 @@ impl Ui {
         let room = self.live_room();
         let font = view.pango_context().font_description();
         let font = font.map(|font| font.to_string()).unwrap_or_default();
-        let key = format!("{room} {font} {source}");
+        let link = self.palette.get().jade;
+        let key = format!("{room} {font} {link} {source}");
         let mut known = self.live.tables.borrow_mut();
         if known.len() > 80 && !known.contains_key(&key) {
             known.clear();
         }
         let grid = known
             .entry(key)
-            .or_insert_with(|| Rc::new(Grid::new(view, table, room)));
+            .or_insert_with(|| Rc::new(Grid::new(view, table, room, link)));
         Art::Table(grid.clone())
     }
 
@@ -603,6 +627,26 @@ impl Ui {
                 Art::Note(card) => card.draw(to, area.x(), area.y(), area.width(), &palette),
             }
         }
+    }
+
+    /// Where a link in a drawn table at this place leads.
+    pub fn block_link(&self, x: i32, y: i32) -> Option<Way> {
+        if self.mode.get() != Mode::Live {
+            return None;
+        }
+        let (x, y) = (self.edit).window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
+        let (x, y) = (x as f32, y as f32);
+        let places = self.live_places();
+        let items = self.live.items.borrow();
+        places.into_iter().find_map(|(index, area)| match &items[index].art {
+            Art::Table(grid)
+                if (area.x()..area.x() + grid.width()).contains(&x)
+                    && (area.y()..area.y() + area.height()).contains(&y) =>
+            {
+                grid.way_at(x - area.x(), y - area.y())
+            }
+            _ => None,
+        })
     }
 
     /// Where the caret goes with a click on a drawn block: into the cell of a table, and else to

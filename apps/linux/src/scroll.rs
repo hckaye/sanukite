@@ -142,6 +142,20 @@ impl Ui {
         Some(Spot { line, below })
     }
 
+    /// The same for later or for another view. The start of a note stays its start.
+    pub fn resting_place(&self) -> Option<Spot> {
+        let reading = self.mode.get() == Mode::Read;
+        let (view, pane) = self.page_view(reading);
+        let bar = pane.vadjustment();
+        if view.is_mapped() && bar.value() <= bar.lower() {
+            return Some(Spot {
+                line: 0,
+                below: bar.page_size(),
+            });
+        }
+        self.spot(reading)
+    }
+
     pub fn go_to_spot(&self, reading: bool, place: Spot) {
         self.hold(reading, place.line, Aim::Below(place.below));
     }

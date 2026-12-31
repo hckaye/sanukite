@@ -92,7 +92,7 @@ expander-widget > box > title { border-radius:6px; }
 .table { border-top:1px solid @rule; border-left:1px solid @rule; }
 .table-head, .table-cell { background:transparent; border:none; border-right:1px solid @rule; border-bottom:1px solid @rule; border-radius:0; padding:6px 11px; min-height:0; font-weight:normal; }
 .table-head { background:@panel; font-weight:bold; }
-.cell-link { text-decoration:underline; color:@jade; }
+.table link { color:@jade; }
 .find { background:@panel; border-top:1px solid @rule; border-bottom:1px solid @rule; padding:6px 14px; }
 .inspector button.linking-sentence { padding:4px 8px 4px 14px; }
 .candidates contents { padding:4px; }

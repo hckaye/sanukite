@@ -12,9 +12,10 @@ struct Library: View {
         VStack {
             HStack {
                 ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: choices,
-                             selected: $result, autofocus: desk.panel == .library, searching: desk.searching) { choice in
+                             selected: $result, autofocus: desk.panel == .library, searching: desk.searching,
+                             spoken: { $0 == Self.creation ? offer : VaultEntry(path: $0, kind: .note).title }) { choice in
                     if choice == Self.creation { create() }
-                    else { desk.go(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
+                    else { desk.visit(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
                 }
                 if desk.indexing || desk.searching { ProgressView().controlSize(.small) }
                 Menu {
@@ -34,12 +35,12 @@ struct Library: View {
             } else {
                 Text(resultCount).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal).accessibilityAddTraits(.isHeader)
-                if desk.hits.isEmpty && newName == nil && !desk.searching { EmptyLine(tr("No results")) }
+                if desk.hits.isEmpty && newName == nil && desk.answered { EmptyLine(tr("No results")) }
                 else { results }
                 if desk.hasNextPage || !desk.searchPosition.pages.isEmpty { pagination }
             }
         }
-        .sheet(item: $requested) { request in
+        .sheet(item: $requested, onDismiss: { desk.returnFocus() }) { request in
             FileActionEditor(desk: desk, action: request)
         }
     }
@@ -48,7 +49,8 @@ struct Library: View {
     private static let creation = "\u{0}"
     /// The sheet begins with the notes that were on the screen last. The sidebar has the tabs for them.
     private var recent: [String] { onSheet ? desk.recent : [] }
-    private var newName: String? { desk.searching || desk.hasNextPage ? nil : desk.creatable(desk.searchPosition.term) }
+    private var newName: String? { desk.offered }
+    private var offer: String { tr("Create “{0}”", newName.map { VaultEntry(path: $0, kind: .note).shown } ?? "") }
     /// What the arrows and Return in the search field go through.
     private var choices: [String] {
         guard !desk.searchPosition.term.isEmpty else { return recent }
@@ -104,7 +106,7 @@ struct Library: View {
 
     private func recentRow(_ path: String) -> some View {
         let entry = VaultEntry(path: path, kind: .note)
-        return Button { desk.go(path) } label: {
+        return Button { desk.visit(path) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "clock").foregroundStyle(.muted).accessibilityHidden(true)
                 EntryName(path)
@@ -115,6 +117,7 @@ struct Library: View {
         .buttonStyle(.plain)
         .help(entry.hint)
         .contextMenu { actions(entry) }
+        .accessibilityAddTraits(result == path ? .isSelected : [])
         .listRowBackground(result == path ? Color.jade.opacity(0.2) : Color.clear)
     }
     private func row(_ entry: VaultEntry) -> some View {
@@ -214,7 +217,7 @@ struct Library: View {
         ScrollViewReader { proxy in
             List {
                 ForEach(desk.hits) { hit in found(hit) }
-                if let newName { offer(newName).id(Self.creation) }
+                if newName != nil { creator.id(Self.creation) }
             }
             .id(desk.searchPosition.offset)
             .onChange(of: result) { _, path in if let path { proxy.scrollTo(path) } }
@@ -233,23 +236,25 @@ struct Library: View {
             SearchHitLabel(hit: hit)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(result == hit.path ? .isSelected : [])
         .listRowBackground(result == hit.path ? Color.jade.opacity(0.2) :
                             desk.note.path == hit.path ? Color.jade.opacity(0.1) : Color.clear)
         .contextMenu { actions(entry, fromSearch: true) }
         .vaultDrag(entry, in: desk)
     }
-    private func offer(_ name: String) -> some View {
+    private var creator: some View {
         Button(action: create) {
-            Label(tr("Create “{0}”", name), systemImage: "square.and.pencil").foregroundStyle(.jade)
+            Label(offer, systemImage: "square.and.pencil").foregroundStyle(.jade)
                 .frame(maxWidth: .infinity, minHeight: Look.target, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(desk.busy)
+        .accessibilityAddTraits(result == Self.creation ? .isSelected : [])
         .listRowBackground(result == Self.creation ? Color.jade.opacity(0.2) : Color.clear)
     }
     /// How many notes were found up to here. More pages can wait.
     private var resultCount: String {
-        guard !desk.searching || !desk.hits.isEmpty else { return tr("Searching…") }
+        guard desk.answered || !desk.hits.isEmpty else { return tr("Searching…") }
         let found = desk.searchPosition.offset + desk.hits.count
         return tr("Results ({0})", String(found) + (desk.hasNextPage ? "+" : ""))
     }
@@ -312,15 +317,19 @@ struct NotePicker: View {
     /// No folder is set for the templates, and the vault has none with their name.
     @State private var homeless = false
     @State private var query = ""
-    private var matches: [String] {
-        CommandFilter(query).notes(panel == .templates ? templates : desk.bookmarks, most: .max)
+    @State private var files: [String] = []
+    /// What the files belong to.
+    @State private var answered: Question?
+    struct Question: Equatable {
+        let words: String
+        let paths: [String]
     }
+    private var question: Question { Question(words: query, paths: panel == .templates ? templates : desk.bookmarks) }
     var body: some View {
-        let files = matches
         List(loading ? [] : files, id: \.self) { path in
             Button {
                 if panel == .templates { desk.insertTemplate(path) }
-                else { desk.go(path) }
+                else { desk.visit(path) }
             } label: {
                 EntryName(path).frame(minHeight: Look.target)
             }
@@ -331,7 +340,7 @@ struct NotePicker: View {
             }
         }
         .overlay {
-            if loading { ProgressView() }
+            if loading || (files.isEmpty && answered != question) { ProgressView() }
             else if homeless {
                 VStack(spacing: 12) {
                     Text(tr("No template folder is set.")).foregroundStyle(.muted).multilineTextAlignment(.center)
@@ -344,6 +353,13 @@ struct NotePicker: View {
             }
         }
         .searchable(text: $query, prompt: Text(tr("Search Notes")))
+        .task(id: question) {
+            let asked = question, filter = CommandFilter(asked.words)
+            let found = await Task.detached(priority: .userInitiated) { filter.notes(asked.paths, most: .max) }.value
+            guard !Task.isCancelled else { return }
+            files = found
+            answered = asked
+        }
         .task(id: desk.panelSession) {
             guard desk.panel == panel else { return }
             loading = true

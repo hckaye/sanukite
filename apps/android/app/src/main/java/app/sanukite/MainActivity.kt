@@ -438,7 +438,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     if (d.findOpen) FindBar(d, editor)
                     val column = if (prefs.limitWidth) Modifier.widthIn(max = 720.dp).fillMaxSize() else Modifier.fillMaxSize()
                     val show: (NativeEditor) -> Unit = {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures)
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures,
+                            color.onSurfaceVariant.toArgb())
                     }
                     Row(Modifier.weight(1f)) {
                         Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {

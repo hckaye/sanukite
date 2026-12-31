@@ -621,6 +621,99 @@ class DeskTest {
         }
     }
 
+    /** Opens a note that this test wrote and gives its editor. */
+    private fun withNote(text: String, work: (Desk, NativeEditor, File) -> Unit) = ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        lateinit var desk: Desk
+        lateinit var root: ViewGroup
+        scenario.onActivity {
+            root = it.findViewById(android.R.id.content)
+            desk = ViewModelProvider(it)[Desk::class.java]
+        }
+        until("the first note") { onMain { desk.ready && !desk.busy && root.descendants.any { it is NativeEditor } } }
+        val path = "試験-" + UUID.randomUUID() + ".md"
+        val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+        file.writeText(text)
+        onMain { desk.go(path) }
+        val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+        until("the note") { onMain { !desk.busy && editor.isEnabled && desk.annotationsReady && editor.text.toString() == text } }
+        work(desk, editor, file)
+        onMain { desk.trash(path) }
+        until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+    }
+
+    @Test fun aJumpLandsNearTheTopAndTheViewsKeepThePlace() {
+        val text = (1..120).joinToString("\n") { if (it % 6 == 0) "# 見出し $it" else "本文 $it の **太字** と `記号`" }
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            val place = text.indexOf("# 見出し 90")
+            fun near() = onMain {
+                val lines = editor.layout
+                val page = editor.height - editor.totalPaddingTop - editor.totalPaddingBottom
+                lines != null && page > 0 && lines.getLineTop(lines.getLineForOffset(place)) - editor.scrollY in 0..page / 4
+            }
+            try {
+                onMain { desk.mode = Mode.LIVE; desk.jump(place) }
+                until("the heading", 10, ::near)
+                Thread.sleep(1500)
+                assertTrue("It stays there", near())
+                for (next in listOf(Mode.READ, Mode.RAW, Mode.LIVE)) {
+                    onMain { desk.mode = next }
+                    Thread.sleep(1500)
+                    assertTrue("The same place in $next", near())
+                }
+                val path = onMain { desk.note.path }
+                onMain { desk.go() }
+                until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+                onMain { desk.go(path) }
+                until("the note again") { onMain { !desk.busy && desk.note.path == path } }
+                until("its place", 10, ::near)
+                Thread.sleep(1500)
+                assertTrue("The same place in the tab", near())
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun livePreviewShowsOnlyTheMarksOfTheLineWithTheCaret() {
+        val text = "# 題\n\n- [ ] 牛乳\n- 卵\n\n終わり\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun <T : Any> drawn(at: Int, kind: Class<T>) = onMain { editor.text.getSpans(at, at + 1, kind).isNotEmpty() }
+            fun hidden(at: Int) = drawn(at, HiddenSpan::class.java)
+            fun glyph(at: Int) = drawn(at, GlyphSpan::class.java)
+            val box = text.indexOf("[ ]")
+            val bullet = text.indexOf("- 卵")
+            try {
+                onMain { desk.mode = Mode.LIVE; editor.setSelection(text.indexOf("終")) }
+                until("the drawn marks", 10) { hidden(0) && hidden(box - 2) && glyph(box) && glyph(bullet) }
+                onMain { editor.setSelection(text.indexOf("題")) }
+                until("the mark of the heading", 10) { !hidden(0) && glyph(box) }
+                assertTrue("The heading keeps its look", drawn(text.indexOf("題"), android.text.style.RelativeSizeSpan::class.java))
+                onMain { editor.setSelection(text.indexOf("牛") + 1) }
+                until("the heading again", 10) { hidden(0) }
+                assertTrue("The caret does not touch the box", hidden(box - 2) && glyph(box))
+                onMain { editor.setSelection(box + 3) }
+                until("the source of the box", 10) { !hidden(box - 2) && !glyph(box) && glyph(bullet) }
+                onMain { desk.mode = Mode.RAW }
+                until("the source", 10) { !hidden(0) && !glyph(bullet) }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun aLinkIsMarkedUntilItsNoteExists() {
+        val target = "未作成-" + UUID.randomUUID()
+        withNote("[[$target]]\n") { desk, _, file ->
+            until("the answer") { onMain { target in desk.missing } }
+            val other = File(file.parentFile, "$target.md")
+            other.writeText("# 本文\n")
+            onMain { desk.refreshLibrary() }
+            until("the found note") { onMain { target !in desk.missing } }
+            other.delete()
+            onMain { desk.refreshLibrary() }
+        }
+    }
+
     @Test fun followingAMissingLinkAsksFirstAndNeverOverwritesANewFile() {
         started { desk ->
             val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })

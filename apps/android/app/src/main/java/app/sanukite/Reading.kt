@@ -34,7 +34,7 @@ class NoteTable(override val start: Int, override val end: Int, val align: List<
 private fun String.lineStart(at: Int) = if (at == 0) 0 else lastIndexOf('\n', at - 1) + 1
 private fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it < 0) length else it }
 
-/** Kinds of the parser that say how a line is laid out. Live preview shows the source of these. */
+/** Kinds of the parser that say how a line is laid out. Live preview draws some of them in its own way. */
 fun inlineStyle(kind: String) = kind != "bullet" && kind != "number" && kind != "rule" && kind != "block" &&
     kind != "footnote" && kind != "continued" && !kind.startsWith("item") && !kind.startsWith("code-") &&
     !kind.startsWith("callout-")
@@ -83,6 +83,58 @@ fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: Lis
     return result.sortedBy { it.start }
 }
 
+/** Everything live preview paints. Marks are kinds of their own: "hidden", the "lead" before a box, and the drawn
+ *  bullets, boxes and lines. The view leaves them out where the caret is. */
+fun liveMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<NoteLink>): List<Span> {
+    val result = ArrayList<Span>(spans.size + hidden.size)
+    fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
+    val headings = MarkIndex(spans.filter { it.kind.startsWith("heading") })
+    val boxes = HashSet<Int>()
+    // The kind of a callout and the name of a footnote mean something, so they stay.
+    val plain = mutableListOf<Span>()
+    for (span in spans) when (span.kind) {
+        "bullet", "rule", "block" -> result.add(span)
+        "footnote" -> plain.add(span)
+        "callout-title" -> {
+            val open = text.lastIndexOf("[!", span.start)
+            val close = text.indexOf(']', open.coerceAtLeast(0))
+            if (open >= text.lineStart(span.start) && close >= 0) plain.add(Span("sign", open, close + 1))
+        }
+        "task" -> {
+            result.add(span)
+            val box = (span.end - 3).coerceAtLeast(span.start)
+            boxes.add(box)
+            add(if (text.getOrNull(span.end - 2) != ' ') "checked" else "unchecked", box, span.end)
+        }
+        "quote" -> {
+            result.add(span)
+            add("inset", text.lineStart(span.start), text.lineEnd((span.end - 1).coerceAtLeast(span.start)))
+        }
+        else -> if (inlineStyle(span.kind)) result.add(span)
+    }
+    val kept = MarkIndex(plain)
+    for (mark in hidden) {
+        var start = mark.start
+        var end = mark.end
+        val line = text.lineStart(start)
+        // The indentation of a line stays as it was written.
+        if (start == line) while (start < end && (text[start] == ' ' || text[start] == '\t')) start++
+        if (end in boxes) {
+            val bullet = text.lastIndexOfAny(charArrayOf('-', '*', '+'), end - 1)
+            if (bullet >= start) {
+                add("lead", bullet, end)
+                end = bullet
+            }
+        }
+        // A heading can have its mark on a line of its own. Without it, that line would be empty.
+        if (start < end && start == line && (text[start] == '=' || text[start] == '-') && headings.at(start) != null) continue
+        kept.forEach(start, end) { end = minOf(end, it.start) }
+        add("hidden", start, end)
+    }
+    for (link in links) add("underline", link.start, link.end)
+    return result.sortedBy { it.start }
+}
+
 /** The share of the text colour, of 255, that a line of a table or a rule has. It gives a contrast of 3:1 on both pages. */
 private const val LINE = 140
 
@@ -93,11 +145,16 @@ internal class HiddenSpan : ReplacementSpan() {
                       top: Int, y: Int, bottom: Int, paint: Paint) = Unit
 }
 
-internal class GlyphSpan(private val glyph: String) : ReplacementSpan() {
-    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) =
-        ceil(paint.measureText(glyph)).toInt()
+/** Draws something else in the place of a marker. With [keeps], it is no narrower than the source, so that the line
+ *  does not jump when the marker shows. */
+internal class GlyphSpan(private val glyph: String, private val keeps: Boolean = false) : ReplacementSpan() {
+    override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+        val own = paint.measureText(glyph)
+        return ceil(if (keeps) maxOf(own, paint.measureText(text, start, end)) else own).toInt()
+    }
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
-                      top: Int, y: Int, bottom: Int, paint: Paint) = canvas.drawText(glyph, x, y.toFloat(), paint)
+                      top: Int, y: Int, bottom: Int, paint: Paint) =
+        canvas.drawText(glyph, x + (getSize(paint, text, start, end, null) - paint.measureText(glyph)) / 2, y.toFloat(), paint)
 }
 
 internal class RuleSpan(private val width: () -> Int, private val thickness: Float) : ReplacementSpan() {
@@ -121,14 +178,14 @@ internal fun codeColor(kind: String, dark: Boolean): Int? = when (kind) {
     else -> null
 }?.toInt()
 
-/** What draws a kind that only the reading view knows. */
-internal fun readingSpans(kind: String, accent: Int, dark: Boolean, density: Float, room: () -> Int): List<Any>? {
+/** What draws the kinds that stand for something in the source. In a [live] preview the source can come back. */
+internal fun readingSpans(kind: String, accent: Int, dark: Boolean, density: Float, live: Boolean, room: () -> Int): List<Any>? {
     fun dp(value: Int) = (value * density).toInt()
     return when (kind) {
-        "hidden" -> listOf(HiddenSpan())
-        "bullet" -> listOf(GlyphSpan("•"))
-        "unchecked" -> listOf(GlyphSpan("☐"), ForegroundColorSpan(accent))
-        "checked" -> listOf(GlyphSpan("☑\uFE0E"), ForegroundColorSpan(accent))
+        "hidden", "lead" -> listOf(HiddenSpan())
+        "bullet" -> listOf(GlyphSpan("•", live))
+        "unchecked" -> listOf(GlyphSpan("☐", live), ForegroundColorSpan(accent))
+        "checked" -> listOf(GlyphSpan("☑\uFE0E", live), ForegroundColorSpan(accent))
         "footnote" -> listOf(RelativeSizeSpan(.75f), SuperscriptSpan(), ForegroundColorSpan(accent))
         "rule" -> listOf(RuleSpan(room, density))
         "block" -> listOf(BlockSpan(0x2283A595, dp(10)))
@@ -252,7 +309,8 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
         }
         return null
     }
-    fun draw(canvas: Canvas, row: Int, bottom: Int, accent: Int) {
+    /** [ink] is the colour of a cell with a link. */
+    fun draw(canvas: Canvas, row: Int, bottom: Int, ink: (TableCell) -> Int) {
         val line = Paint(body).apply { alpha = LINE; strokeWidth = (body.density).coerceAtLeast(1f) }
         val end = bottom.toFloat()
         if (row == 0) {
@@ -265,10 +323,10 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
         for ((column, cell) in cells[row].withIndex()) {
             val checkpoint = canvas.save()
             canvas.translate((x + padding).toFloat(), padding.toFloat())
-            val linked = table.rows[row].getOrNull(column)?.linked == true
+            val link = table.rows[row].getOrNull(column)?.takeIf { it.linked }
             val color = cell.paint.color
-            cell.paint.color = if (linked) accent else color
-            cell.paint.isUnderlineText = linked
+            cell.paint.color = if (link != null) ink(link) else color
+            cell.paint.isUnderlineText = link != null
             cell.draw(canvas)
             cell.paint.color = color
             cell.paint.isUnderlineText = false
@@ -280,7 +338,7 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
 }
 
 /** A row takes the place of its line of the source. Without a row, it is the line under the heading. */
-internal class TableRowSpan(private val layout: TableLayout, private val row: Int?, private val accent: Int,
+internal class TableRowSpan(private val layout: TableLayout, private val row: Int?, private val ink: (TableCell) -> Int,
                             private val spacing: Float) : ReplacementSpan() {
     init { if (Build.VERSION.SDK_INT >= 30 && row != null) contentDescription = layout.words(row) }
     fun cellAt(x: Int) = row?.let { layout.cellAt(it, x) }
@@ -293,7 +351,7 @@ internal class TableRowSpan(private val layout: TableLayout, private val row: In
         if (row == null) return
         val checkpoint = canvas.save()
         canvas.translate(x, top.toFloat())
-        layout.draw(canvas, row, bottom - top, accent)
+        layout.draw(canvas, row, bottom - top, ink)
         canvas.restoreToCount(checkpoint)
     }
 }

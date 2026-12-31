@@ -283,8 +283,11 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
         let end = range.end;
         let raw = &text[range];
         let kind = match event {
-            Event::Start(Tag::MetadataBlock(_) | Tag::CodeBlock(_)) => {
+            Event::Start(ref block @ (Tag::MetadataBlock(_) | Tag::CodeBlock(_))) => {
                 literal = true;
+                if matches!(block, Tag::MetadataBlock(_)) {
+                    property_links(raw, start, &mut doc);
+                }
                 "code"
             }
             Event::End(TagEnd::CodeBlock | TagEnd::MetadataBlock(_)) => {
@@ -439,6 +442,45 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
         layout.finish(&mut doc);
     }
     doc
+}
+
+/// Links to notes and addresses in the properties, as `up: "[[Plan]]"`.
+fn property_links(raw: &str, start: usize, doc: &mut Document) {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\[\[([^\[\]\r\n|]+)(?:\|[^\[\]\r\n]*)?\]\]|https?://[^\s"',\]]+"#).unwrap()
+    });
+    for found in LINK.captures_iter(raw) {
+        let Some(whole) = found.get(0) else { continue };
+        let line = raw[..whole.start()].rfind('\n').map_or(0, |n| n + 1);
+        if raw[line..].trim_start().starts_with('#') {
+            continue;
+        }
+        let (from, to) = (start + whole.start(), start + whole.end());
+        doc.spans.push(Span {
+            kind: "link".to_owned(),
+            start: from,
+            end: to,
+        });
+        let Some(target) = found.get(1) else {
+            if let Some(address) = web_address(whole.as_str()) {
+                doc.web.push(Web {
+                    address,
+                    start: from,
+                    end: to,
+                });
+            }
+            continue;
+        };
+        let name = target.as_str().find('#').unwrap_or(target.len());
+        doc.links.push(Link {
+            target: target.as_str().trim().to_owned(),
+            start: from,
+            end: to,
+            destination: (name > 0)
+                .then_some(start + target.start()..start + target.start() + name),
+            wiki: true,
+        });
+    }
 }
 
 /// What stands for a picture, a file or a note that cannot be shown.

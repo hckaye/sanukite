@@ -51,10 +51,21 @@ pub fn edit(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
         "enter" | "indent" | "outdent" if !lines.selected.contains('\n') => {
             table::step(action, above, &touched, below)
         }
+        "rowAbove" | "rowBelow" | "rowDelete" | "columnBefore" | "columnAfter" | "columnDelete"
+        | "alignLeft" | "alignCenter" | "alignRight" => {
+            return table::change(action, above, &touched, below);
+        }
+        "lineUp" | "lineDown" => return shift(action == "lineUp", above, &touched, below),
         _ => None,
     };
     if next.is_some() {
         return next;
+    }
+    if matches!(action, "indent" | "outdent")
+        && !too_deep(above, &touched)
+        && let Some(next) = renumbered(action, above, &touched, below, tab)
+    {
+        return Some(next);
     }
     let next = if action == "enter" {
         enter(above, &touched)?
@@ -112,6 +123,133 @@ fn counted(before: &str, below: &str) -> String {
     }
     lines.for_each(|line| out += line);
     out
+}
+
+/// The marker of a numbered item: its indentation, its number and where the number stands.
+fn numbered(line: &str) -> Option<(&str, u64, Range<usize>)> {
+    let found = MARKER.captures(line)?;
+    let digits = found.get(3)?;
+    let lead = found.get(1).map_or("", |m| m.as_str());
+    Some((lead, digits.as_str().parse().ok()?, digits.range()))
+}
+
+// A numbered item that changes its level gets the number that is next there, and the items it
+// leaves close up.
+fn renumbered(action: &str, above: &str, lines: &Lines, below: &str, tab: usize) -> Option<Lines> {
+    if lines.selected.contains('\n') {
+        return None;
+    }
+    let whole = lines.all();
+    let (lead, old, _) = numbered(&whole)?;
+    let next = indent(lines, tab.clamp(1, 8), action == "outdent")?;
+    let text = next.all();
+    let (level, _, digits) = numbered(&text)?;
+    // The item before it on the new level.
+    let mut number = 1;
+    for line in above.lines().rev() {
+        let around = MARKER.captures(line)?;
+        let around = around.get(1).map_or("", |m| m.as_str());
+        if around.len() < level.len() && !line.trim().is_empty() {
+            break;
+        }
+        if around == level {
+            number = numbered(line).map_or(1, |(_, count, _)| count + 1);
+            break;
+        }
+    }
+    let number = number.to_string();
+    let shifted = |part: &str, from: usize| -> String {
+        // The number stands before the caret, or the caret stands in front of the item.
+        let place = digits.start.wrapping_sub(from)..digits.end.wrapping_sub(from);
+        match part.get(place.clone()) {
+            Some(_) if place.end <= part.len() => {
+                format!("{}{number}{}", &part[..place.start], &part[place.end..])
+            }
+            _ => part.to_owned(),
+        }
+    };
+    let split = next.before.len();
+    let (before, after) = if digits.end <= split {
+        (shifted(&next.before, 0), next.after.clone())
+    } else {
+        (
+            next.before.clone(),
+            shifted(&next.after, split + next.selected.len()),
+        )
+    };
+    // The items after it on the level it leaves.
+    let mut out = String::new();
+    let mut expected = old + 1;
+    let mut open = action == "indent";
+    for line in below.split_inclusive('\n') {
+        match numbered(line) {
+            Some((around, count, digits)) if open && around == lead && count == expected => {
+                out += &line[..digits.start];
+                out += &(count - 1).to_string();
+                out += &line[digits.end..];
+                expected += 1;
+            }
+            _ => {
+                let inside = line.trim_matches(['\r', '\n']).is_empty()
+                    || line.starts_with(lead) && line[lead.len()..].starts_with([' ', '\t']);
+                open &= inside;
+                out += line;
+            }
+        }
+    }
+    let out = if action == "outdent" {
+        counted(&format!("{before}{}{after}", next.selected), &out)
+    } else {
+        out
+    };
+    Some(Lines::new(
+        above.to_owned() + &before,
+        next.selected,
+        after + &out,
+    ))
+}
+
+// Changes the place of whole lines with the line above or below them.
+fn shift(up: bool, above: &str, lines: &Lines, below: &str) -> Option<Lines> {
+    let mut own = lines.clone();
+    let swap = |own: &mut Lines, other: &str| -> String {
+        // Two items of one list keep the numbers of their places.
+        let text = own.all();
+        let (Some((a, _, mine)), Some((b, _, theirs))) = (numbered(&text), numbered(other)) else {
+            return other.to_owned();
+        };
+        if a != b || mine.end > own.before.len() || text.contains('\n') {
+            return other.to_owned();
+        }
+        let number = other[theirs.clone()].to_owned();
+        let next = format!(
+            "{}{}{}",
+            &other[..theirs.start],
+            &text[mine.clone()],
+            &other[theirs.end..]
+        );
+        own.before.replace_range(mine, &number);
+        next
+    };
+    if up {
+        let kept = above.strip_suffix('\n')?;
+        let from = kept.rfind('\n').map_or(0, |at| at + 1);
+        let other = swap(&mut own, &kept[from..]);
+        Some(Lines::new(
+            kept[..from].to_owned() + &own.before,
+            own.selected,
+            format!("{}\n{other}{below}", own.after),
+        ))
+    } else {
+        let rest = below.strip_prefix('\n')?;
+        let end = rest.find('\n').unwrap_or(rest.len());
+        let other = swap(&mut own, &rest[..end]);
+        Some(Lines::new(
+            format!("{above}{other}\n{}", own.before),
+            own.selected,
+            own.after + &rest[end..],
+        ))
+    }
 }
 
 fn change(action: &str, above: &str, lines: &Lines, tab: usize) -> Option<Lines> {
@@ -579,6 +717,140 @@ mod table {
         edges.windows(2).map(cell).collect()
     }
 
+    /// The cells of a row as they are written, without the bars.
+    fn parts(line: &str) -> Vec<String> {
+        let mut edges = pipes(line);
+        let from = lead(line);
+        let end = line.trim_end().len();
+        if edges.first() == Some(&from) {
+            edges.remove(0);
+        }
+        if edges.last() == Some(&end.saturating_sub(1)) {
+            edges.pop();
+        }
+        let mut start = from + usize::from(line[from..].starts_with('|'));
+        let mut found = vec![];
+        for edge in edges {
+            found.push(line[start..edge].trim().to_owned());
+            start = edge + 1;
+        }
+        let last = if line[..end].ends_with('|') && !line[..end].ends_with("\\|") {
+            end - 1
+        } else {
+            end
+        };
+        found.push(line[start.min(last)..last].trim().to_owned());
+        found
+    }
+
+    /// Adds, removes and aligns rows and columns around the caret.
+    pub fn change(action: &str, above: &str, touched: &Lines, below: &str) -> Option<Lines> {
+        let line = touched.all();
+        if line.contains('\n') || pipes(&line).is_empty() {
+            return None;
+        }
+        let row = |line: &&str| !pipes(line).is_empty();
+        let upper: Vec<&str> = above.lines().rev().take_while(row).collect();
+        let lower: Vec<&str> = below.split('\n').skip(1).take_while(row).collect();
+        let mut rows: Vec<&str> = upper.iter().rev().copied().collect();
+        let mut at = rows.len();
+        rows.push(&line);
+        rows.extend(&lower);
+        let skipped = rows.iter().skip(1).position(|line| divides(line))?;
+        rows.drain(..skipped);
+        at = at.checked_sub(skipped)?;
+        let head: usize = rows[..at].iter().map(|line| line.len() + 1).sum();
+        let tail: usize = lower.iter().map(|line| line.len() + 1).sum();
+        let edges = pipes(&line);
+        let inner = usize::from(edges[0] == lead(&line));
+        let caret = touched.before.len();
+        let column = edges
+            .iter()
+            .skip(inner)
+            .filter(|edge| **edge < caret)
+            .count();
+        let place = line[..lead(&line)].to_owned();
+        let mut grid: Vec<Vec<String>> = rows.iter().map(|line| parts(line)).collect();
+        let count = grid[1].len().max(1);
+        for (n, row) in grid.iter_mut().enumerate() {
+            row.resize(count, if n == 1 { "---".into() } else { String::new() });
+        }
+        let mut column = column.min(count - 1);
+        match action {
+            "rowAbove" | "rowBelow" => {
+                // Nothing stands above the heading or between it and its line.
+                let next = if action == "rowAbove" { at } else { at + 1 };
+                at = next.max(2);
+                grid.insert(at.min(grid.len()), vec![String::new(); count]);
+                column = 0;
+            }
+            "rowDelete" => {
+                if at < 2 {
+                    return None;
+                }
+                grid.remove(at);
+                at = at.min(grid.len() - 1);
+                if at == 1 {
+                    at = 0;
+                }
+            }
+            "columnBefore" | "columnAfter" => {
+                column += usize::from(action == "columnAfter");
+                for (n, row) in grid.iter_mut().enumerate() {
+                    row.insert(column, if n == 1 { "---".into() } else { String::new() });
+                }
+            }
+            "columnDelete" => {
+                if count == 1 {
+                    return None;
+                }
+                for row in &mut grid {
+                    row.remove(column);
+                }
+                column = column.min(count - 2);
+            }
+            _ => {
+                let line = match action {
+                    "alignCenter" => ":-:",
+                    "alignRight" => "--:",
+                    _ => "---",
+                };
+                grid[1][column] = line.into();
+            }
+        }
+        if at == 1 {
+            at = 0;
+        }
+        let write = |row: &[String]| {
+            let cells: Vec<_> = row
+                .iter()
+                .map(|cell| {
+                    if cell.is_empty() {
+                        "  ".to_owned()
+                    } else {
+                        format!(" {cell} ")
+                    }
+                })
+                .collect();
+            format!("{place}|{}|", cells.join("|"))
+        };
+        let mut before = above[..above.len() - head].to_owned();
+        for row in &grid[..at] {
+            before += &write(row);
+            before.push('\n');
+        }
+        let whole = write(&grid[at]);
+        let cell = cells(&whole).get(column)?.clone();
+        before += &whole[..cell.end];
+        let mut after = whole[cell.end..].to_owned();
+        for row in &grid[at + 1..] {
+            after.push('\n');
+            after += &write(row);
+        }
+        after += &below[tail..];
+        Some(Lines::new(before, "", after))
+    }
+
     pub fn step(action: &str, above: &str, touched: &Lines, below: &str) -> Option<Lines> {
         let line = touched.all();
         if pipes(&line).is_empty() || action == "enter" && !touched.selected.is_empty() {
@@ -799,7 +1071,28 @@ mod tests {
             ("indent", "- a‸", "- a‸"),
             ("indent", "- a\n- b‸", "- a\n    - b‸"),
             ("indent", "- a\n    - b‸", "- a\n    - b‸"),
-            ("indent", "1. a\n文\n2. b‸", "1. a\n文\n    2. b‸"),
+            ("indent", "1. a\n文\n2. b‸", "1. a\n文\n    1. b‸"),
+            (
+                "indent",
+                "1. a\n2. ‸b\n   - c\n3. d\n\n4. e",
+                "1. a\n    1. ‸b\n   - c\n2. d\n\n3. e",
+            ),
+            (
+                "indent",
+                "1. a\n    1. b\n2. c‸\n3. d",
+                "1. a\n    1. b\n    2. c‸\n2. d",
+            ),
+            (
+                "outdent",
+                "1. a\n    1. b\n    2. c‸\n2. d",
+                "1. a\n    1. b\n2. c‸\n3. d",
+            ),
+            ("lineUp", "a\nb‸c", "b‸c\na"),
+            ("lineDown", "a‸\nb\nc", "b\na‸\nc"),
+            ("lineDown", "1. a‸\n2. b\n3. c", "1. b\n2. a‸\n3. c"),
+            ("lineUp", "0\n‸a\nb‸\nc", "‸a\nb‸\n0\nc"),
+            ("lineUp", "a‸\nb", "-"),
+            ("lineDown", "a\nb‸", "-"),
             ("outdent", "    - a‸", "- a‸"),
             ("outdent", "\t- a‸", "- a‸"),
             ("outdent", "- a‸", "-"),
@@ -809,6 +1102,45 @@ mod tests {
         ] {
             assert_eq!(after(action, from), to, "{action} {from}");
         }
+    }
+
+    #[test]
+    fn a_table_gets_rows_and_columns() {
+        let table = "前\n| a | b |\n| --- | :-: |\n| 1 | ‸2 |\n| 3 | \\| |\n後";
+        let part = |text: &str| text.replace('/', "\n");
+        for (action, to) in [
+            (
+                "rowAbove",
+                "前/| a | b |/| --- | :-: |/| ‸ |  |/| 1 | 2 |/| 3 | \\| |/後",
+            ),
+            (
+                "rowBelow",
+                "前/| a | b |/| --- | :-: |/| 1 | 2 |/| ‸ |  |/| 3 | \\| |/後",
+            ),
+            ("rowDelete", "前/| a | b |/| --- | :-: |/| 3 | \\|‸ |/後"),
+            (
+                "columnBefore",
+                "前/| a |  | b |/| --- | --- | :-: |/| 1 | ‸ | 2 |/| 3 |  | \\| |/後",
+            ),
+            (
+                "columnAfter",
+                "前/| a | b |  |/| --- | :-: | --- |/| 1 | 2 | ‸ |/| 3 | \\| |  |/後",
+            ),
+            ("columnDelete", "前/| a |/| --- |/| 1‸ |/| 3 |/後"),
+            (
+                "alignRight",
+                "前/| a | b |/| --- | --: |/| 1 | 2‸ |/| 3 | \\| |/後",
+            ),
+        ] {
+            assert_eq!(after(action, table), part(to), "{action}");
+        }
+        assert_eq!(
+            after("rowAbove", "a|b‸\n-|-\n1|2"),
+            "| a | b |\n| - | - |\n| ‸ |  |\n| 1 | 2 |"
+        );
+        assert_eq!(after("rowDelete", "| a‸ |\n|---|\n| 1 |"), "-");
+        assert_eq!(after("columnDelete", "| a‸ |\n|---|\n| 1 |"), "-");
+        assert_eq!(after("rowBelow", "文‸"), "-");
     }
 
     #[test]

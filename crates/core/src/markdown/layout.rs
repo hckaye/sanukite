@@ -223,6 +223,59 @@ impl<'a> Layout<'a> {
         }
     }
 
+    // The signs of YAML around the value of a property: quotes, the brackets of a list and those
+    // of a link. The dash of an item is its bullet.
+    fn value(&mut self, line: &str, at: usize, from: usize) {
+        let text = &line[from..];
+        let mut start = from + text.len() - text.trim_start().len();
+        let end = from + text.trim_end().len();
+        if start >= end {
+            return;
+        }
+        if from == 0 {
+            if !line[start..end].starts_with("- ") {
+                return;
+            }
+            self.span("bullet", at + start, at + start + 1);
+            start += 2;
+        }
+        let inner = &line[start..end];
+        if inner.starts_with('[') && !inner.starts_with("[[") && inner.ends_with(']') {
+            self.hide(at + start, at + start + 1);
+            self.hide(at + end - 1, at + end);
+        }
+        let mut open: Option<(usize, char)> = None;
+        let mut before = ' ';
+        for (n, c) in inner.char_indices() {
+            let place = at + start + n;
+            match open {
+                Some((from, quote)) if c == quote && before != '\\' => {
+                    let rest = inner[n + 1..].trim_start();
+                    if rest.is_empty() || rest.starts_with([',', ']', '#']) {
+                        self.hide(from, from + 1);
+                        self.hide(place, place + 1);
+                    }
+                    open = None;
+                }
+                None if matches!(c, '"' | '\'') && matches!(before, ' ' | '[' | ',') => {
+                    open = Some((place, c));
+                }
+                _ => {}
+            }
+            before = c;
+        }
+        let mut from = 0;
+        while let Some(link) = inner[from..].find("[[").map(|n| from + n) {
+            let Some(close) = inner[link..].find("]]").map(|n| link + n) else {
+                break;
+            };
+            let name = inner[link..close].find('|').map_or(2, |bar| bar + 1);
+            self.hide(at + start + link, at + start + link + name);
+            self.hide(at + start + close, at + start + close + 2);
+            from = close + 2;
+        }
+    }
+
     fn open(&mut self, tag: &Tag<'_>, range: &Range<usize>) {
         match tag {
             Tag::List(first) => self.numbered.push(first.is_some()),
@@ -248,8 +301,12 @@ impl<'a> Layout<'a> {
                 let mut at = range.start;
                 for line in self.text[range.clone()].split_inclusive('\n') {
                     let name = line.find(':').unwrap_or(0);
-                    if !line.starts_with([' ', '\t', '-', '#']) {
+                    let named = !line.starts_with([' ', '\t', '-', '#']) && name > 0;
+                    if named {
                         self.span("property", at, at + name);
+                    }
+                    if !line.trim_start().starts_with('#') {
+                        self.value(line, at, if named { name + 1 } else { 0 });
                     }
                     at += line.len();
                 }

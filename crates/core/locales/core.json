@@ -3,6 +3,8 @@
   "A folder already exists at that path.": "同じ名前のフォルダーがあります。",
   "A folder cannot be moved into itself.": "移動先に同じフォルダーやその中のフォルダーは指定できません。",
   "A folder is already being moved.": "別のフォルダーを移動中です。",
+  "A name cannot begin or end with a period.": "名前の最初と最後に「.」は使えません。",
+  "A name cannot contain “{0}”.": "名前に「{0}」は使えません。",
   "A note already exists at the original location.": "元の場所にはすでにノートがあります。",
   "A regular file is required.": "通常ファイルが必要です。",
   "A subscription is active or a purchase is pending.": "契約中または購入処理中です。",
@@ -70,6 +72,7 @@
   "Encryption failed.": "暗号化に失敗しました。",
   "Enter a message.": "メッセージを入力してください。",
   "Enter a model ID.": "モデル ID を入力してください。",
+  "Enter a name.": "名前を入力してください。",
   "Enter an HTTP or HTTPS endpoint without credentials, query or fragment.": "認証情報、クエリ、フラグメントを含まない HTTP または HTTPS の URL を入力してください。",
   "Enter the final URL. Redirects are disabled.": "転送先の URL を直接入力してください。",
   "Erases everything this device keeps of “{0}”: versions ({1}), drafts ({2}), and proposed changes. This cannot be undone.": "この端末に残っている「{0}」の版（{1}）、下書き（{2}）、変更の提案をすべて消去します。元に戻せません。",
@@ -255,7 +258,7 @@
   "This command is read-only.": "このコマンドは読み取り専用です。",
   "This file cannot be overwritten or merged. Choose Keep both.": "上書きや統合はできません。「両方を保持」を選択してください。",
   "This file is not part of the app.": "アプリの一覧にないファイルです。",
-  "This name is already in use.": "同じ名前の項目があります。",
+  "This name is already in use.": "その名前は使用中です。",
   "This note": "このノート",
   "This note is in the folder. Delete it first.": "このノートはフォルダーにあります。先に削除してください。",
   "This plugin cannot suggest edits.": "このプラグインには変更を提案する権限がありません。",
@@ -287,5 +290,6 @@
   "{0} (local {1}).{2}": "{0} (端末版 {1}).{2}",
   "{0} (other device {1}).{2}": "{0} (ほかの端末版 {1}).{2}",
   "{0} CLI not found. Install it and sign in.": "{0} CLI が見つかりません。インストール後にログインしてください。",
+  "“{0}” cannot be a name.": "「{0}」という名前は使えません。",
   "− This device   + Sync destination": "− この端末   + 同期先"
 }

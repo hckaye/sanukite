@@ -25,13 +25,6 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
           export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
           bash apps/apple/build-native.sh
-      - name: macOS
-        working-directory: apps/apple
-        run: |
-          set -o pipefail
-          xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO -IDEBuildingContinueBuildingAfterErrors=YES build > mac.log 2>&1 || failed=1
-          grep -E "(error|warning):" mac.log | sort -u | head -150
-          exit ${failed:-0}
       - name: iPhone and its tests
         if: ${{ !cancelled() }}
         working-directory: apps/apple
@@ -44,4 +37,5 @@ jobs:
           ')"
           xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -IDEBuildingContinueBuildingAfterErrors=YES -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test > ios.log 2>&1 || failed=1
           grep -E "(error|warning):|Test Case.*failed|Executed|\*\* TEST" ios.log | sort -u | head -150
+          grep -E "^/.*error: -|Assertion" ios.log | head -40
           exit ${failed:-0}

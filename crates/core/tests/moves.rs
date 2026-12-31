@@ -1,0 +1,135 @@
+//! Moving a folder: what the state database keeps, and what a crash in the middle leaves.
+use sanukite::execute;
+use serde_json::{Value, json};
+use std::{fs, path::Path, path::PathBuf};
+use tempfile::{TempDir, tempdir};
+
+struct Device {
+    _tmp: TempDir,
+    root: PathBuf,
+    state: PathBuf,
+}
+impl Device {
+    fn new() -> Self {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("vault");
+        fs::create_dir(&root).unwrap();
+        Self {
+            root,
+            state: tmp.path().join("private"),
+            _tmp: tmp,
+        }
+    }
+    fn call(&self, mut r: Value) -> Value {
+        r["root"] = json!(self.root);
+        r["stateDir"] = json!(self.state);
+        execute(&r).unwrap()
+    }
+    fn db(&self) -> rusqlite::Connection {
+        fn find(folder: &Path) -> Option<PathBuf> {
+            fs::read_dir(folder).unwrap().find_map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    find(&path)
+                } else {
+                    (path.file_name().unwrap() == "state.sqlite").then_some(path)
+                }
+            })
+        }
+        rusqlite::Connection::open(find(&self.state).unwrap()).unwrap()
+    }
+    fn size(&self) -> u64 {
+        fn sum(folder: &Path) -> u64 {
+            fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        sum(&path)
+                    } else {
+                        path.metadata().unwrap().len()
+                    }
+                })
+                .sum()
+        }
+        sum(&self.state)
+    }
+    fn outbox(&self) -> Vec<(String, Option<String>)> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT path,body FROM outbox ORDER BY path")
+            .unwrap();
+        q.query_map([], |r| {
+            let body: Option<Vec<u8>> = r.get(1)?;
+            Ok((r.get(0)?, body.map(|b| String::from_utf8(b).unwrap())))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+}
+
+#[test]
+fn moving_large_files_leaves_no_copies_of_them() {
+    let d = Device::new();
+    fs::create_dir(d.root.join("写真")).unwrap();
+    for n in 0..8_u8 {
+        let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+        picture.resize(1024 * 1024, n);
+        fs::write(d.root.join(format!("写真/{n}.png")), picture).unwrap();
+    }
+    d.call(json!({"op":"index"}));
+    let before = d.size();
+    d.call(json!({"op":"moveFolder","path":"写真","to":"旅行"}));
+    d.call(json!({"op":"moveFolder","path":"旅行","to":"写真"}));
+    assert!(d.size() < before + 512 * 1024, "{before} {}", d.size());
+    assert_eq!(fs::read_dir(d.root.join("写真")).unwrap().count(), 8);
+    assert!(d.outbox().is_empty());
+}
+
+#[test]
+fn versions_and_the_last_copy_follow_a_moved_note() {
+    let d = Device::new();
+    let first = d.call(json!({"op":"save","path":"資料/a.md","version":"","text":"一"}));
+    d.call(json!({"op":"save","path":"資料/a.md","version":first["version"],"text":"二"}));
+    d.call(json!({"op":"moveFolder","path":"資料","to":"保管"}));
+    let history = d.call(json!({"op":"history","path":"保管/a.md"}));
+    assert_eq!(history[0]["text"], "一");
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(d.call(json!({"op":"missingNotes"})), json!([]));
+    assert_eq!(d.outbox(), [("保管/a.md".into(), Some("二".into()))]);
+    // The copy that protects a note from another program still works under the new name.
+    fs::remove_file(d.root.join("保管/a.md")).unwrap();
+    let lost = d.call(json!({"op":"missingNote","path":"保管/a.md"}));
+    assert_eq!(lost["text"], "二");
+}
+
+#[test]
+fn a_move_that_was_cut_off_is_finished_or_forgotten() {
+    for moved in [false, true] {
+        let d = Device::new();
+        let note = d.call(json!({"op":"save","path":"資料/a.md","version":"","text":"一"}));
+        let note =
+            d.call(json!({"op":"save","path":"資料/a.md","version":note["version"],"text":"二"}));
+        d.db()
+            .execute(
+                "INSERT INTO staged VALUES('保管/a.md','change',?,?,NULL,4)",
+                rusqlite::params![note["version"].as_str().unwrap(), "資料/a.md".as_bytes()],
+            )
+            .unwrap();
+        if moved {
+            fs::rename(d.root.join("資料"), d.root.join("保管")).unwrap();
+        }
+        let place = if moved { "保管/a.md" } else { "資料/a.md" };
+        assert_eq!(d.call(json!({"op":"read","path":place}))["text"], "二");
+        let history = d.call(json!({"op":"history","path":place}));
+        assert_eq!(history[0]["text"], "一");
+        assert_eq!(d.outbox(), [(place.into(), Some("二".into()))]);
+        assert_eq!(d.call(json!({"op":"drafts"})), json!([]));
+        let left: i64 = d
+            .db()
+            .query_row("SELECT count(*) FROM staged", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+}

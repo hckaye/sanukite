@@ -366,3 +366,23 @@ fn an_unreadable_folder_hides_only_its_own_files() {
     assert_eq!(b.list(), ["more.md", "open.md", "shut/in.md"]);
     assert_eq!(a.sync()["held"], 0);
 }
+
+#[test]
+fn a_moved_folder_reaches_the_other_device_with_an_unsent_edit() {
+    let (_net, [a, b]) = connect();
+    let note = a.save("work/note.md", "one");
+    a.write("work/photo.png", "photo");
+    a.sync();
+    b.sync();
+    assert_eq!(b.text("work/note.md"), "one");
+    // An edit that was not sent yet, a move, and a second move before the next sync.
+    a.call(json!({"op":"save","path":"work/note.md","version":note["version"],"text":"one\ntwo"}));
+    a.call(json!({"op":"moveFolder","path":"work","to":"archive"}));
+    a.call(json!({"op":"moveFolder","path":"archive","to":"done"}));
+    a.sync();
+    b.sync();
+    assert_eq!(b.list(), ["done/note.md", "done/photo.png"]);
+    assert_eq!(b.text("done/note.md"), "one\ntwo");
+    assert_eq!(a.call(json!({"op":"status"}))["conflicts"], 0);
+    assert_eq!(b.call(json!({"op":"status"}))["conflicts"], 0);
+}

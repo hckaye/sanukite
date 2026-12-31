@@ -19,8 +19,8 @@ data class Note(val path: String, val text: String, val version: String)
 internal data class NoteOptions(val dailyFolder: String = "", val dailyTemplate: String = "",
                                 val templateFolder: String = "", val dateFormat: String = "YYYY-MM-DD")
 enum class BundledCommand(val id: String, private val label: String) {
-    MARKDOWN_LIST("markdownList", "Convert bullets to Markdown"),
-    TASK_LIST("taskList", "List open tasks");
+    TASK_LIST("taskList", "Open tasks in selection"),
+    MARKDOWN_LIST("markdownList", "Convert bullets to a Markdown list");
     val title get() = tr(label)
 }
 

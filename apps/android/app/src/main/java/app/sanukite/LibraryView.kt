@@ -40,8 +40,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
-internal enum class FileAction(val label: String) {
-    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move to…"), DELETE("Delete")
+/** Three dots in [menu] say that a dialog asks for more first. */
+internal enum class FileAction(val label: String, val menu: String = label) {
+    NOTE("New note"), FOLDER("New folder"), RENAME("Rename", "Rename…"), MOVE("Move to…"), DELETE("Delete", "Delete…")
 }
 
 @Composable
@@ -98,7 +99,6 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
     var input by rememberSaveable(entry.path, action, stateSaver = TextFieldValue.Saver) {
         val initial = when {
             creating || entry.path == d.note.path && d.note.version.isEmpty() -> ""
-            action == FileAction.DUPLICATE -> tr("{0} copy", entry.title)
             else -> entry.title
         }
         mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length)))
@@ -114,7 +114,6 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
         when (action) {
             FileAction.NOTE -> d.createNote(path)
             FileAction.FOLDER -> d.createFolder(path)
-            FileAction.DUPLICATE -> d.createNote(path, entry.path)
             FileAction.RENAME -> d.rename(path, entry.path, entry.folder)
             else -> return
         }
@@ -134,10 +133,10 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
     } }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
 }
 
-private fun Context.copy(label: String, value: String) {
+internal fun Context.copyText(label: String, value: String) {
     getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, value))
 }
-private fun linkTo(path: String) = "[[./" + path.dropLast(3) + "]]"
+internal fun linkTo(path: String) = "[[./" + path.dropLast(3) + "]]"
 
 /** A right click, the menu key and Shift+F10 open what a long press opens. */
 internal fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent {
@@ -163,12 +162,11 @@ internal fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent 
 private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit, close: () -> Unit,
                      request: (FileAction) -> Unit) {
     val context = LocalContext.current
-    fun copy(value: String) { close(); context.copy(entry.name, value) }
+    fun copy(value: String) { close(); context.copyText(entry.name, value) }
     @Composable fun action(which: FileAction, enabled: Boolean = true) {
         DropdownMenuItem(text = {
             val color = if (enabled && which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
-            // Three dots say that a dialog asks for more first.
-            Text(tr(if (which == FileAction.RENAME) "Rename…" else which.label), color = color)
+            Text(tr(which.menu), color = color)
         }, onClick = { close(); request(which) }, enabled = enabled)
     }
     DropdownMenu(expanded, onDismissRequest = close) {
@@ -179,7 +177,7 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
             DropdownMenuItem(text = { Text(tr("Open")) }, onClick = { close(); open() })
             DropdownMenuItem(text = { Text(d.bookmarkAction(entry.path)) },
                 onClick = { close(); d.toggleBookmark(entry.path) })
-            action(FileAction.DUPLICATE)
+            DropdownMenuItem(text = { Text(tr("Duplicate")) }, onClick = { close(); d.duplicate(entry.path) })
             DropdownMenuItem(text = { Text(tr("Export as PDF…")) }, onClick = { close(); d.exportPdf(entry.path) })
             DropdownMenuItem(text = { Text(tr("Share text…")) }, onClick = { close(); d.shareText(entry.path) })
             DropdownMenuItem(text = { Text(tr("Share file…")) }, onClick = { close(); d.shareFile(entry.path) })
@@ -327,7 +325,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
             Text(d.title(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-            Icon(Icons.Default.ArrowDropDown, tr("Vaults"))
+            Icon(Icons.Default.ArrowDropDown, tr("Switch vault…"))
         }
         Action(tr("New note"), Icons.Default.Edit) { d.asking = root to FileAction.NOTE }
         if (!d.external) IconButton({ d.asking = root to FileAction.FOLDER }) {
@@ -572,7 +570,7 @@ private fun TabMenu(d: Desk, path: String, close: () -> Unit) {
         item(tr("Reopen closed tab"), d.canReopen) { d.reopenTab() }
         HorizontalDivider()
         item(if (path in d.pinned) tr("Unpin tab") else tr("Pin tab")) { d.pinTab(path) }
-        item(tr("Copy link")) { context.copy(path, linkTo(path)) }
+        item(tr("Copy link")) { context.copyText(path, linkTo(path)) }
         item(tr("Rename…"), !d.external) { d.asking = Entry(path) to FileAction.RENAME }
     }
 }
@@ -644,7 +642,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
     }
     if (vertical) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Tabs"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(tr("All open tabs"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             Action(tr("New note"), Icons.Default.Add) { d.go() }
         }
         LazyColumn(state = state, content = content)

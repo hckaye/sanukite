@@ -3,6 +3,7 @@ package app.sanukite
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -11,6 +12,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -131,14 +135,17 @@ internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
     if (found.next != null) TextButton(d::moreBacklinks) { Text(tr("Show more")) }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
     if (d.note.version.isEmpty()) return
     val path = d.note.path
     var expanded by remember(d.vaultName, path) { mutableStateOf(false) }
     val state = if (expanded) tr("Expanded") else tr("Collapsed")
+    val place = remember { BringIntoViewRequester() }
+    LaunchedEffect(d.mentionsAsked) { if (d.mentionsAsked) expanded = true }
     Column {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded }
+        Row(Modifier.fillMaxWidth().bringIntoViewRequester(place).heightIn(min = 48.dp).clickable { expanded = !expanded }
             .semantics { stateDescription = state }, verticalAlignment = Alignment.CenterVertically) {
             Icon(if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
             Text(tr("Unlinked mentions"), style = MaterialTheme.typography.titleMedium)
@@ -148,6 +155,13 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
             IndexResults(d, "", page, load = { d.mentions(path, page) }) { result ->
                 val next = page.following(result)
                 val previous = page.previous
+                LaunchedEffect(d.mentionsAsked) {
+                    if (!d.mentionsAsked) return@LaunchedEffect
+                    withFrameNanos { }
+                    // More than fits, so that the title goes to the top and what was found is below it.
+                    place.bringIntoView(Rect(0f, 0f, 1f, 100_000f))
+                    d.mentionsAsked = false
+                }
                 if (result.items.isEmpty()) Text(tr("No results"))
                 if (previous != null || next != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

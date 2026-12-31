@@ -179,6 +179,7 @@ class EditingTest {
         val table = KeyTable()
         val help = shortcutLines(table)
         assertTrue(help.any { it.label == "New note" && it.keys == "Ctrl+N" })
+        assertTrue(help.any { it.label == "Toggle task" && it.keys == "Ctrl+Enter" })
         assertEquals(help.size, help.map { it.label }.toSet().size)
         for (entry in Shortcut.entries) for (chord in entry.usual) assertEquals(entry, table.find(chord))
         assertNull(table.find(Chord(KeyEvent.KEYCODE_E)))

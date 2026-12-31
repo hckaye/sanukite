@@ -80,7 +80,7 @@ internal fun Vault(d: Desk, store: PlayStore) {
     }
     HorizontalDivider()
     Item(tr("HTML apps and source")) { d.listSources() }
-    Item(tr("Sync"), tr(d.connection)) { d.panel = Panel.SYNC }
+    Item(tr("Sync and conflicts"), tr(d.connection)) { d.panel = Panel.SYNC }
     Item(tr("Settings")) { d.panel = Panel.SETTINGS }
     if (store.confirmed && !store.removed && d.official.canShowSponsor) Sponsor()
 }
@@ -109,7 +109,7 @@ private fun RowScope.VaultWords(d: Desk, name: String) {
 }
 
 @Composable
-private fun NewVault(d: Desk, close: () -> Unit) {
+internal fun NewVault(d: Desk, close: () -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     val wrong = if (name.isBlank()) null else d.vaultNameProblem(name.trim())
     AlertDialog(onDismissRequest = close, title = { Text(tr("New vault")) },

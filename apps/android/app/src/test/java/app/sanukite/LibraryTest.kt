@@ -23,6 +23,11 @@ class LibraryTest {
         assertEquals("A/朝.MD", notePath(childPath("A", "朝.MD")))
     }
 
+    @Test fun aCopyLiesBesideTheNoteUnderAFreeName() {
+        assertEquals("A/朝 copy.md", copyPath("A/朝.md", setOf("朝.md")))
+        assertEquals("Plan copy 2.md", copyPath("Plan.md", setOf("plan copy.md", "plan copy 1.md", "plan copy 3.md")))
+    }
+
     @Test fun notesOpenByTheirNameAndTheLastOnesComeFirst() {
         val notes = listOf("仕事/会議.md", "会議の準備.md", "日誌.md", "旅.md", "A/会.md")
         val aliases = mapOf("日誌.md" to listOf("会報", "Diary"))

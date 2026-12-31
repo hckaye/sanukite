@@ -202,6 +202,20 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             agent.shown = true
         } else panel = Panel.AGENT
     }
+    /** Set until the list of unlinked mentions is open and in view. */
+    var mentionsAsked by mutableStateOf(false)
+    fun showMentions() {
+        closePanel()
+        if (wide) {
+            preferences.showOutline(true)
+            focused = false
+        } else panel = Panel.OUTLINE
+        mentionsAsked = true
+    }
+    /** Lets the person see what became of the folders. */
+    fun showFolders() {
+        if (wide && preferences.sidebar && !focused) closePanel() else showNotes(search = false)
+    }
     fun showNotes(search: Boolean, term: String? = null) {
         if (term != null) loadPage(term, SearchPage.first)
         focusSearch = search
@@ -689,11 +703,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     /** Puts a tab in the place of another. Pinned tabs stay together at the start. */
     fun moveTab(path: String, to: Int) {
-        val at = tabs.indexOf(path)
-        val other = tabs.getOrNull(to) ?: return
-        if (at < 0 || at == to || (path in pinned) != (other in pinned)) return
-        tabs.add(to, tabs.removeAt(at))
+        if (!canMoveTab(path, to)) return
+        tabs.add(to, tabs.removeAt(tabs.indexOf(path)))
         saveTabs()
+    }
+    fun canMoveTab(path: String, to: Int): Boolean {
+        val at = tabs.indexOf(path)
+        val other = tabs.getOrNull(to) ?: return false
+        return at >= 0 && at != to && (path in pinned) == (other in pinned)
     }
     fun pinTab(path: String) {
         if (path !in tabs || busy) return
@@ -756,6 +773,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             return
         }
         closeSource()
+        mentionsAsked = false
         missingLink = null
         templates = emptyList()
         commandList = null
@@ -1374,16 +1392,18 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun createNote(path: String, duplicate: String? = null) = transition(leaving = true) {
-        val to = notePath(path)
-        val saved = io { db ->
-            if (duplicate == null) db.obj("save", "path" to to, "version" to "", "text" to "").note()
-            else {
-                val version = db.obj("read", "path" to duplicate).getString("version")
-                db.obj("duplicate", "path" to duplicate, "version" to version, "to" to to).note()
-            }
+    fun createNote(path: String) = transition(leaving = true) {
+        openCreated(io { it.obj("save", "path" to notePath(path), "version" to "", "text" to "").note() }, editBlank = true)
+    }
+    /** Makes a copy beside the note and opens it. */
+    fun duplicate(target: String = note.path) = transition(leaving = true) {
+        val path = settled(target)
+        val copy = io { db ->
+            val version = db.obj("read", "path" to path).getString("version")
+            val names = db.vault.resolve(path).parentFile?.list().orEmpty().map { it.lowercase() }.toSet()
+            db.obj("duplicate", "path" to path, "version" to version, "to" to copyPath(path, names)).note()
         }
-        openCreated(saved, editBlank = duplicate == null)
+        openCreated(copy, editBlank = false)
     }
     private fun openCreated(saved: Note, editBlank: Boolean) {
         if (saved.path != note.path) rememberVisit()

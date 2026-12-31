@@ -248,10 +248,27 @@ struct Markdown: Decodable {
     var missing: Set<String> = []
     /// The lines at the top with the properties of the note.
     private(set) var properties: NSRange?
-    // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
+    /// The callouts that fold, in the order of the note.
+    var callouts: [FoldingCallout] = []
+    /// What stands for each picture, file and note that cannot be shown, in the order of the note.
+    var names: [EmbedName] = []
+    // Delimiters and comments that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
+    private var comments: [Piece] = []
+    private var folds: [Fold] = []
+    private var embeds: [Embed] = []
     private struct Piece: Decodable { let start, end: Int }
-    private enum CodingKeys: String, CodingKey { case spans, headings, links, web, tables, math, hidden }
+    private struct Fold: Decodable {
+        let start, end: Int
+        let closed: Bool
+    }
+    private struct Embed: Decodable {
+        let start, end: Int
+        let name: Piece
+    }
+    private enum CodingKeys: String, CodingKey {
+        case spans, headings, links, web, tables, math, hidden, comments, folds, embeds
+    }
     private var paintIndex: [Int: [Span]] = [:]
     private static let block = 2048
     // Keep TextKit edits close to the viewport on long notes, with a buffer
@@ -295,7 +312,9 @@ struct Markdown: Decodable {
     mutating func toUTF16(in source: String) {
         guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !web.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
         spans += hidden.map { Span(kind: "hidden", start: $0.start, end: $0.end) }
+        spans += comments.map { Span(kind: "unread", start: $0.start, end: $0.end) }
         hidden = []
+        comments = []
         var mapping = [Int: Int]()
         for table in tables {
             mapping[table.start] = -1
@@ -307,6 +326,10 @@ struct Markdown: Decodable {
         for heading in headings { mapping[heading.start] = -1 }
         for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
         for link in web { mapping[link.start] = -1; mapping[link.end] = -1 }
+        for fold in folds { mapping[fold.start] = -1; mapping[fold.end] = -1 }
+        for embed in embeds {
+            for place in [embed.start, embed.end, embed.name.start, embed.name.end] { mapping[place] = -1 }
+        }
         let places = mapping.keys.sorted()
         var bytes = 0, units = 0, next = 0
         for scalar in source.unicodeScalars {
@@ -337,7 +360,20 @@ struct Markdown: Decodable {
         }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
+        let targets = Dictionary(links.map { ($0.start, $0.target) }, uniquingKeysWith: { first, _ in first })
+        names = embeds.compactMap { embed in
+            guard let start = mapping[embed.start], let end = mapping[embed.end], let a = mapping[embed.name.start],
+                  let b = mapping[embed.name.end], start >= 0, start <= a, a < b, b <= end else { return nil }
+            return EmbedName(start: start, end: end, name: NSRange(location: a, length: b - a), target: targets[start])
+        }
+        embeds = []
+        let bodies = folds.compactMap { fold -> (body: NSRange, closed: Bool)? in
+            guard let a = mapping[fold.start], let b = mapping[fold.end], a >= 0, a < b else { return nil }
+            return (NSRange(location: a, length: b - a), fold.closed)
+        }
+        folds = []
         buildPaintIndex(length: units)
+        findCallouts(bodies, in: source as NSString)
         findBlocks(in: source as NSString)
     }
     mutating func buildPaintIndex(length: Int) {
@@ -351,10 +387,10 @@ struct Markdown: Decodable {
         }
         for span in spans { index(span, into: &paintIndex) }
         for link in links {
-            index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
+            index(Span(kind: "linked", start: link.start, end: link.end), into: &paintIndex)
         }
         for link in web {
-            index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
+            index(Span(kind: "linked", start: link.start, end: link.end), into: &paintIndex)
         }
     }
     /// The spans that a place can touch, without those of the rest of a long note.
@@ -365,8 +401,7 @@ struct Markdown: Decodable {
     func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
         guard window.length > 0 else { return }
         func draw(_ span: Span) {
-            guard span.end > window.location, span.start < NSMaxRange(window),
-                  reading || span.kind != "underline" else { return }
+            guard span.end > window.location, span.start < NSMaxRange(window) else { return }
             let start = max(span.start, window.location)
             apply(span.kind, NSRange(location: start, length: min(span.end, NSMaxRange(window)) - start))
         }
@@ -383,16 +418,33 @@ struct Markdown: Decodable {
         let first = window.location / Self.block
         // Keep link decoration above syntax styles even when a link starts
         // in an earlier bucket, just as in the short-note path.
-        var underline: [Span] = []
+        var linked: [Span] = []
         for n in first...((NSMaxRange(window) - 1) / Self.block) {
             guard let entries = paintIndex[n] else { continue }
             for span in entries where n == first || span.start >= n * Self.block {
-                if span.kind == "underline" {
-                    if reading { underline.append(span) }
+                if span.kind == "linked" {
+                    if reading { linked.append(Span(kind: "underline", start: span.start, end: span.end)) }
                 } else { draw(span) }
             }
         }
-        for span in underline { draw(span) }
+        for span in linked { draw(span) }
+    }
+    /// Where the first line after the properties at the top begins. There the caret does not open them.
+    static func afterProperties(in text: String) -> Int {
+        let whole = text as NSString
+        func line(from place: Int) -> (range: NSRange, words: String) {
+            let range = whole.lineRange(for: NSRange(location: place, length: 0)), words = whole.substring(with: range)
+            // A line that begins with a space is none of the two that enclose them.
+            return (range, words.first?.isWhitespace == true ? "" : words.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        guard text.hasPrefix("---"), line(from: 0).words == "---" else { return 0 }
+        var at = NSMaxRange(line(from: 0).range)
+        while at < whole.length {
+            let next = line(from: at)
+            at = NSMaxRange(next.range)
+            if next.words == "---" || next.words == "..." { return at }
+        }
+        return 0
     }
     static func completionRange(in text: NSString, caret: Int) -> NSRange? {
         guard caret >= 2, caret <= text.length else { return nil }

@@ -20,6 +20,15 @@ enum Look {
     #endif
 }
 
+private struct BarHeight: EnvironmentKey { static let defaultValue: CGFloat = Look.bar }
+extension EnvironmentValues {
+    /// The height of the buttons of a bar. It is lower where the keyboard leaves little room for the text.
+    var barHeight: CGFloat {
+        get { self[BarHeight.self] }
+        set { self[BarHeight.self] = newValue }
+    }
+}
+
 private extension NoteColor {
     var onPage: Color {
         #if os(iOS)

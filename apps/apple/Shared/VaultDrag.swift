@@ -43,7 +43,7 @@ struct LinkDrop: ViewModifier {
                     }
                 }
                 .dropDestination(for: VaultDrag.self) { items, point in
-                    desk.editor?.capture()
+                    desk.takeWord()
                     guard let source = VaultDrag.source(items, in: desk), let link = source.link,
                           desk.editable, desk.panel == nil,
                           let editor = desk.editor as? Editor.Coordinator, let view = editor.view else { return false }

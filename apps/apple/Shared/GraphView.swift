@@ -66,7 +66,7 @@ struct GraphView: View {
                 if let graph, !graph.nodes.isEmpty {
                     if listing {
                         List(graph.nodes) { node in
-                            Button { desk.go(node.path) } label: {
+                            Button { desk.visit(node.path) } label: {
                                 HStack {
                                     EntryName(node.path)
                                     Text(verbatim: String(node.degree)).foregroundStyle(.muted)
@@ -74,7 +74,7 @@ struct GraphView: View {
                             }.buttonStyle(.plain)
                         }
                     } else {
-                        GraphCanvas(graph: graph, current: desk.note.path) { desk.go($0) }
+                        GraphCanvas(graph: graph, current: desk.note.path) { desk.visit($0) }
                             .id(request)
                     }
                 } else if !loading {

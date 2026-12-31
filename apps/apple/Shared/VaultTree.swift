@@ -47,6 +47,8 @@ enum VaultSort: String, CaseIterable {
 struct VaultTree {
     private(set) var folders: [String] = []
     private var children: [String: [VaultEntry]] = [:]
+    // Looked up at every step of a list, so that nothing goes through all of the vault for it.
+    private var paths: Set<String> = [], taken: Set<String> = [], names: Set<String> = []
 
     init(folders: [String] = [], files: [String] = [], sources: [String] = []) {
         self.folders = folders
@@ -60,6 +62,14 @@ struct VaultTree {
 
     private mutating func add(_ item: VaultEntry) {
         children[item.parent, default: []].append(item)
+        remember(item)
+    }
+    private mutating func remember(_ item: VaultEntry) {
+        paths.insert(item.path)
+        taken.insert(item.path.lowercased())
+        guard item.kind == .note else { return }
+        names.insert(item.title.lowercased())
+        names.insert(item.path.dropLast(3).lowercased())
     }
 
     /// Puts a new note where the next reading of the vault will have it.
@@ -76,28 +86,18 @@ struct VaultTree {
             }
         }
         children[entry.parent, default: []].insert(entry, at: place ?? around.count)
+        remember(entry)
     }
 
-    func contains(_ path: String) -> Bool {
-        (children[(path as NSString).deletingLastPathComponent] ?? []).contains { $0.path == path }
-    }
+    func contains(_ path: String) -> Bool { paths.contains(path) }
 
     /// Whether something has this path already. Many systems see no difference between A and a.
-    func takes(_ path: String) -> Bool {
-        (children[(path as NSString).deletingLastPathComponent] ?? []).contains {
-            $0.path.compare(path, options: .caseInsensitive) == .orderedSame
-        }
-    }
+    func takes(_ path: String) -> Bool { taken.contains(path.lowercased()) }
 
     var notes: [String] { rows(collapsed: []).compactMap { $0.kind == .note ? $0.path : nil } }
 
     /// Whether a note has this name, or this path without its ending.
-    func hasNote(named name: String) -> Bool {
-        func same(_ text: String) -> Bool { text.compare(name, options: .caseInsensitive) == .orderedSame }
-        return children.values.contains { entries in
-            entries.contains { $0.kind == .note && (same($0.title) || same(String($0.path.dropLast(3)))) }
-        }
-    }
+    func hasNote(named name: String) -> Bool { names.contains(name.lowercased()) }
 
     func destinations(for entry: VaultEntry?) -> [String] {
         guard let entry, entry.kind == .folder else { return folders }

@@ -7,6 +7,10 @@ private final class NoteTextView: NSTextView {
     var resize: ((Int) -> Void)?
     /// Takes files and pictures, at a place of the text or at the caret.
     var receive: (([AttachmentSource], Int?) -> Void)?
+    /// A click on the title of a callout that folds, or on a link in a drawn row of the reading view.
+    var touch: ((NSPoint) -> Bool)?
+    /// The keys of the reading view: to the next title that folds, to the one before, and 0 to fold it. Whether it was taken.
+    var fold: ((Int) -> Bool)?
     /// A click on a drawn block, with or without Command. Whether it was taken.
     var press: ((NSPoint, Bool) -> Bool)?
     /// The keyboard came to the text or left it.
@@ -125,8 +129,16 @@ private final class NoteTextView: NSTextView {
         else { super.scrollRangeToVisible(range) }
     }
 
+    override func keyDown(with event: NSEvent) {
+        let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let step = event.keyCode == 48 ? (keys == .shift ? -1 : 1) : 0
+        if !isEditable, keys.isEmpty || (keys == .shift && step != 0), [36, 48, 49, 76].contains(event.keyCode),
+           fold?(step) == true { return }
+        super.keyDown(with: event)
+    }
     override func mouseDown(with event: NSEvent) {
         let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.clickCount == 1, keys.isEmpty, touch?(convert(event.locationInWindow, from: nil)) == true { return }
         if event.clickCount == 1, keys.isEmpty || keys == .command,
            press?(convert(event.locationInWindow, from: nil), keys == .command) == true { return }
         if event.clickCount == 1, let window, let text = textStorage?.mutableString {
@@ -178,6 +190,10 @@ struct Editor: NSViewRepresentable {
         editor.activate = { [weak coordinator = context.coordinator] index, command in
             coordinator?.activate(at: index, command: command) ?? false
         }
+        editor.touch = { [weak coordinator = context.coordinator] in coordinator?.touch(at: $0) ?? false }
+        editor.fold = { [weak coordinator = context.coordinator] step in
+            (step == 0 ? coordinator?.turnChosenFold() : coordinator?.stepFold(step)) ?? false
+        }
         if !preview && reading == nil {
             editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
             editor.focusMoved = { [weak coordinator = context.coordinator] in coordinator?.turnMarks() }
@@ -185,7 +201,7 @@ struct Editor: NSViewRepresentable {
         }
         editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
         editor.escape = { [weak coordinator = context.coordinator] in coordinator?.stepBack() }
-        editor.showMatch = { [weak coordinator = context.coordinator] in coordinator?.hold.hold($0, .show) }
+        editor.showMatch = { [weak coordinator = context.coordinator] in coordinator?.showMatch($0) }
         editor.isRichText = false
         editor.isEditable = !preview && reading == nil
         editor.allowsUndo = !preview && reading == nil
@@ -258,6 +274,7 @@ struct Editor: NSViewRepresentable {
                 if moved || switched { c.hold.land(desk, reading: reading, newText: switched) }
                 else if let place { c.hold.stay(place, reading: reading, enough: 8) }
                 c.decorate()
+                c.offerFolds()
             }
             return
         }
@@ -268,7 +285,7 @@ struct Editor: NSViewRepresentable {
         let uncovered = c.covered && !covered
         // The reading view that covers the text begins where the text stands.
         if covered, let place = c.spot { desk.spot = place }
-        let fresh = c.document != desk.document || updated || uncovered
+        let moved = c.document != desk.document, fresh = moved || updated || uncovered
         c.covered = covered
         if fresh {
             let newText = c.loaded != desk.textGeneration
@@ -286,7 +303,7 @@ struct Editor: NSViewRepresentable {
             view.setSelectedRange(selected)
             if let stay { c.hold.stay(stay, reading: reading) }
             else { c.hold.land(desk, reading: reading, newText: newText) }
-            if desk.ready && !covered { view.window?.makeFirstResponder(view) }
+            if desk.ready && !covered { c.claimKeyboard(asked: moved && desk.takesKeyboard) }
         }
         c.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
@@ -300,6 +317,7 @@ struct Editor: NSViewRepresentable {
             let writes = c.mode != .read && reading == nil
             c.mode = desk.mode
             c.decorate(keepingCaret: writes)
+            c.offerFolds()
         }
     }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate, EditorLink, JournalView {
@@ -437,6 +455,63 @@ struct Editor: NSViewRepresentable {
             guard let reading else { return place }
             return PageSpot(line: reading.sourceRange(NSRange(location: place.line, length: 0)).location, below: place.below)
         }
+        /// The text gets the keyboard with a note that somebody asked for. What only changes by itself does not take it
+        /// from the search in the sidebar or from another field.
+        func claimKeyboard(asked: Bool) {
+            guard let view, let window = view.window else { return }
+            let now = window.firstResponder
+            if asked || now == nil || now === window || now is NoteTextView { window.makeFirstResponder(view) }
+        }
+        func takeWord() {
+            guard reading == nil, let view, let storage = view.textStorage, !applying, view.hasMarkedText() else { return }
+            view.unmarkText()
+            view.inputContext?.discardMarkedText()
+            guard document == desk.document, desk.sourceEditor === self else { return }
+            buffer.changed(desk, in: storage, marked: view.hasMarkedText())
+            buffer.capture(desk, in: storage, marked: view.hasMarkedText())
+        }
+        var chosen: NSRange {
+            get { view?.selectedRange() ?? NSRange(location: 0, length: 0) }
+            set {
+                guard let view, NSMaxRange(newValue) <= view.textStorage?.length ?? 0 else { return }
+                view.setSelectedRange(newValue)
+            }
+        }
+        func nameActions(_ items: [(name: String, act: () -> Bool)]) {
+            guard let view, !items.isEmpty || view.accessibilityCustomActions()?.isEmpty == false else { return }
+            view.setAccessibilityCustomActions(items.map { item in NSAccessibilityCustomAction(name: item.name, handler: { item.act() }) })
+        }
+        func take(_ change: TextMove) -> Bool {
+            guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,
+                  !view.hasMarkedText(), NSMaxRange(change.range) <= storage.length else { return false }
+            let place = hold.target ?? hold.page?.spot(withCaret: mode != .read)
+            let selection = change.place(view.selectedRange()), editable = view.isEditable
+            applying = true
+            if !editable { view.isEditable = true }
+            view.breakUndoCoalescing()
+            view.insertText(change.replacement, replacementRange: change.range)
+            view.breakUndoCoalescing()
+            if NSMaxRange(selection) <= storage.length { view.setSelectedRange(selection) }
+            if !editable { view.isEditable = false }
+            applying = false
+            desk.selection = view.selectedRange()
+            desk.changed()
+            buffer.capture(desk, in: storage, marked: false)
+            if let place { hold.stay(change.place(place), reading: nil, enough: 8) }
+            return true
+        }
+        /// A click in the reading view on a link in a drawn row, or anywhere on a title that folds. Its links come first.
+        func touch(at point: NSPoint) -> Bool {
+            if mode == .read, let hit = hold.page?.block(at: point), hit.wraps {
+                return hit.index.map { activate(at: $0, command: false) } ?? false
+            }
+            guard !desk.busy, desk.panel == nil, let callout = callout(at: point) else { return false }
+            if mode == .read, let view {
+                let parsed = reading?.markdown ?? desk.structure, index = view.characterIndexForInsertion(at: point)
+                if parsed.links.contains(where: { $0.start <= index && index < $0.end }) || parsed.webLink(at: index) != nil { return false }
+            }
+            return turn(callout)
+        }
         func capture() {
             guard let view, let storage = view.textStorage, !applying, document == desk.document,
                   desk.editor === self else { return }
@@ -505,8 +580,14 @@ struct Editor: NSViewRepresentable {
             buffer.capture(desk, in: storage, marked: false)
             return true
         }
-        func undo() { view?.undoManager?.undo() }
-        func redo() { view?.undoManager?.redo() }
+        func undo() {
+            takeWord()
+            view?.undoManager?.undo()
+        }
+        func redo() {
+            takeWord()
+            view?.undoManager?.redo()
+        }
         func focus() {
             if let view { view.window?.makeFirstResponder(view) }
         }
@@ -520,7 +601,10 @@ struct Editor: NSViewRepresentable {
             }
             guard preview || desk.mode == .read || command else { return false }
             if let tag = parsed.tag(at: index, in: text) { desk.searchTag(tag) }
-            else if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) { desk.resolve(link.target) }
+            else if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
+                // Where one writes, Command only tells a click on a link from one that brings the caret.
+                desk.resolve(link.target, inNewTab: command && (preview || desk.mode == .read))
+            }
             else if let link = parsed.webLink(at: index) { desk.open(link) }
             else { return false }
             return true
@@ -585,9 +669,15 @@ struct Editor: NSViewRepresentable {
                 page?.searches = false
             }
         }
+        /// Brings a match to its place on the page, and opens the callout that hides it.
+        func showMatch(_ place: Int) {
+            let source = reading?.sourceRange(NSRange(location: place, length: 0)).location ?? place
+            if mode == .read, desk.unfold(around: source) { desk.paint += 1 }
+            hold.hold(place, .show)
+        }
         /// What live preview shows as it is written, or nil in the other views. Without the keyboard, the text has
         /// no caret that could be seen. The search bar brings its matches to light.
-        private func reveal() -> LiveReveal? {
+        func reveal() -> LiveReveal? {
             guard mode == .live, !preview, reading == nil, let view, let text = view.textStorage?.mutableString else { return nil }
             guard view.window?.firstResponder === view || view.enclosingScrollView?.isFindBarVisible == true else { return .nothing }
             return settled(LiveReveal(view.selectedRange(), in: text, of: desk.structure))
@@ -617,7 +707,7 @@ struct Editor: NSViewRepresentable {
             guard let view, let storage = view.textStorage, !applying, !view.hasMarkedText(), !desk.composing,
                   document == desk.document, desk.looksReady, let next = reveal(), next != revealed else { return }
             let all = NSRange(location: 0, length: storage.length)
-            let parts = [NSIntersectionRange(revealed.lines, all), next.lines].map(painted.clip)
+            let parts = LookChange.joined(LiveReveal.parts(from: revealed, to: next).map { painted.clip(NSIntersectionRange($0, all)) })
             revealed = next
             applying = true
             defer { applying = false }
@@ -675,7 +765,8 @@ struct Editor: NSViewRepresentable {
                                          width: max(0, room - 2 * padding),
                                          formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
                                          picture: { [desk] in desk.picture($0, room: $1) },
-                                         note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) })
+                                         note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) },
+                                         folded: { [desk] in desk.isClosed($0) })
             self.plain = plain
             // While somebody types, this comes with every key and seldom changes.
             if !(view.typingAttributes as NSDictionary).isEqual(plain as NSDictionary) { view.typingAttributes = plain }

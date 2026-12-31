@@ -203,17 +203,13 @@ extension Markdown {
 }
 
 extension ReadingLayout {
-    /// The picture takes the place of the first character. One that cannot be read leaves its name.
-    static func draw(_ link: NoteLink, _ state: NotePicture.State, to storage: NSTextStorage,
-                     room: CGFloat, exact: Bool, clear: [NSAttributedString.Key: Any], name: [NSAttributedString.Key: Any]) {
+    /// The picture takes the place of the first character.
+    static func draw(_ link: NoteLink, _ picture: NotePicture, to storage: NSTextStorage,
+                     room: CGFloat, exact: Bool, clear: [NSAttributedString.Key: Any]) {
         let text = storage.mutableString
         let whole = NSRange(location: link.start, length: link.end - link.start)
-        let (file, label) = Markdown.pictureName(text.substring(with: whole) as NSString)
+        let label = Markdown.pictureName(text.substring(with: whole) as NSString).label
         storage.addAttributes(clear, range: whole)
-        guard case .drawn(let picture) = state else {
-            storage.addAttributes(name, range: NSRange(location: whole.location + file.location, length: file.length))
-            return
-        }
         storage.addAttribute(.picture, value: PlacedPicture(picture, room: room, exact: exact, label: label),
                              range: NSRange(location: whole.location, length: 1))
     }

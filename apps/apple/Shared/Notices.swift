@@ -174,6 +174,8 @@ struct Notice: View {
                 desk.problem = ""
                 desk.history()
             }
+        } else if desk.folderWaits {
+            Button(tr("Reconnect Folder")) { desk.reconnect() }.disabled(desk.busy)
         }
         Button(tr("Close")) {
             desk.problem = ""

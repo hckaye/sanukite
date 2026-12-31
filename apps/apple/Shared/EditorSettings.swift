@@ -60,13 +60,15 @@ struct NoteTypography: Equatable, Codable {
         #endif
     }
 
-    // Both native editors and the reading pane share the same TextKit attributes.
+    // Both native editors and the reading pane share the same TextKit attributes. A `card` is the text of another note
+    // that is drawn as a whole.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
                           reading: Bool, live: LiveReveal? = nil,
-                          embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
+                          embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0, card: Bool = false,
                           formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil },
                           picture: (NoteLink, CGFloat) -> NotePicture.State? = { _, _ in nil },
-                          note: (NoteLink) -> NoteEmbed? = { _ in nil }) -> [NSAttributedString.Key: Any] {
+                          note: (NoteLink) -> NoteEmbed? = { _ in nil },
+                          folded: (FoldingCallout) -> Bool = { $0.closed }) -> [NSAttributedString.Key: Any] {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
@@ -80,20 +82,28 @@ struct NoteTypography: Equatable, Codable {
         ]
         let text = storage.mutableString
         var marks = reading ? nil : live.map { LiveMarks($0) }
+        // The lines of a callout that is closed are not there, and nothing in them is drawn.
+        var callouts: [FoldingCallout] = []
+        if let markdown, reading || live != nil {
+            callouts = markdown.callouts(in: window).filter { NSMaxRange($0.body) <= storage.length }
+        }
+        let shut = callouts.filter { folded($0) && live?.touches($0) != true }
+        let closed = LookChange.joined(shut.map(\.body))
         // The blocks that the caret does not touch are drawn. One that looks as it did is left alone, so that a word
         // somewhere else does not measure a table again.
         var drawn: [LiveBlock] = [], kept: [NSRange] = [], tables: [NSRange] = [], notes: [Int: NoteEmbed] = [:]
+        func inside(_ ranges: [NSRange], _ range: NSRange) -> Bool {
+            let after = ranges.firstPlace { $0.location > range.location }
+            return after > 0 && NSMaxRange(range) <= NSMaxRange(ranges[after - 1])
+        }
         func stamp(_ block: LiveBlock) -> FoldedBlock.Stamp {
             FoldedBlock.Stamp(typography: self, points: body.pointSize, room: width, missing: markdown?.missing ?? [],
                               note: notes[block.start], source: text.substring(with: block.range), last: block.end + 1 >= text.length)
         }
         if let live, marks != nil {
-            for block in markdown?.drawable(in: window) ?? [] where block.end <= storage.length && !live.opens(block) {
+            for block in markdown?.drawable(in: window) ?? [] where block.end <= storage.length && !live.opens(block) && !inside(closed, block.range) {
                 if case .properties = block.kind { continue }
-                if case .note(let index) = block.kind, let link = markdown?.links[index] {
-                    guard let found = note(link) else { continue }
-                    notes[block.start] = found
-                }
+                if case .note(let index) = block.kind, let link = markdown?.links[index] { notes[block.start] = note(link) }
                 if ReadingLayout.stays(block, in: storage, stamp: { stamp(block) }) { kept.append(text.paragraphRange(for: block.range)) }
                 else {
                     drawn.append(block)
@@ -106,10 +116,6 @@ struct NoteTypography: Equatable, Codable {
         let headDrawn = head.map { reading || live?.shows($0) == false } ?? false
         var properties: [NSRange] = []
         let quoted = embeds.map(\.range)
-        func inside(_ ranges: [NSRange], _ range: NSRange) -> Bool {
-            let after = ranges.firstPlace { $0.location > range.location }
-            return after > 0 && NSMaxRange(range) <= NSMaxRange(ranges[after - 1])
-        }
         storage.beginEditing()
         defer { storage.endEditing() }
         var clean = window.location
@@ -122,6 +128,7 @@ struct NoteTypography: Equatable, Codable {
         var markers: [NSRange] = []
         var names: [NSRange] = []
         var rules: [NSRange] = []
+        var unread: [NSRange] = []
         markdown?.styles(in: window, reading: reading) { kind, range in
             if inside(kept, range) { return }
             if let head, NSLocationInRange(range.location, head) {
@@ -148,6 +155,12 @@ struct NoteTypography: Equatable, Codable {
                 if let face = fonts[kind] { storage.addAttribute(.font, value: face, range: range) }
             case "rule" where reading: rules.append(range)
             case "hidden" where reading: markers.append(range)
+            case "unread" where reading: unread.append(range)
+            case "comment" where !reading: storage.addAttribute(.foregroundColor, value: Look.muted, range: range)
+            // The name of a kind that stands for a title begins with a capital letter.
+            case "titlecase" where reading || marks?.reveal.shows(range) == false:
+                let first = text.rangeOfComposedCharacterSequence(at: range.location), letter = text.substring(with: first).uppercased()
+                if letter.utf16.count == first.length { storage.addAttribute(.glyph, value: letter, range: first) }
             case _ where reading && ReadingLayout.kinds.contains(kind):
                 ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
             case "callout-title" where reading || marks != nil:
@@ -195,6 +208,31 @@ struct NoteTypography: Equatable, Codable {
             let attributes = hidden(foreground)
             for range in markers { storage.addAttributes(attributes, range: range) }
         }
+        // The name of what cannot be shown stands for its source. What can be shown is drawn over it.
+        func nameOnly(_ item: EmbedName) {
+            let whole = item.range
+            guard NSIntersectionRange(window, whole).length == whole.length, NSMaxRange(whole) <= storage.length else { return }
+            let before = NSRange(location: item.start, length: item.name.location - item.start)
+            let after = NSRange(location: NSMaxRange(item.name), length: item.end - NSMaxRange(item.name))
+            for sign in [before, after] where sign.length > 0 { storage.addAttributes(hidden(foreground), range: sign) }
+            let missing = item.target.map { markdown?.missing.contains($0) == true } ?? false
+            storage.addAttributes([.foregroundColor: missing ? Look.muted : accent, .underlineStyle: 1], range: item.name)
+            if let font = storage.attribute(.font, at: item.name.location, effectiveRange: nil) as? NoteFont, font.pointSize < 1 {
+                storage.addAttribute(.font, value: body, range: item.name)
+            }
+        }
+        for item in markdown?.names(in: window) ?? [] where reading || inside(tables, item.range) { nameOnly(item) }
+        for block in drawn { if let item = markdown?.name(at: block.start) { nameOnly(item) } }
+        // Muted words after the name of a picture that is not there.
+        func tellMissing(_ item: EmbedName) {
+            guard !card, NSMaxRange(item.name) < item.end else { return }
+            let words = NSAttributedString(string: " " + tr("Image not found."), attributes: [.font: body, .foregroundColor: Look.muted])
+            let size = CGSize(width: words.size().width.rounded(.up), height: words.size().height.rounded(.up))
+            let drawing = LineDrawing([LineDrawing.Piece(text: words, area: CGRect(origin: .zero, size: size))], size: size)
+            // On the same line as the name, which it does not make higher.
+            drawing.attachment.bounds = CGRect(x: 0, y: body.descender, width: size.width, height: size.height)
+            storage.addAttribute(.drawing, value: drawing, range: NSRange(location: NSMaxRange(item.name), length: 1))
+        }
         func style(at place: Int) -> NSParagraphStyle {
             storage.attribute(.paragraphStyle, at: place, effectiveRange: nil) as? NSParagraphStyle ?? paragraph
         }
@@ -215,24 +253,33 @@ struct NoteTypography: Equatable, Codable {
             let wanted = Markdown.pictureWidth(text.substring(with: place) as NSString)
             let room = min(NotePicture.widest, space(at: link.start), wanted ?? .infinity)
             guard let state = picture(link, room) else { return nil }
-            // Live preview leaves the source of a picture that cannot be read.
-            if !reading, case .unreadable = state { return nil }
-            ReadingLayout.draw(link, state, to: storage, room: room, exact: wanted != nil, clear: hidden(foreground),
-                               name: [.font: body, .foregroundColor: accent, .underlineStyle: 1])
+            guard case .drawn(let found) = state else {
+                if let item = markdown?.name(at: link.start) { tellMissing(item) }
+                return nil
+            }
+            ReadingLayout.draw(link, found, to: storage, room: room, exact: wanted != nil, clear: hidden(foreground))
             return (storage.attribute(.picture, at: link.start, effectiveRange: nil) as? PlacedPicture)?.attachment.bounds.width
         }
         if reading {
             for table in markdown?.tables ?? [] where NSIntersectionRange(window, NSRange(location: table.start, length: table.end - table.start)).length > 0 {
-                ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent,
-                                   width: max(0, width - margin(at: table.start)))
+                let place = NSRange(location: table.start, length: table.end - table.start)
+                if inside(closed, place) { continue }
+                let shown = ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent,
+                                               width: max(0, width - margin(at: table.start)), breaking: !card)
+                // A row that is drawn knows its links.
+                if let shown, storage.attribute(.drawing, at: table.start, effectiveRange: nil) != nil {
+                    let line = (body.ascender - body.descender).rounded(.up)
+                    storage.addAttribute(.folded, value: FoldedBlock(alone: true, line: line, columns: shown.columns, cells: shown.cells), range: place)
+                }
             }
-            for item in markdown?.math ?? [] where item.end <= storage.length {
+            for item in markdown?.math ?? [] where item.end <= storage.length && !inside(closed, NSRange(location: item.start, length: item.end - item.start)) {
                 let place = NSRange(location: item.start, length: item.end - item.start)
                 // A long note paints a part at a time. A formula is drawn only as a whole.
                 if NSIntersectionRange(window, place).length == place.length { _ = drawFormula(item) }
             }
             for link in markdown?.pictures(in: text) ?? [] {
                 let place = NSRange(location: link.start, length: link.end - link.start)
+                if inside(closed, place) { continue }
                 if NSIntersectionRange(window, place).length == place.length { _ = drawPicture(link) }
             }
         }
@@ -244,7 +291,7 @@ struct NoteTypography: Equatable, Codable {
                 case .table(let index):
                     let base = style(at: block.start)
                     if let table = ReadingLayout.draw(markdown.tables[index], in: window, storage: storage, base: base, accent: accent,
-                                                      width: width > 0 ? width - base.headIndent : 0, wrapping: true) {
+                                                      width: width > 0 ? width - base.headIndent : 0, wrapping: true, breaking: true) {
                         folded = FoldedBlock(alone: true, line: line, columns: table.columns, cells: table.cells, stamp: stamp(block))
                     }
                 case .formula(let index):
@@ -259,7 +306,8 @@ struct NoteTypography: Equatable, Codable {
                     let words = NSMutableAttributedString(string: NoteEmbed.name(text.substring(with: block.range)) + "\n", attributes: title)
                     let page = NSTextStorage(string: found.shown), all = NSRange(location: 0, length: page.length)
                     _ = apply(to: page, in: all, markdown: found.looks, reading: true,
-                              width: room - ReadingLayout.inset - ReadingLayout.outset, formula: formula, picture: picture)
+                              width: room - ReadingLayout.inset - ReadingLayout.outset, card: true,
+                              formula: formula, picture: picture, folded: { _ in false })
                     ReadingLayout.embed(all, in: page, accent: accent)
                     words.append(GlyphParagraphs.shown(page, in: all) ?? page)
                     ReadingLayout.groundMarked(words)
@@ -268,7 +316,7 @@ struct NoteTypography: Equatable, Codable {
                     ReadingLayout.place(card, at: block.range, base: base, storage: storage, clear: hidden(foreground))
                     // Formulas and pictures come later than the text, so a note with some is drawn again each time.
                     folded = FoldedBlock(alone: true, line: line, stamp: found.waits ? nil : stamp(block))
-                case .properties: continue
+                case .name, .properties: continue
                 }
                 guard let folded else { continue }
                 storage.addAttribute(.folded, value: folded, range: block.range)
@@ -293,6 +341,22 @@ struct NoteTypography: Equatable, Codable {
         for block in embeds {
             let visible = NSIntersectionRange(window, NSRange(location: block.range.location + 1, length: block.range.length - 1))
             if visible.length > 0 { ReadingLayout.embed(visible, in: storage, accent: accent) }
+        }
+        // Comments, alone or with their lines.
+        for range in unread {
+            let lines = range.location == text.paragraphRange(for: NSRange(location: range.location, length: 0)).location
+                && NSMaxRange(range) == NSMaxRange(text.paragraphRange(for: range))
+            if lines { ReadingLayout.vanish(range, storage: storage, clear: hidden(foreground)) }
+            else { storage.addAttributes(hidden(foreground), range: range) }
+        }
+        if !card {
+            for callout in callouts where NSLocationInRange(callout.title, window) {
+                ReadingLayout.arrow(onLineOf: callout.title, closed: shut.contains(callout), storage: storage)
+            }
+        }
+        for body in closed {
+            ReadingLayout.vanish(NSIntersectionRange(body, window), storage: storage, clear: hidden(foreground))
+            if !reading { ReadingLayout.keepLastLine(after: body, plain: defaults, storage: storage) }
         }
         return defaults
     }
@@ -344,6 +408,8 @@ struct NoteTypography: Equatable, Codable {
 @MainActor final class EditorPreferences: ObservableObject {
     #if os(macOS)
     var configureOnLaunch = false
+    /// What a window is to do that was opened for it.
+    var waiting: AppCommand?
     #endif
     enum Theme: String, CaseIterable {
         case system, light, dark

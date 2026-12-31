@@ -143,7 +143,7 @@ struct NoteHistory: View {
             Text(verbatim: record.title).font(.headline)
             if let compare {
                 Picker(tr("Compare"), selection: $whole) {
-                    Text(tr("What Returning Changes")).tag(false)
+                    Text(tr("What Restoring Would Change")).tag(false)
                     Text(tr("Full Text")).tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
                 if !whole { Differences(compare: compare, height: nil) }

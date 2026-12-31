@@ -232,7 +232,7 @@ internal fun GraphPanel(d: Desk) {
                             }
                         } else GraphCanvas(graph, d.note.path) { d.go(it) }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("{0} notes · {1} links", graph.nodes.size, graph.edges.size),
+                            Text(tr("Notes: {0} · Links: {1}", graph.nodes.size, graph.edges.size),
                                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                         }

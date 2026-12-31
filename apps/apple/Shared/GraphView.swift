@@ -204,7 +204,7 @@ private struct GraphCanvas: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: node.path))
-        .accessibilityValue(tr("{0} links", node.degree))
+        .accessibilityValue(tr("Links: {0}", node.degree))
         .help(node.path)
         .onHover { inside in
             if inside { hovered = index }

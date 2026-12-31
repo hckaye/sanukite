@@ -195,7 +195,7 @@ internal fun AiSettings(d: Desk) {
             work {
                 models = chat.fetchModels(target, secret)
                 if (model.isBlank() && models.size == 1) model = models.single()
-                status = tr("{0} models", models.size)
+                status = tr("Models: {0}", models.size)
             }
         }, enabled = valid && !working) { Text(tr("Fetch models")) }
         Text(status, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)

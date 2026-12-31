@@ -600,8 +600,8 @@ private fun WordCount(d: Desk) {
         count = withContext(Dispatchers.Default) { countText(if (from == to) source else source.substring(from, to)) }
     }
     val (words, characters) = count ?: return
-    Text(if (from == to) tr("{0} words · {1} characters", words, characters)
-        else tr("Selected: {0} words · {1} characters", words, characters),
+    Text(if (from == to) tr("Words: {0} · Characters: {1}", words, characters)
+        else tr("Selection · Words: {0} · Characters: {1}", words, characters),
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -991,7 +991,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
         if (!history) TextButton({ d.processReview("reject") }, enabled = chosen) { Text(tr("Reject selected")) }
         TextButton({ d.selectAllProposals() }, enabled = proposals.isNotEmpty() && !d.busy) { Text(tr("Select or clear all")) }
-        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to proposals") else tr("Approval history")) }
+        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to suggested changes") else tr("Approval history")) }
     }
 }
 

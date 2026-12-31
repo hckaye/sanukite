@@ -56,7 +56,7 @@ internal fun Bridge.exportPdf(path: String, text: String?, font: String, code: S
     AlertDialog(onDismissRequest = { d.pdf = null }, title = { Text(pdf.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("{0} pages", pdf.pages))
+                Text(tr("Pages: {0}", pdf.pages))
                 if (pdf.missing.isNotEmpty()) Text(tr("Not in the PDF: {0}", pdf.missing.joinToString(", ")))
                 if (pdf.unknown.isNotEmpty()) Text(tr("No font on this device has some of the characters."))
             }

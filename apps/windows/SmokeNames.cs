@@ -741,6 +741,17 @@ public sealed partial class Workspace
         check(ActiveTab == original[0], "Numbered tab switch");
         await SelectTab(9);
         check(ActiveTab == original[^1], "The last tab has its own shortcut");
+        var entries = ((MenuFlyout)((StackPanel)Tabs.Children[0]).ContextFlyout).Items.OfType<MenuFlyoutItem>().Select(item => item.Text).ToArray();
+        check(entries[0] == "タブを閉じる" && entries[1] == "他のタブを閉じる" && entries.Contains("タブを固定") && entries.Contains("リンクをコピー"), "The menu of a tab");
+        TogglePin(original[0]);
+        var names = Hear(Tabs).Select(item => item.Name).ToArray();
+        check(names.Contains($"{NoteTitle(original[0])}、固定") && names.Contains($"{NoteTitle(original[^1])}、開いています") &&
+            names.Contains($"「{NoteTitle(original[0])}」を閉じる"), "The tabs tell which one is open and which one is pinned");
+        await CloseOthers(original[^1]);
+        check(session.Tabs.SequenceEqual([original[0], original[^1]]), "Closing the other tabs keeps the pinned one");
+        TogglePin(original[0]);
+        await ReopenTab();
+        check(session.Tabs.Count == 3, "A tab closed with the others comes back");
         var note = await vault.Save(new("旅行.md", "---\naliases: [家族のお出かけ]\n---\n[[文書]] 🌸 #旅/大阪\n- [ ] 切符を買う", ""));
         await Refresh();
         var opening = QuickOpen();

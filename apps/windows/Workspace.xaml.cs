@@ -398,6 +398,7 @@ public sealed partial class Workspace : UserControl
         ConfigureSearch();
         ConfigureExplorer();
         ConfigureTextSize();
+        ConfigureTabs();
         ConfigureShortcuts();
         if (prefs.KeyBindings.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;

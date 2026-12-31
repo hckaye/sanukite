@@ -50,6 +50,8 @@ public sealed partial class Workspace
         new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Move tab left    Ctrl+Shift+Page Up", () => MoveActiveTab(-1), VirtualKey.PageUp, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Move tab right    Ctrl+Shift+Page Down", () => MoveActiveTab(1), VirtualKey.PageDown, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Pin or unpin tab", () => { if (ActiveTab is { } path && !(current is { Version.Length: 0 } && current.Path == path)) TogglePin(path); }),
+        new("Close other tabs", () => { if (ActiveTab is { } path) Guard(() => CloseOthers(path)); }),
         new("Reopen closed tab    Ctrl+Shift+T", () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F),
         new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H),

@@ -94,6 +94,7 @@
   "Close tab": "タブを閉じる",
   "Close tab      Ctrl+W": "タブを閉じる      Ctrl+W",
   "Close tab    Ctrl+W": "タブを閉じる    Ctrl+W",
+  "Close {0}": "「{0}」を閉じる",
   "Code block": "コードブロック",
   "Code font": "コードフォント",
   "Collapse": "折りたたむ",
@@ -408,6 +409,7 @@
   "Pending: {0}   Conflicts: {1}": "送信待ち {0}件   競合 {1}件",
   "Permission revoked. Pending suggestions from this app were discarded.": "実行許可を取り消し、未承認の変更案を破棄しました",
   "Picture {0}.png": "画像 {0}.png",
+  "Pin or unpin tab": "タブの固定を切り替え",
   "Pin tab": "タブを固定",
   "Plain text": "標準の段落",
   "Plain text    Ctrl+Alt+0": "標準の段落    Ctrl+Alt+0",
@@ -692,6 +694,7 @@
   "{0} not found": "{0} が見つかりません",
   "{0} notes · {1} links": "ノート {0}件・リンク {1}件",
   "{0}, open now": "{0}、開いています",
+  "{0}, pinned": "{0}、固定",
   "{0}–{1}": "{0}–{1}件",
   "“{0}” was deleted.": "「{0}」は削除されました"
 }

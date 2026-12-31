@@ -514,12 +514,16 @@ public sealed partial class Workspace
                 FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
             };
             var open = ToolButton(label, path, () => OpenTab(path));
+            // The colours and the pin also stand in the name for a screen reader.
+            string name = label.Text;
+            if (session.Pinned.Contains(path)) name = Tr("{0}, pinned", name);
+            AutomationProperties.SetName(open, active ? Tr("{0}, open now", name) : name);
             if (session.Pinned.Contains(path)) tab.Children.Add(new FontIcon { Glyph = "\uE718", FontSize = 11 });
             SetTabMenu(tab, path);
             EnableTabDrag(tab, open, path);
             if (active) open.Foreground = Themed("JadeBrush");
             tab.Children.Add(open);
-            tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close tab"), () => CloseTab(path)));
+            tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close {0}", label.Text), () => CloseTab(path)));
             Tabs.Children.Add(tab);
             if (active) tab.Loaded += (_, _) => tab.StartBringIntoView();
         }

@@ -24,8 +24,16 @@ enum Choice {
     Create(String),
 }
 
-fn key(text: &str) -> String {
+pub(crate) fn key(text: &str) -> String {
     sanukite::markdown::key(text)
+}
+
+/// The typed words as they are compared. They may come in any order.
+pub(crate) fn words(typed: &str) -> Vec<String> {
+    typed.split_whitespace().map(key).collect()
+}
+pub(crate) fn has_all(text: &str, words: &[String]) -> bool {
+    words.iter().all(|word| text.contains(word.as_str()))
 }
 
 /// The notes in the order of the list, each with its other names.
@@ -71,6 +79,7 @@ fn choices(notes: &[Known], typed: &str) -> Vec<Choice> {
             .collect();
     }
     let wanted = key(typed);
+    let words = words(typed);
     let rank = |note: &Known| {
         let other = |fits: &dyn Fn(&str) -> bool| {
             let found = note.others.iter().find(|(key, _)| fits(key));
@@ -86,8 +95,17 @@ fn choices(notes: &[Known], typed: &str) -> Vec<Choice> {
             Some((3, None))
         } else if let Some(title) = other(&|key| key.contains(&wanted)) {
             Some((4, Some(title)))
+        } else if note.whole.contains(&wanted) {
+            Some((4, None))
+        } else if has_all(&note.name, &words) {
+            Some((5, None))
         } else {
-            note.whole.contains(&wanted).then_some((4, None))
+            let mut all = note.whole.clone();
+            for (other, _) in &note.others {
+                all.push(' ');
+                all.push_str(other);
+            }
+            has_all(&all, &words).then_some((6, None))
         }
     };
     let ranked = notes.iter().filter_map(|note| Some((rank(note)?, note)));
@@ -146,8 +164,14 @@ fn shown(menu: &gtk::ListBox) -> Vec<gtk::ListBoxRow> {
 
 /// The first row that is shown is the one that Enter takes.
 pub(crate) fn choose_first(menu: &gtk::ListBox) {
+    choose_best(menu, |_| false);
+}
+/// The same, but a row that fits better goes before those above it.
+pub(crate) fn choose_best(menu: &gtk::ListBox, fits: impl Fn(i32) -> bool) {
     menu.unselect_all();
-    if let Some(row) = shown(menu).first() {
+    let rows = shown(menu);
+    let best = rows.iter().find(|row| fits(row.index()));
+    if let Some(row) = best.or(rows.first()) {
         choose(menu, row);
     }
 }
@@ -347,6 +371,9 @@ mod tests {
                 "計画/夏の海.md"
             ]
         );
+        assert_eq!(found("海\u{3000}夏"), ["計画/夏の海.md", "+海\u{3000}夏"]);
+        assert_eq!(found("海 計画"), ["計画/夏の海.md", "+海 計画"]);
+        assert_eq!(found("反対 山"), ["山.md", "+反対 山"]);
         assert_eq!(found("計画"), ["計画/夏の海.md", "+計画"]);
         assert_eq!(found("trip.md"), ["Trip.md"]);
         assert_eq!(found("旅"), ["旅 → Trip.md"]);

@@ -351,6 +351,10 @@ impl Ui {
             self.select_match(true, true);
             return;
         };
+        // The buttons are of no use once nothing is left to replace.
+        if [&f.replace, &f.all].iter().any(|b| b.has_focus()) {
+            f.replacement.grab_focus_without_selecting();
+        }
         if result.is_err() {
             self.report(t("Could not replace the selected text."));
         } else if !all {

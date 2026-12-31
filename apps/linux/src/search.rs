@@ -253,6 +253,7 @@ impl Ui {
         let ui = self.clone();
         self.query.connect_stop_search(move |field| {
             field.set_text("");
+            ui.close_over();
             ui.focus_document();
         });
         let ui = self.clone();
@@ -500,6 +501,7 @@ impl Ui {
         let target = note.to_string();
         let owner = self.clone();
         row.connect_clicked(move |_| {
+            owner.close_over();
             let note = target.clone();
             let hit = hit.clone();
             owner.transition(move |ui| async move {

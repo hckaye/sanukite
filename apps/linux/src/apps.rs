@@ -1601,7 +1601,7 @@ impl Ui {
         let choice = match found.len() {
             0 => return Ok(false),
             1 => Some(0),
-            _ => self.pick(t("Link target"), found.clone()).await,
+            _ => self.pick(t("Link target"), explorer::titles(&found)).await,
         };
         if let Some(index) = choice {
             self.open_sheet(found[index].clone());

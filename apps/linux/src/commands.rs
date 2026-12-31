@@ -133,6 +133,15 @@ impl Ui {
             });
         });
         self.win.add_action(&sort);
+        let emoji = gio::SimpleAction::new("emoji", None);
+        let ui = self.clone();
+        emoji.connect_activate(move |_, _| {
+            if ui.can_edit() {
+                ui.edit.grab_focus();
+                ui.edit.emit_by_name::<()>("insert-emoji", &[]);
+            }
+        });
+        self.win.add_action(&emoji);
         for &(name, ..) in COMMANDS {
             let action = gio::SimpleAction::new(name, None);
             let ui = self.clone();
@@ -364,6 +373,7 @@ impl Ui {
             self.open_sheet(path);
             return;
         }
+        self.close_over();
         self.transition(move |ui| async move { ui.navigate(&path, &query, None).await });
     }
     pub async fn follow(&self, target: String) -> Result<()> {
@@ -403,7 +413,9 @@ impl Ui {
                 return Ok(());
             }
             1 => Some(0),
-            _ => self.pick(t("Link target"), paths.clone()).await,
+            _ => {
+                self.pick(t("Link target"), explorer::titles(&paths)).await
+            },
         };
         if let Some(i) = path
             && self.generation.get() == origin
@@ -546,23 +558,38 @@ impl Ui {
                 speak_as(&row, entry);
             }
         }
-        let filter = query.clone();
         let commands = title == t("Commands");
+        // As they are compared: what a row says, and what a command is called elsewhere.
+        let known: Rc<Vec<(String, String)>> = Rc::new(
+            options
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let shown = open::key(entry);
+                    let other = match COMMANDS.get(index).filter(|_| commands) {
+                        Some((id, title, _)) => {
+                            open::key(&format!("{shown} {title} {}", id.replace('-', "")))
+                        }
+                        None => String::new(),
+                    };
+                    (shown, other)
+                })
+                .collect(),
+        );
+        let (filter, rows) = (query.clone(), known.clone());
         menu.set_filter_func(move |row| {
-            let index = row.index() as usize;
-            let needle = filter.text().to_lowercase();
-            options[index].to_lowercase().contains(&needle)
-                || commands
-                    && COMMANDS.get(index).is_some_and(|(id, title, _)| {
-                        title.to_lowercase().contains(&needle)
-                            || id.replace('-', "").contains(&needle)
-                    })
+            let (shown, other) = &rows[row.index() as usize];
+            let words = open::words(&filter.text());
+            open::has_all(shown, &words) || open::has_all(other, &words)
         });
         let search = menu.downgrade();
-        query.connect_search_changed(move |_| {
+        query.connect_search_changed(move |query| {
             if let Some(list) = search.upgrade() {
                 list.invalidate_filter();
-                open::choose_first(&list);
+                let whole = open::key(query.text().trim());
+                open::choose_best(&list, |index| {
+                    !whole.is_empty() && known[index as usize].0.contains(&whole)
+                });
             }
         });
         open::steer(&query, &menu);
@@ -795,7 +822,7 @@ impl Ui {
                     serde_json::from_value(self.call("bookmarks", json!({})).await?)?;
                 if paths.is_empty() {
                     self.inform(t("No bookmarks."));
-                } else if let Some(index) = self.pick(t("Bookmarks"), paths.clone()).await {
+                } else if let Some(index) = self.pick(t("Bookmarks"), explorer::titles(&paths)).await {
                     self.navigate(&paths[index], "", None).await?;
                 }
             }
@@ -806,9 +833,26 @@ impl Ui {
                 );
                 let templates: Vec<String> =
                     serde_json::from_value(self.call("templateList", json!({})).await?)?;
-                if templates.is_empty() {
+                let options = self.call("noteOptions", json!({})).await?;
+                let usual = |path: &String| {
+                    path.split_once('/').is_some_and(|(folder, _)| {
+                        folder.eq_ignore_ascii_case("Templates") || folder == "テンプレート"
+                    })
+                };
+                if options["templateFolder"] == ""
+                    && (templates.is_empty() || !templates.iter().all(usual))
+                {
+                    // Without a folder every note would stand here.
+                    self.inform_with(
+                        t("No template folder is set."),
+                        t("Choose a folder…"),
+                        |ui| ui.spawn(|ui| async move { ui.preferences_dialog("daily").await }),
+                    );
+                } else if templates.is_empty() {
                     self.inform(t("No templates."));
-                } else if let Some(index) = self.pick(t("Insert template"), templates.clone()).await
+                } else if let Some(index) = self
+                    .pick(t("Insert template"), explorer::titles(&templates))
+                    .await
                 {
                     let now = glib::DateTime::now_local()?;
                     let title = Path::new(&path)
@@ -886,7 +930,10 @@ impl Ui {
                     self.inform(t(
                         "No deleted notes. The notes that you delete can be restored here.",
                     ));
-                } else if let Some(i) = self.pick(t("Restore deleted notes"), paths.clone()).await {
+                } else if let Some(i) = self
+                    .pick(t("Restore deleted notes"), explorer::titles(&paths))
+                    .await
+                {
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
                     let body = gtk::Box::new(Vertical, 10);

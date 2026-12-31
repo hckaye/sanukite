@@ -212,7 +212,7 @@ impl GraphWindow {
                 view.list.remove(&row);
             }
             for node in &graph.nodes {
-                let label = caption(&node.path);
+                let label = caption(explorer::note_title(&node.path));
                 label.set_tooltip_text(Some(&node.path));
                 label.set_margin_start(8);
                 label.set_margin_end(8);
@@ -220,7 +220,7 @@ impl GraphWindow {
                 label.set_margin_bottom(6);
                 view.list.append(&label);
                 if let Some(row) = label.parent() {
-                    speak_as(&row, &node.path);
+                    speak_as(&row, explorer::note_title(&node.path));
                 }
             }
             let message = if graph.nodes.is_empty() {

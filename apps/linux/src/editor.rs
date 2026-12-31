@@ -293,7 +293,7 @@ impl Ui {
         self.query.set_text("");
         self.reset_results(search::Position::default());
         self.listed.set(false);
-        self.notice.area.set_visible(false);
+        self.notice.hide();
         self.filenames.borrow_mut().clear();
         *self.status.borrow_mut() = if self.config.borrow().os_folder {
             t("Saved · OS sync folder")
@@ -1015,6 +1015,7 @@ impl Ui {
             t("Save as another note…"),
             Self::save_as_another,
         );
+        self.notice.unsaved.set(true);
     }
     /// Keeps the text on the screen among the drafts of this device. None where that fails too.
     pub async fn keep_draft(&self) -> Option<Page> {
@@ -1089,6 +1090,7 @@ impl Ui {
                 ui.config.borrow_mut().tabs.retain(|p| *p != page.path);
             }
             ui.load(serde_json::from_value(saved)?, 0);
+            ui.notice.hide();
             ui.refresh().await
         });
     }
@@ -1191,6 +1193,9 @@ impl Ui {
         self.saving.set(false);
         match result.map_err(|_| anyhow::anyhow!(t("Saving stopped.")))? {
             Ok(data) => {
+                if self.notice.unsaved.take() {
+                    self.show_panel(&self.notice.area, false);
+                }
                 let page: Page = serde_json::from_value(data)?;
                 let settled = generation == self.generation.get();
                 if page.version.is_empty() {

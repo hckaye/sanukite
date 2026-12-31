@@ -25,6 +25,12 @@ pub(crate) fn note_title(name: &str) -> &str {
     }
 }
 
+/// Notes as a person reads them in a list, each with its folder.
+pub(crate) fn titles(paths: &[String]) -> Vec<String> {
+    let title = |path: &String| note_title(path).to_owned();
+    paths.iter().map(title).collect()
+}
+
 pub(crate) fn wiki_link(path: &str) -> String {
     format!("[[./{}]]", note_title(path))
 }

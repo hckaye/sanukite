@@ -46,6 +46,10 @@ pub(crate) struct Desktop {
     pub redraw_scheduled: Cell<bool>,
     pub summary: gtk::Box,
     pub outline: gtk::Box,
+    pub outline_pane: gtk::ScrolledWindow,
+    pub marking: Cell<bool>,
+    pub laid_out: Cell<(i32, i32)>,
+    pub panels: panels::Panels,
     pub links: gtk::Box,
     pub back_title: gtk::Label,
     pub back_refs: gtk::Box,
@@ -151,6 +155,19 @@ unsafe fn speak_raw(widget: *mut gtk::ffi::GtkWidget, name: &str) {
             widget,
             1,
             &gtk::ffi::GTK_ACCESSIBLE_PROPERTY_LABEL,
+            value.to_glib_none().0,
+        )
+    }
+}
+/// What a screen reader adds to the name of a control.
+pub(crate) fn describe(widget: &impl IsA<gtk::Widget>, words: &str) {
+    use glib::translate::ToGlibPtr;
+    let value = words.to_value();
+    unsafe {
+        gtk_accessible_update_property_value(
+            widget.as_ref().to_glib_none().0,
+            1,
+            &gtk::ffi::GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
             value.to_glib_none().0,
         )
     }
@@ -375,6 +392,13 @@ pub(crate) fn start(app: &gtk::Application) {
     selection.set_can_unselect(true);
     let factory = gtk::SignalListItemFactory::new();
     let list = gtk::ListView::new(Some(selection), Some(factory.clone()));
+    // From GTK 4.12 on, Tab leaves the list, and only the arrows move in it.
+    if let Some(property) = list.find_property("tab-behavior")
+        && let Some(kinds) = glib::EnumClass::with_type(property.value_type())
+        && let Some(item) = kinds.to_value_by_nick("item")
+    {
+        list.set_property_from_value("tab-behavior", &item);
+    }
     speak_as(&list, t("Vault notes"));
     // What stands in the place of the list when there is nothing to list.
     let empty = gtk::Box::new(Vertical, 6);
@@ -504,6 +528,8 @@ pub(crate) fn start(app: &gtk::Application) {
     let text = sourceview5::Buffer::new(None);
     let editor = canvas::Editor::new(&text);
     let edit: sourceview5::View = editor.clone().upcast();
+    // The item of GTK names keys that open the properties here, so the menu has one of its own.
+    edit.set_input_hints(gtk::InputHints::NO_EMOJI);
     let extra = gio::Menu::new();
     extra.append_submenu(Some(t("Formatting")), &formatting);
     let notes = gio::Menu::new();
@@ -511,6 +537,7 @@ pub(crate) fn start(app: &gtk::Application) {
     notes.append(Some(t("Bookmarks")), Some("win.bookmarks"));
     notes.append(Some(t("Insert template…")), Some("win.template"));
     notes.append(Some(t("Properties")), Some("win.properties"));
+    notes.append(Some(t("Insert emoji")), Some("win.emoji"));
     extra.append_section(None, &notes);
     edit.set_extra_menu(Some(&extra));
     let find = find::FindBar::new(&text);
@@ -573,8 +600,18 @@ pub(crate) fn start(app: &gtk::Application) {
     let links = gtk::Box::new(Vertical, 2);
     let back_refs = gtk::Box::new(Vertical, 2);
     let back_title = caption(t("Backlinks"));
+    // A long outline scrolls by itself and leaves the room below it to the links.
+    let outline_title = caption(t("Outline"));
+    outline_title.add_css_class("section");
+    summary.append(&outline_title);
+    let outline_pane = gtk::ScrolledWindow::builder()
+        .child(&outline)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(300)
+        .build();
+    summary.append(&outline_pane);
     for (title, block) in [
-        (&caption(t("Outline")), &outline),
         (&caption(t("Links")), &links),
         (&back_title, &back_refs),
     ] {
@@ -586,7 +623,9 @@ pub(crate) fn start(app: &gtk::Application) {
     sections.append(&mentions.expander);
     summary.append(&scroll(&sections));
     let panes = with_sidebar(&summary, &page, false);
-    main.append(&panes);
+    let panels = panels::Panels::new([with_sidebar(&rail, &main, true), panes]);
+    panels.grounds[1].add_overlay(&notice.news);
+    main.append(&panels.grounds[1]);
     let chat = gtk::Box::new(Vertical, 6);
     chat.add_css_class("chat");
     chat.set_visible(false);
@@ -662,8 +701,7 @@ pub(crate) fn start(app: &gtk::Application) {
     status_bar.append(&export_status);
     status_bar.append(&state);
     main.append(&status_bar);
-    let layout = with_sidebar(&rail, &main, true);
-    win.set_child(Some(&layout));
+    win.set_child(Some(&panels.grounds[0]));
     let ui = Ui(Rc::new(Desktop {
         win,
         vault_button,
@@ -699,6 +737,10 @@ pub(crate) fn start(app: &gtk::Application) {
         redraw_scheduled: Default::default(),
         summary,
         outline,
+        outline_pane,
+        marking: Default::default(),
+        laid_out: Default::default(),
+        panels,
         links,
         back_title,
         back_refs,
@@ -773,15 +815,16 @@ pub(crate) fn start(app: &gtk::Application) {
         status: RefCell::new(t("Saved").into()),
         sync_failure: RefCell::default(),
     }));
-    for (index, (sidebar, pane)) in [(&ui.rail, &layout), (&ui.summary, &panes)]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, sidebar) in [&ui.rail, &ui.summary].into_iter().enumerate() {
+        let pane = &ui.panels.splits[index];
         // The right divider is measured from the left edge of its own pane.
         let split = pane.downgrade();
         let view = ui.clone();
         sidebar.connect_map(move |_| {
             let Some(pane) = split.upgrade() else { return };
+            if view.panels.lies_over(index) {
+                return;
+            }
             let width = view.preferences.borrow().sidebar_widths[index].max(0);
             // The other panel may come back in the same frame and change the room of this pane.
             let frames = Cell::new(3);
@@ -809,7 +852,8 @@ pub(crate) fn start(app: &gtk::Application) {
             // Only a drag changes the divider alone. A window that changes its size moves it too,
             // and squeezes a panel before it folds it away.
             let resized = known.replace(pane.width()) != pane.width();
-            if side.is_mapped() && pane.width() > 0 && !resized {
+            let over = view.panels.lies_over(index);
+            if side.is_mapped() && pane.width() > 0 && !resized && !over {
                 let width = if index == 0 {
                     pane.position()
                 } else {
@@ -827,6 +871,10 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire_editor();
     ui.wire_find();
     ui.wire_notice();
+    ui.wire_panels();
+    for list in [&ui.outline, &ui.links, &ui.back_refs] {
+        Ui::one_stop(list);
+    }
     ui.apply_preferences();
     ui.wire_agent();
     ui.install_commands();
@@ -896,7 +944,7 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.win.connect_realize(move |win| {
         let view = view.clone();
         if let Some(surface) = win.surface() {
-            surface.connect_layout(move |_, width, _| view.fold(width));
+            surface.connect_layout(move |_, width, height| view.fold(width, height));
         }
     });
     ui.edit.set_editable(false);
@@ -948,7 +996,15 @@ impl Ui {
     }
     /// A narrow window keeps its room for the note. The panels come back with the room, as they
     /// were, and their buttons show them at any width.
-    fn fold(&self, width: i32) {
+    fn fold(&self, width: i32, height: i32) {
+        if self.laid_out.replace((width, height)) != (width, height) {
+            // The window is being laid out right now.
+            let ui = self.clone();
+            glib::idle_add_local_once(move || {
+                ui.outline_pane.set_max_content_height((height * 2 / 5).max(120));
+                ui.arrange_for_width();
+            });
+        }
         if self.focus_layout.get().is_some() {
             return;
         }
@@ -968,7 +1024,6 @@ impl Ui {
                 }
                 _ => continue,
             };
-            // The window is being laid out right now.
             let panel = panel.clone();
             glib::idle_add_local_once(move || panel.set_visible(change));
         }

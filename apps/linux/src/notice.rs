@@ -2,46 +2,78 @@
 //! someone closes it or the next message comes.
 use super::*;
 
-pub(crate) struct Notice {
-    pub area: gtk::Box,
-    sign: gtk::DrawingArea,
+/// What a message is shown with.
+struct Bar {
+    area: gtk::Box,
     text: gtk::Label,
     act: gtk::Button,
     does: RefCell<Option<Box<dyn Fn()>>>,
     close: gtk::Button,
-    leaving: RefCell<Option<glib::SourceId>>,
 }
 
-impl Notice {
-    pub fn new() -> Self {
+/// A problem stands above the note. News lies over the lower edge of the page, so that the page
+/// does not move when it comes and goes.
+pub(crate) struct Notice {
+    pub area: gtk::Box,
+    pub news: gtk::Box,
+    bars: [Bar; 2],
+    leaving: RefCell<Option<glib::SourceId>>,
+    /// The problem is a text that could not be saved. It is solved when the text is.
+    pub unsaved: Cell<bool>,
+}
+
+impl Bar {
+    fn new(problem: bool) -> Self {
         let area = gtk::Box::new(Horizontal, 8);
         area.add_css_class("notice");
+        if problem {
+            area.add_css_class("error");
+        } else {
+            area.add_css_class("news");
+            area.set_halign(gtk::Align::Center);
+            area.set_valign(gtk::Align::End);
+        }
         area.set_visible(false);
-        let sign = icon(Icon::Info);
+        let sign = icon(if problem { Icon::Warning } else { Icon::Info });
         let text = gtk::Label::builder()
             .xalign(0.0)
-            .hexpand(true)
+            .hexpand(problem)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .lines(3)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
+        if !problem {
+            text.set_max_width_chars(60);
+        }
         let act = gtk::Button::new();
         act.add_css_class("act");
         act.set_valign(gtk::Align::Center);
         let close = icon_button(Icon::Close, t("Close"));
+        close.set_valign(gtk::Align::Center);
         area.append(&sign);
         area.append(&text);
         area.append(&act);
         area.append(&close);
         Self {
             area,
-            sign,
             text,
             act,
             does: Default::default(),
             close,
+        }
+    }
+}
+
+impl Notice {
+    pub fn new() -> Self {
+        let bars = [Bar::new(true), Bar::new(false)];
+        Self {
+            area: bars[0].area.clone(),
+            news: bars[1].area.clone(),
+            bars,
             leaving: Default::default(),
+            unsaved: Default::default(),
         }
     }
 
@@ -49,24 +81,30 @@ impl Notice {
         if let Some(timer) = self.leaving.take() {
             timer.remove();
         }
-        self.act.set_visible(action.is_some());
-        if let Some((label, _)) = &action {
-            self.act.set_label(label);
-        }
-        self.does.replace(action.map(|(_, run)| run));
-        self.text.set_text(message);
-        self.text.set_tooltip_text(Some(message));
-        self.area.set_visible(!message.is_empty());
-        if message.is_empty() {
-            return;
-        }
-        if problem {
-            self.area.add_css_class("error");
+        self.unsaved.set(false);
+        let [first, second] = &self.bars;
+        let (bar, other) = if problem {
+            (first, second)
         } else {
-            self.area.remove_css_class("error");
+            (second, first)
+        };
+        other.area.set_visible(false);
+        bar.act.set_visible(action.is_some());
+        if let Some((label, _)) = &action {
+            bar.act.set_label(label);
         }
-        show_icon(&self.sign, if problem { Icon::Warning } else { Icon::Info });
-        announce(&self.text, message, problem);
+        bar.does.replace(action.map(|(_, run)| run));
+        bar.text.set_text(message);
+        bar.text.set_tooltip_text(Some(message));
+        bar.area.set_visible(!message.is_empty());
+        if !message.is_empty() {
+            announce(&bar.text, message, problem);
+        }
+    }
+
+    pub fn hide(&self) {
+        self.area.set_visible(false);
+        self.news.set_visible(false);
     }
 }
 
@@ -97,18 +135,20 @@ pub(crate) fn announce(widget: &gtk::Label, message: &str, urgent: bool) {
 
 impl Ui {
     pub fn wire_notice(&self) {
-        let ui = self.clone();
-        self.notice.act.connect_clicked(move |_| {
-            ui.show_panel(&ui.notice.area, false);
-            let run = ui.notice.does.take();
-            if let Some(run) = run {
-                run();
-            }
-        });
-        let ui = self.clone();
-        self.notice
-            .close
-            .connect_clicked(move |_| ui.show_panel(&ui.notice.area, false));
+        for (index, bar) in self.notice.bars.iter().enumerate() {
+            let ui = self.clone();
+            bar.act.connect_clicked(move |_| {
+                let bar = &ui.notice.bars[index];
+                ui.show_panel(&bar.area, false);
+                let run = bar.does.take();
+                if let Some(run) = run {
+                    run();
+                }
+            });
+            let ui = self.clone();
+            bar.close
+                .connect_clicked(move |_| ui.show_panel(&ui.notice.bars[index].area, false));
+        }
     }
     /// Something failed or waits for a decision.
     pub fn report(&self, message: &str) {
@@ -136,18 +176,13 @@ impl Ui {
         let ui = self.clone();
         let timer = glib::timeout_add_local(Duration::from_secs(seconds), move || {
             // It waits while someone is about to use its button.
-            if ui.notice.close.has_focus()
-                || ui.notice.act.has_focus()
-                || ui
-                    .notice
-                    .area
-                    .state_flags()
-                    .contains(gtk::StateFlags::PRELIGHT)
-            {
+            let bar = &ui.notice.bars[1];
+            let pointed = bar.area.state_flags().contains(gtk::StateFlags::PRELIGHT);
+            if bar.close.has_focus() || bar.act.has_focus() || pointed {
                 return glib::ControlFlow::Continue;
             }
             ui.notice.leaving.take();
-            ui.notice.area.set_visible(false);
+            bar.area.set_visible(false);
             glib::ControlFlow::Break
         });
         self.notice.leaving.replace(Some(timer));

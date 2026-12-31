@@ -41,6 +41,8 @@ mod measure;
 mod notice;
 mod oauth;
 mod open;
+mod outline;
+mod panels;
 mod presentation;
 mod properties;
 mod reader;

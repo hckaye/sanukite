@@ -138,12 +138,19 @@ enum InlineAction {
     Cell(Way),
 }
 
+/// A heading as the outline shows it.
+pub(crate) struct Heading {
+    pub title: String,
+    pub level: u8,
+    pub start: i32,
+}
+
 #[derive(Default)]
 pub(crate) struct Presentation {
     generation: u64,
     styles: Vec<Style>,
     tasks: Vec<(i32, i32)>,
-    headings: Vec<(String, i32)>,
+    pub headings: Vec<Heading>,
     links: Vec<Link>,
     web: Vec<(i32, i32, String)>,
     // Only the reader has these. The editor keeps the indentation of the source.
@@ -368,8 +375,12 @@ impl Presentation {
         view.headings = doc
             .headings
             .into_iter()
-            .take(70)
-            .map(|h| (h.title, offsets.at(h.start)))
+            .take(outline::MOST)
+            .map(|h| Heading {
+                title: h.plain,
+                level: h.level,
+                start: offsets.at(h.start),
+            })
             .collect();
         view.links = doc
             .links
@@ -963,11 +974,13 @@ impl Ui {
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
         preview.set_enable_undo(false);
         self.reader.set_buffer(Some(&preview));
-        for pane in [&self.source_pane, &self.read_pane] {
+        for (reading, pane) in [(false, &self.source_pane), (true, &self.read_pane)] {
             let ui = self.clone();
             pane.vadjustment().connect_value_changed(move |_| {
                 ui.schedule_styles();
                 ui.place_suggestions();
+                ui.mark_soon();
+                ui.scroll_along(reading);
             });
             let ui = self.clone();
             pane.vadjustment()
@@ -1442,25 +1455,7 @@ impl Ui {
         view.mark_missing(&self.missing.borrow());
         let old = self.display.replace(view);
         {
-            // Most edits only move offsets. Keep the existing GTK buttons;
-            // resolve a heading's latest position when the button is pressed.
             let current = self.display.borrow();
-            if current
-                .headings
-                .iter()
-                .map(|h| &h.0)
-                .ne(old.headings.iter().map(|h| &h.0))
-            {
-                clear(&self.outline);
-                for (i, (title, _)) in current.headings.iter().enumerate() {
-                    self.section(&self.outline, title, move |ui| {
-                        let pos = ui.display.borrow().headings.get(i).map(|h| h.1);
-                        if let Some(pos) = pos {
-                            ui.outline_jump(pos);
-                        }
-                    });
-                }
-            }
             if current.links.iter().take(70).map(|l| &l.target).ne(old
                 .links
                 .iter()
@@ -1472,11 +1467,19 @@ impl Ui {
                     let target = link.target.clone();
                     self.section(&self.links, &link.target, move |ui| {
                         let target = target.clone();
+                        ui.close_over();
                         ui.spawn(|ui| async move { ui.follow(target).await });
                     });
                 }
             }
         }
+        if self.links.first_child().is_none() {
+            Self::hint(
+                &self.links,
+                t("The links of this note appear here. Type [[ to make one."),
+            );
+        }
+        self.show_outline();
         if self.mode.get().shows_reader() {
             self.render_reader(self.snapshot().as_str());
         }

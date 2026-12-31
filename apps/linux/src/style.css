@@ -154,3 +154,8 @@ notebook .summary { padding:8px 10px; color:@muted; }
 .shortcuts { background:transparent; }
 .shortcuts row { padding:6px 4px; border-bottom:1px solid @rule; }
 .shortcuts .keys { color:@muted; }
+.nothing { font-size:12px; color:@muted; padding:3px 8px; }
+.inspector button.current { color:@jade; font-weight:600; box-shadow:inset 2px 0 @jade; border-radius:0 6px 6px 0; }
+.scrim { background:alpha(black,0.22); }
+.over { box-shadow:0 0 18px alpha(black,0.35); }
+.notice.news { margin:0 16px 18px; padding:5px 6px 5px 14px; border-radius:8px; border:1px solid alpha(@jade,0.35); box-shadow:0 3px 12px alpha(black,0.18); }

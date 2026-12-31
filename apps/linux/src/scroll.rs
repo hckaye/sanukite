@@ -28,6 +28,8 @@ pub enum Aim {
     Show(f64),
     /// This far below the edge.
     Below(f64),
+    /// This part of the paragraph is above the edge.
+    Past(f64),
     /// Wherever the caret is, with a little room around it.
     Caret,
 }
@@ -46,6 +48,8 @@ pub struct Holds {
     held: [std::cell::Cell<Option<Hold>>; 2],
     runs: [std::cell::Cell<bool>; 2],
     key: std::cell::Cell<Option<Instant>>,
+    /// The side of the split view that someone moves: the reading view, or the source.
+    leads: std::cell::Cell<bool>,
 }
 
 // Half a second without a change is enough, and four are the most.
@@ -70,9 +74,45 @@ impl Ui {
                 ui.release(reading);
                 glib::Propagation::Proceed
             });
-            let (_, pane) = self.page_view(reading);
+            let (view, pane) = self.page_view(reading);
             pane.add_controller(wheel);
+            // The pointer is over the side that is moved with the wheel or the scroll bar.
+            let pointer = gtk::EventControllerMotion::new();
+            let ui = self.clone();
+            pointer.connect_motion(move |_, _, _| ui.scrolling.leads.set(reading));
+            pane.add_controller(pointer);
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let ui = self.clone();
+            keys.connect_key_pressed(move |_, _, _, _| {
+                ui.scrolling.leads.set(reading);
+                glib::Propagation::Proceed
+            });
+            view.add_controller(keys);
         }
+    }
+
+    /// The other side of the split view shows the same part of the note.
+    pub fn scroll_along(&self, reading: bool) {
+        if self.mode.get() != Mode::Split || self.scrolling.leads.get() != reading {
+            return;
+        }
+        let (view, pane) = self.page_view(reading);
+        let bar = pane.vadjustment();
+        if !view.is_mapped() || bar.page_size() <= 1. {
+            return;
+        }
+        if bar.value() <= bar.lower() {
+            return self.hold(!reading, 0, Aim::Below(bar.page_size()));
+        }
+        if bar.value() >= bar.upper() - bar.page_size() - 1. {
+            let end = view.buffer().char_count();
+            return self.hold(!reading, end, Aim::Below(0.));
+        }
+        let (line, top) = view.line_at_y(bar.value() as i32);
+        let (_, height) = view.line_yrange(&line);
+        let past = (bar.value() - f64::from(top)) / f64::from(height.max(1));
+        self.hold(!reading, line.offset(), Aim::Past(past.clamp(0., 1.)));
     }
 
     /// The person scrolls, so the page is theirs.
@@ -199,6 +239,14 @@ impl Ui {
         // Two lines above and below the caret.
         let room = (height * 2.).min(60.).min(page / 4.);
         let lowest = (page - height - room).max(0.);
+        if let Aim::Past(part) = hold.aim {
+            let (view, _) = self.page_view(reading);
+            let buffer = view.buffer();
+            let at = buffer.iter_at_offset(hold.line.clamp(0, buffer.char_count()));
+            let (_, whole) = view.line_yrange(&at);
+            let above = f64::from(view.iter_location(&at).y() - view.line_yrange(&at).0);
+            return Some(self.bring(reading, hold, below, above - part * f64::from(whole)));
+        }
         let wanted = match hold.aim {
             Aim::At(part) => page * part,
             Aim::Below(below) => below,
@@ -209,7 +257,13 @@ impl Ui {
                 hold.aim = Aim::Below(wanted);
                 wanted
             }
+            Aim::Past(_) => below,
         };
+        Some(self.bring(reading, hold, below, wanted))
+    }
+
+    // Moves the page so that the line comes from one place to another.
+    fn bring(&self, reading: bool, mut hold: Hold, below: f64, wanted: f64) -> Hold {
         let (_, pane) = self.page_view(reading);
         let bar = pane.vadjustment();
         let last = (bar.upper() - bar.page_size()).max(bar.lower());
@@ -221,7 +275,7 @@ impl Ui {
         } else {
             hold.still += 1;
         }
-        Some(hold)
+        hold
     }
 
     /// Brings a line of the editor below the pointer.

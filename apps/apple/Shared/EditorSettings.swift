@@ -324,12 +324,32 @@ struct EditorSettings: View {
     private func fontRow(_ role: FontRole) -> some View {
         let name = family(role)
         let title = tr(role.rawValue)
-        return LabeledContent(title) {
-            Button(name.wrappedValue.isEmpty ? role.fallback : name.wrappedValue) { fontRole = role }
-                .buttonStyle(.borderless).lineLimit(1)
-                .accessibilityIdentifier(role == .text ? "editor.font" : "editor.codeFont")
-            reset(title, !name.wrappedValue.isEmpty) { name.wrappedValue = "" }
+        let current = name.wrappedValue.isEmpty ? role.fallback : name.wrappedValue
+        let identifier = role == .text ? "editor.font" : "editor.codeFont"
+        let restore = reset(title, !name.wrappedValue.isEmpty) { name.wrappedValue = "" }
+        #if os(iOS)
+        return HStack {
+            Button { fontRole = role } label: {
+                HStack {
+                    Text(title)
+                    Spacer()
+                    Text(verbatim: current).foregroundStyle(.tint).lineLimit(1)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(identifier)
+            restore
         }
+        #else
+        return LabeledContent(title) {
+            Button(current) { fontRole = role }
+                .buttonStyle(.borderless).lineLimit(1)
+                .accessibilityIdentifier(identifier)
+            restore
+        }
+        #endif
     }
 
     @ViewBuilder private func reset(_ name: String, _ changed: Bool, _ action: @escaping () -> Void) -> some View {

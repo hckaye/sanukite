@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 /// Chooses folders and files in the file panel of the system from the iPhone and iPad app.
@@ -90,9 +91,13 @@ final class FilePanelTests: XCTestCase {
     func test7OpeningTextSettingsAndTheFontList() {
         launch()
         tap(app.buttons["設定"], "editor settings")
-        tap(app.buttons["editor.font"], "the text font")
-        expect(app.navigationBars["本文のフォント"], "the font picker")
-        tap(app.buttons["fontList.cancel"], "cancel font selection")
+        for (id, title) in [("editor.font", "本文のフォント"), ("editor.codeFont", "コードのフォント")] {
+            tap(app.buttons[id], title)
+            let picker = app.navigationBars[title]
+            expect(picker, "the font picker")
+            tap(app.buttons["fontList.cancel"], "cancel font selection")
+            XCTAssertTrue(gone(picker), "The font picker did not close")
+        }
         closePanel()
     }
 
@@ -131,7 +136,16 @@ final class FilePanelTests: XCTestCase {
     /// Opens the file panel for an attachment, in the folder.
     private func openPanel(from folder: String) {
         tap(app.buttons["コマンドを開く"], "the button of the commands")
-        tap(app.buttons["添付を挿入"], "the button that inserts an attachment")
+        let list = app.collectionViews.firstMatch
+        expect(list, "the command list")
+        let insert = list.buttons["添付を挿入"]
+        // The iPad sheet only creates cells in view. The bookmark row can push Insert Attachment below it.
+        if !insert.exists || !insert.isHittable {
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        tap(insert, "the button that inserts an attachment")
         browse(to: folder)
     }
 

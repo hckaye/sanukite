@@ -453,6 +453,7 @@ public sealed partial class Workspace
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
         await CheckLinks(check);
         await CheckUndo(check);
+        await CheckPast(check);
         await CheckVersions(check);
         await CheckAttachments(folder, check);
         await CheckSorting(check);
@@ -569,6 +570,40 @@ public sealed partial class Workspace
         Message("失敗", InfoBarSeverity.Error);
         check(!leaving.IsEnabled && Notice.ActionButton == null, "A problem stays until it is closed");
         Notice.IsOpen = false;
+    }
+
+    private async Task CheckPast(Action<bool, string> check)
+    {
+        const string text = "一行目 🌸\n二行目\n";
+        var note = await vault.Save(new("履歴.md", text, ""));
+        var other = await vault.Save(new("履歴の隣.md", "隣", ""));
+        await Open(note.Path);
+        var doc = Editor.TextDocument;
+        doc.Selection.SetRange(text.IndexOf('\n'), text.IndexOf('\n'));
+        Insert("\n間の行");
+        doc.Selection.SetRange(Source().Length, Source().Length);
+        Insert("終わり");
+        string all = Source();
+        doc.Undo();
+        string some = Source();
+        await Task.Yield();
+        await Save();
+        await Open(other.Path);
+        check(!doc.CanUndo() && !doc.CanRedo(), "Another tab does not take over the steps of Undo");
+        await Open(note.Path);
+        check(Source() == some && !dirty && doc.CanUndo() && doc.CanRedo(), "The steps of Undo come back with their tab");
+        doc.Redo();
+        check(Source() == all, "Redo works in a tab that was left");
+        while (doc.CanUndo()) doc.Undo();
+        check(Source() == text, "Undo goes back to the text that the tab opened with");
+        await Task.Yield();
+        await Save();
+        await Open(other.Path);
+        await vault.Save((await vault.Read(note.Path)) with { Text = "外で変更" });
+        await Open(note.Path);
+        check(Source() == "外で変更" && !doc.CanUndo() && !doc.CanRedo(), "A file that changed in the meantime starts without steps");
+        await CloseTab(other.Path);
+        check(pasts.Count == 0 || pasts.All(past => past.Path != other.Path), "A closed tab keeps no steps");
     }
 
     // The open note cannot be saved: another program changed its file.

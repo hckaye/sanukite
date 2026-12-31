@@ -109,6 +109,7 @@ public sealed partial class Workspace
     {
         if (!session.Tabs.Remove(path)) return;
         session.Pinned.Remove(path);
+        pasts.RemoveAll(past => past.Path == path);
         if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push(path);
     }
 

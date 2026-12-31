@@ -336,6 +336,7 @@ public sealed partial class Workspace : UserControl
         back.Clear();
         forward.Clear();
         recentlyClosed.Clear();
+        pasts.Clear();
         searchToken?.Cancel();
         returningTo = null;
         displayedQuery = "";
@@ -504,8 +505,8 @@ public sealed partial class Workspace : UserControl
         HideFind();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
-        var previous = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } && current.Path == note.Path
-            ? current : null;
+        var settled = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } ? current : null;
+        var previous = settled?.Path == note.Path ? settled : null;
         current = note;
         dirty = false;
         editSnapshot = null;
@@ -518,12 +519,15 @@ public sealed partial class Workspace : UserControl
             Editor.IsReadOnly = false;
             var doc = Editor.TextDocument;
             bool same = previous != null && previous.Text == note.Text;
-            if (!same && !ReferenceEquals(note, preloaded))
+            if (settled != null && previous == null) KeepPast(settled);
+            // The steps of Undo come back with a tab that was open before.
+            bool returned = previous == null && ReturnPast(note);
+            if (!same && !returned && !ReferenceEquals(note, preloaded))
             {
                 if (previous == null || !TryUpdateDocument(previous.Text, note.Text)) SetDocument(note.Text);
             }
             preloaded = null;
-            if (!same) doc.ClearUndoRedoHistory();
+            if (!same && !returned) doc.ClearUndoRedoHistory();
             pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
             int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
             doc.Selection.SetRange(cursor, cursor);

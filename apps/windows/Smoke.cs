@@ -211,9 +211,11 @@ public sealed partial class Workspace
                 !session.Tabs.Contains(restoredMorning.Path), "A confirmed deletion closes the clean note");
             await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
+            // The note was written here, so its steps came back with it.
+            bool undoable = document.CanUndo();
             SelectMode("live");
             await Render();
-            Check(InlineStyles.Children.Count >= 1 && !document.CanUndo() && !dirty && Source() == sample,
+            Check(InlineStyles.Children.Count >= 1 && undoable && document.CanUndo() && !document.CanRedo() && !dirty && Source() == sample,
                 "Live styles preserve clean Unicode note and native history");
             await Open("次回.md");
             var beforeStyle = serial;

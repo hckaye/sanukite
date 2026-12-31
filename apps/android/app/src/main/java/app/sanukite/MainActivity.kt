@@ -153,13 +153,35 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() { store.close(); super.onDestroy() }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.CLOSED) {
-            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desk.findOpen) {
-                desk.findOpen = false
-                return true
-            }
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers() &&
+                (event.repeatCount > 0 || escape())) return true
             if (desk.ready && !desk.busy && press(event)) return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.dispatchKeyEvent(event) || undo(event)
+    }
+    /** Esc goes back one step. Menus, dialogs and sheets take it before it comes here. False leaves it to the text,
+     *  where it closes the list of links and lets Tab move the focus. */
+    private fun escape(): Boolean {
+        when {
+            desk.canComplete && editor.hasFocus() && editor.linkSpot != null -> return false
+            desk.findOpen -> desk.findOpen = false
+            desk.wide && desk.focused -> desk.focused = false
+            !editor.hasFocus() -> editor.requestFocus()
+            // Android would go back to the note before.
+            else -> return desk.mode == Mode.READ
+        }
+        return true
+    }
+    /** A button that cannot be pressed any more loses the focus. What it did can still be undone. */
+    private fun undo(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN || desk.panel != Panel.CLOSED || !desk.ready || desk.busy ||
+            desk.mode == Mode.READ || editor.hasFocus() || !event.isCtrlPressed || event.isAltPressed) return false
+        val back = event.keyCode == KeyEvent.KEYCODE_Z && !event.isShiftPressed
+        val again = event.keyCode == KeyEvent.KEYCODE_Z && event.isShiftPressed || event.keyCode == KeyEvent.KEYCODE_Y && !event.isShiftPressed
+        if (!back && !again) return false
+        editor.settle()
+        editor.requestFocus()
+        return editor.onTextContextMenuItem(if (back) android.R.id.undo else android.R.id.redo)
     }
     /** Android shows these beside its own when the person holds the Meta key and presses the slash. */
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
@@ -449,21 +471,24 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                         it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures,
                             color.onSurfaceVariant.toArgb())
                     }
-                    Row(Modifier.weight(1f)) {
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                            Box(column) {
-                                AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize(), update = show)
-                                // A hardware keyboard keeps the on-screen keyboard hidden.
-                                val keys = hasKeyboard()
-                                if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
-                            }
-                        }
-                        if (d.mode == Mode.SPLIT) {
-                            VerticalDivider(color = color.outlineVariant)
+                    Box(Modifier.weight(1f)) {
+                        Row(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                                Box(column) { ReadingBeside(d, editor, show) }
+                                Box(column) {
+                                    AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize(), update = show)
+                                    // A hardware keyboard keeps the on-screen keyboard hidden.
+                                    val keys = hasKeyboard()
+                                    if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
+                                }
+                            }
+                            if (d.mode == Mode.SPLIT) {
+                                VerticalDivider(color = color.outlineVariant)
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                                    Box(column) { ReadingBeside(d, editor, show) }
+                                }
                             }
                         }
+                        if (d.panel == Panel.CLOSED) PassingNotices(d)
                     }
                     if (wide && d.agent.shown && !focused) {
                         HorizontalDivider(color = color.outlineVariant)
@@ -486,7 +511,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         if (d.emptyVault && d.note.version.isEmpty() && !d.dirty && d.panel == Panel.CLOSED && !(wide && prefs.sidebar) &&
             !WindowInsets.isImeVisible) EmptyVault(d, Modifier.padding(horizontal = 20.dp))
         // A sheet covers this place and shows them itself.
-        if (d.panel == Panel.CLOSED) Notices(d)
+        if (d.panel == Panel.CLOSED) Problems(d)
         if (!focused || WindowInsets.isImeVisible) Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
@@ -527,51 +552,54 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         ModalBottomSheet(onDismissRequest = d::closePanel,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = color.surface) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
-                Notices(d)
-                if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
-                else if (d.panel == Panel.OPEN) OpenNote(d)
-                else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
-                else if (d.panel == Panel.TAGS) Tags(d)
-                else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
-                else if (d.panel == Panel.COMMANDS) Commands(d, editor, pickers)
-                else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
-                else if (d.panel == Panel.AGENT) AgentPanel(d, docked = false, d::closePanel)
-                else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
-                else if (d.panel == Panel.MISSING) MissingNotes(d)
-                else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
-                else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
-                else if (d.panel == Panel.REVIEW) ProposalReview(d)
-                else if (d.panel == Panel.RECOVERY) History(d)
-                else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
-                else if (d.panel == Panel.LICENCES) Licences(d)
-                // Each panel has a position of its own and starts at its top.
-                else Column(Modifier.verticalScroll(key(d.panel) { rememberScrollState() }).padding(bottom = 40.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (d.panel) {
-                        Panel.OUTLINE -> Outline(d, ::checked, d::closePanel)
-                        Panel.VAULT -> Vault(d, store)
-                        Panel.SETTINGS -> Settings(d, store, face, code)
-                        Panel.SYNC -> Sync(d, store)
-                        Panel.AI -> AiSettings(d)
-                        Panel.AD -> Ads(store)
-                        Panel.ABOUT -> About(d)
-                        Panel.PREVIEW -> {
-                            Header(BundledCommand.MARKDOWN_LIST.title)
-                            val p = d.proposal
-                            if (p != null) Changes(d, p.getString("before"), p.getString("after"))
-                            Row {
-                                Button({ d.review(true) }) { Text(tr("Apply changes")) }
-                                TextButton({ d.review(false) }) { Text(tr("Reject")) }
+            Box(Modifier.fillMaxWidth().fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
+                Column(Modifier.fillMaxSize()) {
+                    Problems(d)
+                    if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
+                    else if (d.panel == Panel.OPEN) OpenNote(d)
+                    else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
+                    else if (d.panel == Panel.TAGS) Tags(d)
+                    else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
+                    else if (d.panel == Panel.COMMANDS) Commands(d, editor, pickers)
+                    else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
+                    else if (d.panel == Panel.AGENT) AgentPanel(d, docked = false, d::closePanel)
+                    else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
+                    else if (d.panel == Panel.MISSING) MissingNotes(d)
+                    else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
+                    else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
+                    else if (d.panel == Panel.REVIEW) ProposalReview(d)
+                    else if (d.panel == Panel.RECOVERY) History(d)
+                    else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
+                    else if (d.panel == Panel.LICENCES) Licences(d)
+                    // Each panel has a position of its own and starts at its top.
+                    else Column(Modifier.verticalScroll(key(d.panel) { rememberScrollState() }).padding(bottom = 40.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (d.panel) {
+                            Panel.OUTLINE -> Outline(d, ::checked, d::closePanel)
+                            Panel.VAULT -> Vault(d, store)
+                            Panel.SETTINGS -> Settings(d, store, face, code)
+                            Panel.SYNC -> Sync(d, store)
+                            Panel.AI -> AiSettings(d)
+                            Panel.AD -> Ads(store)
+                            Panel.ABOUT -> About(d)
+                            Panel.PREVIEW -> {
+                                Header(BundledCommand.MARKDOWN_LIST.title)
+                                val p = d.proposal
+                                if (p != null) Changes(d, p.getString("before"), p.getString("after"))
+                                Row {
+                                    Button({ d.review(true) }) { Text(tr("Apply changes")) }
+                                    TextButton({ d.review(false) }) { Text(tr("Reject")) }
+                                }
                             }
+                            Panel.CONFLICT -> Conflicts(d)
+                            Panel.ATTACHMENT -> AttachmentPreview(d)
+                            Panel.SOURCES -> Sources(d) { path, open -> Item(path, run = open) }
+                            else -> Unit
                         }
-                        Panel.CONFLICT -> Conflicts(d)
-                        Panel.ATTACHMENT -> AttachmentPreview(d)
-                        Panel.SOURCES -> Sources(d) { path, open -> Item(path, run = open) }
-                        else -> Unit
+                        if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
+                PassingNotices(d)
             }
         }
     }

@@ -1098,7 +1098,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
     fun search(term: String) = loadPage(term, if (term == query) searchPage else SearchPage.first)
-    internal fun showIndex(view: Panel) = transition { panel = view }
+    internal fun showIndex(view: Panel) = transition(leaving = true) { panel = view }
     internal suspend fun properties(text: String) = io { db ->
         db.list("properties", "text" to text).objects().map {
             NoteProperty(it.getString("name"), it.getString("kind"), it.getString("value"), it.getBoolean("editable"))

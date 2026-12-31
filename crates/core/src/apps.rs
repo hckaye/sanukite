@@ -597,7 +597,9 @@ impl Vault {
             .into_iter()
             .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
         {
-            let item = item?;
+            let Ok(item) = item else {
+                continue;
+            };
             if !item.file_type().is_file() {
                 continue;
             }

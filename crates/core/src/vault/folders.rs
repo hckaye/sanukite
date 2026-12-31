@@ -1,26 +1,25 @@
 use super::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 impl Vault {
     pub(super) fn folder_op(&self, op: &str, request: &Value) -> Result<Value> {
         if op == "folders" {
             let mut folders = vec![];
-            let mut seen = HashSet::new();
             for item in WalkDir::new(&self.root)
                 .min_depth(1)
                 .into_iter()
                 .filter_entry(|e| {
-                    e.file_type().is_dir() && safe_component(&e.file_name().to_string_lossy())
+                    e.file_type().is_dir()
+                        && e.file_name().to_str().is_some_and(local_component)
+                        && e.metadata().is_ok_and(|m| check_entry(&m).is_ok())
                 })
             {
-                let item = item?;
-                check_entry(&item.metadata()?)?;
-                let name = self.relative_path(item.path())?;
-                ensure!(
-                    seen.insert(key(&name)),
-                    tr!("Duplicate file name: {0}", name)
-                );
-                folders.push(name);
+                // An unreadable folder is still listed. Only what it contains is unknown.
+                match item {
+                    Ok(item) => folders.push(self.relative_path(item.path())?),
+                    Err(e) if e.depth() == 0 => return Err(e.into()),
+                    Err(_) => (),
+                }
             }
             folders.sort();
             return Ok(json!(folders));

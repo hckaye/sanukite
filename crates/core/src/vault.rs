@@ -44,6 +44,31 @@ fn check_entry(m: &fs::Metadata) -> Result<()> {
     );
     Ok(())
 }
+/// A file that an existing Vault may contain. A name outside safe_component opens here, but
+/// the other systems may not be able to store it. New names always follow safe_component.
+fn local_component(name: &str) -> bool {
+    safe_component(name)
+        || cfg!(not(windows))
+            && !name.is_empty()
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\'])
+            && !name.chars().any(char::is_control)
+}
+/// Whether every supported system can store a file under this path.
+pub(crate) fn portable(path: &str) -> bool {
+    path.split('/').all(safe_component)
+}
+pub(crate) struct Found {
+    pub path: String,
+    pub stamp: String,
+    pub bytes: u64,
+}
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub files: Vec<Found>,
+    /// Entries that could not be examined or opened under their name.
+    pub unreadable: Vec<String>,
+}
 pub fn text_of(bytes: &[u8]) -> Result<String> {
     let s = std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}');
     ensure!(!s.contains('\0'), crate::t("Binary data."));
@@ -200,10 +225,12 @@ impl Vault {
         self.walk_as(path, creating, false)
     }
     fn walk_as(&self, path: &str, creating: bool, directory: bool) -> Result<PathBuf> {
-        ensure!(
-            path.split('/').all(safe_component),
-            crate::t("Invalid path.")
-        );
+        let valid = if creating {
+            safe_component
+        } else {
+            local_component
+        };
+        ensure!(path.split('/').all(valid), crate::t("Invalid path."));
         let mut p = self.root.clone();
         let mut pieces = path.split('/').peekable();
         while let Some(part) = pieces.next() {
@@ -232,13 +259,11 @@ impl Vault {
     }
     pub fn files(&self, notes_only: bool) -> Result<Vec<String>> {
         Ok(self
-            .inventory(notes_only)?
+            .listing(notes_only)?
+            .files
             .into_iter()
-            .map(|(path, _)| path)
+            .map(|file| file.path)
             .collect())
-    }
-    pub(crate) fn inventory(&self, notes_only: bool) -> Result<Vec<(String, String)>> {
-        Ok(self.inventory_with_size(notes_only)?.0)
     }
     fn relative_path(&self, path: &Path) -> Result<String> {
         Ok(path
@@ -247,58 +272,77 @@ impl Vault {
             .context(t("File name is not Unicode."))?
             .replace(std::path::MAIN_SEPARATOR, "/"))
     }
-    pub(crate) fn inventory_with_size(
-        &self,
-        notes_only: bool,
-    ) -> Result<(Vec<(String, String)>, u64)> {
-        let mut names = std::collections::HashSet::new();
-        let mut files = vec![];
-        let mut bytes = 0u64;
-        for e in WalkDir::new(&self.root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
-        {
-            let e = e?;
-            if e.file_type().is_symlink() {
+    /// The files in the folder. One entry that cannot be read never hides the others.
+    pub(crate) fn listing(&self, notes_only: bool) -> Result<Listing> {
+        let mut list = Listing::default();
+        let mut entries = WalkDir::new(&self.root).follow_links(false).into_iter();
+        while let Some(entry) = entries.next() {
+            let e = match entry {
+                Ok(e) => e,
+                Err(e) if e.depth() == 0 => return Err(e.into()),
+                Err(e) => {
+                    if let Some(path) = e.path() {
+                        list.unreadable.push(self.shown_path(path));
+                    }
+                    continue;
+                }
+            };
+            let folder = e.file_type().is_dir();
+            if e.depth() > 0 && e.file_name().to_string_lossy().starts_with('.') {
+                if folder {
+                    entries.skip_current_dir();
+                }
                 continue;
             }
-            if e.file_type().is_dir() {
-                check_entry(&e.metadata()?)?;
+            if e.file_type().is_symlink() || !folder && !e.file_type().is_file() {
                 continue;
             }
-            if !e.file_type().is_file() {
+            let shown = self.shown_path(e.path());
+            if !folder && (!allowed(&shown) || (notes_only && !note_path(&shown))) {
                 continue;
             }
-            let path = self.relative_path(e.path())?;
-            if !allowed(&path) || (notes_only && !note_path(&path)) {
+            let Ok(m) = e
+                .metadata()
+                .map_err(Into::into)
+                .and_then(|m| check_entry(&m).map(|()| m))
+            else {
+                if folder {
+                    entries.skip_current_dir();
+                }
+                list.unreadable.push(shown);
+                continue;
+            };
+            if folder {
                 continue;
             }
-            ensure!(
-                names.insert(key(&path)),
-                crate::tr!("Duplicate file name: {0}", path)
-            );
-            ensure!(
-                path.split('/').all(safe_component),
-                crate::tr!("Invalid file name: {0}", path)
-            );
-            let m = e.metadata()?;
-            check_entry(&m)?;
-            bytes = bytes
-                .checked_add(m.len())
-                .context(crate::t("Cannot calculate storage usage."))?;
-            let stamp = format!(
-                "{}:{}",
-                m.modified()?
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos(),
-                m.len()
-            );
-            files.push((path, stamp));
+            match self.relative_path(e.path()) {
+                Ok(path) if path.split('/').all(local_component) => {
+                    let stamp = format!(
+                        "{}:{}",
+                        m.modified()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos(),
+                        m.len()
+                    );
+                    list.files.push(Found {
+                        path,
+                        stamp,
+                        bytes: m.len(),
+                    });
+                }
+                _ => list.unreadable.push(shown),
+            }
         }
-        files.sort();
-        Ok((files, bytes))
+        list.files.sort_by(|a, b| a.path.cmp(&b.path));
+        list.unreadable.sort();
+        Ok(list)
+    }
+    fn shown_path(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
     }
     pub fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>> {
         self.bounded_read(path, MAX_FILE)
@@ -410,7 +454,7 @@ impl Vault {
     }
     // A queued deletion supersedes the server copy. Its previous bytes already
     // belong to history, even if the server has not seen the deletion yet.
-    fn tracked_body(db: &Connection, path: &str) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn tracked_body(db: &Connection, path: &str) -> Result<Option<Vec<u8>>> {
         Ok(db
             .prepare_cached(
                 "SELECT CASE WHEN EXISTS(SELECT 1 FROM outbox WHERE path=?1)
@@ -515,7 +559,9 @@ impl Vault {
             data.is_none_or(|b| b.len() <= MAX_FILE),
             crate::t("File too large.")
         );
-        if note_path(path)
+        // A peer's file is stored as received, like one that another program writes here.
+        if queue
+            && note_path(path)
             && let Some(b) = data
         {
             text_of(b)?;
@@ -605,6 +651,9 @@ impl Vault {
             WHERE (path=?1 OR (?1 IS NULL AND queued=2)) AND queued<>0",
             [path],
         )?;
+        if let Some(path) = path.filter(|path| !portable(path)) {
+            tx.execute("DELETE FROM outbox WHERE path=?", [path])?;
+        }
         tx.execute(
             "DELETE FROM drafts WHERE path=?1 AND version=(
                 SELECT version FROM staged WHERE path=?1 AND queued=1 AND body IS NOT NULL)",
@@ -650,8 +699,9 @@ impl Vault {
                 if queued != 2
                     && note_path(&path)
                     && let Some(b) = body
+                    && let Ok(text) = text_of(&b)
                 {
-                    self.draft(&path, &version, &text_of(&b)?)?;
+                    self.draft(&path, &version, &text)?;
                 }
                 self.db.execute("DELETE FROM staged WHERE path=?", [path])?;
             }

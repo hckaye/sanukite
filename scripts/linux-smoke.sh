@@ -899,14 +899,15 @@ kill "$client"
 wait "$client" 2>/dev/null || :
 client=
 if grep -Eq 'CRITICAL|panicked' editor.log; then cat editor.log; exit 1; fi
-echo 'Refusing to list a Vault with two names that differ only in case, and leaving its files alone'
+echo 'Listing two names that differ only in case, and leaving both files alone'
 mkdir cases
 printf 'upper\n' > cases/Case.md
 printf 'lower\n' > cases/case.md
 test "$(ls cases | wc -l)" -eq 2
-listing=$(printf '{"op":"list","root":"%s/cases"}' "$work" | "$bin/sanukite" call) && { echo 'The Vault was listed'; exit 1; }
-printf '%s' "$listing" | grep -Fq '同じ名前のファイルがあります'
-# The window still takes a new note, and the two files stay as they were.
+listing=$(printf '{"op":"list","root":"%s/cases"}' "$work" | "$bin/sanukite" call)
+printf '%s' "$listing" | grep -Fq '"Case.md"'
+printf '%s' "$listing" | grep -Fq '"case.md"'
+# The window takes a new note, and the two files stay as they were.
 "$desktop/sanukite-desktop" "$work/cases" &
 client=$!
 await focused 'Sanukite'
@@ -917,11 +918,6 @@ await focused '\.md .*Sanukite'
 await grep -rqFx 'written beside them' cases
 test "$(cat cases/Case.md)" = upper
 test "$(cat cases/case.md)" = lower
-# With another name for one of the two, the Vault is listed again.
-mv cases/case.md cases/small.md
-listing=$(printf '{"op":"list","root":"%s/cases"}' "$work" | "$bin/sanukite" call)
-printf '%s' "$listing" | grep -Fq '"Case.md"'
-printf '%s' "$listing" | grep -Fq '"small.md"'
 test "$(ls cases | wc -l)" -eq 3
 
 echo 'Keeping the note, and the new text as a draft, when the disk of the Vault has no room'
@@ -1216,6 +1212,32 @@ sync_call replica sync | grep -q '"sent":1'
 "$desktop/sanukite-desktop" "$work/paired" &
 client=$!
 await cmp -s replica/later.md paired/later.md
+echo 'Holding a file that another program removed, then deleting it once the person confirms'
+rm paired/later.md
+sync_status() {
+    palette 同期先
+    await focused '^同期の状態$'
+    sleep 1
+}
+sync_status
+last_button
+sleep 3
+sync_call replica sync > /dev/null
+test -e replica/later.md
+# The settings are to the left of the last button.
+sync_status
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 131)) $((Y + HEIGHT - 17)) click 1
+await focused '^同期の設定$'
+sleep 1
+xdotool type --delay 200 削除
+sleep 1
+xdotool key Return
+await focused '^見つからないファイルを削除（1件）…$'
+sleep 1
+last_button
+goes() { sync_call replica sync > /dev/null && ! test -e "replica/$1"; }
+await goes later.md
 if [ -n "${keyring:-}" ] && [ -f "$work/services/${prompter##*/}" ]; then
     echo 'Waiting while the keyring asks for its password, and receiving a change once it is given'
     kill "$client"

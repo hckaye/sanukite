@@ -1597,6 +1597,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (panel == Panel.SYNC_REVIEW) panel = Panel.SYNC
         sync()
     }
+    fun deleteMissing(count: Int) = transition {
+        check(linked && panel == Panel.SYNC)
+        io { it.run("deleteMissing", "count" to count) }
+        sync()
+    }
     suspend fun syncDetails(): SyncDetails {
         val generation = linkGeneration
         val details = io { SyncDetails(it.obj("syncDetails")) }
@@ -1724,6 +1729,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     state.getInt("conflicts") > 0 -> "Needs review"
                     state.getInt("drafts") > 0 -> "Review draft"
                     state.getInt("pending") > 0 -> "Pending upload"
+                    state.optInt("held") > 0 -> "Needs review"
                     else -> "Synced"
                 }
                 if (state.optInt("received") > 0) refreshLibrary(index = false)

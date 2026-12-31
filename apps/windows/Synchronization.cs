@@ -160,7 +160,7 @@ public sealed partial class Workspace
             }
         }
         var decision = await Ask(Tr("Storage and sync"), QueueView(status), status.Review ? Tr("Review") : Tr("Sync now"),
-            status.Conflicts > 0 ? Tr("Resolve conflicts") : Tr("Disconnect"), Tr("Close"));
+            status.Conflicts > 0 ? Tr("Resolve conflicts") : status.Missing > 0 ? Tr("Needs attention") : Tr("Disconnect"), Tr("Close"));
         if (decision == ContentDialogResult.Primary)
         {
             if (status.Review) { await ReviewConnection(); return; }
@@ -178,7 +178,20 @@ public sealed partial class Workspace
             await Synchronize();
         }
         if (decision != ContentDialogResult.Secondary) return;
-        if (status.Conflicts > 0) await Navigate(ResolveConflicts);
+        if (status.Conflicts > 0) { await Navigate(ResolveConflicts); return; }
+        var deletion = Tr("Delete missing files ({0})…", status.Missing);
+        if (status.Missing > 0)
+        {
+            var action = await Pick(Tr("Needs attention"), [deletion, Tr("Disconnect")]);
+            if (action == null) return;
+            if (action == Tr("Disconnect")) status = status with { Missing = 0 };
+        }
+        if (status.Missing > 0)
+        {
+            if (!await Confirm(deletion, Label(Tr("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.")), Tr("Delete"))) return;
+            await selectedVault.Run("deleteMissing", new() { ["count"] = status.Missing });
+            await Synchronize();
+        }
         else if (await Confirm(Tr("Disconnect"), Label(DisconnectNotice(status)), Tr("Disconnect")))
         {
             syncTimer.Stop();
@@ -532,7 +545,8 @@ public sealed partial class Workspace
             if (session.Provider == null && !closed) Guard(() => WatchChanges(vault, SyncKey()));
             syncLabel = result.Conflicts > 0 ? Tr("Conflicts: {0}", result.Conflicts) :
                 result.Drafts > 0 ? Tr("Drafts: {0}", result.Drafts) :
-                result.Pending > 0 ? Tr("Pending: {0}", result.Pending) : Tr("Synced");
+                result.Pending > 0 ? Tr("Pending: {0}", result.Pending) :
+                result.Held > 0 ? Tr("Needs attention") : Tr("Synced");
             if (result.Received > 0) { rescan = true; ScheduleCheck(); }
         }
         catch (Exception ex)

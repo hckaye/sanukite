@@ -65,6 +65,7 @@ class SyncDetails(data: JSONObject) {
     val gate = SyncGate.from(data)
     val pending = data.getInt("pending")
     val conflicts = data.getInt("conflicts")
+    val missing = data.optInt("missing")
     val total = data.getInt("total")
     val items = data.getJSONArray("items").objects().map { Item(it) }
     class Item(data: JSONObject) {
@@ -83,6 +84,9 @@ class SyncDetails(data: JSONObject) {
             "draft" -> tr("Draft pending review")
             else -> tr("Needs review")
         }
+        private val note = data.optString("note")
+        // A file that sync leaves out has an explanation from the core in place of an operation.
+        val summary = note.ifEmpty { "$operation　$reason" }
     }
 }
 
@@ -153,6 +157,7 @@ class SyncDetails(data: JSONObject) {
     var refresh by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     var disconnect by remember { mutableStateOf(false) }
+    var deletion by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     LaunchedEffect(d.vaultName, d.syncRevision, refresh) {
         failed = false
@@ -194,7 +199,7 @@ class SyncDetails(data: JSONObject) {
                     items(state.items) { item ->
                         Column(Modifier.padding(vertical = 8.dp)) {
                             Text(item.path, style = MaterialTheme.typography.bodyMedium)
-                            Text(item.operation + "　" + item.reason + "　" + Formatter.formatShortFileSize(context, item.bytes),
+                            Text(item.summary + "　" + Formatter.formatShortFileSize(context, item.bytes),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         HorizontalDivider()
@@ -203,6 +208,14 @@ class SyncDetails(data: JSONObject) {
             }
         }
         if (state.conflicts > 0) Button({ d.conflicts() }, enabled = available) { Text(tr("Review conflicts")) }
+        if (state.missing > 0) TextButton({ deletion = true }, enabled = available) {
+            Text(tr("Delete missing files ({0})…", state.missing))
+        }
+        if (deletion) AlertDialog(onDismissRequest = { deletion = false },
+            title = { Text(tr("Delete missing files ({0})…", state.missing)) },
+            text = { Text(tr("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.")) },
+            confirmButton = { TextButton({ deletion = false; d.deleteMissing(state.missing) }, enabled = available) { Text(tr("Delete")) } },
+            dismissButton = { TextButton({ deletion = false }) { Text(tr("Cancel")) } })
     }
     TextButton({ refresh++ }, enabled = available) { Text(tr("Refresh")) }
     if (d.provider.isNotEmpty()) TextButton({ d.refreshOAuth() }, enabled = available) { Text(tr("Refresh sign-in")) }

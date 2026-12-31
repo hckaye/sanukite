@@ -1438,6 +1438,13 @@ private struct VaultSnapshot {
         if status.review && syncPhase == .active { requireReview() }
         return status
     }
+    func deleteMissing(_ count: Int, id: UUID) {
+        transition {
+            guard self.syncID == id, self.panel == .sync, self.linked else { return }
+            try await self.core.run("deleteMissing", ["count": count])
+            self.sync()
+        }
+    }
     func syncPreview(id: UUID) async throws -> SyncPreview {
         guard syncID == id, panel == .sync, syncPhase == .review else { throw CancellationError() }
         let preview = try await authenticated(SyncPreview.self, "syncPreview", core)
@@ -1636,7 +1643,8 @@ private struct VaultSnapshot {
                 if result.review { self.requireReview(); return }
                 if result.conflicts > 0 { self.connection = "Needs review" }
                 else if result.drafts > 0 { self.connection = "Review drafts" }
-                else { self.connection = result.pending > 0 ? "Pending" : "Synced" }
+                else if result.pending > 0 { self.connection = "Pending" }
+                else { self.connection = (result.held ?? 0) > 0 ? "Needs review" : "Synced" }
                 if result.received > 0 { self.refreshLibrary(index: false) }
             } catch is CancellationError {
                 return

@@ -135,7 +135,7 @@ impl Vault {
         Ok(())
     }
     fn index_all(&self) -> Result<Value> {
-        let files = self.inventory(true)?;
+        let files = self.listing(true)?.files;
         let db = self.index_db()?;
         let mut saved = db
             .prepare("SELECT path,modified FROM files")?
@@ -145,7 +145,8 @@ impl Vault {
         let mut count = 0;
         for batch in files.chunks(32) {
             let mut work = vec![];
-            for (path, stamp) in batch {
+            for file in batch {
+                let (path, stamp) = (&file.path, &file.stamp);
                 if saved.remove(path).as_deref() != Some(stamp.as_str()) {
                     work.push((path, stamp));
                 }
@@ -171,7 +172,11 @@ impl Vault {
         if !saved.is_empty() {
             let tx = writing(&db)?;
             for p in saved.keys() {
-                if !self.locate(p, false)?.try_exists()? {
+                // Keep a note that was saved after the listing.
+                if !self
+                    .locate(p, false)
+                    .is_ok_and(|file| file.try_exists().unwrap_or(false))
+                {
                     self.index_one(&tx, p, None, "")?;
                 }
             }

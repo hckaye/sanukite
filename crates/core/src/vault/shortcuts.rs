@@ -24,7 +24,7 @@ impl Vault {
         Ok(())
     }
 
-    pub(super) fn move_shortcuts(&self, from: &str, to: &str) -> Result<()> {
+    pub(crate) fn move_shortcuts(&self, from: &str, to: &str) -> Result<()> {
         // Use a literal prefix, including when a name contains SQL wildcard characters.
         let tx = writing(&self.db)?;
         tx.execute(

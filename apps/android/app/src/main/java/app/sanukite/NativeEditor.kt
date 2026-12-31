@@ -41,6 +41,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var pictured = emptyList<NotePicture>()
     private val pictures = mutableListOf<PictureSpan>()
     private val rows = mutableListOf<TableRowSpan>()
+    private val formulas = mutableMapOf<Formula, List<ReplacementSpan>>()
     private val room get() = width - totalPaddingLeft - totalPaddingRight
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
@@ -136,6 +137,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 if (embedded.isNotEmpty()) applyEmbeds(embedded)
                 if (pictured.isNotEmpty()) applyPictures(pictured)
                 applyTables()
+                applyFormulas()
             }
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
                 scheduleRestyle()
@@ -224,6 +226,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 pictured = emptyList()
                 pictures.clear()
                 rows.clear()
+                formulas.clear()
                 structure = null
             }
             setSelection(index.coerceIn(0, length()), end.coerceIn(0, length()))
@@ -248,7 +251,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             isCursorVisible = paintMode != Mode.READ
             decorate()
         }
-        if (changed || repaint) applyTables()
+        if (changed || repaint) {
+            applyTables()
+            applyFormulas()
+        }
         if (embedded != embeds || repaint && embeds.isNotEmpty()) applyEmbeds(embeds)
         if (pictured !== images || repaint && images.isNotEmpty()) applyPictures(images)
         // A page or a source file over the window takes the keys.
@@ -302,6 +308,40 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             }
         }
     }
+    private fun applyFormulas() {
+        formulas.values.forEach { spans -> spans.forEach { text.removeSpan(it) } }
+        formulas.clear()
+        val waiting = if (paintMode == Mode.READ) placeFormulas() else emptyList()
+        desk.drawFormulas(waiting) { placeFormulas() }
+    }
+    /** Shows the pictures that are ready and returns the others, each with the width it has. */
+    private fun placeFormulas(): List<Pair<FormulaLook, Int>> {
+        val parsed = structure ?: return emptyList()
+        if (room <= 0 || paintMode != Mode.READ || parsed.math.isEmpty() || !desk.annotationsReady ||
+            parsed !== desk.structure || bufferRevision != desk.revision) return emptyList()
+        val waiting = mutableListOf<Pair<FormulaLook, Int>>()
+        beginBatchEdit()
+        for (formula in parsed.math.take(1000)) {
+            if (formula in formulas || formula.end > length()) continue
+            val size = textSize * 1.12f * if (formula.heading > 0) headingScale(formula.heading) else 1f
+            val look = FormulaLook(formula.tex, formula.display, size, currentTextColor)
+            val available = (room - dp(parsed.read.margin(formula.start))).coerceAtLeast(1)
+            val picture = desk.formulas[look]
+            if (picture == null || !picture.fits(available)) {
+                if (picture != null || look !in desk.formulas) waiting.add(look to available)
+                continue
+            }
+            formulas[formula] = tableLines(text, formula).mapIndexed { line, range ->
+                val span = if (line > 0) SpentLineSpan()
+                    else FormulaSpan(picture, formula.tex, available, formula.alone, lineSpacingMultiplier)
+                text.setSpan(span, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                span
+            }
+        }
+        endBatchEdit()
+        return waiting
+    }
+    private fun headingScale(level: Int) = 1.50f - min(5, level - 1) * 0.09f
     private fun MarkIndex<Span>.margin(at: Int): Int {
         var total = 0
         forEach(at, at + 1) { total += when { it.kind.startsWith("item") -> 20; it.kind == "inset" -> 16; else -> 0 } }
@@ -344,7 +384,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             val kind = span.kind
             val styles = when (kind) {
                 "heading1", "heading2", "heading3", "heading4", "heading5", "heading6" -> listOf(
-                    StyleSpan(Typeface.BOLD), RelativeSizeSpan(1.50f - min(5, kind.last().digitToInt() - 1) * 0.09f))
+                    StyleSpan(Typeface.BOLD), RelativeSizeSpan(headingScale(kind.last().digitToInt())))
                 "strong" -> listOf(StyleSpan(Typeface.BOLD))
                 "italic" -> listOf(StyleSpan(Typeface.ITALIC))
                 "strike" -> listOf(StrikethroughSpan())

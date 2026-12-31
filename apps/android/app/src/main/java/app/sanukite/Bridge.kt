@@ -74,7 +74,7 @@ data class NoteLink(val target: String, override val start: Int, override val en
 internal data class NoteEmbed(val link: NoteLink, val path: String, val text: String, val truncated: Boolean)
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
-                     val tables: List<NoteTable> = emptyList()) {
+                     val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList()) {
     val styles = MarkIndex(spans)
     val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
@@ -252,8 +252,12 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
                     }
                 })
         }
+        val math = parsed.getJSONArray("math").objects().map {
+            Formula(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("display"),
+                it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
+        }
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links, tables), tables)
+            readingMarks(text, spans, hidden, links, tables), tables, math)
     }
 }
 

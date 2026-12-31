@@ -19,6 +19,7 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(NoteOptions))]
 [JsonSerializable(typeof(LinkGraph))]
 [JsonSerializable(typeof(Parsed))]
+[JsonSerializable(typeof(FormulaPicture[]))]
 [JsonSerializable(typeof(Proposal))]
 [JsonSerializable(typeof(Proposal[]))]
 [JsonSerializable(typeof(Plugin))]

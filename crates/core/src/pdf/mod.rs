@@ -184,6 +184,7 @@ impl Flow {
                 let style = Style {
                     bold: head || has("strong"),
                     italic: has("italic"),
+                    underline: has("underline"),
                     strike: has("strike"),
                     mono: has("code"),
                     shade: if has("code") {
@@ -732,6 +733,7 @@ impl Reader<'_> {
             match span.kind.as_str() {
                 "strong" => style.bold = true,
                 "italic" => style.italic = true,
+                "underline" => style.underline = true,
                 "strike" => style.strike = true,
                 "code" if !block => (style.mono, style.shade) = (true, Some(CODE_GROUND)),
                 "code" | "block" => style.mono = true,
@@ -824,7 +826,10 @@ impl Reader<'_> {
             }
         }
         style.color = ACCENT;
-        let label = if label.trim().is_empty() { raw } else { label };
+        let embeds = &self.doc.embeds;
+        let label = embeds
+            .binary_search_by_key(&range.start, |embed| embed.start)
+            .map_or(raw, |n| &self.text[embeds[n].name.clone()]);
         shown
             .pieces
             .push(Piece::Text(label.to_owned(), style.clone()));

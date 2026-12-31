@@ -45,6 +45,10 @@ pub(super) struct Layout<'a> {
     // Where the words between two pairs of equals signs begin.
     mark: Option<usize>,
     properties: bool,
+    // The end of the last piece of text, to tell the sign of an escape from a backslash.
+    prose: usize,
+    // Tags like `<b>` that wait for their end: the name, the look and where the tag stands.
+    html: Vec<(&'static str, &'static str, Range<usize>)>,
     folds: Vec<super::Fold>,
 }
 
@@ -67,6 +71,8 @@ impl<'a> Layout<'a> {
             link: None,
             mark: None,
             properties: false,
+            prose: 0,
+            html: vec![],
             folds: vec![],
         }
     }
@@ -405,6 +411,65 @@ impl<'a> Layout<'a> {
             self.write(if raw == value { &raw[from..] } else { value });
         }
     }
+    /// `<b>`, `<u>` and the like around words of one paragraph have the look they ask for. In a
+    /// table `<br>` begins a new line. Any other tag stays as it is written.
+    fn tag(&mut self, range: &Range<usize>, value: &str, table: bool) -> bool {
+        const LOOKS: [(&str, &str); 12] = [
+            ("b", "strong"),
+            ("strong", "strong"),
+            ("i", "italic"),
+            ("em", "italic"),
+            ("s", "strike"),
+            ("del", "strike"),
+            ("strike", "strike"),
+            ("mark", "mark"),
+            ("u", "underline"),
+            ("ins", "underline"),
+            ("kbd", "code"),
+            ("code", "code"),
+        ];
+        let inner = value.trim_start_matches('<').trim_end_matches('>');
+        let (ends, name) = match inner.strip_prefix('/') {
+            Some(name) => (true, name.trim_end()),
+            None => (false, inner.trim_end_matches('/').trim_end()),
+        };
+        if table && !ends && name.eq_ignore_ascii_case("br") {
+            self.hide(range.start, range.end);
+            self.write("\n");
+            return true;
+        }
+        let Some((name, look)) = LOOKS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else {
+            return false;
+        };
+        if ends {
+            if self.html.last().is_none_or(|(open, ..)| open != name) {
+                return false;
+            }
+            let Some((_, look, open)) = self.html.pop() else {
+                return false;
+            };
+            self.span(look, open.start, range.end);
+            self.hide(open.start, open.end);
+            self.hide(range.start, range.end);
+            if let Some(at) = self.look.iter().rposition(|l| *l == look) {
+                self.look.remove(at);
+            }
+            return true;
+        }
+        let rest = &self.text[range.end..];
+        let end = if table {
+            rest.find(['|', '\n'])
+        } else {
+            blank(rest)
+        };
+        let rest = rest[..end.unwrap_or(rest.len())].to_ascii_lowercase();
+        if rest.contains(&format!("</{name}>")) {
+            self.html.push((name, look, range.clone()));
+            self.look.push(look);
+            return true;
+        }
+        false
+    }
     fn closes(&self, at: usize, table: bool) -> bool {
         let rest = &self.text[at..];
         let end = if table {
@@ -436,7 +501,14 @@ impl<'a> Layout<'a> {
             Event::End(TagEnd::Link | TagEnd::Image) => self.link = None,
             Event::End(
                 TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell,
-            ) if self.mark.take().is_some() => self.look.retain(|look| *look != "mark"),
+            ) => {
+                if self.mark.take().is_some() {
+                    self.look.retain(|look| *look != "mark");
+                }
+                for (_, look, _) in std::mem::take(&mut self.html) {
+                    self.look.retain(|open| *open != look);
+                }
+            }
             _ => {}
         }
         match event {
@@ -471,6 +543,21 @@ impl<'a> Layout<'a> {
                 }
                 let table = self.inside_table(range);
                 let prose = self.code.is_none() && !self.properties;
+                if prose && matches!(event, Event::InlineHtml(_)) && self.tag(range, value, table) {
+                    return;
+                }
+                // The backslash before a sign that stands for itself.
+                let start = range.start;
+                if prose
+                    && matches!(event, Event::Text(_))
+                    && start > 0
+                    && self.prose != start
+                    && self.text.as_bytes()[start - 1] == b'\\'
+                    && self.text.as_bytes()[start].is_ascii_punctuation()
+                {
+                    self.hide(start - 1, start);
+                }
+                self.prose = range.end;
                 if prose && matches!(event, Event::Text(_)) && value.contains("==") {
                     self.marks(range, value, table);
                 } else if table {

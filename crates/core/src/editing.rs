@@ -5,7 +5,7 @@
 //! place. The middle one is the selection. A client may hand over more lines above and below. Only
 //! Enter and Tab look at those, for a list or a table that the line belongs to.
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Lines {
@@ -59,18 +59,66 @@ pub fn edit(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
     let next = if action == "enter" {
         enter(above, &touched)?
     } else {
-        change(action, &touched, tab)?
+        change(action, above, &touched, tab)?
     };
     Some(Lines::new(
         above.to_owned() + &next.before,
         next.selected,
-        next.after + below,
+        next.after
+            + &if action == "enter" {
+                counted(&next.before, below)
+            } else {
+                below.into()
+            },
     ))
 }
 
-fn change(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
+// Items below a new item of a numbered list count on from it.
+fn counted(before: &str, below: &str) -> String {
+    let new = before.rsplit('\n').next().unwrap_or("");
+    let number = |line: &str| -> Option<(String, u64, Range<usize>)> {
+        let found = MARKER.captures(line)?;
+        let digits = found.get(3)?;
+        let lead = found.get(1).map_or("", |m| m.as_str());
+        Some((
+            lead.to_owned(),
+            digits.as_str().parse().ok()?,
+            digits.range(),
+        ))
+    };
+    let Some((lead, mut last, _)) = number(new) else {
+        return below.to_owned();
+    };
+    let mut out = String::new();
+    let mut lines = below.split_inclusive('\n');
+    for line in lines.by_ref() {
+        match number(line) {
+            Some((around, count, digits)) if around == lead && count == last => {
+                last += 1;
+                out += &line[..digits.start];
+                out += &format!("{last:0width$}", width = digits.len());
+                out += &line[digits.end..];
+            }
+            _ if line.trim_matches(['\r', '\n']).is_empty()
+                || line.starts_with(&lead) && line[lead.len()..].starts_with([' ', '\t']) =>
+            {
+                out += line;
+            }
+            _ => {
+                out += line;
+                break;
+            }
+        }
+    }
+    lines.for_each(|line| out += line);
+    out
+}
+
+fn change(action: &str, above: &str, lines: &Lines, tab: usize) -> Option<Lines> {
     let level = |n: usize| Some(line_style(lines, Style::Heading(n)));
     match action {
+        // Deeper than one level below the item above it, an item would turn into code.
+        "indent" if too_deep(above, lines) => Some(lines.clone()),
         "indent" => indent(lines, tab.clamp(1, 8), false),
         "outdent" => indent(lines, tab.clamp(1, 8), true),
         "bold" => Some(wrap(lines, '*', 2)),
@@ -192,6 +240,24 @@ fn quote_gap(lead: &str) -> &'static str {
     } else {
         ""
     }
+}
+
+fn too_deep(above: &str, lines: &Lines) -> bool {
+    let text = lines.all();
+    let item = |line: &str| -> Option<usize> {
+        let found = MARKER.captures(line)?;
+        found.get(2).or(found.get(3))?;
+        let lead = found.get(1).map_or("", |m| m.as_str());
+        Some(lead.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum())
+    };
+    let Some(own) = text.lines().next().and_then(item) else {
+        return false;
+    };
+    let near = above
+        .lines()
+        .rev()
+        .take_while(|line| !line.trim_matches([' ', '\t', '>']).is_empty());
+    near.into_iter().find_map(item).is_none_or(|up| own > up)
 }
 
 fn indent(lines: &Lines, tab: usize, less: bool) -> Option<Lines> {
@@ -666,6 +732,15 @@ mod tests {
             ("> a\n>\n> ‸", "> a\n>\n‸"),
             ("前\n- a‸\n後", "前\n- a\n- ‸\n後"),
             ("2026年‸", "-"),
+            (
+                "1. a‸\n2. b\n   - c\n3. d\n前\n4. e",
+                "1. a\n2. ‸\n3. b\n   - c\n4. d\n前\n4. e",
+            ),
+            ("1. a‸\n1. b", "1. a\n2. ‸\n1. b"),
+            (
+                "1. a\n    1. b\n    2. ‸\n2. c",
+                "1. a\n    1. b\n2. ‸\n3. c",
+            ),
         ] {
             assert_eq!(after("enter", from), to, "{from}");
         }
@@ -721,13 +796,16 @@ mod tests {
     #[test]
     fn tab_moves_items_and_fills_up_to_a_stop_elsewhere() {
         for (action, from, to) in [
-            ("indent", "- a‸", "    - a‸"),
+            ("indent", "- a‸", "- a‸"),
+            ("indent", "- a\n- b‸", "- a\n    - b‸"),
+            ("indent", "- a\n    - b‸", "- a\n    - b‸"),
+            ("indent", "1. a\n文\n2. b‸", "1. a\n文\n    2. b‸"),
             ("outdent", "    - a‸", "- a‸"),
             ("outdent", "\t- a‸", "- a‸"),
             ("outdent", "- a‸", "-"),
             ("indent", "ab‸c", "ab  ‸c"),
             ("indent", "‸a\nb‸", "    ‸a\n    b‸"),
-            ("indent", "x\n- a‸\ny", "x\n    - a‸\ny"),
+            ("indent", "x\n- a‸\ny", "x\n- a‸\ny"),
         ] {
             assert_eq!(after(action, from), to, "{action} {from}");
         }

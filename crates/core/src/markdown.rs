@@ -21,6 +21,15 @@ pub struct Document {
     pub comments: Vec<Range<usize>>,
     /// The bodies of the callouts that can be folded, in document order.
     pub folds: Vec<Fold>,
+    /// Pictures, files and notes that stand in the text, in document order.
+    pub embeds: Vec<Embed>,
+}
+#[derive(Serialize)]
+pub struct Embed {
+    pub start: usize,
+    pub end: usize,
+    /// What to show where the thing itself cannot be shown: its description or the name of its file.
+    pub name: Range<usize>,
 }
 /// Whole lines, from the one after the title on.
 #[derive(Serialize)]
@@ -72,7 +81,7 @@ pub struct Cell {
 #[derive(Serialize, Clone, Default)]
 pub struct Piece {
     pub text: String,
-    /// `strong`, `italic`, `code`, `strike` or `mark`.
+    /// `strong`, `italic`, `code`, `strike`, `mark` or `underline`.
     pub look: Vec<&'static str>,
     /// The note or the file that the piece leads to.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,6 +322,14 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                 // In a table the bar before the other name of a note is written as "\\|".
                 let escaped = wiki && dest_url.ends_with('\\') && raw.contains("\\|");
                 let url = &dest_url[..dest_url.len() - usize::from(escaped)];
+                if raw.starts_with('!') && layout.is_some() {
+                    let name = embed_name(raw);
+                    doc.embeds.push(Embed {
+                        start,
+                        end,
+                        name: start + name.start..start + name.end,
+                    });
+                }
                 linked = end;
                 if !wiki && let Some(address) = web_address(url) {
                     doc.web.push(Web {
@@ -422,6 +439,60 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
         layout.finish(&mut doc);
     }
     doc
+}
+
+/// What stands for a picture, a file or a note that cannot be shown.
+fn embed_name(raw: &str) -> Range<usize> {
+    // The size of a picture is no name of it.
+    let size = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|b| b.is_ascii_digit() || b == b'x')
+            && text.as_bytes()[0] != b'x'
+    };
+    let file = |from: usize, to: usize| {
+        let path = &raw[from..to];
+        let path = path[..path
+            .find(['#', '?'])
+            .filter(|at| *at > 0)
+            .unwrap_or(path.len())]
+            .trim_end_matches(['/', '\\']);
+        let name = path.rfind('/').map_or(0, |at| at + 1);
+        from + name..from + path.len()
+    };
+    let text = |from: usize, to: usize| {
+        let mut to = to;
+        while let Some(bar) = raw[from..to].rfind('|') {
+            if !size(raw[from + bar + 1..to].trim()) {
+                break;
+            }
+            to = from + bar;
+        }
+        (!raw[from..to].trim().is_empty()).then_some(from..to)
+    };
+    let found = if let Some(inner) = raw.strip_prefix("![[").and_then(|s| s.strip_suffix("]]")) {
+        let end = 3 + inner.len();
+        match inner.find('|') {
+            Some(bar) => text(3 + bar + 1, end)
+                .filter(|name| !size(raw[name.clone()].trim()))
+                .unwrap_or_else(|| file(3, 3 + bar)),
+            None => file(3, end),
+        }
+    } else if let Some(at) = raw.rfind("](") {
+        text(2, at)
+            .filter(|name| !size(raw[name.clone()].trim()))
+            .unwrap_or_else(|| {
+                let rest = &raw[at + 2..];
+                let end = rest.find([' ', ')']).unwrap_or(rest.len());
+                file(at + 2, at + 2 + end)
+            })
+    } else {
+        0..raw.len()
+    };
+    if raw.get(found.clone()).is_some_and(|name| !name.is_empty()) {
+        found
+    } else {
+        0..raw.len()
+    }
 }
 
 /// What the browser or the mail program may get. No other scheme leaves the note.

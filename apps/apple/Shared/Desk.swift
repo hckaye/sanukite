@@ -163,6 +163,7 @@ private struct VaultSnapshot {
     @Published var document = 0
     private(set) var textGeneration = 0
     @Published var paint = 0
+    let formulas = FormulaBook()
     @Published var structure = Markdown()
     @Published var reading: EmbeddedReading?
     @Published private(set) var searchPosition = SearchPosition(query: "")

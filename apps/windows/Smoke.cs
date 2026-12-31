@@ -309,6 +309,16 @@ public sealed partial class Workspace
                 .OfType<Microsoft.UI.Xaml.Documents.Run>().ToLookup(r => r.Text.Trim(), r => r.Foreground);
             Check(tones["let"].Single() == Themed("CodeKeywordBrush") && tones["'a'"].Single() == Themed("CodeStringBrush") &&
                 tones["// 注"].Single() == Themed("CodeCommentBrush"), "The reading view colours a code block");
+            const string study = "式 $x^2$ と $\\no$\n\n> [!warning] 注意\n> 本文\n\n$$\n\\frac{1}{2}\n$$\n";
+            previewState = default;
+            await DrawPreview(study, await vault.Parse(study, current!.Path));
+            var lines = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().ToArray();
+            var drawn = lines.SelectMany(p => p.Inlines).OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>().ToArray();
+            string rest = string.Concat(lines.SelectMany(p => p.Inlines).OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text));
+            Check(drawn.Length == 2 && drawn[0].Child is Microsoft.UI.Xaml.Controls.Image { Height: > 5 } &&
+                drawn[1].Child is Microsoft.UI.Xaml.Controls.Grid && rest.Contains("$\\no$") && !rest.Contains("frac"),
+                "The reading view draws formulas and keeps the source of one that it cannot read");
+            Check(PreviewAreas.Children.Count == 1 && rest.Contains("注意") && !rest.Contains("[!"), "A callout has its title and its area");
             var report = await LocateAttachment("報告.pdf#page=2");
             Check(report.Path == "資料/報告.pdf" && report.Type == "pdf" && report.Size == 9 &&
                 File.ReadAllBytes(report.File).AsSpan().SequenceEqual("%PDF-1.7\n"u8),

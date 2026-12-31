@@ -10,10 +10,12 @@ mod cloud;
 mod commands;
 pub mod i18n;
 use i18n::t;
+mod fonts;
 mod index;
 mod isolate;
 mod login;
 pub mod markdown;
+mod math;
 mod sync;
 mod vault;
 pub use commands::evaluate;
@@ -80,6 +82,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialDelete" => return cloud::Official::account(op, r),
         "oidcBegin" => return Ok(sanukite_providers::oidc_begin(&r["settings"])?),
         "oidcDeviceBegin" => return login::begin(&r["settings"]),
+        "math" => return math::pictures(r),
         "qr" => return Ok(json!({"png": login::picture(field(r, "text")?)?})),
         "oidcDevicePoll" => return Ok(sanukite_providers::device_poll(field(r, "pending")?)?),
         "oidcComplete" => {

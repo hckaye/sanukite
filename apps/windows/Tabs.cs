@@ -115,7 +115,7 @@ public sealed partial class Workspace
             if (session.Pinned.Contains(path)) item.Icon = new FontIcon { Glyph = "\uE718" };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item,
                 session.Pinned.Contains(path) ? Tr("{0}, pinned", item.Text) : item.Text);
-            item.Click += (_, _) => Guard(() => OpenTab(path));
+            if (!shown) item.Click += (_, _) => Guard(() => OpenTab(path));
             menu.Items.Add(item);
         }
         menu.ShowAt(TabList.Visibility == Visibility.Visible ? TabList : TabStrip);

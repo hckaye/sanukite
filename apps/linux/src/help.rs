@@ -21,7 +21,8 @@ impl Ui {
         )));
         layout.append(&message(t("Licensed under the Apache License 2.0.")));
         let links = gtk::Box::new(Horizontal, 8);
-        let manual = button(t("Manual"), MANUAL);
+        let manual = gtk::Button::with_label(t("Manual"));
+        manual.set_tooltip_text(Some(MANUAL));
         let ui = self.clone();
         manual.connect_clicked(move |_| ui.dispatch("help"));
         let shortcuts = gtk::Button::with_label(t("Keyboard shortcuts"));
@@ -31,7 +32,9 @@ impl Ui {
         links.append(&licences);
         layout.append(&links);
         let dialog = self.dialog(t("About Sanukite"), &layout);
-        dialog.add_button(t("Close"), gtk::ResponseType::Close);
+        let close = dialog.add_button(t("Close"), gtk::ResponseType::Close);
+        // A text to read takes no caret.
+        gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&close));
         for (button, answer) in [
             (&shortcuts, gtk::ResponseType::Help),
             (&licences, gtk::ResponseType::Apply),

@@ -1013,6 +1013,7 @@ impl Ui {
         self.wire_tasks();
         self.wire_scroll();
         self.wire_folds();
+        self.wire_text_menu();
         let buffer = &self.text();
         for name in ["syntax", "fences", "lead", "around", "preview-tail"] {
             // In GTK 4.14 an invisible range inside a wrapped multibyte
@@ -1222,6 +1223,12 @@ impl Ui {
                 && !ui.composing.get()
             {
                 ui.activate_line(true);
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::Menu && modifiers.is_empty()
+                || key == gdk::Key::F10 && modifiers == gdk::ModifierType::SHIFT_MASK
+            {
+                ui.text_menu(None);
                 return glib::Propagation::Stop;
             }
             if modifiers == gdk::ModifierType::ALT_MASK
@@ -1676,8 +1683,9 @@ impl Ui {
             if now != before {
                 clear(&self.links);
                 for target in now {
+                    let name = link_name(target);
                     let target = target.to_owned();
-                    self.section(&self.links, &target.clone(), move |ui| {
+                    self.section(&self.links, name, move |ui| {
                         let target = target.clone();
                         ui.close_over();
                         ui.spawn(|ui| async move { ui.follow(target).await });
@@ -2629,6 +2637,12 @@ fn picture_width(raw: &str) -> Option<i32> {
         .parse()
         .ok()
         .filter(|width| (1..=4000).contains(width))
+}
+
+/// A target as a person would say it. The core writes "./" before a path that a link gives.
+fn link_name(target: &str) -> &str {
+    let name = target.strip_prefix("./").unwrap_or(target);
+    name.strip_suffix(".md").unwrap_or(name)
 }
 
 /// What to say beside the name of a picture that did not come.

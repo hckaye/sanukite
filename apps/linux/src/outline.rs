@@ -78,6 +78,23 @@ impl Ui {
         self.mark_soon();
     }
 
+    /// The outline takes the room that the links below it do not need, and at least two fifths of
+    /// the panel.
+    pub fn size_outline(&self) {
+        let (Some(rest), whole) = (self.links.parent(), self.summary.height()) else {
+            return;
+        };
+        if whole <= 1 {
+            return;
+        }
+        let (_, others, ..) = rest.measure(Vertical, rest.width().max(1));
+        let title = self.summary.first_child().map_or(0, |title| title.height());
+        let most = (whole - others - title - 16).max(whole * 2 / 5).max(120);
+        if self.outline_pane.max_content_height() != most {
+            self.outline_pane.set_max_content_height(most);
+        }
+    }
+
     /// After the page moved. Many moves in one moment are one.
     pub fn mark_soon(&self) {
         if self.marking.replace(true) {
@@ -86,6 +103,7 @@ impl Ui {
         let ui = self.clone();
         glib::timeout_add_local_once(Duration::from_millis(60), move || {
             ui.marking.set(false);
+            ui.size_outline();
             ui.mark_heading();
         });
     }

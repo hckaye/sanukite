@@ -62,6 +62,10 @@ pub(crate) async fn stored_secret(root: PathBuf) -> Result<String> {
     found
 }
 
+fn path_of(conflict: &Value) -> String {
+    conflict["path"].as_str().unwrap_or_default().to_owned()
+}
+
 impl Ui {
     /// Paths that this vault had before, the latest first.
     pub(crate) async fn earlier_roots(root: &Path) -> Vec<PathBuf> {
@@ -598,7 +602,7 @@ impl Ui {
         let result = self.call("keepAllConflicts", json!({})).await?;
         let path = self.page.borrow().path.clone();
         if records.iter().any(|c| c["path"] == path) {
-            self.load(self.read(&path).await?, self.text().cursor_position());
+            self.renew(self.read(&path).await?);
         }
         self.spawn(|ui| async move {
             ui.refresh().await?;
@@ -669,7 +673,11 @@ impl Ui {
                 _ => t("Merge by hand"),
             });
         }
-        choices.set_active(Some(0));
+        // A text that was begun waits until the conflict is solved.
+        let begun = self.merges.borrow().get(&path_of(c)).cloned();
+        let manual = options.iter().position(|choice| choice == "manual");
+        let first = manual.filter(|_| begun.is_some()).unwrap_or(0);
+        choices.set_active(Some(first as u32));
         layout.append(&choices);
         if self
             .ask(t("Choose a version"), &layout, t("Next"), "")
@@ -688,21 +696,20 @@ impl Ui {
                 .height_request(210)
                 .build();
             speak_as(&v, t("Merged text"));
-            v.buffer().set_text(
-                c["local"]
-                    .as_str()
-                    .or_else(|| c["remote"].as_str())
-                    .unwrap_or(""),
-            );
-            if self.ask(t("Merged text"), &scroll(&v), t("Save"), "").await
-                != gtk::ResponseType::Accept
-            {
-                return Ok(());
-            }
+            let own = c["local"].as_str().or_else(|| c["remote"].as_str());
+            let own = own.unwrap_or_default();
+            v.buffer().set_text(begun.as_deref().unwrap_or(own));
+            let answer = self.ask(t("Merged text"), &scroll(&v), t("Save"), "").await;
             text = v
                 .buffer()
                 .text(&v.buffer().start_iter(), &v.buffer().end_iter(), true)
                 .to_string();
+            if text != own {
+                self.merges.borrow_mut().insert(path_of(c), text.clone());
+            }
+            if answer != gtk::ResponseType::Accept {
+                return Ok(());
+            }
         } else if choice != "both"
             && !self
                 .confirm(
@@ -719,14 +726,14 @@ impl Ui {
             json!({"id":c["id"],"choice":choice,"text":text}),
         )
         .await?;
+        self.merges.borrow_mut().remove(&path_of(c));
         let path = self.page.borrow().path.clone();
         if c["path"] == path {
             if choice != "both" && choice != "manual" && c[choice].is_null() {
-                self.config.borrow_mut().tabs.retain(|p| p != &path);
-                self.load(self.blank(), 0);
+                self.close_tab(&path, false).await?;
                 self.remember()?;
             } else {
-                self.load(self.read(&path).await?, self.text().cursor_position());
+                self.renew(self.read(&path).await?);
             }
         }
         self.spawn(|ui| async move {

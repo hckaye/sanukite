@@ -74,6 +74,63 @@ impl Ui {
         text.set_enable_undo(true);
     }
 
+    /// The open note has another text now that was not written here, such as after a sync. Only
+    /// what differs is replaced, as one step of undo. The caret, the selection and the page stay
+    /// at the same words.
+    pub fn renew(&self, page: Page) {
+        let here = {
+            let shown = self.page.borrow();
+            shown.path == page.path && !shown.version.is_empty()
+        };
+        if !here || self.composing.get() {
+            let caret = self.text().cursor_position();
+            return self.load(page, caret);
+        }
+        let changes = crate::format::changes(self.snapshot().as_str(), &page.text);
+        let text = self.text();
+        let caret = text.cursor_position();
+        let bound = text.iter_at_mark(&text.selection_bound()).offset();
+        let places = [false, true].map(|reading| {
+            let place = self.spot(reading)?;
+            Some((crate::format::follow(&changes, place.line()), place.aim()))
+        });
+        self.hide_suggestions();
+        self.injecting.set(true);
+        if let Some(timer) = self.debounce.take() {
+            timer.remove();
+        }
+        let at = |n: i32| text.iter_at_offset(n);
+        text.begin_user_action();
+        for (place, removed, written) in changes.iter().rev() {
+            text.delete(&mut at(*place), &mut at(place + removed));
+            text.insert(&mut at(*place), written);
+        }
+        text.end_user_action();
+        let follow = |n: i32| crate::format::follow(&changes, n);
+        text.select_range(&at(follow(caret)), &at(follow(bound)));
+        self.snapshot.take();
+        self.generation.set(self.generation.get() + 1);
+        self.dirty.set(false);
+        self.injecting.set(false);
+        *self.page.borrow_mut() = page;
+        self.state.set_label(&self.status.borrow());
+        self.forget_problem();
+        self.watch_page();
+        let stay = move |ui: &Ui| {
+            for (reading, place) in [false, true].into_iter().zip(places) {
+                if let Some((line, aim)) = place {
+                    ui.hold(reading, line, aim);
+                }
+            }
+        };
+        stay(self);
+        self.spawn(move |ui| async move {
+            ui.render().await?;
+            stay(&ui);
+            ui.backlinks().await
+        });
+    }
+
     fn new_buffer(&self) -> sourceview5::Buffer {
         let buffer = sourceview5::Buffer::new(Some(&self.text().tag_table()));
         self.wire_buffer(&buffer);

@@ -483,7 +483,7 @@ impl Ui {
             "suggested-action"
         });
         // A text to read takes no caret. Enter does what the question is about, unless that is final.
-        if widget.is::<gtk::Label>() {
+        if widget.is::<gtk::Label>() || widget.has_css_class("to-answer") {
             let first = if ok == t("Erase") {
                 dialog.widget_for_response(gtk::ResponseType::Cancel)
             } else {
@@ -793,8 +793,7 @@ impl Ui {
         match name {
             "graph" => self.show_graph().await?,
             "new" | "new-tab" => {
-                self.set_mode(self.edit_mode.get());
-                self.load(self.blank(), 0);
+                self.open_blank();
             }
             "daily-note" => {
                 let now = glib::DateTime::now_local()?;
@@ -855,10 +854,15 @@ impl Ui {
                     .await
                 {
                     let now = glib::DateTime::now_local()?;
-                    let title = Path::new(&path)
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy();
+                    // A note without a name has none to give, though its file will.
+                    let title = if self.page.borrow().version.is_empty() {
+                        Default::default()
+                    } else {
+                        Path::new(&path)
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                    };
                     let template = self
                         .call(
                             "templateText",
@@ -937,6 +941,7 @@ impl Ui {
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
                     let body = gtk::Box::new(Vertical, 10);
+                    body.add_css_class("to-answer");
                     body.append(&viewer(
                         t("Local copy"),
                         preview["text"].as_str().unwrap(),

@@ -47,6 +47,9 @@ scrollbar slider { background:alpha(currentColor,0.5); }
 textview, textview > text { background:@canvas; color:@ink; }
 textview > text > selection, entry > text > selection { background:alpha(@jade,0.28); color:inherit; }
 expander-widget > box > title { border-radius:6px; }
+expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-offset:-1px; }
+.strip undershoot.left { background:linear-gradient(to right,@panel,alpha(@panel,0)); box-shadow:none; }
+.strip undershoot.right { background:linear-gradient(to left,@panel,alpha(@panel,0)); box-shadow:none; }
 
 .rail { background:#182322; color:#dbe9e5; padding:10px 8px; min-width:180px; }
 .rail listview { background:transparent; color:#dbe9e5; }

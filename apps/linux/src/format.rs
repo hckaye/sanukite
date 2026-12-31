@@ -35,6 +35,85 @@ fn differences(old: &str, new: &str, place: i32, found: &mut Vec<(i32, i32, Stri
     }
 }
 
+/// The same for whole notes. Lines that both have stay as they are, wherever they stand.
+pub(crate) fn changes(old: &str, new: &str) -> Vec<(i32, i32, String)> {
+    let (old, new): (Vec<_>, Vec<_>) = (
+        old.split_inclusive('\n').collect(),
+        new.split_inclusive('\n').collect(),
+    );
+    let same = |(a, b): &(&&str, &&str)| a == b;
+    let head = old.iter().zip(&new).take_while(same).count();
+    let (old_rest, new_rest) = (&old[head..], &new[head..]);
+    let ends = old_rest.iter().rev().zip(new_rest.iter().rev());
+    let tail = ends.take_while(same).count();
+    let (a, b) = (
+        &old_rest[..old_rest.len() - tail],
+        &new_rest[..new_rest.len() - tail],
+    );
+    let length = |lines: &[&str]| lines.iter().map(|l| l.chars().count() as i32).sum::<i32>();
+    let mut found = vec![];
+    let mut place = length(&old[..head]);
+    // How many lines the rests have in common from each pair of places on. Texts that differ
+    // in very many lines are replaced as a whole.
+    let wide = b.len() + 1;
+    let compared = a.len().saturating_mul(b.len()) <= 4_000_000;
+    let mut common = vec![0u32; if compared { (a.len() + 1) * wide } else { 0 }];
+    if compared {
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                common[i * wide + j] = if a[i] == b[j] {
+                    common[(i + 1) * wide + j + 1] + 1
+                } else {
+                    common[(i + 1) * wide + j].max(common[i * wide + j + 1])
+                };
+            }
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let (from, to) = (i, j);
+        while (i < a.len() || j < b.len())
+            && !(compared && i < a.len() && j < b.len() && a[i] == b[j])
+        {
+            let left = compared && i < a.len() && j < b.len();
+            if i < a.len()
+                && (j == b.len() || !left || common[(i + 1) * wide + j] >= common[i * wide + j + 1])
+            {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        differences(&a[from..i].concat(), &b[to..j].concat(), place, &mut found);
+        place += length(&a[from..i]);
+        while compared && i < a.len() && j < b.len() && a[i] == b[j] {
+            place += a[i].chars().count() as i32;
+            i += 1;
+            j += 1;
+        }
+    }
+    found
+}
+
+/// Where a place of the old text is after the changes: at the same words.
+pub(crate) fn follow(changes: &[(i32, i32, String)], place: i32) -> i32 {
+    let mut shift = 0;
+    for (at, removed, written) in changes {
+        let length = written.chars().count() as i32;
+        if at + removed < place || *removed > 0 && at + removed == place {
+            shift += length - removed;
+        } else if *at < place {
+            return at + shift + length.min(place - at);
+        } else if *at == place && *removed == 0 && written.ends_with('\n') {
+            // Lines that came above this one.
+            shift += length;
+        } else {
+            break;
+        }
+    }
+    place + shift
+}
+
 impl Ui {
     /// Runs one of them on the lines of the selection. False where the key keeps its own meaning.
     pub fn format(&self, action: &str) -> bool {
@@ -253,6 +332,42 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_from_outside_keeps_the_place_of_the_words() {
+        let after = |old: &str, new: &str| {
+            let found = changes(old, new);
+            let mut text: Vec<char> = old.chars().collect();
+            for (at, removed, written) in found.iter().rev() {
+                let at = *at as usize;
+                text.splice(at..at + *removed as usize, written.chars());
+            }
+            assert_eq!(text.into_iter().collect::<String>(), new);
+            found
+        };
+        let old = "# 海\n\n一\n二\n三\n\n終わり";
+        let new = "# 海と空\n\n一\n二\n新しい行\n三\n\n終わりです\n";
+        let found = after(old, new);
+        assert_eq!(found.len(), 3);
+        for word in ["一", "二", "三", "終"] {
+            let place = |text: &str| text[..text.find(word).unwrap()].chars().count() as i32;
+            assert_eq!(follow(&found, place(old)), place(new), "{word}");
+        }
+        // The caret at the end of the last word stays there.
+        let end = old.chars().count() as i32;
+        assert_eq!(follow(&found, end), new.chars().count() as i32 - 3);
+        for (old, new) in [
+            ("", "海"),
+            ("海", ""),
+            ("a\nb\nc\n", "c\na\nb\n"),
+            ("a\nb", "a\nx\nb\ny"),
+            ("一\n二\n三", "三\n二\n一"),
+        ] {
+            after(old, new);
+        }
+        let deleted = after("a\n海と空\nb", "a\nb");
+        assert_eq!(follow(&deleted, 4), 2);
+    }
 
     #[test]
     fn only_what_differs_is_written() {

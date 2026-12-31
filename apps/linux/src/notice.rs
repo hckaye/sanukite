@@ -172,6 +172,12 @@ impl Ui {
             .show(message, false, Some((label, Box::new(move || run(&ui)))));
         self.leave_after(12);
     }
+    /// The text is saved now, so nothing says any longer that it is not.
+    pub fn forget_problem(&self) {
+        if self.notice.unsaved.take() {
+            self.show_panel(&self.notice.area, false);
+        }
+    }
     fn leave_after(&self, seconds: u64) {
         let ui = self.clone();
         let timer = glib::timeout_add_local(Duration::from_secs(seconds), move || {

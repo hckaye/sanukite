@@ -598,7 +598,7 @@ impl Ui {
                 return Ok(());
             }
         }
-        self.load(self.blank(), 0);
+        self.open_blank();
         Ok(())
     }
     pub async fn reopen_tab(&self) -> Result<()> {
@@ -732,6 +732,7 @@ impl Ui {
             self.forget_folds();
         }
         *self.page.borrow_mut() = page;
+        self.forget_problem();
         self.update_tabs();
         self.jump(caret);
         self.state.set_label(&self.status.borrow());
@@ -741,7 +742,14 @@ impl Ui {
             ui.backlinks().await
         });
     }
-    fn watch_page(&self) {
+    /// A new note that can be written in at once.
+    pub fn open_blank(&self) {
+        if self.mode.get() == Mode::Read {
+            self.set_mode(self.edit_mode.get());
+        }
+        self.load(self.blank(), 0);
+    }
+    pub(crate) fn watch_page(&self) {
         if let Some(m) = self.monitor.take() {
             m.cancel();
         }
@@ -792,8 +800,9 @@ impl Ui {
             let title = caption(&label);
             title.set_max_width_chars(24);
             // More tabs than fit are scrolled, not squeezed to nothing.
-            if title.text().chars().count() > 8 {
-                title.set_width_chars(14);
+            let least = if path == page.path { 14 } else { 10 };
+            if title.text().chars().count() > least {
+                title.set_width_chars(least as i32);
             } else {
                 title.set_ellipsize(gtk::pango::EllipsizeMode::None);
             }
@@ -986,22 +995,27 @@ impl Ui {
         }
         if self.dirty.get() || self.composing.get() || self.busy.get() {
             self.state.set_label(t("Needs attention"));
-            let words = match page {
-                Some(_) => t(
-                    "Another program changed this note while you were writing. Both texts are kept.",
-                )
-                .to_owned(),
-                None => tr!("“{0}” was deleted.", explorer::note_title(&path)),
-            };
-            self.report_with(&words, t("Save as another note…"), Self::save_as_another);
+            if page.is_some() {
+                self.report_with(
+                    t("Another program changed this note while you were writing. Both texts are kept."),
+                    t("Review"),
+                    Self::compare_versions,
+                );
+            } else {
+                self.report_with(
+                    &tr!("“{0}” was deleted.", explorer::note_title(&path)),
+                    t("Save as another note…"),
+                    Self::save_as_another,
+                );
+            }
+            self.notice.unsaved.set(true);
             return Ok(());
         }
         if let Some(page) = page {
-            self.load(page, self.text().cursor_position());
+            self.renew(page);
             self.inform(t("Reloaded external changes."));
         } else {
-            self.config.borrow_mut().tabs.retain(|p| p != &path);
-            self.load(self.blank(), 0);
+            self.close_tab(&path, false).await?;
             self.remember()?;
             self.inform(&tr!("“{0}” was deleted.", explorer::note_title(&path)));
         }
@@ -1019,12 +1033,23 @@ impl Ui {
         if self.composing.get() || !self.dirty.get() {
             return self.report(&error.to_string());
         }
-        self.report_with(
-            &tr!("Could not save: {0}", error),
-            t("Save as another note…"),
-            Self::save_as_another,
-        );
+        if error.to_string() == t("The file changed. Compare the two versions.") {
+            self.report_with(&error.to_string(), t("Review"), Self::compare_versions);
+        } else {
+            self.report_with(
+                &tr!("Could not save: {0}", error),
+                t("Save as another note…"),
+                Self::save_as_another,
+            );
+        }
         self.notice.unsaved.set(true);
+    }
+    /// Shows the text that could not be saved beside the one in the file.
+    fn compare_versions(&self) {
+        self.lock_editor(false, |ui| async move {
+            ui.keep_draft().await;
+            ui.recovery().await
+        });
     }
     /// Keeps the text on the screen among the drafts of this device. None where that fails too.
     pub async fn keep_draft(&self) -> Option<Page> {
@@ -1201,9 +1226,7 @@ impl Ui {
         self.saving.set(false);
         match result.map_err(|_| anyhow::anyhow!(t("Saving stopped.")))? {
             Ok(data) => {
-                if self.notice.unsaved.take() {
-                    self.show_panel(&self.notice.area, false);
-                }
+                self.forget_problem();
                 let page: Page = serde_json::from_value(data)?;
                 let settled = generation == self.generation.get();
                 if page.version.is_empty() {
@@ -1299,6 +1322,7 @@ impl Ui {
         }
         self.bookmarks.replace(serde_json::from_value(bookmarks)?);
         self.filenames.replace(serde_json::from_value(files)?);
+        self.forget_lost_tabs();
         self.directories
             .replace(serde_json::from_value(directories)?);
         self.sources.replace(serde_json::from_value(sources)?);
@@ -1317,6 +1341,20 @@ impl Ui {
             self.count_proposals().await?;
         }
         Ok(())
+    }
+    /// The tab of a note that another program or device deleted goes. The open one goes with a word
+    /// about it, and one with text that is not saved stays.
+    fn forget_lost_tabs(&self) {
+        let names = self.filenames.borrow();
+        if names.is_empty() {
+            return;
+        }
+        let known: std::collections::HashSet<&String> = names.iter().collect();
+        let open = &self.page.borrow().path;
+        let mut config = self.config.borrow_mut();
+        config
+            .tabs
+            .retain(|tab| tab == open || known.contains(tab) || !tab.ends_with(".md"));
     }
     /// How many proposals wait for a decision stands on their button.
     pub async fn count_proposals(&self) -> Result<()> {

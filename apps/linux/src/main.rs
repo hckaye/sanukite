@@ -39,6 +39,7 @@ mod live;
 mod look;
 mod managed;
 mod measure;
+mod menus;
 mod notice;
 mod oauth;
 mod open;

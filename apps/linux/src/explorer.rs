@@ -550,8 +550,10 @@ impl Ui {
         if root {
             section(&[("export-vault", t("Export vault…"))]);
         }
-        if note || (folder && !root) {
+        if note {
             section(&[("delete", t("Delete…"))]);
+        } else if folder && !root && self.is_empty_folder(&path) {
+            section(&[("delete", t("Delete empty folder…"))]);
         }
         let popup = gtk::PopoverMenu::from_model(Some(&menu));
         popup.insert_action_group("explorer", Some(&actions));
@@ -577,6 +579,11 @@ impl Ui {
         }
         self.lend_focus(&popup);
         popup.popup();
+    }
+
+    fn is_empty_folder(&self, path: &str) -> bool {
+        let entries = std::fs::read_dir(self.root().join(path));
+        entries.is_ok_and(|mut entries| entries.next().is_none())
     }
 
     pub fn entry_action(&self, id: &'static str, path: String, folder: bool) {
@@ -804,6 +811,10 @@ impl Ui {
         };
         if id == "delete" {
             if folder {
+                if !self.is_empty_folder(path) {
+                    self.inform(t("The folder is not empty."));
+                    return Ok(());
+                }
                 if !self.confirm(t("Delete folder?"), path, t("Delete")).await {
                     return Ok(());
                 }

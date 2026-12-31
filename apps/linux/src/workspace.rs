@@ -102,6 +102,8 @@ pub(crate) struct Desktop {
     pub missing: RefCell<std::collections::HashSet<String>>,
     /// The pictures and notes in a text that could not be shown, and why.
     pub lost: RefCell<std::collections::HashMap<String, String>>,
+    /// Texts that someone began to merge by hand, by note.
+    pub merges: RefCell<std::collections::HashMap<String, String>>,
     pub dirty: Cell<bool>,
     pub busy: Cell<bool>,
     pub saving: Cell<bool>,
@@ -264,6 +266,59 @@ fn menu(sections: &[&[(&str, &str)]]) -> gio::Menu {
         menu.append_section(None, &items);
     }
     menu
+}
+/// GTK writes "Shift+Ctrl+N" behind an item of a menu. Everywhere else it is Ctrl+Shift+N.
+pub(crate) fn order_keys(popup: &impl IsA<gtk::Widget>) {
+    fn visit(widget: &gtk::Widget) {
+        if widget.css_name() == "accelerator"
+            && let Some(label) = widget.downcast_ref::<gtk::Label>()
+        {
+            let text = label.text();
+            let mut parts: Vec<_> = text.split('+').collect();
+            let place = |part: &&str| {
+                ["Ctrl", "Alt", "Shift"]
+                    .iter()
+                    .position(|name| name == part)
+            };
+            parts.sort_by_key(|part| place(part).unwrap_or(9));
+            label.set_text(&parts.join("+"));
+        }
+        let mut child = widget.first_child();
+        while let Some(inner) = child {
+            visit(&inner);
+            child = inner.next_sibling();
+        }
+    }
+    popup.connect_map(|popup| visit(popup.upcast_ref()));
+}
+/// What can be done to the words and the lines of a note.
+pub(crate) fn formatting() -> gio::Menu {
+    menu(&[
+        &[
+            (t("Bold"), "bold"),
+            (t("Italic"), "italic"),
+            (t("Strikethrough"), "strike"),
+            (t("Inline code"), "inline-code"),
+        ],
+        &[
+            (t("Heading 1"), "heading1"),
+            (t("Heading 2"), "heading2"),
+            (t("Heading 3"), "heading3"),
+            (t("Plain text"), "text"),
+        ],
+        &[
+            (t("Bulleted list"), "bullets"),
+            (t("Numbered list"), "numbers"),
+            (t("Insert task"), "tasks"),
+            (t("Quote"), "quote"),
+        ],
+        &[
+            (t("Code block"), "codeblock"),
+            (t("Table"), "table"),
+            (t("Horizontal line"), "rule"),
+            (t("Web link"), "weblink"),
+        ],
+    ])
 }
 /// An icon with a word beside it, for the few controls of the window that need one.
 fn beside(shown: Icon, word: &str) -> gtk::Box {
@@ -459,13 +514,19 @@ pub(crate) fn start(app: &gtk::Application) {
         .build();
     mode.add_css_class("flat");
     name_mode(&mode, Mode::Live);
+    if let Some(popup) = mode.popover() {
+        order_keys(&popup);
+    }
     hide_tip_with_menu(&mode);
     let tabs = gtk::Box::new(Horizontal, 4);
     let strip = gtk::ScrolledWindow::builder()
         .child(&tabs)
         .hexpand(true)
+        // A bar would lie over the names. The edges fade where there are more tabs.
+        .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    strip.add_css_class("strip");
     toolbar.append(&left);
     toolbar.append(&back);
     toolbar.append(&forward);
@@ -498,33 +559,11 @@ pub(crate) fn start(app: &gtk::Application) {
     let link = icon_button(Icon::Link, t("Insert link   Ctrl+K"));
     let task = icon_button(Icon::Task, t("Insert task   Ctrl+Shift+9"));
     let attach = icon_button(Icon::Attach, t("Attach file…"));
-    let formatting = menu(&[
-        &[
-            (t("Bold"), "bold"),
-            (t("Italic"), "italic"),
-            (t("Strikethrough"), "strike"),
-            (t("Inline code"), "inline-code"),
-        ],
-        &[
-            (t("Heading 1"), "heading1"),
-            (t("Heading 2"), "heading2"),
-            (t("Heading 3"), "heading3"),
-            (t("Plain text"), "text"),
-        ],
-        &[
-            (t("Bulleted list"), "bullets"),
-            (t("Numbered list"), "numbers"),
-            (t("Insert task"), "tasks"),
-            (t("Quote"), "quote"),
-        ],
-        &[
-            (t("Code block"), "codeblock"),
-            (t("Table"), "table"),
-            (t("Horizontal line"), "rule"),
-            (t("Web link"), "weblink"),
-        ],
-    ]);
+    let formatting = formatting();
     let format = icon_menu(Icon::Format, t("Formatting"), &formatting);
+    if let Some(popup) = format.popover() {
+        order_keys(&popup);
+    }
     let tools = gtk::Box::new(Horizontal, 4);
     tools.append(&format);
     for b in [&task, &link, &attach] {
@@ -537,16 +576,6 @@ pub(crate) fn start(app: &gtk::Application) {
     let edit: sourceview5::View = editor.clone().upcast();
     // The item of GTK names keys that open the properties here, so the menu has one of its own.
     edit.set_input_hints(gtk::InputHints::NO_EMOJI);
-    let extra = gio::Menu::new();
-    extra.append_submenu(Some(t("Formatting")), &formatting);
-    let notes = gio::Menu::new();
-    notes.append(Some(t("Open today’s note")), Some("win.daily-note"));
-    notes.append(Some(t("Bookmarks")), Some("win.bookmarks"));
-    notes.append(Some(t("Insert template…")), Some("win.template"));
-    notes.append(Some(t("Properties")), Some("win.properties"));
-    notes.append(Some(t("Insert emoji")), Some("win.emoji"));
-    extra.append_section(None, &notes);
-    edit.set_extra_menu(Some(&extra));
     let find = find::FindBar::new(&text);
     page.append(&find.area);
     edit.set_auto_indent(true);
@@ -793,6 +822,7 @@ pub(crate) fn start(app: &gtk::Application) {
         folding: Default::default(),
         missing: Default::default(),
         lost: Default::default(),
+        merges: Default::default(),
         dirty: Default::default(),
         busy: Default::default(),
         saving: Default::default(),
@@ -947,6 +977,9 @@ pub(crate) fn start(app: &gtk::Application) {
     let view = ui.clone();
     actions.set_create_popup_func(move |button| {
         button.set_menu_model(Some(&view.note_actions()));
+        if let Some(popup) = button.popover() {
+            order_keys(&popup);
+        }
     });
     let view = ui.clone();
     ui.win.connect_realize(move |win| {
@@ -1009,9 +1042,8 @@ impl Ui {
             // The window is being laid out right now.
             let ui = self.clone();
             glib::idle_add_local_once(move || {
-                ui.outline_pane
-                    .set_max_content_height((height * 2 / 5).max(120));
                 ui.arrange_for_width();
+                ui.size_outline();
             });
         }
         if self.focus_layout.get().is_some() {

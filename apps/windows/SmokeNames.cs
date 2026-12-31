@@ -287,6 +287,26 @@ public sealed partial class Workspace
             var limitWidth = Named<ToggleSwitch>("Limit line width");
             check(limitWidth.IsOn == !english && (english ? double.IsPositiveInfinity(Editor.MaxWidth) : Editor.MaxWidth == 880),
                 "Editor starts at full width and honors the optional line length limit");
+            check(Named<ListView>("Settings sections").Items.Cast<ListViewItem>().Select(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName)
+                .SequenceEqual(new[] { "Appearance", "Editor", "Files and links", "Daily notes and templates", "Sync", "AI", "Keyboard shortcuts", "Help" }
+                    .Select(key => Tr(key))), "The settings have the groups of the other clients");
+            var wrap = Named<ToggleSwitch>("Wrap long lines");
+            check(wrap.IsOn == english && Editor.TextWrapping == (english ? TextWrapping.Wrap : TextWrapping.NoWrap), "Long lines wrap until someone changes it");
+            wrap.IsOn = !english;
+            var delay = Named<ComboBox>("Auto-save delay");
+            check(delay.SelectedIndex == (english ? 1 : 3) && prefs.AutoSaveDelay == (english ? 450 : 2000),
+                "A delay of an earlier version stays and is shown as the nearest step");
+            delay.SelectedIndex = english ? 3 : 0;
+            var view = Named<ComboBox>("Default view");
+            view.SelectedIndex = english ? 1 : 0;
+            await Until(() => Task.FromResult(prefs.Mode == (english ? "source" : "live") && prefs.DefaultView == prefs.Mode), "Another default view shows at once");
+            var spacing = Named<NumberBox>("Line spacing");
+            string written = Source();
+            bool undoable = Editor.TextDocument.CanUndo(), unsaved = dirty;
+            spacing.Value = english ? 1.8 : Preferences.DefaultLineSpacing;
+            await Until(() => Task.FromResult(Math.Abs(Editor.TextDocument.GetRange(0, 0).ParagraphFormat.LineSpacing - (english ? 1.2 : 1)) < 0.02),
+                "Another distance between the lines");
+            check(Source() == written && Editor.TextDocument.CanUndo() == undoable && (unsaved || !dirty), "The distance of the lines changes neither the text nor its steps of Undo");
             if (english) limitWidth.IsOn = true;
             else
             {
@@ -327,8 +347,13 @@ public sealed partial class Workspace
                 Editor.FontFamily.Source == (english ? "Arial" : Preferences.DefaultFont) && Editor.FontSize == (english ? 22 : 17),
                 $"Changing language, font and size applies to the open workspace ({label}, {Editor.FontFamily.Source}, {Editor.FontSize})");
         }
+        var (mode, wait) = (prefs.Mode, prefs.AutoSaveDelay);
+        prefs.AutoSaveDelay = 450;
+        prefs.DefaultView = "live";
         await CheckPreferences(true);
         await CheckPreferences(false);
+        prefs.AutoSaveDelay = wait;
+        SelectMode(mode);
         check(double.IsPositiveInfinity(Editor.MaxWidth), "Reset restores full editor width");
     }
 

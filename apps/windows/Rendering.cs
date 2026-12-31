@@ -60,7 +60,7 @@ public sealed partial class Workspace
     {
         "read" => Tr("Reading view"), "live" => Tr("Live preview"), "split" => Tr("Split view"), _ => Tr("Source")
     };
-    private void SelectMode(string mode)
+    private void SelectMode(string mode, bool focus = true)
     {
         if (composing || sheetVisible) return;
         if (mode == "split" && ready && PageArea.ActualWidth <= 620)
@@ -73,7 +73,8 @@ public sealed partial class Workspace
         if (mode == "read") HideFind();
         prefs.Mode = mode;
         ApplyMode();
-        if (ready) { Schedule(syntax, 1); FocusEditor(); }
+        if (ready) Schedule(syntax, 1);
+        if (ready && focus) FocusEditor();
     }
     private void ApplyMode()
     {
@@ -374,9 +375,11 @@ public sealed partial class Workspace
         public readonly int Start = start, End = end;
         public readonly RichTextBlock View = view;
         public readonly List<(Run Run, int Start)> Runs = [];
+        // How far the letters are moved down to stand where the source has them.
+        public double Shift;
         public int SourceAt(Windows.Foundation.Point point)
         {
-            int offset = View.GetPositionFromPoint(point)?.Offset ?? 0;
+            int offset = View.GetPositionFromPoint(new(point.X, Math.Max(0, point.Y - Shift)))?.Offset ?? 0;
             foreach (var (run, from) in Runs)
             {
                 int first = run.ContentStart.Offset;
@@ -433,7 +436,7 @@ public sealed partial class Workspace
         var active = SelectedLines();
         inlineCaret = active.start;
         var origin = Editor.TransformToVisual(InlineStyles).TransformPoint(new(Editor.Padding.Left, Editor.Padding.Top));
-        double scroll = Scroller(Editor)?.VerticalOffset ?? 0;
+        double scroll = Scroller(Editor)?.VerticalOffset ?? 0, aside = Scroller(Editor)?.HorizontalOffset ?? 0;
         double height = Editor.ActualHeight - Editor.Padding.Top - Editor.Padding.Bottom;
         double width = Editor.ActualWidth - Editor.Padding.Left - Editor.Padding.Right;
         if (height <= 0 || width <= 0) return;
@@ -467,8 +470,9 @@ public sealed partial class Workspace
             var view = new RichTextBlock
             {
                 FontFamily = Editor.FontFamily, FontSize = Editor.FontSize, Foreground = Editor.Foreground,
-                IsTextSelectionEnabled = false, IsHitTestVisible = false, TextWrapping = TextWrapping.Wrap, Width = width
+                IsTextSelectionEnabled = false, IsHitTestVisible = false, TextWrapping = Editor.TextWrapping
             };
+            if (prefs.WrapLines) view.Width = width;
             var line = new DrawnLine(start, end, view);
             var rich = new Paragraph
             {
@@ -487,12 +491,21 @@ public sealed partial class Workspace
             foreach (int spacing in (int[])[0, -15, -30])
             {
                 view.CharacterSpacing = spacing;
-                view.Measure(new(width, double.PositiveInfinity));
+                view.Measure(new(prefs.WrapLines ? width : double.PositiveInfinity, double.PositiveInfinity));
                 if (view.DesiredSize.Height <= tall + 1) break;
             }
             if (view.DesiredSize.Height > tall + 1) continue;
+            // A line that does not wrap is as wide as its text, and its source stays hidden behind it.
+            double across = prefs.WrapLines ? width : Math.Max(width, Math.Max(bottom.Right, view.DesiredSize.Width));
+            if (prefs.LineSpacing != Preferences.DefaultLineSpacing)
+            {
+                // Both kinds of text put the room of a higher line to other sides of its letters.
+                doc.GetRange(start, start).GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, anywhere, out var letters);
+                line.Shift = letters.Y - top.Y - view.BaselineOffset;
+                view.RenderTransform = new TranslateTransform { Y = line.Shift };
+            }
             AutomationProperties.SetAccessibilityView(view, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-            var box = new Grid { Width = width, Height = tall, Tag = line };
+            var box = new Grid { Width = across, Height = tall, Tag = line };
             box.Children.Add(new Border { Child = view, Background = canvas, IsHitTestVisible = false });
             if (pieces.FirstOrDefault(p => p.Task) is { } task)
             {
@@ -508,7 +521,7 @@ public sealed partial class Workspace
                 ToolTipService.SetToolTip(hit, Tr("Toggle task   Ctrl+Enter"));
                 box.Children.Add(hit);
             }
-            Canvas.SetLeft(box, origin.X);
+            Canvas.SetLeft(box, origin.X - aside);
             Canvas.SetTop(box, origin.Y + top.Y - scroll);
             InlineStyles.Children.Add(box);
         }
@@ -797,7 +810,7 @@ public sealed partial class Workspace
         void Begin(double left)
         {
             margin = left;
-            rich = new Paragraph { LineHeight = Editor.FontSize * 1.7, Margin = new(left, 0, 0, 0) };
+            rich = new Paragraph { LineHeight = Editor.FontSize * 1.7 * prefs.LineSpacing / Preferences.DefaultLineSpacing, Margin = new(left, 0, 0, 0) };
             Preview.Blocks.Add(rich);
         }
         // Neighbouring pieces with the same look become one run.
@@ -1158,13 +1171,13 @@ public sealed partial class Workspace
         var doc = Editor.TextDocument;
         doc.GetRange(linkStart, linkStart).GetRect(anywhere, out var name, out _);
         doc.GetRange(candidatesAt.Caret, candidatesAt.Caret).GetRect(anywhere, out var caret, out _);
-        double height = Editor.ActualHeight, scroll = Scroller(Editor)?.VerticalOffset ?? 0;
+        double height = Editor.ActualHeight, scroll = Scroller(Editor)?.VerticalOffset ?? 0, aside = Scroller(Editor)?.HorizontalOffset ?? 0;
         double top = Editor.Padding.Top + caret.Y - scroll, bottom = top + caret.Height;
         if (bottom < 0 || top > height) { CloseCompletions(); return; }
         var list = (FrameworkElement)box.Child;
         list.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
         // A name that wrapped continues at the start of the next line.
-        double left = Editor.Padding.Left + (Math.Abs(name.Y - caret.Y) < 1 ? name.X : caret.X);
+        double left = Editor.Padding.Left + (Math.Abs(name.Y - caret.Y) < 1 ? name.X : caret.X) - aside;
         left = Math.Max(0, Math.Min(left, Panes.ActualWidth - list.DesiredSize.Width));
         double below = bottom + 4;
         if (below + list.DesiredSize.Height > height && top - 4 - list.DesiredSize.Height >= 0)
@@ -1244,7 +1257,7 @@ public sealed partial class Workspace
     private int CharacterAt(Windows.Foundation.Point point)
     {
         if (DrawnCharacterAt(point) is { } drawn) return Math.Min(drawn, Snapshot().Length);
-        var position = new Windows.Foundation.Point(point.X - Editor.Padding.Left,
+        var position = new Windows.Foundation.Point(point.X + (Scroller(Editor)?.HorizontalOffset ?? 0) - Editor.Padding.Left,
             point.Y + (Scroller(Editor)?.VerticalOffset ?? 0) - Editor.Padding.Top);
         return Math.Clamp(Editor.TextDocument.GetRangeFromPoint(position, PointOptions.ClientCoordinates).StartPosition, 0, Snapshot().Length);
     }

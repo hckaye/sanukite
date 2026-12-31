@@ -1,3 +1,5 @@
+using Microsoft.UI.Text;
+
 namespace Sanukite.Desktop;
 
 // Undo and Redo of the tabs that are not shown. One text control shows every note, so its history is
@@ -59,6 +61,7 @@ public sealed partial class Workspace
         foreach (var step in past.Steps.Take(past.Done).Reverse())
             oldest = string.Concat(oldest.AsSpan(0, step.Start), step.Removed, oldest.AsSpan(step.Start + step.Added.Length));
         SetDocument(oldest);
+        SpaceLines();
         var doc = Editor.TextDocument;
         doc.ClearUndoRedoHistory();
         foreach (var step in past.Steps)
@@ -67,12 +70,46 @@ public sealed partial class Workspace
             try
             {
                 doc.GetRange(step.Start, step.Start + step.Removed.Length)
-                    .SetText(Microsoft.UI.Text.TextSetOptions.None, step.Added);
+                    .SetText(TextSetOptions.None, step.Added);
             }
             finally { doc.EndUndoGroup(); }
         }
         for (int i = past.Steps.Length; i > past.Done; --i) doc.Undo();
         return Source() == text;
+    }
+
+    private bool spaced;
+    // The distance of the lines belongs to the paragraphs of the control, and Undo would take it back.
+    // So this comes before the history starts. A note with the usual distance needs nothing.
+    private void SpaceLines()
+    {
+        bool usual = prefs.LineSpacing == Preferences.DefaultLineSpacing;
+        if (usual && !spaced) return;
+        spaced = !usual;
+        Editor.TextDocument.GetRange(0, TextConstants.MaxUnitCount).ParagraphFormat
+            .SetLineSpacing(LineSpacingRule.Multiple, (float)(prefs.LineSpacing / Preferences.DefaultLineSpacing));
+    }
+
+    // Another distance for the note that is open. Its text, its steps and its place stay.
+    private void Respace()
+    {
+        if (current == null || composing) return;
+        string text = Source();
+        var place = Here;
+        bool locked = Editor.IsReadOnly;
+        injecting = true;
+        try
+        {
+            Editor.IsReadOnly = false;
+            if (TakePast(current.Path, "", text) is not { } past || !BringPast(past, text))
+            {
+                if (Source() != text) SetDocument(text);
+                SpaceLines();
+                Editor.TextDocument.ClearUndoRedoHistory();
+            }
+            Editor.TextDocument.Selection.SetRange(place.Caret, place.Caret);
+        }
+        finally { Editor.IsReadOnly = locked; injecting = false; }
     }
 
     private void KeepPast(Note note)

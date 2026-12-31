@@ -57,6 +57,11 @@ public sealed partial class Workspace
         Editor.FontSize = Math.Clamp(prefs.FontSize, 11, 44);
         Editor.MaxWidth = prefs.LimitWidth ? 880 : double.PositiveInfinity;
         Editor.IsSpellCheckEnabled = prefs.SpellCheck;
+        if (prefs.WrapLines != (Editor.TextWrapping == TextWrapping.Wrap))
+        {
+            Editor.TextWrapping = prefs.WrapLines ? TextWrapping.Wrap : TextWrapping.NoWrap;
+            ScrollViewer.SetHorizontalScrollBarVisibility(Editor, prefs.WrapLines ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
+        }
         if (Stats != null) Stats.Visibility = Visible(prefs.ShowStats);
         if (EditingTools != null) EditingTools.Visibility = Visible(prefs.ShowTools);
         if (SourceEditor != null) SourceEditor.FontFamily = new FontFamily(prefs.CodeFont);
@@ -289,6 +294,7 @@ public sealed partial class Workspace
             sample.FontFamily = new FontFamily(prefs.Font);
             source.FontFamily = new FontFamily(prefs.CodeFont);
             sample.FontSize = source.FontSize = prefs.FontSize;
+            sample.LineHeight = source.LineHeight = prefs.FontSize * 1.7 * prefs.LineSpacing / Preferences.DefaultLineSpacing;
         }
         Choice(Tr("Text font"), fonts, Array.IndexOf(fonts, prefs.Font), Array.IndexOf(fonts, Preferences.DefaultFont),
             index => { prefs.Font = fonts[index]; Preview(); KeepLook(); });
@@ -305,6 +311,19 @@ public sealed partial class Workspace
             KeepLook();
         };
         Setting(Tr("Font size"), size, () => size.Value = Preferences.DefaultFontSize, () => size.Value != Preferences.DefaultFontSize);
+        var spacing = new NumberBox { Minimum = 1.3, Maximum = 2.2, SmallChange = 0.1, Value = prefs.LineSpacing,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, Width = 132 };
+        spacing.ValueChanged += (_, _) =>
+        {
+            double value = Math.Round(spacing.Value, 1);
+            if (!double.IsFinite(value) || value == prefs.LineSpacing) return;
+            prefs.LineSpacing = value;
+            Respace();
+            Preview();
+            KeepLook();
+        };
+        Setting(Tr("Line spacing"), spacing, () => spacing.Value = Preferences.DefaultLineSpacing,
+            () => Math.Round(spacing.Value, 1) != Preferences.DefaultLineSpacing);
         var preview = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(7), Padding = new Thickness(16,12,16,12),
             Child = Column(sample, source), Margin = new Thickness(0,5,0,8) };
         Paint(() =>
@@ -315,17 +334,28 @@ public sealed partial class Workspace
         });
         groups[^1].Page.Children.Add(preview);
         Preview();
+        SwitchSetting(Tr("Limit line width"), prefs.LimitWidth, false, on => { prefs.LimitWidth = on; KeepLook(); });
         SwitchSetting(Tr("Show character count"), prefs.ShowStats, true, on => { prefs.ShowStats = on; KeepLook(); });
         SwitchSetting(Tr("Show editing toolbar"), prefs.ShowTools, true, on => { prefs.ShowTools = on; KeepLook(); });
 
         Section("Editor", "\uE70F");
-        SwitchSetting(Tr("Limit line width"), prefs.LimitWidth, false, on => { prefs.LimitWidth = on; KeepLook(); });
-        SwitchSetting(Tr("Spell check"), prefs.SpellCheck, false, on => { prefs.SpellCheck = on; KeepLook(); });
+        string[] views = ["live", "source", "split", "read"];
+        Choice(Tr("Default view"), views.Select(ModeName).ToArray(), Array.IndexOf(views, prefs.DefaultView ?? prefs.Mode), 0, index =>
+        {
+            prefs.DefaultView = views[index];
+            if (sheetVisible) prefs.Mode = views[index];
+            else SelectMode(views[index], focus: false);
+            Keep();
+        });
         SwitchSetting(Tr("Continue lists on Enter"), prefs.ContinueLists, true, on => { prefs.ContinueLists = on; Keep(); });
-        int[] steps = [2,4,8], delays = [250,450,1000,2000];
+        SwitchSetting(Tr("Wrap long lines"), prefs.WrapLines, true, on => { prefs.WrapLines = on; KeepLook(); });
+        int[] steps = [2,4,8], delays = [300,500,1000,2000];
         Choice(Tr("Indent size"), ["2", "4", "8"], Array.IndexOf(steps, prefs.TabSize), 1,
             index => { prefs.TabSize = steps[index]; Keep(); });
-        Choice(Tr("Auto-save delay"), ["250 ms","450 ms","1 s","2 s"], Array.IndexOf(delays, prefs.AutoSaveDelay), 1,
+        SwitchSetting(Tr("Spell check"), prefs.SpellCheck, false, on => { prefs.SpellCheck = on; KeepLook(); });
+        // An earlier version had other steps. Its delay stays until someone chooses another one.
+        Choice(Tr("Auto-save delay"), ["300 ms","500 ms","1 s","2 s"],
+            Array.IndexOf(delays, delays.MinBy(step => Math.Abs(step - prefs.AutoSaveDelay))), 0,
             index => { prefs.AutoSaveDelay = delays[index]; Keep(); });
 
         Section("Files and links", "\uE8B7");
@@ -399,17 +429,26 @@ public sealed partial class Workspace
                 text => wanted! with { TemplateFolder = text.TrimEnd('/') });
         }
 
+        Section("Sync", "\uE895");
+        var connect = new Button { Content = Tr("Open"), MinWidth = 100 };
+        connect.Click += (_, _) =>
+        {
+            frame.Close();
+            Guard(SyncPanel);
+        };
+        Setting(Tr("Sync and conflicts"), connect);
+
         Section("AI", "\uE8BD");
         var connection = new ConnectionSettings(this);
         // Half of an address is no connection, so this one part waits for its button.
-        var connect = new Button { Content = Tr("Save"), MinWidth = 100, IsEnabled = connection.CanSave,
+        var save = new Button { Content = Tr("Save"), MinWidth = 100, IsEnabled = connection.CanSave,
             Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        connection.Changed = () => connect.IsEnabled = connection.CanSave && !savingSettings;
-        connect.Click += (_, _) => Do(Connect);
+        connection.Changed = () => save.IsEnabled = connection.CanSave && !savingSettings;
+        save.Click += (_, _) => Do(Connect);
         Setting(Tr("AI provider"), connection.Service);
         Block(string.Join(" ", Tr("AI settings"), Tr("AI provider"), Tr("OpenAI-compatible API"),
             Tr("Endpoint URL"), Tr("API type"), Tr("API key (optional)"), Tr("Model ID"), Tr("Fetch models"),
-            Tr("Connection"), "endpoint API key model Chat Completions Responses Codex Claude Gemini"), Column(connection.View, connect));
+            Tr("Connection"), "endpoint API key model Chat Completions Responses Codex Claude Gemini"), Column(connection.View, save));
         async Task Connect()
         {
             if (savingSettings || settingsWindow != frame || closed || owner != vault) return;
@@ -426,7 +465,7 @@ public sealed partial class Workspace
             finally
             {
                 savingSettings = false;
-                if (settingsWindow == frame) { scroll.IsEnabled = true; connect.IsEnabled = connection.CanSave; }
+                if (settingsWindow == frame) { scroll.IsEnabled = true; save.IsEnabled = connection.CanSave; }
             }
             frame.Close();
             if (!connection.ShowPanel) return;
@@ -492,7 +531,7 @@ public sealed partial class Workspace
             }
             preview.Visibility = Visible(query.Length == 0 || groups[0].Rows.Any(pair =>
                 pair.Row.Visibility == Visibility.Visible && (pair.Name == Tr("Text font") ||
-                pair.Name == Tr("Code font") || pair.Name == Tr("Font size"))));
+                pair.Name == Tr("Code font") || pair.Name == Tr("Font size") || pair.Name == Tr("Line spacing"))));
             empty.Visibility = Visible(!found);
             scroll.ChangeView(null, 0, null, true);
         }

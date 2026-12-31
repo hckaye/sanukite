@@ -527,7 +527,11 @@ public sealed partial class Workspace : UserControl
                 if (previous == null || !TryUpdateDocument(previous.Text, note.Text)) SetDocument(note.Text);
             }
             preloaded = null;
-            if (!same && !returned) doc.ClearUndoRedoHistory();
+            if (!same && !returned)
+            {
+                SpaceLines();
+                doc.ClearUndoRedoHistory();
+            }
             pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
             int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
             doc.Selection.SetRange(cursor, cursor);

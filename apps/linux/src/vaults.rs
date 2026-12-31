@@ -102,10 +102,7 @@ impl Ui {
             .max_content_height(460)
             .build();
         popup.set_child(Some(&area));
-        popup.connect_closed(|popup| {
-            let popup = popup.clone();
-            glib::idle_add_local_once(move || popup.unparent());
-        });
+        self.lend_focus(&popup);
         popup.popup();
     }
 

@@ -245,6 +245,7 @@ pub(crate) fn icon_button(shown: Icon, tip: &str) -> gtk::Button {
         .build();
     button.add_css_class("flat");
     button.add_css_class("icon");
+    button.set_focus_on_click(false);
     speak_as(&button, tip.split("   ").next().unwrap_or(tip));
     button
 }
@@ -269,6 +270,8 @@ pub(crate) fn icon_menu(shown: Icon, name: &str, menu: &gio::Menu) -> gtk::MenuB
 /// The tooltip of an open menu would lie on the first of its items.
 pub(crate) fn hide_tip_with_menu(button: &gtk::MenuButton) {
     if let Some(toggle) = button.first_child().and_downcast::<gtk::ToggleButton>() {
+        // A click leaves the keyboard in the text.
+        toggle.set_focus_on_click(false);
         let button = button.downgrade();
         toggle.connect_toggled(move |toggle| {
             if let Some(button) = button.upgrade() {

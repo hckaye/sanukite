@@ -73,6 +73,9 @@ impl Ui {
             &self.filenames.borrow(),
             &self.sources.borrow(),
         );
+        // The rows are made again, and the keyboard stays on its entry.
+        let held = self.selection().filter(|_| self.in_list());
+        let held = held.map(|now| (now.selected() as usize, self.selected_path()));
         self.paths.replace(paths);
         let paths = self.paths.borrow();
         let folders = self.directories.borrow();
@@ -97,7 +100,14 @@ impl Ui {
         self.count
             .set_label(&tr!("Notes ({0})", self.filenames.borrow().len()));
         self.results.splice(0, self.results.n_items(), &labels);
-        self.select_path(&self.page.borrow().path);
+        let held = held.and_then(|(index, path)| {
+            let there = path.filter(|path| paths.contains(path));
+            there.or_else(|| paths.get(index.min(paths.len().max(1) - 1)).cloned())
+        });
+        match held {
+            Some(path) => self.focus_entry(&path),
+            None => self.select_path(&self.page.borrow().path),
+        }
     }
 
     pub fn activate_entry(&self, path: String) {
@@ -120,7 +130,14 @@ impl Ui {
     }
 
     fn scroll_to_entry(&self, path: &str) {
+        if self.in_list() {
+            return self.focus_entry(path);
+        }
         self.select_path(path);
+        self.show_selected();
+    }
+
+    pub fn show_selected(&self) {
         if let Some(selection) = self.selection() {
             let _ = self.list.activate_action(
                 "list.scroll-to-item",
@@ -530,13 +547,12 @@ impl Ui {
             1,
             1,
         )));
-        let ui = self.clone();
-        popup.connect_closed(move |popup| {
-            let popup = popup.clone();
+        if !self.in_list() {
+            let ui = self.clone();
             // The tree marks the open note again.
-            ui.select_path(&ui.page.borrow().path);
-            glib::idle_add_local_once(move || popup.unparent());
-        });
+            popup.connect_closed(move |_| ui.select_path(&ui.page.borrow().path));
+        }
+        self.lend_focus(&popup);
         popup.popup();
     }
 
@@ -705,6 +721,8 @@ impl Ui {
         destination: Option<String>,
     ) -> Result<()> {
         let create = id == "new-folder" || id == "new-note";
+        self.changed_entry
+            .set(matches!(id, "rename" | "move" | "delete"));
         let folder = if create { id == "new-folder" } else { folder };
         let current = self.page.borrow().path == path;
         let version = if create || folder {

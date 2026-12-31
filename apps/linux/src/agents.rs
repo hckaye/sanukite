@@ -65,7 +65,7 @@ impl Ui {
         });
     }
     pub async fn toggle_agent(&self) -> Result<()> {
-        self.chat.set_visible(!self.chat.is_visible());
+        self.show_panel(&self.chat, !self.chat.is_visible());
         if self.chat.is_visible() {
             self.prompt.grab_focus();
             self.check_agents().await?

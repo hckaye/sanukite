@@ -97,6 +97,9 @@ pub(crate) struct Desktop {
     pub edit_mode: Cell<Mode>,
     pub mode_button: gtk::MenuButton,
     pub close: Cell<bool>,
+    /// How many windows with a question were opened.
+    pub asked: Cell<u32>,
+    pub changed_entry: Cell<bool>,
     pub tips: RefCell<Vec<(gtk::Widget, &'static str)>>,
     pub early_keys: RefCell<std::collections::HashMap<keys::Chord, &'static str>>,
     /// The program starts again after it has ended.
@@ -199,6 +202,8 @@ pub(crate) fn button(label: &str, tip: &str) -> gtk::Button {
         speak_as(&b, tip.split("   ").next().unwrap_or(tip));
     }
     b.add_css_class("flat");
+    // A click leaves the keyboard in the text.
+    b.set_focus_on_click(false);
     b
 }
 pub(crate) fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
@@ -725,6 +730,8 @@ pub(crate) fn start(app: &gtk::Application) {
         edit_mode: Cell::new(Mode::Live),
         mode_button: mode,
         close: Default::default(),
+        asked: Default::default(),
+        changed_entry: Default::default(),
         tips: Default::default(),
         early_keys: Default::default(),
         restart: Default::default(),
@@ -795,6 +802,7 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire_explorer(&factory);
     ui.wire_editor();
     ui.wire_find();
+    ui.wire_notice();
     ui.apply_preferences();
     ui.wire_agent();
     ui.install_commands();
@@ -839,6 +847,9 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&ai, "agent");
     ui.wire(&ui.state, "sync");
     ui.tip(&ui.mode_button, "mode");
+    for button in [&ui.mode_button, &more, &format, &actions] {
+        ui.lend_to_menu(button);
+    }
     // The words come with the usual keys.
     if !ui.preferences.borrow().keys.is_empty() {
         ui.tell_keys();

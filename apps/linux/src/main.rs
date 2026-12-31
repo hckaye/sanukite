@@ -25,6 +25,7 @@ mod connections;
 mod editor;
 mod explorer;
 mod find;
+mod focus;
 mod format;
 mod graph;
 mod help;

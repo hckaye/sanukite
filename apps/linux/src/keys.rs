@@ -295,10 +295,8 @@ impl Ui {
         if self.chord(name) == chord {
             return Ok(());
         }
-        if let Some(chord) = chord.filter(|chord| Some(*chord) != usual(name)) {
-            if !chord.free() {
-                return Err(t("Choose a different shortcut.").to_owned());
-            }
+        if chord != usual(name) && chord.is_some_and(|chord| !chord.free()) {
+            return Err(t("Choose a different shortcut.").to_owned());
         }
         let all = chords(&self.preferences.borrow().keys);
         let other = all
@@ -378,10 +376,13 @@ impl Ui {
             let focus = gtk::EventControllerFocus::new();
             let (waiting, show, own) = (waits.clone(), speak.clone(), button.downgrade());
             focus.connect_leave(move |_| {
-                let button = own.upgrade();
-                if button.is_some() && *waiting.borrow() == button {
-                    waiting.take();
-                    show(&button.unwrap());
+                if let Some(button) = own.upgrade()
+                    && waiting
+                        .borrow_mut()
+                        .take_if(|waits| *waits == button)
+                        .is_some()
+                {
+                    show(&button);
                 }
             });
             button.add_controller(focus);

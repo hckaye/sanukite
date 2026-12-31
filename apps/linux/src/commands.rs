@@ -173,6 +173,14 @@ impl Ui {
                 self.show_vaults();
             }
             "collapse" | "expand" => self.entry_action(name, String::new(), true),
+            // The keys of the window come before those of the list.
+            "rename" if self.in_list() && self.selected_path().is_some() => {
+                let path = self.selected_path().unwrap_or_default();
+                let folder = self.directories.borrow().contains(&path);
+                if folder || !apps::is_source(&path) {
+                    self.entry_action("rename", path, folder);
+                }
+            }
             // The tree has these for every note. Here they are for the open one.
             "move" | "duplicate" | "copy-link" | "copy-path" | "reveal" => {
                 let path = self.page.borrow().path.clone();
@@ -214,8 +222,8 @@ impl Ui {
                 self.set_mode(next);
                 self.focus_document();
             }
-            "rail" => self.rail.set_visible(!self.rail.is_visible()),
-            "details" => self.summary.set_visible(!self.summary.is_visible()),
+            "rail" => self.show_panel(&self.rail, !self.rail.is_visible()),
+            "details" => self.show_panel(&self.summary, !self.summary.is_visible()),
             "focus" => {
                 if let Some((a, b, c)) = self.focus_layout.take() {
                     self.rail.set_visible(a);
@@ -227,9 +235,9 @@ impl Ui {
                         self.summary.is_visible(),
                         self.chat.is_visible(),
                     )));
-                    self.rail.set_visible(false);
-                    self.summary.set_visible(false);
-                    self.chat.set_visible(false);
+                    self.show_panel(&self.rail, false);
+                    self.show_panel(&self.summary, false);
+                    self.show_panel(&self.chat, false);
                 }
             }
             "stop" => self.spawn(|ui| async move { ui.stop_agent().await }),
@@ -329,6 +337,7 @@ impl Ui {
         if self.composing.get() || self.busy.replace(true) {
             return;
         }
+        let place = self.place();
         self.edit.set_editable(false);
         self.spawn(move |ui| async move {
             let result = async {
@@ -344,7 +353,7 @@ impl Ui {
             ui.busy.set(false);
             ui.set_editable(ui.mode.get() != Mode::Read);
             if !ui.close.get() {
-                ui.focus_document();
+                ui.return_to(place);
             }
             result
         });
@@ -425,6 +434,7 @@ impl Ui {
             .modal(true)
             .default_width(510)
             .build();
+        self.asked.set(self.asked.get() + 1);
         let body = dialog.content_area();
         body.set_spacing(12);
         body.set_margin_top(16);
@@ -508,6 +518,7 @@ impl Ui {
             .default_width(530)
             .default_height(360)
             .build();
+        self.asked.set(self.asked.get() + 1);
         dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         let body = dialog.content_area();
         let query = named(gtk::SearchEntry::new(), &tr!("Search {0}", title));

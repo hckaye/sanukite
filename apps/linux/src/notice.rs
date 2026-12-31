@@ -7,7 +7,7 @@ pub(crate) struct Notice {
     sign: gtk::DrawingArea,
     text: gtk::Label,
     act: gtk::Button,
-    does: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    does: RefCell<Option<Box<dyn Fn()>>>,
     close: gtk::Button,
     leaving: RefCell<Option<glib::SourceId>>,
 }
@@ -30,33 +30,16 @@ impl Notice {
         act.add_css_class("act");
         act.set_valign(gtk::Align::Center);
         let close = icon_button(Icon::Close, t("Close"));
-        let does: Rc<RefCell<Option<Box<dyn Fn()>>>> = Default::default();
         area.append(&sign);
         area.append(&text);
         area.append(&act);
         area.append(&close);
-        let (shown, run) = (area.downgrade(), does.clone());
-        act.connect_clicked(move |_| {
-            if let Some(area) = shown.upgrade() {
-                area.set_visible(false);
-            }
-            let run = run.take();
-            if let Some(run) = run {
-                run();
-            }
-        });
-        let shown = area.downgrade();
-        close.connect_clicked(move |_| {
-            if let Some(area) = shown.upgrade() {
-                area.set_visible(false);
-            }
-        });
         Self {
             area,
             sign,
             text,
             act,
-            does,
+            does: Default::default(),
             close,
             leaving: Default::default(),
         }
@@ -113,6 +96,20 @@ pub(crate) fn announce(widget: &gtk::Label, message: &str, urgent: bool) {
 }
 
 impl Ui {
+    pub fn wire_notice(&self) {
+        let ui = self.clone();
+        self.notice.act.connect_clicked(move |_| {
+            ui.show_panel(&ui.notice.area, false);
+            let run = ui.notice.does.take();
+            if let Some(run) = run {
+                run();
+            }
+        });
+        let ui = self.clone();
+        self.notice
+            .close
+            .connect_clicked(move |_| ui.show_panel(&ui.notice.area, false));
+    }
     /// Something failed or waits for a decision.
     pub fn report(&self, message: &str) {
         self.notice.show(message, true, None);

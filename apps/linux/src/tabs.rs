@@ -116,11 +116,7 @@ impl Ui {
             popup.set_halign(gtk::Align::Start);
             popup.set_parent(&tab);
             popup.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            popup.connect_closed(|popup| {
-                let popup = popup.clone();
-                // The chosen command runs after the menu has closed.
-                glib::idle_add_local_once(move || popup.unparent());
-            });
+            ui.lend_focus(&popup);
             popup.popup();
         });
         tab.add_controller(press);

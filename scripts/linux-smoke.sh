@@ -847,6 +847,37 @@ xdotool type --delay 70 first
 sleep 1
 xdotool key Escape
 await focused '^second\.md .*Sanukite'
+echo 'Going on in the text after a window closes, and in the list after an entry is renamed'
+xdotool key ctrl+comma
+await focused '^Settings$'
+sleep 1
+xdotool key Escape
+await focused '^second\.md .*Sanukite'
+xdotool key ctrl+End
+xdotool type --delay 80 ' back'
+await grep -Fxq 'second back' editor/*.md
+xdotool key ctrl+a
+xdotool type --delay 80 second
+await grep -Fxq second editor/*.md
+# The search field, two buttons, and the list, where the folder comes first.
+xdotool key --delay 200 ctrl+shift+f Tab Tab Tab Home F2
+await focused '^Rename$'
+sleep 1
+xdotool key ctrl+a
+xdotool type --delay 80 shelf
+xdotool key Return
+await test -d editor/shelf
+await focused '^second\.md .*Sanukite'
+sleep 2
+xdotool key F2
+await focused '^Rename$'
+sleep 1
+xdotool key ctrl+a
+xdotool type --delay 80 books
+xdotool key Return
+await test -d editor/books
+await focused '^second\.md .*Sanukite'
+xdotool key --delay 200 ctrl+shift+f Escape
 echo 'Opening a note by its name, and making the one that nobody has written yet'
 xdotool key ctrl+o
 await focused '^Open note$'

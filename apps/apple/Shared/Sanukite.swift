@@ -344,9 +344,11 @@ struct Workspace: View {
                         Button { desk.fileAction = .rename(VaultEntry(path: desk.note.path, kind: .note)) } label: { title }
                             .help(tr("Rename…")).accessibilityHint(tr("Rename…"))
                     } else { title }
-                    if desk.status != "New Note" {
-                        Text(tr(desk.status)).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if desk.status != "New Note" { Text(tr(desk.status)).layoutPriority(1) }
+                        if let counts = desk.counts, counts.characters > 0 { Text(verbatim: counts.label) }
                     }
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .sheet(item: $desk.fileAction) { FileActionEditor(desk: desk, action: $0) }
                 Spacer()

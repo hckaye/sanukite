@@ -1584,6 +1584,15 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, tr("Copy a note into the folder of the vault to open it here."))
     }
 
+    func testWordsAndCharactersAreCountedAsPeopleSeeThem() throws {
+        let text = try XCTUnwrap(TextCounts.of("one two, three\nfour 👨🏽‍💻e\u{301}\n"))
+        XCTAssertEqual(text.characters, 14 + 5 + 2)
+        XCTAssertGreaterThanOrEqual(text.words, 4)
+        XCTAssertFalse(text.selected)
+        XCTAssertGreaterThan(try XCTUnwrap(TextCounts.of("明日は海へ行く")).words, 2)
+        XCTAssertEqual(TextCounts.of("", selected: true), TextCounts(words: 0, characters: 0, selected: true))
+    }
+
     @MainActor
     func testTypingAfterBracketsShowsCoreCandidatesForTheCurrentCaret() async throws {
         let suite = UUID().uuidString

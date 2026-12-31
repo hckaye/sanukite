@@ -142,6 +142,8 @@ private struct VaultSnapshot {
     /// The last save of the open note did not work, and its text is still only here.
     @Published private(set) var saveFailed = false
     @Published var news: News?
+    @Published var counts: TextCounts?
+    var countJob: Task<Void, Never>?
     /// What the desk is busy with, where that can take a while.
     @Published var progress: String? {
         didSet { if let progress, progress != oldValue { announce(progress) } }
@@ -656,6 +658,7 @@ private struct VaultSnapshot {
         structure = Markdown()
         pictures.forget()
         saveFailed = false
+        counts = nil
         document += 1
         status = value.version.isEmpty ? "New Note" : "Saved"
         reveal(value.path)
@@ -993,6 +996,7 @@ private struct VaultSnapshot {
                 parsedRevision = rev
                 structure = parsed
                 paint += 1
+                recount()
                 if let heading { followHeading(heading, remember: false); return }
                 if selection.location == caret {
                     matchingCaret = caret
@@ -1042,6 +1046,7 @@ private struct VaultSnapshot {
     }
     /// A caret that moves without an edit leaves the link that the candidates are for.
     func caretMoved() {
+        if selection.length > 0 || counts?.selected == true { recount() }
         guard !matching.isEmpty else { return }
         Task {
             // An edit moves the caret first and reports its change right after.

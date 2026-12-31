@@ -76,9 +76,11 @@ internal data class NoteEmbed(val link: NoteLink, val path: String, val text: St
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
-                     val web: List<NoteLink> = emptyList(), val drawn: List<Span> = emptyList()) {
+                     val web: List<NoteLink> = emptyList(), val drawn: List<Span> = emptyList(),
+                     val drawable: List<LiveBlock> = emptyList()) {
     val styles = MarkIndex(spans)
     val live = MarkIndex(drawn)
+    val blocks = MarkIndex(drawable)
     val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
     val addresses = MarkIndex(web)
@@ -99,6 +101,15 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
         }
         return marker
     }
+    fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
+    /** The blocks of the live preview that a selection reaches, whose source it opens. */
+    fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {
+        val found = mutableListOf<LiveBlock>()
+        if (drawable.isEmpty()) return found
+        val end = text.indexOf('\n', last).let { if (it < 0) text.length else it }
+        blocks.forEach(text.lastIndexOf('\n', first - 1) + 1, end + 1) { if (it.opens(first, last)) found.add(it) }
+        return found
+    }
     fun taskAt(text: CharSequence, offset: Int): Pair<Int, String>? {
         val task = styles.at(offset) { it.kind == "task" } ?: return null
         val start = task.end - 3
@@ -116,6 +127,10 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
 fun webAddress(address: String) = address.substringBefore(':', "").lowercase() in setOf("http", "https", "mailto")
 
 fun JSONObject.note() = Note(getString("path"), getString("text"), getString("version"))
+/** The parts of a cell that have a look or a link of their own, and those between them. */
+internal fun JSONObject.pieces(): List<CellPiece> = optJSONArray("pieces")?.objects().orEmpty().map {
+    CellPiece(it.getString("text"), it.getJSONArray("look").strings(), it.opt("target") as? String, it.opt("web") as? String)
+}
 fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 fun JSONArray.strings() = List(length()) { getString(it) }
 
@@ -189,19 +204,16 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
 
     internal fun noteEmbeds(path: String, text: String, parsed: Structure): List<NoteEmbed> {
         // Use parsed ranges so an example inside code or escaped markup never becomes an embed.
-        val links = parsed.targets.asSequence().filter { link ->
-            text.startsWith("![[", link.start) && text.startsWith("]]", link.end - 2) &&
-                !attachmentLink(link.target) && linkExtension(link.target) !in SOURCE_TYPES
-        }.take(8).toList()
+        val links = parsed.targets.asSequence().filter { embedsNote(text, it) }.take(8).toList()
         if (links.isEmpty()) return emptyList()
-        val targets = JSONArray(links.map { it.target }.distinct())
-        val found = list("noteEmbeds", "path" to path, "targets" to targets)
-            .objects().associateBy { it.getString("target") }
-        return links.mapNotNull { link ->
-            val note = found[link.target] ?: return@mapNotNull null
-            NoteEmbed(link, note.getString("path"), note.getString("text"), note.getBoolean("truncated"))
-        }
+        val found = noteTexts(path, links.map { it.target }.distinct())
+        return links.mapNotNull { link -> found[link.target]?.let { NoteEmbed(link, it.path, it.text, it.truncated) } }
     }
+    /** The texts of at most eight embedded notes, by their target. */
+    internal fun noteTexts(path: String, targets: List<String>): Map<String, NoteText> =
+        list("noteEmbeds", "path" to path, "targets" to JSONArray(targets)).objects().associate {
+            it.getString("target") to NoteText(it.getString("path"), it.getString("text"), it.getBoolean("truncated"))
+        }
 
     /** Notes, aliases and headings for the text typed after "[[". Unsaved [text] supplies own headings. */
     fun linkCandidates(query: String, path: String, text: String?): List<Candidate> {
@@ -272,8 +284,9 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val links = parsed.getJSONArray("links").objects().map {
             NoteLink(it.getString("target"), offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
-        val pages = parsed.getJSONArray("web").objects()
-        val web = pages.map { NoteLink(it.getString("address"), offsets[it.getInt("start")], offsets[it.getInt("end")]) }
+        val web = parsed.getJSONArray("web").objects().map {
+            NoteLink(it.getString("address"), offsets[it.getInt("start")], offsets[it.getInt("end")])
+        }
         val headings = parsed.getJSONArray("headings").objects().map {
             it.getString("title") to offsets[it.getInt("start")]
         }
@@ -281,15 +294,10 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             Span("hidden", offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
         val tables = parsed.getJSONArray("tables").objects().map { table ->
-            val rows = table.getJSONArray("rows")
+            val rows = table.getJSONArray("rows").let { all -> List(all.length()) { all.getJSONArray(it).objects() } }
             NoteTable(offsets[table.getInt("start")], offsets[table.getInt("end")], table.getJSONArray("align").strings(),
-                List(rows.length()) { row ->
-                    rows.getJSONArray(row).objects().map { cell ->
-                        val place = cell.getInt("start") until cell.getInt("end")
-                        TableCell(cell.getString("text"), if (cell.isNull("target")) null else cell.getString("target"),
-                            pages.firstOrNull { it.getInt("start") in place }?.getString("address"))
-                    }
-                })
+                rows.map { row -> row.map { TableCell(it.getString("text"), it.pieces()) } },
+                rows.map { row -> row.map { endOfCell(text, offsets[it.getInt("start")], offsets[it.getInt("end")]) } })
         }
         val math = parsed.getJSONArray("math").objects().map {
             Formula(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("display"),
@@ -297,7 +305,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         }
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
             readingMarks(text, spans, hidden, links + web, tables), tables, math, web,
-            liveMarks(text, spans, hidden, links + web))
+            liveMarks(text, spans, hidden, links + web), liveBlocks(text, tables, math, links))
     }
 }
 

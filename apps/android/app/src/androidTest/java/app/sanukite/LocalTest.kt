@@ -40,8 +40,22 @@ class LocalTest {
         val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "web-" + UUID.randomUUID()).parse(text, "旅.md")
         assertEquals(listOf("https://example.com/a", "https://example.com/b", "https://example.com/c"), parsed.web.map { it.target })
         assertEquals("https://example.com/b", text.substring(parsed.web[1].start, parsed.web[1].end))
-        assertEquals("https://example.com/c", parsed.tables.single().rows[1].single().web)
+        assertEquals("https://example.com/c", parsed.tables.single().rows[1].single().pieces.single().web)
         assertEquals(null, parsed.destinations.at(text.indexOf("朝")))
+    }
+
+    @Test fun theCellsOfATableTellTheirLooksAndWhatLivePreviewDraws() {
+        val text = "> | 場所 | メモ |\n> |--|--:|\n> | **北**の浜 | [[日誌]]と`6:15` |\n\n文 \$x\$\n\n\$\$\ny\n\$\$\n\n![[旅]]\n"
+        val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "cells-" + UUID.randomUUID()).parse(text, "旅.md")
+        val table = parsed.tables.single()
+        assertEquals(listOf(CellPiece("北", listOf("strong")), CellPiece("の浜", emptyList())), table.rows[1][0].pieces)
+        assertEquals(listOf(CellPiece("日誌", emptyList(), target = "日誌"), CellPiece("と", emptyList()), CellPiece("6:15", listOf("code"))),
+            table.rows[1][1].pieces)
+        assertEquals(emptyList<CellPiece>(), table.rows[0][0].pieces)
+        assertEquals(listOf("| **北**の浜", "`6:15`"), listOf(text.substring(text.indexOf("| **"), table.ends[1][0]),
+            text.substring(text.indexOf("`6"), table.ends[1][1])))
+        assertEquals(listOf(text.substring(0, text.indexOf("\n\n")), "\$x\$", "\$\$\ny\n\$\$", "![[旅]]"),
+            parsed.drawable.map { text.substring(it.start, it.end) })
     }
 
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {

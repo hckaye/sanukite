@@ -3,11 +3,14 @@ package app.sanukite
 import android.app.Application
 import android.content.ClipData
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
@@ -698,6 +701,56 @@ class DeskTest {
                 assertEquals(text, onMain { editor.text.toString() })
                 assertFalse(onMain { desk.dirty })
             } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun livePreviewDrawsBlocksUntilTheCaretReachesThem() {
+        val picture = "図-" + UUID.randomUUID() + ".png"
+        val text = "| 場所 | メモ |\n|--|--|\n| **北** | 浜 |\n\n文 \$x\$ と\n\n![[$picture]]\n\n終わり\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            fun <T : Any> drawn(kind: Class<T>) = onMain { editor.text.getSpans(0, editor.length(), kind).size }
+            fun table() = drawn(TableRowSpan::class.java)
+            fun formula() = drawn(FormulaSpan::class.java)
+            fun picture() = drawn(PictureSpan::class.java)
+            fun caret(at: Int) = onMain { editor.setSelection(at) }
+            val image = File(file.parentFile, picture)
+            try {
+                onMain { desk.mode = Mode.LIVE; editor.requestFocus(); editor.setSelection(text.indexOf("終")) }
+                until("the table and the formula") { table() == 3 && formula() == 1 }
+                assertEquals("A missing picture stays source", 0, picture())
+                image.outputStream().use { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                onMain { desk.refreshLibrary() }
+                until("the picture") { picture() == 1 }
+                caret(text.indexOf("北"))
+                until("the source of the table", 10) { table() == 0 && formula() == 1 && picture() == 1 }
+                caret(text.indexOf("文"))
+                until("the table again", 10) { table() == 3 && formula() == 1 }
+                caret(text.indexOf("\$x"))
+                until("the source of the formula", 10) { formula() == 0 && table() == 3 }
+                onMain { editor.writing = false }
+                until("the finished page", 10) { formula() == 1 && table() == 3 && picture() == 1 }
+                onMain {
+                    val lines = editor.layout
+                    val line = lines.getLineForOffset(text.indexOf("| **"))
+                    val y = editor.totalPaddingTop - editor.scrollY + (lines.getLineTop(line) + lines.getLineBottom(line)) / 2f
+                    val now = SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val touch = MotionEvent.obtain(now, now + 10L * action, action, editor.totalPaddingLeft + 6f, y, 0)
+                        editor.dispatchTouchEvent(touch)
+                        touch.recycle()
+                    }
+                }
+                assertEquals("The end of the cell", text.indexOf("**北**") + 5, onMain { editor.selectionStart })
+                until("the table under the finger", 10) { table() == 0 }
+                onMain { desk.mode = Mode.RAW }
+                until("the source", 10) { table() + formula() + picture() == 0 }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally {
+                image.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
         }
     }
 

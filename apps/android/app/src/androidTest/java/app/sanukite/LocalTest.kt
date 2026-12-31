@@ -27,6 +27,37 @@ class LocalTest {
         assertEquals(0, messages("en").length())
     }
 
+    @Test fun theCoreDecidesWhatAKeyDoesToTheLinesAroundTheCaret() {
+        assertEquals(EditLines("- 牛乳\n- ", "", ""), editLines("enter", EditLines("- 牛乳", "", "")))
+        assertEquals(EditLines("", "", ""), editLines("enter", EditLines("  - [ ] ", "", "")))
+        assertEquals(null, editLines("enter", EditLines("文章", "", "")))
+        assertEquals(EditLines("**", "太字", "**"), editLines("bold", EditLines("", "太字", "")))
+        assertEquals(EditLines("- [ ] ", "朝\n- [ ] 昼", ""), editLines("tasks", EditLines("", "朝\n昼", "")))
+    }
+
+    @Test fun theAddressesOfANoteAreFoundInTextAndTables() {
+        val text = "🌸 [朝](https://example.com/a) と https://example.com/b\n\n| 名 |\n|--|\n| [夜](https://example.com/c) |\n"
+        val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "web-" + UUID.randomUUID()).parse(text, "旅.md")
+        assertEquals(listOf("https://example.com/a", "https://example.com/b", "https://example.com/c"), parsed.web.map { it.target })
+        assertEquals("https://example.com/b", text.substring(parsed.web[1].start, parsed.web[1].end))
+        assertEquals("https://example.com/c", parsed.tables.single().rows[1].single().pieces.single().web)
+        assertEquals(null, parsed.destinations.at(text.indexOf("朝")))
+    }
+
+    @Test fun theCellsOfATableTellTheirLooksAndWhatLivePreviewDraws() {
+        val text = "> | 場所 | メモ |\n> |--|--:|\n> | **北**の浜 | [[日誌]]と`6:15` |\n\n文 \$x\$\n\n\$\$\ny\n\$\$\n\n![[旅]]\n"
+        val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "cells-" + UUID.randomUUID()).parse(text, "旅.md")
+        val table = parsed.tables.single()
+        assertEquals(listOf(CellPiece("北", listOf("strong")), CellPiece("の浜", emptyList())), table.rows[1][0].pieces)
+        assertEquals(listOf(CellPiece("日誌", emptyList(), target = "日誌"), CellPiece("と", emptyList()), CellPiece("6:15", listOf("code"))),
+            table.rows[1][1].pieces)
+        assertEquals(emptyList<CellPiece>(), table.rows[0][0].pieces)
+        assertEquals(listOf("| **北**の浜", "`6:15`"), listOf(text.substring(text.indexOf("| **"), table.ends[1][0]),
+            text.substring(text.indexOf("`6"), table.ends[1][1])))
+        assertEquals(listOf(text.substring(0, text.indexOf("\n\n")), "\$x\$", "\$\$\ny\n\$\$", "![[旅]]"),
+            parsed.drawable.map { text.substring(it.start, it.end) })
+    }
+
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "daily-" + UUID.randomUUID())
@@ -62,7 +93,7 @@ class LocalTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "pdf-" + UUID.randomUUID())
         val asked = mutableListOf<String>()
-        val pdf = db.exportPdf("", "# 旅の記録\n\n本文 ${'$'}x^2${'$'}\n\n![[写真.heic]]\n\n![[ない.png]]\n", "", context.cacheDir) {
+        val pdf = db.exportPdf("", "# 旅の記録\n\n本文 ${'$'}x^2${'$'}\n\n![[写真.heic]]\n\n![[ない.png]]\n", "", "", context.cacheDir) {
             asked += it
             if (it == "写真.heic") Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888) else null
         }
@@ -128,7 +159,7 @@ class LocalTest {
         val created = db.obj("save", "path" to path, "text" to source, "version" to "").note()
         fun read() = db.obj("read", "path" to path).note()
         val title = db.parse(source, path).outline.single()
-        assertEquals(0, title.second)
+        assertEquals(0 to "日本語 👨🏽‍💻", title.start to title.plain)
         val started = System.nanoTime()
         val pending = db.command(created, BundledCommand.MARKDOWN_LIST, source.indexOf('・'), source.length)
         val elapsedUs = (System.nanoTime() - started) / 1_000
@@ -175,6 +206,18 @@ class LocalTest {
         assertArrayEquals(updated, db.vault.resolve(path).readBytes())
         assertEquals(listOf(path), db.list("list", "includeAttachments" to true).strings())
         assertTrue(db.vault.list().orEmpty().none { it.startsWith(".sanukite-") })
+    }
+
+    @Test fun aSecondFileWithTheSameNameGetsANumber() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "test-" + UUID.randomUUID())
+        val bytes = ByteArray(100_000) { it.toByte() }
+        val path = db.attach("添付/図.png", bytes.inputStream(), bytes.size.toLong())
+        assertEquals("添付/図.png", path)
+        assertArrayEquals(bytes, db.vault.resolve(path).readBytes())
+        assertEquals(path, db.attach(path, bytes.inputStream()))
+        assertEquals("添付/図 2.png", db.attach(path, byteArrayOf(1).inputStream()))
+        assertArrayEquals(bytes, db.vault.resolve(path).readBytes())
     }
 
     @Test fun linkCandidatesAndAttachmentsComeFromTheCore() {
@@ -265,8 +308,8 @@ class LocalTest {
         assertEquals("[[旧名]] を参照\n", text("参照A.md"))
         assertEquals(suggested.map { it.id }.toSet(), db.proposals(false).map { it.id }.toSet())
         val first = suggested.first { it.path == "参照A.md" }
-        assertEquals(tr("Changes from line {0}", 1) + "\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n",
-            replacement(first.before, first.after))
+        assertEquals(listOf("local" to "[[旧名]] を参照", "remote" to "[[新名]] を参照"),
+            Comparison(db.obj("compare", "before" to first.before, "after" to first.after)).rows)
         assertEquals("[[新名]] を参照\n", db.obj("approve", "id" to first.id).note().text)
         db.run("reject", "id" to suggested.first { it.path == "参照B.md" }.id)
         assertTrue(db.proposals(false).isEmpty())

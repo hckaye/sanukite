@@ -74,6 +74,8 @@ fn lists_have_markers_and_depth() {
         .collect();
     assert_eq!(spans(&deep, "item6").len(), 3);
     assert_eq!(spans("- \n- a\n", "bullet"), ["-", "-"]);
+    // Four spaces are more than an item needs here.
+    assert_eq!(spans("- a\n    - b\n", "bullet"), ["-", "-"]);
     assert_eq!(spans("10) a\n", "number"), ["10)"]);
 }
 
@@ -119,6 +121,23 @@ fn tables_have_cells_without_delimiters() {
     assert!(rows.iter().all(|r| r.len() == 3));
     assert_eq!(table["rows"][2][1]["target"], "b.md");
     assert_eq!(table["rows"][2][0]["target"], Value::Null);
+    assert_eq!(
+        table["rows"][1][1]["pieces"],
+        json!([{"text":"1","look":["code"]},{"text":" ","look":[]},{"text":"2","look":["strike"]}])
+    );
+    assert_eq!(
+        table["rows"][2][1]["pieces"],
+        json!([{"text":"表","look":[],"target":"b.md"}])
+    );
+    assert_eq!(table["rows"][2][0]["pieces"], Value::Null);
+    let web = parse("| [a](https://example.com) **b *c*** |\n|--|\n");
+    assert_eq!(
+        web["tables"][0]["rows"][0][0]["pieces"],
+        json!([
+            {"text":"a","look":[],"web":"https://example.com"}, {"text":" ","look":[]},
+            {"text":"b ","look":["strong"]}, {"text":"c","look":["strong","italic"]}
+        ])
+    );
     let (start, end) = (
         table["start"].as_u64().unwrap() as usize,
         table["end"].as_u64().unwrap() as usize,
@@ -171,6 +190,45 @@ fn formulas_are_found_and_prices_are_not() {
 }
 
 #[test]
+fn words_between_equals_signs_are_marked() {
+    let text = "a ==b **c** d== e\n\n1 == 2 == 3 ==x\n\ny== `==z==` ==日本==語\n\n===\n";
+    assert_eq!(spans(text, "mark"), ["==b **c** d==", "==日本=="]);
+    assert!(read(text).starts_with("a b c d e\n\n1 == 2 == 3 ==x\n\ny== ==z== 日本語\n"));
+    assert_eq!(spans("```\n==a==\n```\n", "mark"), [""; 0]);
+    assert_eq!(spans("---\na: ==b==\n---\n", "mark"), [""; 0]);
+    let cell = parse("| ==a **b**== c | ==d |\n|--|--|\n");
+    assert_eq!(
+        cell["tables"][0]["rows"][0],
+        json!([
+            {"text":"a b c","start":1,"end":16,"target":null,"pieces":[
+                {"text":"a ","look":["mark"]}, {"text":"b","look":["mark","strong"]}, {"text":" c","look":[]}
+            ]},
+            {"text":"==d","start":17,"end":22,"target":null}
+        ])
+    );
+}
+
+#[test]
+fn a_heading_has_a_plain_title_and_a_link_in_a_table_its_target() {
+    let doc = parse("# **海**の ==[[波|音]]== と `x`\n\n| [[海\\|波]] |\n|--|\n");
+    assert_eq!(doc["headings"][0]["plain"], "海の 音 と x");
+    assert_eq!(doc["headings"][0]["title"], "**海**の ==[[波|音]]== と `x`");
+    assert_eq!(doc["links"][1]["target"], "海");
+    assert_eq!(doc["tables"][0]["rows"][0][0]["pieces"][0]["text"], "波");
+}
+
+#[test]
+fn properties_have_names() {
+    let text = "---\ntags: [海]\ndate: 2026-01-01T09:00\nlist:\n  - a: b\n# c: d\n---\n本文: x\n";
+    assert_eq!(spans(text, "property"), ["tags", "date", "list"]);
+    assert_eq!(spans(text, "properties").len(), 1);
+    assert_eq!(
+        read(text),
+        "\ntags: [海]\ndate: 2026-01-01T09:00\nlist:\n  - a: b\n# c: d\n\n本文: x\n"
+    );
+}
+
+#[test]
 fn a_footnote_is_not_a_link_to_a_note() {
     let text = "本文[^1]と[^無い]\n\n[^1]: 脚注\n";
     let doc = parse(text);
@@ -184,7 +242,7 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
     let pieces = [
         "- ", "1. ", "> ", "  ", "\t", "\n", "\n\n", "#", " ", "**", "*", "~~", "`", "```", "|",
         "---", "|--|", "[[", "]]", "[^1]", "[^1]:", "[", "](a.md)", "![", "日本", "é", "🗻", "[ ]",
-        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x",
+        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x", "==",
     ];
     let mut seed = 7u64;
     for _ in 0..30_000 {
@@ -206,4 +264,38 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
             }
         }
     }
+}
+
+#[test]
+fn addresses_of_the_web_are_found_with_and_without_marks() {
+    let text = "[潮汐](https://example.com/tide?a=1#b) と <https://example.org>、\
+        https://ja.example.com/wiki/海_(自然)_x。次（https://example.net/a）は [[ノート]]。\n\
+        `https://code.example` file:///etc/passwd javascript:alert(1)\n\
+        [x](javascript:alert) [m](mailto:a@example.com) https://\n\n\
+        ```\nhttps://block.example\n```\n";
+    let doc = sanukite::markdown::layout_at(text, Some("日記.md"));
+    let found: Vec<_> = doc
+        .web
+        .iter()
+        .map(|web| (web.address.as_str(), &text[web.start..web.end]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "https://example.com/tide?a=1#b",
+                "[潮汐](https://example.com/tide?a=1#b)"
+            ),
+            ("https://example.org", "<https://example.org>"),
+            (
+                "https://ja.example.com/wiki/海_(自然)_x",
+                "https://ja.example.com/wiki/海_(自然)_x"
+            ),
+            ("https://example.net/a", "https://example.net/a"),
+            ("mailto:a@example.com", "[m](mailto:a@example.com)"),
+        ]
+    );
+    // Links to notes stay apart from them, and a part of an address is no tag.
+    assert_eq!(doc.links.len(), 1);
+    assert!(!doc.spans.iter().any(|s| s.kind == "tag"));
 }

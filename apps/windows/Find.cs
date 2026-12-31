@@ -10,7 +10,7 @@ namespace Sanukite.Desktop;
 
 public sealed partial class Workspace
 {
-    private bool composingFind;
+    private bool composingFind, replaced;
     private bool Finding => FindPanel?.Visibility == Visibility.Visible;
     private StringComparison FindComparison => MatchCase.IsChecked == true ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
@@ -29,9 +29,19 @@ public sealed partial class Workspace
                     composingFind = false;
                     if (input == Needle) Locate(0);
                 };
+                input.TextChanged += (_, _) => replaced = false;
             }
+            // Right after a replacement the fields have nothing of their own to take back.
+            FindPanel!.PreviewKeyDown += (_, e) =>
+            {
+                if (!replaced || composingFind || !CanEdit || PressedKey(e.Key) != new KeyChord(VirtualKey.Z, VirtualKeyModifiers.Control)) return;
+                e.Handled = true;
+                Editor.TextDocument.Undo();
+                Locate(0);
+            };
         }
         CloseCompletions();
+        replaced = false;
         FindPanel!.Visibility = Visibility.Visible;
         ReplaceToggle.IsChecked = replace;
         ReplacePanel.Visibility = Visible(replace);
@@ -113,9 +123,16 @@ public sealed partial class Workspace
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or RegexMatchTimeoutException)
         {
             FindCount.Text = ex is RegexMatchTimeoutException ? Tr("Search timed out") : Tr("Invalid regex");
-            ReplaceButton.IsEnabled = ReplaceAllButton.IsEnabled = false;
+            EnableReplace(false);
             return false;
         }
+    }
+
+    // When nothing is left to replace, the keyboard goes to the text, where Undo takes it back.
+    private void EnableReplace(bool enabled)
+    {
+        Enable(ReplaceButton, enabled, FocusEditor);
+        Enable(ReplaceAllButton, enabled, FocusEditor);
     }
 
     private void Locate(int direction, bool select = true)
@@ -137,7 +154,7 @@ public sealed partial class Workspace
                 (found, index) = (last, hits);
             return true;
         })) return;
-        ReplaceButton.IsEnabled = ReplaceAllButton.IsEnabled = hits > 0;
+        EnableReplace(hits > 0);
         if (hits == 0)
         {
             FindCount.Text = term.Length == 0 ? "" : Tr("No results");
@@ -147,7 +164,7 @@ public sealed partial class Workspace
         if (select)
         {
             selection.SetRange(found.At, found.At + found.Length);
-            selection.ScrollIntoView(PointOptions.Start);
+            ShowPlace(found.At, Aim.Show, 0.25);
         }
         FindCount.Text = $"{index} / {hits}";
     }
@@ -184,7 +201,7 @@ public sealed partial class Workspace
             Locate(0);
             return;
         }
-        if (tooLarge) { Message(Tr("The replacement is too large.")); return; }
+        if (tooLarge) { Message(Tr("The replacement is too large."), InfoBarSeverity.Warning); return; }
         if (all)
         {
             var changed = output.Append(text, copyFrom, text.Length - copyFrom).ToString();
@@ -194,7 +211,7 @@ public sealed partial class Workspace
         }
         if (Encoding.UTF8.GetByteCount(text.AsSpan(0,start)) + (long)Encoding.UTF8.GetByteCount(value)
             + Encoding.UTF8.GetByteCount(text.AsSpan(end)) > maxBytes)
-        { Message(Tr("The replacement is too large.")); return; }
+        { Message(Tr("The replacement is too large."), InfoBarSeverity.Warning); return; }
         doc.BeginUndoGroup();
         try
         {
@@ -203,6 +220,7 @@ public sealed partial class Workspace
             selection.SetRange(caret, caret);
         }
         finally { doc.EndUndoGroup(); }
+        replaced = true;
         Locate(0);
     }
 }

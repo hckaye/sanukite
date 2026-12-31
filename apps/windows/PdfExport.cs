@@ -19,7 +19,7 @@ public sealed partial class Workspace
         if (current == null && path == null) return;
         var owner = vault;
         string note = path ?? current!.Path;
-        Message(Tr("Exporting…"));
+        Message(Tr("Exporting…"), stays: true);
         PdfFile made;
         try { made = await MakePdf(owner, note, note == current?.Path ? Source() : null); }
         finally { if (!closed && Notice != null) Notice.IsOpen = false; }

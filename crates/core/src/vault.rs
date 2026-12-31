@@ -259,7 +259,7 @@ impl Vault {
                 for e in fs::read_dir(&p)? {
                     let name = e?.file_name();
                     if name != part && key(&name.to_string_lossy()) == key(part) {
-                        bail!(crate::t("This name is already in use."))
+                        bail!(crate::t("That name is already in use."))
                     }
                 }
             }
@@ -390,6 +390,22 @@ impl Vault {
     }
     // Resolve a link target to an attachment. "./" marks an exact Vault path, as produced
     // for Markdown links. A bare wiki name may live in any folder and has to be unique.
+    /// Where a new attachment goes. The same file is not stored twice, and another file of that
+    /// name keeps it: the new one gets a number.
+    fn attachment_name(&self, path: &str, bytes: &[u8]) -> Result<String> {
+        let (stem, ending) = path.rsplit_once('.').unwrap_or((path, ""));
+        for number in 1..1000 {
+            let name = match (number, ending) {
+                (1, _) => path.to_owned(),
+                (_, "") => format!("{stem} {number}"),
+                _ => format!("{stem} {number}.{ending}"),
+            };
+            if self.bytes(&name)?.is_none_or(|old| old == bytes) {
+                return Ok(name);
+            }
+        }
+        bail!(crate::t("That name is already in use."))
+    }
     pub(crate) fn attachment(&self, target: &str) -> Result<String> {
         let whole = target.trim();
         let name = if allowed(whole) {
@@ -600,6 +616,10 @@ impl Vault {
         }
         let old = self.bytes(path)?;
         ensure!(
+            old.is_some() || version.is_empty() || data.is_none(),
+            crate::t("The file is no longer in its folder.")
+        );
+        ensure!(
             rev(old.as_deref()) == version,
             crate::t("The file changed. Compare the two versions.")
         );
@@ -736,7 +756,7 @@ impl Vault {
         let version = || field(r, "version");
         match op {
             "exportVault" => self.export(field(r, "directory")?),
-            "list" => Ok(json!(self.files(r["includeAttachments"] != true)?)),
+            "list" => self.ordered_files(r["includeAttachments"] != true, r["sort"].as_str()),
             "bookmarks" | "setBookmark" | "dailyNote" | "templateList" | "templateText"
             | "noteOptions" | "setNoteOptions" => self.shortcuts(op, r),
             "folders" | "createFolder" | "deleteFolder" | "moveFolder" => self.folder_op(op, r),
@@ -745,6 +765,7 @@ impl Vault {
                 let _guard = self.lock()?;
                 self.read_note(p()?, true)
             }
+            "checkName" => Ok(json!(self.name_problem(p()?, r["from"].as_str()))),
             "movedFrom" => Ok(json!(self.from)),
             "missingNotes" => self.missing_notes(),
             "missingNote" => self.missing_note(p()?, None),
@@ -815,6 +836,7 @@ impl Vault {
                     return self.note(to);
                 }
                 self.commit(p()?, version()?, None, true)?;
+                self.move_history(p()?, to, version()?)?;
                 self.move_shortcuts(p()?, to)?;
                 let mut renamed = self.note(to)?;
                 if suggest {
@@ -893,8 +915,15 @@ impl Vault {
                 ensure!(!note_path(p()?), crate::t("Select an attachment."));
                 let bytes =
                     base64::engine::general_purpose::STANDARD.decode(field(r, "base64")?)?;
-                self.commit(p()?, "", Some(&bytes), true)?;
-                Ok(json!({"path":p()?}))
+                let path = if r["number"] == true {
+                    self.attachment_name(p()?, &bytes)?
+                } else {
+                    p()?.to_owned()
+                };
+                if self.bytes(&path)?.as_deref() != Some(&bytes) {
+                    self.commit(&path, "", Some(&bytes), true)?;
+                }
+                Ok(json!({"path":path}))
             }
             _ => bail!(crate::tr!("Unsupported action: {0}", op)),
         }

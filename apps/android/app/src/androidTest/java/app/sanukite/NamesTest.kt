@@ -85,13 +85,14 @@ class NamesTest {
                         children(node).any(::scroll)
                 val found = mutableSetOf<String>()
                 fun complete() = expected.all { word -> found.any { word in it } }
-                val end = System.nanoTime() + 15_000_000_000L
+                // The list of commands is long.
+                val start = System.nanoTime()
                 do {
                     instrumentation.waitForIdleSync()
                     Thread.sleep(500)
                     found += read()
-                } while (!complete() && System.nanoTime() < end - 10_000_000_000L)
-                while (!complete() && System.nanoTime() < end && automation.rootInActiveWindow?.let(::scroll) == true) {
+                } while (!complete() && System.nanoTime() - start < 5_000_000_000L)
+                while (!complete() && System.nanoTime() - start < 60_000_000_000L && automation.rootInActiveWindow?.let(::scroll) == true) {
                     Thread.sleep(500)
                     found += read()
                 }
@@ -115,7 +116,7 @@ class NamesTest {
             until("the note") { onMain { desk.note.path == "$name/一覧.md" && desk.structure.links.isNotEmpty() } }
 
             val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 800
-            look("window", tr(if (wide) "Toggle sidebar" else "Files"), tr("Commands"), tr("Markdown body"),
+            look("window", tr(if (wide) "Sidebar" else "Notes"), tr("Commands"), tr("Markdown body"),
                 tr("Back"), tr("Search"), tr("New note"), tr("Outline and links"), tr("Settings"))
             onMain { desk.refreshLibrary() }
             until("the new folder") { onMain { !desk.indexing && name in desk.folderPaths } }
@@ -130,18 +131,27 @@ class NamesTest {
                 if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
                 automation.rootInActiveWindow?.let(::openMenu) == true
             }
-            look("NOTE MENU", tr("Open"), tr("Add bookmark"), tr("Duplicate"), tr("Copy path"), tr("Rename"),
-                tr("Move to"), tr("Delete"))
+            look("NOTE MENU", tr("Open"), tr("Add bookmark"), tr("Duplicate"), tr("Copy path"), tr("Rename…"),
+                tr("Move to…"), tr("Delete…"))
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             onMain { desk.search("") }
-            panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧.md"))
-            panel(Panel.SETTINGS, tr("Language"), tr("Text font"), tr("Font size"), tr("Continue lists"))
+            panel(Panel.OPEN, tr("Note name or alias"), "次の例")
+            panel(Panel.TABS, tr("New note"), tr("Close {0}", "$name/一覧"))
+            panel(Panel.SETTINGS, tr("Language"), tr("Text font"), tr("Font size"), tr("Continue lists on Enter"))
             panel(Panel.OUTLINE, "見出しの例", "次の例")
-            panel(Panel.COMMANDS, tr("Search commands"), tr("Rename"), tr("Insert attachment"),
-                tr("Insert template"), tr("Open today’s note"), tr("Bookmarks"))
+            panel(Panel.SHORTCUTS, tr("Search shortcuts"), "Ctrl+N")
+            panel(Panel.ABOUT, tr("Manual"), tr("Licences of the parts"), tr("Keyboard shortcuts"))
+            panel(Panel.LICENCES, tr("Close"))
+            panel(Panel.AGENT, tr("New chat"), tr("AI settings"), tr("Message"), tr("Send"))
+            panel(Panel.AI, tr("Endpoint URL"), tr("API key (optional)"), tr("Model ID"), tr("Fetch models"), tr("Save"))
+            panel(Panel.COMMANDS, tr("Search commands"), tr("New tab"), tr("Open today’s note"), tr("Bookmarks"),
+                tr("Insert template…"), tr("Unlinked mentions"), tr("Next match"), tr("Horizontal line"), tr("Insert link"),
+                tr("Attach file…"), tr("Add photo…"), tr("Toggle task"), tr("Save"), tr("Rename…"), tr("Copy path"),
+                tr("Delete…"), tr("All open tabs"), tr("Reading view"), tr("Default text size"), tr("Switch vault…"),
+                tr("Sync and conflicts"), tr("Approval history"), tr("AI settings"), tr("About Sanukite"))
             // Other tests leave Vaults behind.
             onMain { desk.vaults = listOf(desk.vaultName) }
-            panel(Panel.VAULT, tr("New vault"), tr("Import a copy"), tr("HTML apps and sources"))
+            panel(Panel.VAULT, tr("New vault…"), tr("Import a copy"), tr("HTML apps and source"), tr("Sync and conflicts"))
             panel(Panel.SYNC, tr("Scan QR code"), tr("Invitation code"), tr("PIN (if required)"))
 
             // A command runs only from the panel that offers it.
@@ -153,7 +163,7 @@ class NamesTest {
             until("the end of the command") { onMain { !desk.busy } }
             onMain { desk.openReview(false) }
             until("the list of proposals") { onMain { desk.panel == Panel.REVIEW && desk.reviewItems.isNotEmpty() } }
-            look("REVIEW", tr("Select {0}", "$name/一覧.md"), tr("Approve selected"), tr("Select or clear all"))
+            look("REVIEW", tr("Select {0}", "$name/一覧"), tr("Approve selected"), tr("Select or clear all"))
             until("the checked proposals") { onMain { !desk.busy } }
             onMain { desk.selectAllProposals(); desk.processReview("reject") }
             until("the rejection") { onMain { !desk.busy } }

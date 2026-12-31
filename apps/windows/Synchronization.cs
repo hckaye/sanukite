@@ -32,6 +32,8 @@ public sealed partial class Workspace
     private bool syncing, awaitingReview;
     private string? lastSyncError;
     private bool retryHelps;
+    // Something waits for a person: a conflict, a draft or a sign-in.
+    private bool syncNeedsHelp;
     private static readonly Dictionary<string,string> Providers = new()
     {
         ["Dropbox"] = "dropbox", ["GitHub"] = "github", ["OneDrive"] = "onedrive",
@@ -52,11 +54,11 @@ public sealed partial class Workspace
             Message(Tr("Open a vault to sync notes."));
             return;
         }
-        if (blockedReason != null || waitingExternal != null) { await Drafts(); return; }
+        if (blockedReason != null || waitingExternal != null) { await Versions(); return; }
         if (syncing) { Message(Tr("Syncing…")); return; }
         if (session.Peer == null)
         {
-            string[] choices = [Tr("This device only"), Tr("OS sync folder"), Tr("Connect to Sanukite Server"), ..Providers.Keys];
+            string[] choices = [Tr("On this device"), Tr("OS sync folder"), Tr("Connect to Sanukite Server"), ..Providers.Keys];
             if (OperatorFile != null) choices = [..choices, Official];
             var selected = await Pick(Tr("Choose a sync service"), choices);
             if (selected == null) return;
@@ -78,12 +80,12 @@ public sealed partial class Workspace
             }
             else if (Providers.TryGetValue(selected, out var provider))
             {
-                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select This device only."));
+                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select “On this device”."));
                 await ConnectProvider(selected, provider);
             }
             else if (selected == choices[2])
             {
-                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select This device only."));
+                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select “On this device”."));
                 var invite = new PasswordBox { Header = Tr("Invitation link") };
                 var destination = Label("");
                 destination.Visibility = Visibility.Collapsed;
@@ -146,11 +148,11 @@ public sealed partial class Workspace
         awaitingReview = status.Review;
         if (session.Provider == Official && vault.GetCredentials() is string managed)
         {
-            var actions = new List<string> { Tr("Storage and sync"), Tr("Subscription and storage") };
-            if (!status.Review) actions.Add(Tr("Delete older versions…"));
+            var actions = new List<string> { Tr("Sync"), Tr("Subscription and storage") };
+            if (!status.Review) actions.Add(Tr("Delete old versions…"));
             var menu = await Pick(Official, [.. actions]);
             if (menu == null) return;
-            if (menu == Tr("Delete older versions…"))
+            if (menu == Tr("Delete old versions…"))
             {
                 await CleanUpCloudHistory(selectedVault);
                 return;
@@ -162,7 +164,7 @@ public sealed partial class Workspace
                 return;
             }
         }
-        var decision = await Ask(Tr("Storage and sync"), QueueView(status), status.Review ? Tr("Review") : Tr("Sync now"),
+        var decision = await Ask(Tr("Sync"), QueueView(status), status.Review ? Tr("Review") : Tr("Sync now"),
             status.Conflicts > 0 ? Tr("Resolve conflicts") : status.Missing > 0 ? Tr("Needs attention") : Tr("Disconnect"), Tr("Close"));
         if (decision == ContentDialogResult.Primary)
         {
@@ -191,7 +193,7 @@ public sealed partial class Workspace
         }
         if (status.Missing > 0)
         {
-            if (!await Confirm(deletion, Label(Tr("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.")), Tr("Delete"))) return;
+            if (!await Confirm(deletion, Label(Tr("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history.")), Tr("Delete"), final: true)) return;
             await selectedVault.Run("deleteMissing", new() { ["count"] = status.Missing });
             await Synchronize();
         }
@@ -203,7 +205,7 @@ public sealed partial class Workspace
             vault.SetCredentials(null);
             session.Peer = null;
             session.Provider = null;
-            awaitingReview = false;
+            awaitingReview = syncNeedsHelp = false;
             syncLabel = State.Text = Tr("Saved");
             lastSyncError = null;
             ToolTipService.SetToolTip(State, null);
@@ -228,9 +230,9 @@ public sealed partial class Workspace
         if (recovery.Length == 0)
         {
             recovery = (await vault.Call<CloudKey>("officialKey")).Key;
-            if (!await Confirm(Tr("Save your recovery key"), Column(
+            if (!await Confirm(Tr("Save recovery key"), Column(
                 Label(Tr("For new vaults only. Losing this key and all your devices makes recovery impossible.")),
-                Body(Tr("Recovery key"), recovery)), Tr("I saved the key"))) return;
+                Body(Tr("Recovery key"), recovery)), Tr("I saved the key"), final: true)) return;
         }
         Token? token;
         if (qr.IsChecked == true) token = await DeviceLogin(settings!);
@@ -245,15 +247,15 @@ public sealed partial class Workspace
         string number = slot.SelectedItem.ToString()!;
         var binding = await vault.Call<Pairing>("officialConnect", new() { ["endpoint"] = endpoint, ["token"] = token.Access, ["vault"] = number, ["key"] = recovery, ["review"] = true });
         vault.SetCredentials(JsonSerializer.Serialize(new Managed(binding.Credentials, endpoint,recovery,number,token.Refresh,token.Access), WireJson.Default.Managed));
-        session.Peer = $"{endpoint}  ·  Vault {number}";
+        session.Peer = Tr("{0}  ·  Vault {1}", endpoint, number);
         session.Provider = Official;
         prefs.Persist();
     }
     private Task<Token?> DeviceLogin(JsonNode settings)
     {
         var owner = vault;
-        var preparing = Column(Label(Tr("Getting QR code…")), new ProgressBar { IsIndeterminate = true });
-        return WaitForLogin(Tr("QR sign-in"), preparing, async (dialog, cancel) =>
+        var preparing = Column(Label(Tr("Loading QR code…")), new ProgressBar { IsIndeterminate = true });
+        return WaitForLogin(Tr("Sign in with a QR code"), preparing, async (dialog, cancel) =>
         {
             var step = await owner.Call<JsonElement>("oidcDeviceBegin", new() { ["settings"] = settings }, cancel);
             cancel.ThrowIfCancellationRequested();
@@ -264,7 +266,7 @@ public sealed partial class Workspace
             cancel.ThrowIfCancellationRequested();
             var expires = DateTimeOffset.FromUnixTimeSeconds(step.GetProperty("expires").GetInt64()).ToLocalTime();
             dialog.Content = Column(new Image { Source = bitmap, Width = 248, Height = 248 },
-                Label(Tr("Scan with another device and verify the URL and code before approving.")),
+                Label(Tr("Scan with another device. Check the URL and code before approving.")),
                 Label(step.GetProperty("url").GetString()!),
                 Label(Tr("{0}  ·  Expires at {1}", step.GetProperty("user_code").GetString(), expires.ToString("T"))));
             while (true)
@@ -324,7 +326,7 @@ public sealed partial class Workspace
                 await OpenStripe((await vault.Call<PaymentUrl>("officialManage", new() { ["endpoint"] = endpoint, ["token"] = token })).Url);
                 return false;
             case var optionDelete when optionDelete == delete:
-                if (!await Confirm(Tr("Delete account"), Label(Tr("All vaults in Sanukite Sync will be permanently deleted. Local copies remain. Cancel store subscriptions separately.")), Tr("Request deletion"))) return false;
+                if (!await Confirm(Tr("Delete account"), Label(Tr("All vaults in Sanukite Sync will be permanently deleted. Local copies remain. Cancel store subscriptions separately.")), Tr("Request deletion"), final: true)) return false;
                 await vault.Run("officialDelete", new() { ["endpoint"] = endpoint, ["token"] = token, ["account"] = profile.Account });
                 if (linked)
                 {
@@ -428,7 +430,7 @@ public sealed partial class Workspace
         var destination = new TextBox { Header = provider switch
         {
             "github" => Tr("Private repository (owner/name)"),
-            "dropbox" or "onedrive" => Tr("Sync folder"),
+            "dropbox" or "onedrive" => Tr("Sync folder name"),
             _ => Tr("Sync folder ID")
         }};
         var broker = new TextBox { Header = Tr("Token endpoint (HTTPS, if required)") };
@@ -502,14 +504,14 @@ public sealed partial class Workspace
         var plan = await owner.Call<HistorySize>("officialHistoryPreview", new() { ["credentials"] = credentials });
         if (!Valid()) return;
         if (plan.Count == 0) { Message(Tr("No older versions")); return; }
-        if (!await Confirm(Tr("Delete older versions?"), Label(Tr(
-            "Delete {0} older versions ({1} bytes) from “{2}” in Sanukite Sync? Current files and local history will be kept. This cannot be undone.",
-            plan.Count.ToString("N0"), plan.Bytes.ToString("N0"), owner.Name)), Tr("Delete")) || !Valid()) return;
+        if (!await Confirm(Tr("Delete old versions?"), Label(Tr(
+            "Delete the older versions ({0}, {1} bytes) from “{2}” in Sanukite Sync? Current files and local history will be kept. This cannot be undone.",
+            plan.Count.ToString("N0"), plan.Bytes.ToString("N0"), owner.Name)), Tr("Delete"), final: true) || !Valid()) return;
         var result = await owner.Call<HistorySize>("officialHistoryCleanup", new()
         {
             ["credentials"] = credentials, ["count"] = plan.Count, ["bytes"] = plan.Bytes, ["through"] = plan.Through
         });
-        if (owner == vault) Message(Tr("Deleted {0} older versions", result.Count.ToString("N0")), InfoBarSeverity.Success);
+        if (owner == vault) Message(Tr("Deleted older versions: {0}", result.Count.ToString("N0")), InfoBarSeverity.Success);
     }
 
     private string SavedCredentials() => vault.GetCredentials() ?? throw new IOException(Tr("Check your credentials."));
@@ -528,6 +530,18 @@ public sealed partial class Workspace
             key = SyncKey();
             return await Request();
         }
+    }
+
+    // The words, a sign and the name of the button all tell the state. The colour only repeats it.
+    private void ShowState()
+    {
+        string text = State.Text;
+        bool trouble = blockedReason != null || waitingExternal != null || text == Tr("Cannot save") || text == ReviewLabel ||
+            syncNeedsHelp && text == syncLabel;
+        StateIcon.Glyph = trouble ? "\uE7BA" : text == Tr("Editing") ? "\uE70F" :
+            text == Tr("Saved") || text == Tr("Synced") || text == Tr("Draft saved") ? "\uE73E" : "\uE72C";
+        StateIcon.Foreground = Themed(trouble ? "WarningBrush" : "JadeBrush");
+        AutomationProperties.SetName(SyncButton, text == "" ? Tr("Sync") : Tr("Sync: {0}", text));
     }
 
     private async Task Synchronize()
@@ -549,15 +563,17 @@ public sealed partial class Workspace
             if (session.Provider == null && !closed) Guard(() => WatchChanges(vault, SyncKey()));
             syncLabel = result.Conflicts > 0 ? Tr("Conflicts: {0}", result.Conflicts) :
                 result.Drafts > 0 ? Tr("Drafts: {0}", result.Drafts) :
-                result.Pending > 0 ? Tr("Pending: {0}", result.Pending) :
+                result.Pending > 0 ? Tr("Waiting to send: {0}", result.Pending) :
                 result.Held > 0 ? Tr("Needs attention") : Tr("Synced");
+            syncNeedsHelp = result.Conflicts > 0 || result.Drafts > 0 || result.Held > 0;
             if (result.Received > 0) { rescan = true; ScheduleCheck(); }
         }
         catch (Exception ex)
         {
             lastSyncError = ex.Message;
             retryHelps = ex is TemporaryException;
-            syncLabel = retryHelps ? Tr("Pending · Retrying") : Tr("Needs attention");
+            syncNeedsHelp = !retryHelps;
+            syncLabel = retryHelps ? Tr("Waiting to send") : ex is UnauthorizedAccessException ? Tr("Sign in again") : Tr("Needs attention");
         }
         finally
         {
@@ -569,7 +585,7 @@ public sealed partial class Workspace
     }
 
     /// <summary>The marks say which side a line is from, and the colours repeat it.</summary>
-    private static UIElement Differences(Comparison compare)
+    private StackPanel DifferenceRows(Comparison compare)
     {
         var lines = new StackPanel();
         foreach (var row in compare.Rows)
@@ -577,7 +593,7 @@ public sealed partial class Workspace
             var text = new TextBlock
             {
                 Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + row.Text,
-                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Padding = new Thickness(6, 1, 6, 1),
+                TextWrapping = TextWrapping.Wrap, Padding = new Thickness(6, 1, 6, 1),
                 Opacity = row.Kind == "gap" ? .7 : 1
             };
             lines.Children.Add(new Border
@@ -585,15 +601,33 @@ public sealed partial class Workspace
                 Child = text,
                 Background = row.Kind switch
                 {
-                    "local" => new SolidColorBrush(Windows.UI.Color.FromArgb(60, 214, 120, 30)),
-                    "remote" => new SolidColorBrush(Windows.UI.Color.FromArgb(60, 40, 140, 220)),
+                    "local" => Themed("RemovedLineBrush"),
+                    "remote" => Themed("AddedLineBrush"),
                     _ => null
                 }
             });
         }
-        var view = new ScrollViewer { Content = lines, MaxHeight = 260 };
+        return lines;
+    }
+    private UIElement Differences(Comparison compare)
+    {
+        var view = LineView(DifferenceRows(compare));
+        view.MaxHeight = 260;
+        return compare.Rows.Length == 0 ? view : Column(Label(compare.Legend ?? ""), view);
+    }
+    // The lines take no focus of their own, so the area around them scrolls with the keys.
+    private static ScrollViewer LineView(UIElement lines)
+    {
+        var view = new ScrollViewer { Content = lines, IsTabStop = true };
         AutomationProperties.SetName(view, Tr("Differences"));
-        return compare.Rows.Length == 0 ? view : Column(Label(compare.Legend), view);
+        return view;
+    }
+    // What a proposal or an earlier version changes, with the number of lines above.
+    private StackPanel ChangedLines(Comparison compare)
+    {
+        var lines = DifferenceRows(compare);
+        lines.Children.Insert(0, Subheading(compare.Summary));
+        return lines;
     }
 
     private async Task KeepAllConflicts(string title, Conflict[] entries)
@@ -611,15 +645,16 @@ public sealed partial class Workspace
         var entries = await vault.Call<Conflict[]>("conflicts");
         var all = Tr("Keep both for all ({0})", entries.Length);
         var paths = entries.Select(r => r.Path);
-        var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray());
+        var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray(),
+            choice => choice == all ? (all, "") : NoteRow(choice));
         if (path == null) return;
         if (path == all) { await KeepAllConflicts(all, entries); return; }
         var item = entries.First(c => c.Path == path);
         var left = Body(Tr("This device"), item.Local ?? Tr("(deleted)"));
-        var right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)"));
+        var right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)"));
         var labels = item.Choices.Select(value => value switch
         {
-            "both" => Tr("Keep both"), "local" => Tr("Local version"), "remote" => Tr("Remote version"), _ => Tr("Merge manually")
+            "both" => Tr("Keep both"), "local" => Tr("Use this device's"), "remote" => Tr("Use the synced one"), _ => Tr("Merge by hand")
         }).ToArray();
         var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = Tr("Keep") };
         var content = item.Compare is { } compare
@@ -627,10 +662,10 @@ public sealed partial class Workspace
                 new Expander { Header = Tr("Full text"), Content = Column(left, right), HorizontalAlignment = HorizontalAlignment.Stretch,
                     HorizontalContentAlignment = HorizontalAlignment.Stretch }, choices)
             : Column(left, right, choices);
-        if (!await Confirm(path, content, Tr("Next"))) return;
+        if (!await Confirm(NoteTitle(path), content, Tr("Next"))) return;
         string choice = item.Choices[choices.SelectedIndex];
         var manual = Body(Tr("Merged text"), item.Local ?? item.Remote ?? "", true);
-        if (choice == "manual" && !await Confirm(Tr("Merge manually"), Column(right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
+        if (choice == "manual" && !await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
         if (choice is "local" or "remote" && !await Confirm(Tr("Use this version?"), Label(Tr("This replaces the other version.")), Tr("Use this version"))) return;
         await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") });
         if (current?.Path == path)

@@ -85,13 +85,13 @@ class SyncDetails(data: JSONObject) {
             "update" -> tr("Update")
             "delete" -> tr("Delete")
             "download" -> tr("Download")
-            else -> tr("Change")
+            else -> tr("Changes")
         }
         val reason = when (data.getString("reason")) {
-            "pending" -> tr("Pending upload")
+            "pending" -> tr("Waiting to send")
             "conflict" -> tr("Conflict")
             "draft" -> tr("Draft pending review")
-            else -> tr("Needs review")
+            else -> tr("Needs attention")
         }
         private val note = data.optString("note")
         // A file that sync leaves out has an explanation from the core in place of an operation.
@@ -129,7 +129,7 @@ class SyncDetails(data: JSONObject) {
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Volume(tr("Device · {0}", d.title()), result.localCount, result.localBytes)
-                        Volume(tr("Destination"), result.remoteCount, result.remoteBytes)
+                        Volume(tr("Sync destination"), result.remoteCount, result.remoteBytes)
                         if (d.provider == "official") Text(tr("Includes encrypted data and deletion records."),
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -138,7 +138,7 @@ class SyncDetails(data: JSONObject) {
                     Text(tr("Matching names ({0})", result.overlap), style = MaterialTheme.typography.titleSmall)
                     Text(tr("Files with the same path but different contents will be kept as conflicts."))
                 }
-                result.samples.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                result.samples.forEach { Text(noteName(it), style = MaterialTheme.typography.bodyMedium) }
                 if (result.overlap > result.samples.size) Text(tr("{0} more", result.overlap - result.samples.size))
             } else if (failed) {
                 Text(tr("Couldn’t load files. Check your connection and sign-in."), color = MaterialTheme.colorScheme.error)
@@ -146,7 +146,6 @@ class SyncDetails(data: JSONObject) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(tr("Checking files…"))
             }
-            if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
             if (failed || result != null) TextButton({
                 d.problem = ""
                 preview = null
@@ -208,7 +207,7 @@ class SyncDetails(data: JSONObject) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
                     items(state.items) { item ->
                         Column(Modifier.padding(vertical = 8.dp)) {
-                            Text(item.path, style = MaterialTheme.typography.bodyMedium)
+                            Text(noteName(item.path), style = MaterialTheme.typography.bodyMedium)
                             Text(item.summary + "　" + Formatter.formatShortFileSize(context, item.bytes),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

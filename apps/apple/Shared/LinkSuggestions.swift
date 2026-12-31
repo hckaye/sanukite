@@ -9,6 +9,15 @@ func suggestionPlace(line: CGRect, list: CGSize, in room: CGSize, gap: CGFloat =
     return CGRect(x: x, y: under ? line.maxY + gap : line.minY - gap - height, width: min(list.width, room.width), height: height)
 }
 
+extension LinkCandidate {
+    /// A link can come before its note. A click on it makes the note.
+    init?(newNote typed: String) {
+        let name = typed.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !name.contains("#") else { return nil }
+        self.init(insert: name, label: tr("Link to a new note: {0}", name), detail: "", kind: "new")
+    }
+}
+
 /// The names that fit the text after "[[", next to the caret. The editor keeps the focus and the keyboard.
 struct LinkSuggestions: View {
     @ObservedObject var desk: Desk
@@ -24,7 +33,7 @@ struct LinkSuggestions: View {
                 let place = suggestionPlace(line: line, list: size, in: area.size)
                 list.frame(width: place.width, height: place.height)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.muted.opacity(0.7)) }
                     .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
                     .offset(x: place.minX, y: place.minY)
             }
@@ -42,18 +51,18 @@ struct LinkSuggestions: View {
                                 Spacer(minLength: 0)
                                 // The folder or the note tells candidates of the same name apart.
                                 if !item.detail.isEmpty {
-                                    Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: item.detail).font(.caption).foregroundStyle(.muted)
                                         .lineLimit(1).truncationMode(.middle)
                                 }
                             }
                             .padding(.horizontal, 10)
                             .frame(maxWidth: .infinity, minHeight: row, maxHeight: row)
-                            .background(active ? Color.accentColor.opacity(0.18) : .clear,
+                            .background(active ? Color.jade.opacity(0.18) : .clear,
                                         in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(item.insert)
+                        .help(item.insert == item.label || item.kind == "new" ? "" : item.insert)
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }.padding(4)

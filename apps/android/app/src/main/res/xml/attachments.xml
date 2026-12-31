@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only files below the local Vaults and a finished PDF can be granted to a viewer, one URI at a time. -->
+<!-- Only files below the local Vaults and a finished PDF can be granted to a viewer, one URI at a time.
+     The camera app writes its photo into the folder of its own. -->
 <paths>
     <files-path name="vaults" path="vaults/" />
     <cache-path name="pdf" path="pdf/" />
+    <cache-path name="camera" path="camera/" />
 </paths>

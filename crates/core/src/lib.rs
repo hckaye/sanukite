@@ -8,6 +8,7 @@ use std::{
 mod apps;
 mod cloud;
 mod commands;
+pub mod editing;
 pub mod i18n;
 use i18n::t;
 mod fonts;
@@ -16,6 +17,7 @@ mod isolate;
 mod login;
 pub mod markdown;
 mod math;
+pub mod order;
 mod pdf;
 mod sync;
 mod vault;
@@ -30,9 +32,7 @@ pub use isolate::sandbox_fault;
 pub fn app_guide() -> String {
     apps::guide()
 }
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod agents;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use agents::ai_endpoint;
 pub use vault::{Vault, state_home};
 uniffi::setup_scaffolding!();
@@ -47,7 +47,9 @@ fn id() -> String {
 }
 
 pub fn execute(r: &Value) -> Result<Value> {
-    i18n::with_language(r, || dispatch(r).map_err(i18n::localize))
+    i18n::with_language(r, || {
+        dispatch(r).map_err(|error| i18n::localize(plain(error)))
+    })
 }
 
 fn dispatch(r: &Value) -> Result<Value> {
@@ -60,7 +62,12 @@ fn dispatch(r: &Value) -> Result<Value> {
             ))?);
         }
         "setProperty" => return markdown::metadata::edit(r),
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "compare" => {
+            return Ok(sync::compare::change(
+                field(r, "before")?,
+                field(r, "after")?,
+            ));
+        }
         "agentOptions" => return agents::menu(r),
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),
         "inspectInvite" => {
@@ -95,6 +102,17 @@ fn dispatch(r: &Value) -> Result<Value> {
         "oidcRefresh" => return Ok(sanukite_providers::oidc_refresh(field(r, "refresh")?)?),
         _ => (),
     }
+    if op == "edit" {
+        // The lines around the caret, before and after a key or a command. Null leaves the key
+        // to the client.
+        let lines = serde_json::from_value(r["lines"].clone())?;
+        let tab = r["tab"].as_u64().unwrap_or(4) as usize;
+        return Ok(serde_json::to_value(editing::edit(
+            field(r, "action")?,
+            &lines,
+            tab,
+        ))?);
+    }
     if op == "parse" {
         return Ok(serde_json::to_value(markdown::layout_at(
             field(r, "text")?,
@@ -102,7 +120,6 @@ fn dispatch(r: &Value) -> Result<Value> {
         ))?);
     }
     let v = Vault::open(r)?;
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if op.starts_with("agent") {
         return agents::dispatch(v, op, r);
     }
@@ -129,13 +146,37 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialHistoryPreview"
         | "officialHistoryCleanup" => v.sync_ops(op, r),
         "index" | "backlinks" | "linkedMentions" | "mentions" | "noteEmbeds" | "resolve"
-        | "newLinkPath" | "search" | "searchPage" | "aliases" | "renamePreview"
-        | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
+        | "newLinkPath" | "missingLinks" | "search" | "searchPage" | "aliases"
+        | "renamePreview" | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
         "exportPdf" => v.export_pdf(r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),
         _ => v.local_ops(op, r),
     }
+}
+
+/// What the system says about a file, in words that tell what to do. Anything that an operation
+/// already explained keeps its own words.
+fn plain(error: anyhow::Error) -> anyhow::Error {
+    use std::io::ErrorKind as Kind;
+    let kind = match error.downcast_ref::<std::io::Error>() {
+        Some(system) if system.to_string() == error.to_string() => Some(system.kind()),
+        _ => match error.downcast_ref::<rusqlite::Error>() {
+            Some(rusqlite::Error::SqliteFailure(system, _)) => match system.code {
+                rusqlite::ErrorCode::DiskFull => Some(Kind::StorageFull),
+                rusqlite::ErrorCode::ReadOnly => Some(Kind::ReadOnlyFilesystem),
+                _ => None,
+            },
+            _ => None,
+        },
+    };
+    let words = match kind {
+        Some(Kind::PermissionDenied) => t("You have no permission to change or open this file."),
+        Some(Kind::ReadOnlyFilesystem) => t("This place can only be read."),
+        Some(Kind::StorageFull | Kind::QuotaExceeded) => t("There is no space left."),
+        _ => return error,
+    };
+    error.context(words)
 }
 
 fn failure(error: &anyhow::Error) -> Option<&'static str> {
@@ -247,6 +288,21 @@ mod tests {
     use super::*;
     use sanukite_providers::Error as Provider;
     use sanukite_transport::Error as Server;
+
+    #[test]
+    fn a_full_or_locked_place_is_told_in_plain_words() {
+        use std::io::{Error, ErrorKind};
+        let said = |error: anyhow::Error| super::plain(error).to_string();
+        let full = said(Error::from(ErrorKind::StorageFull).into());
+        assert_eq!(full, crate::t("There is no space left."));
+        let locked = said(Error::from(ErrorKind::PermissionDenied).into());
+        assert_eq!(
+            locked,
+            crate::t("You have no permission to change or open this file.")
+        );
+        let told = anyhow::Error::from(Error::from(ErrorKind::PermissionDenied)).context("x");
+        assert_eq!(said(told), "x");
+    }
 
     #[test]
     fn only_what_passes_by_itself_is_called_temporary() {

@@ -23,12 +23,13 @@ import java.util.Locale
 class PdfFile(val name: String, val file: File, val pages: Int, val missing: List<String>, val unknown: String)
 
 /** The core writes the PDF. [picture] reads what only the codecs of Android can read. */
-internal fun Bridge.exportPdf(path: String, text: String?, font: String, cache: File,
+internal fun Bridge.exportPdf(path: String, text: String?, font: String, code: String, cache: File,
                               picture: (String) -> Bitmap?): PdfFile {
     val base = buildList<Pair<String, Any>> {
         add("path" to path)
         if (text != null) add("text" to text)
         if (font.isNotBlank()) add("font" to font)
+        if (code.isNotBlank()) add("codeFont" to code)
         if (Locale.getDefault().country in setOf("US", "CA", "MX")) add("paper" to "letter")
     }
     var made = obj("exportPdf", *base.toTypedArray())
@@ -55,7 +56,7 @@ internal fun Bridge.exportPdf(path: String, text: String?, font: String, cache: 
     AlertDialog(onDismissRequest = { d.pdf = null }, title = { Text(pdf.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("{0} pages", pdf.pages))
+                Text(tr("Pages: {0}", pdf.pages))
                 if (pdf.missing.isNotEmpty()) Text(tr("Not in the PDF: {0}", pdf.missing.joinToString(", ")))
                 if (pdf.unknown.isNotEmpty()) Text(tr("No font on this device has some of the characters."))
             }

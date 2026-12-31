@@ -25,7 +25,10 @@ impl Vault {
                     Err(_) => (),
                 }
             }
-            folders.sort();
+            folders.sort_by(|a, b| crate::order::compare(a, b));
+            if request["sort"] == "nameDescending" {
+                folders.reverse();
+            }
             return Ok(json!(folders));
         }
         let path = field(request, "path")?;
@@ -154,6 +157,29 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
+    /// The versions of a note and the run of typing it is in go with it.
+    fn take_history(tx: &Transaction<'_>, old: &str, new: &str) -> Result<()> {
+        for table in ["history", "typing"] {
+            tx.execute(
+                &format!("UPDATE OR REPLACE {table} SET path=?2 WHERE path=?1"),
+                params![old, new],
+            )?;
+        }
+        Ok(())
+    }
+    /// The same for one note with a new name. What its old name held last is what the note says
+    /// now, so it is no earlier version.
+    pub(super) fn move_history(&self, old: &str, new: &str, version: &str) -> Result<()> {
+        let tx = writing(&self.db)?;
+        tx.execute(
+            "DELETE FROM history WHERE rowid=(SELECT max(rowid) FROM history WHERE path=?1)
+            AND version=?2",
+            params![old, version],
+        )?;
+        Self::take_history(&tx, old, new)?;
+        tx.commit()?;
+        Ok(())
+    }
     fn settle_move(
         tx: &Transaction<'_>,
         old: &str,
@@ -163,15 +189,7 @@ impl Vault {
     ) -> Result<()> {
         // Another note can have had the new name. Its last copy goes to the history first.
         Self::record_external_change(tx, new, &body)?;
-        // The versions of a note and the run of typing it is in go with it.
-        tx.execute(
-            "UPDATE history SET path=?2 WHERE path=?1",
-            params![old, new],
-        )?;
-        tx.execute(
-            "UPDATE OR REPLACE typing SET path=?2 WHERE path=?1",
-            params![old, new],
-        )?;
+        Self::take_history(tx, old, new)?;
         let linked = tx.prepare("SELECT 1 FROM sync_meta")?.exists([])?;
         let tracked: Option<Option<Vec<u8>>> = tx
             .query_row("SELECT body FROM outbox WHERE path=?", [old], |r| r.get(0))

@@ -215,7 +215,7 @@ impl Ui {
             .title(if history {
                 t("Undo approval")
             } else {
-                t("Changes")
+                t("Suggested changes")
             })
             .default_width(940)
             .default_height(610)

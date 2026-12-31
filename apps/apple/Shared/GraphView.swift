@@ -39,7 +39,7 @@ struct GraphView: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Picker(tr("Graph View"), selection: $local) {
+                Picker(tr("Graph"), selection: $local) {
                     Text(tr("Vault")).tag(false)
                     Text(tr("Current Note")).tag(true)
                 }
@@ -47,7 +47,7 @@ struct GraphView: View {
                 Menu {
                     Toggle(tr("Include Unlinked Notes"), isOn: $orphans)
                     if local {
-                        Picker(tr("Link Depth"), selection: $depth) {
+                        Picker(tr("Depth"), selection: $depth) {
                             ForEach(1...5, id: \.self) { Text(String($0)).tag($0) }
                         }
                     }
@@ -56,7 +56,7 @@ struct GraphView: View {
                 }
                 .labelStyle(.iconOnly).fixedSize()
                 Button { listing.toggle() } label: {
-                    Label(listing ? tr("Graph View") : tr("List"), systemImage: listing ? "point.3.connected.trianglepath.dotted" : "list.bullet")
+                    Label(listing ? tr("Graph") : tr("List"), systemImage: listing ? "point.3.connected.trianglepath.dotted" : "list.bullet")
                 }
                 .labelStyle(.iconOnly)
             }
@@ -68,9 +68,8 @@ struct GraphView: View {
                         List(graph.nodes) { node in
                             Button { desk.go(node.path) } label: {
                                 HStack {
-                                    Text(verbatim: node.path).lineLimit(2)
-                                    Spacer()
-                                    Text(verbatim: String(node.degree)).foregroundStyle(.secondary)
+                                    EntryName(node.path)
+                                    Text(verbatim: String(node.degree)).foregroundStyle(.muted)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
@@ -79,7 +78,7 @@ struct GraphView: View {
                             .id(request)
                     }
                 } else if !loading {
-                    Text(tr("No results")).foregroundStyle(.secondary)
+                    EmptyLine(tr("No results"))
                 } else { Color.clear }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,7 +86,7 @@ struct GraphView: View {
             .overlay { if loading { ProgressView() } }
             if let graph, graph.truncated {
                 Text(tr("Showing {0} notes. Refine the search to see others.", graph.nodes.count))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.muted)
             }
         }
         .padding()
@@ -135,7 +134,7 @@ private struct GraphCanvas: View {
                             link.move(to: points[edge.source])
                             link.addLine(to: points[edge.target])
                             let highlighted = hovered == edge.source || hovered == edge.target
-                            context.stroke(link, with: .color(highlighted ? .teal : .secondary.opacity(0.4)),
+                            context.stroke(link, with: .color(highlighted ? Color.jade : Color.muted.opacity(0.7)),
                                            lineWidth: highlighted ? 2 : 1)
                         }
                     }.accessibilityHidden(true)
@@ -191,7 +190,7 @@ private struct GraphCanvas: View {
         let diameter = min(24, 9 + 3 * CGFloat(max(node.degree, 0)).squareRoot())
         return Button { open(node.path) } label: {
             Circle()
-                .fill(active ? Color.teal : Color.secondary)
+                .fill(active ? Color.jade : Color.muted)
                 .frame(width: diameter, height: diameter)
                 .overlay(alignment: .bottom) {
                     if active || CGFloat(graph.nodes.count) <= 25 * scale {
@@ -203,9 +202,9 @@ private struct GraphCanvas: View {
                 .frame(width: 30, height: 30).contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: node.path))
-        .accessibilityValue(tr("{0} links", node.degree))
-        .help(node.path)
+        .accessibilityLabel(Text(verbatim: VaultEntry(file: node.path).shown))
+        .accessibilityValue(tr("Links: {0}", node.degree))
+        .help(VaultEntry(file: node.path).shown)
         .onHover { inside in
             if inside { hovered = index }
             else if hovered == index { hovered = nil }

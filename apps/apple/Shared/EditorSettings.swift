@@ -62,29 +62,78 @@ struct NoteTypography: Equatable, Codable {
 
     // Both native editors and the reading pane share the same TextKit attributes.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
-                          reading: Bool, embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
-                          formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil }) -> [NSAttributedString.Key: Any] {
+                          reading: Bool, live: LiveReveal? = nil,
+                          embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
+                          formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil },
+                          picture: (NoteLink, CGFloat) -> NotePicture.State? = { _, _ in nil },
+                          note: (NoteLink) -> NoteEmbed? = { _ in nil }) -> [NSAttributedString.Key: Any] {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
         #if os(iOS)
-        let foreground = UIColor.label, accent = UIColor.systemTeal
+        let foreground = UIColor.label, accent = Look.jade
         #else
-        let foreground = NSColor.textColor, accent = NSColor.systemTeal
+        let foreground = NSColor.textColor, accent = Look.jade
         #endif
         let defaults: [NSAttributedString.Key: Any] = [
             .font: body, .paragraphStyle: paragraph, .foregroundColor: foreground
         ]
+        let text = storage.mutableString
+        var marks = reading ? nil : live.map { LiveMarks($0) }
+        // The blocks that the caret does not touch are drawn. One that looks as it did is left alone, so that a word
+        // somewhere else does not measure a table again.
+        var drawn: [LiveBlock] = [], kept: [NSRange] = [], tables: [NSRange] = [], notes: [Int: NoteEmbed] = [:]
+        func stamp(_ block: LiveBlock) -> FoldedBlock.Stamp {
+            FoldedBlock.Stamp(typography: self, points: body.pointSize, room: width, missing: markdown?.missing ?? [],
+                              note: notes[block.start], source: text.substring(with: block.range), last: block.end + 1 >= text.length)
+        }
+        if let live, marks != nil {
+            for block in markdown?.drawable(in: window) ?? [] where block.end <= storage.length && !live.opens(block) {
+                if case .properties = block.kind { continue }
+                if case .note(let index) = block.kind, let link = markdown?.links[index] {
+                    guard let found = note(link) else { continue }
+                    notes[block.start] = found
+                }
+                if ReadingLayout.stays(block, in: storage, stamp: { stamp(block) }) { kept.append(text.paragraphRange(for: block.range)) }
+                else {
+                    drawn.append(block)
+                    if case .table = block.kind { tables.append(block.range) }
+                }
+            }
+        }
+        // The properties are drawn while nobody writes in them, and stay plain text otherwise.
+        let head = markdown?.properties.flatMap { NSIntersectionRange($0, window).length > 0 && NSMaxRange($0) <= storage.length ? $0 : nil }
+        let headDrawn = head.map { reading || live?.shows($0) == false } ?? false
+        var properties: [NSRange] = []
+        let quoted = embeds.map(\.range)
+        func inside(_ ranges: [NSRange], _ range: NSRange) -> Bool {
+            let after = ranges.firstPlace { $0.location > range.location }
+            return after > 0 && NSMaxRange(range) <= NSMaxRange(ranges[after - 1])
+        }
         storage.beginEditing()
         defer { storage.endEditing() }
-        storage.setAttributes(defaults, range: window)
+        var clean = window.location
+        for range in kept {
+            if range.location > clean { storage.setAttributes(defaults, range: NSRange(location: clean, length: range.location - clean)) }
+            clean = max(clean, NSMaxRange(range))
+        }
+        if clean < NSMaxRange(window) { storage.setAttributes(defaults, range: NSRange(location: clean, length: NSMaxRange(window) - clean)) }
         var fonts: [String: NoteFont] = [:]
         var markers: [NSRange] = []
+        var names: [NSRange] = []
         var rules: [NSRange] = []
         markdown?.styles(in: window, reading: reading) { kind, range in
-            if reading {
-                Self.markers(kind: kind, range: range, text: storage.mutableString) { markers.append($0) }
+            if inside(kept, range) { return }
+            if let head, NSLocationInRange(range.location, head) {
+                if kind == "property" { properties.append(range) }
+                return
             }
+            // A cell shows a link by its name, as the reading view does.
+            if inside(tables, range) { Self.markers(kind: kind, range: range, text: text) { names.append($0) } }
+            if reading {
+                Self.markers(kind: kind, range: range, text: text) { markers.append($0) }
+            }
+            marks?.add(kind, range)
             switch kind {
             case "heading1", "heading2", "heading3", "heading4", "heading5", "heading6", "strong", "italic", "code":
                 if fonts[kind] == nil {
@@ -101,41 +150,134 @@ struct NoteTypography: Equatable, Codable {
             case "hidden" where reading: markers.append(range)
             case _ where reading && ReadingLayout.kinds.contains(kind):
                 ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
-            case "callout-title" where reading:
+            case "callout-title" where reading || marks != nil:
                 ReadingLayout.title(at: range, to: storage, face: emphasis(body, bold: true))
-            case _ where reading && CalloutMarks.color(kind) != nil:
+            case _ where (reading || marks != nil) && CalloutMarks.color(kind) != nil:
                 ReadingLayout.callout(kind, at: range, to: storage, foreground: foreground)
-            case _ where reading && CodeColors.all[kind] != nil:
+            case _ where (reading || marks != nil) && CodeColors.all[kind] != nil:
                 if let color = CodeColors.all[kind] { storage.addAttribute(.foregroundColor, value: color, range: range) }
+            case "footnote" where marks?.reveal.shows(range) == false:
+                ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
+            // A quote and a block of code look the same on every line, also on the one with the caret.
+            case "quote" where marks != nil, "block" where marks != nil:
+                ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
             case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
+            case "mark": storage.addAttribute(.marked, value: true, range: range)
             case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
             case "link", "tag", "quote", "task": storage.addAttribute(.foregroundColor, value: accent, range: range)
             default: break
             }
         }
+        if let markdown, !markdown.missing.isEmpty {
+            let first = markdown.links.firstPlace { $0.end > window.location }
+            for link in markdown.links[first...] {
+                guard link.start < NSMaxRange(window) else { break }
+                guard markdown.missing.contains(link.target), link.end <= storage.length else { continue }
+                let place = NSIntersectionRange(window, NSRange(location: link.start, length: link.end - link.start))
+                if place.length > 0, !inside(kept, place) { storage.addAttributes([.foregroundColor: Look.muted, .underlineStyle: 1], range: place) }
+            }
+        }
+        marks?.finish(in: text)
+        if let marks {
+            markers = marks.hidden + names
+            rules = marks.rules
+            for range in marks.clear {
+                storage.addAttribute(.foregroundColor, value: foreground.withAlphaComponent(0), range: range)
+            }
+            for range in marks.bullets { ReadingLayout.apply("bullet", at: range, to: storage, base: paragraph, accent: accent) }
+            for range in marks.boxes { ReadingLayout.apply("task", at: range, to: storage, base: paragraph, accent: accent) }
+        }
+        if let head, headDrawn,
+           let line = ReadingLayout.properties(head, names: properties, in: window, storage: storage, clear: hidden(foreground)) { rules.append(line) }
         // Keep the exact source offsets for selection, search, and link hit tests.
         // A switch back to editing restores the normal attributes in one pass.
         if !markers.isEmpty {
             let attributes = hidden(foreground)
             for range in markers { storage.addAttributes(attributes, range: range) }
         }
+        func style(at place: Int) -> NSParagraphStyle {
+            storage.attribute(.paragraphStyle, at: place, effectiveRange: nil) as? NSParagraphStyle ?? paragraph
+        }
+        // The text of another note is narrower.
+        func margin(at place: Int) -> CGFloat {
+            inside(quoted, NSRange(location: place, length: 0)) ? ReadingLayout.inset + ReadingLayout.outset : 0
+        }
+        func space(at place: Int) -> CGFloat { max(80, (width > 0 ? width : 600) - style(at: place).headIndent - margin(at: place)) }
+        // How wide the picture is on the page, or nil while it is not there.
+        func drawFormula(_ item: NoteFormula) -> CGFloat? {
+            let scale: CGFloat = item.heading == 0 ? 1 : item.heading == 1 ? 1.65 : 1.24, room = space(at: item.start)
+            guard let picture = formula(item, body.pointSize * 1.12 * scale, room) else { return nil }
+            ReadingLayout.draw(item, picture, to: storage, room: room, clear: hidden(foreground))
+            return min(room, picture.size.width)
+        }
+        func drawPicture(_ link: NoteLink) -> CGFloat? {
+            let place = NSRange(location: link.start, length: link.end - link.start)
+            let wanted = Markdown.pictureWidth(text.substring(with: place) as NSString)
+            let room = min(NotePicture.widest, space(at: link.start), wanted ?? .infinity)
+            guard let state = picture(link, room) else { return nil }
+            // Live preview leaves the source of a picture that cannot be read.
+            if !reading, case .unreadable = state { return nil }
+            ReadingLayout.draw(link, state, to: storage, room: room, exact: wanted != nil, clear: hidden(foreground),
+                               name: [.font: body, .foregroundColor: accent, .underlineStyle: 1])
+            return (storage.attribute(.picture, at: link.start, effectiveRange: nil) as? PlacedPicture)?.attachment.bounds.width
+        }
         if reading {
             for table in markdown?.tables ?? [] where NSIntersectionRange(window, NSRange(location: table.start, length: table.end - table.start)).length > 0 {
-                ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent, width: width)
+                ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent,
+                                   width: max(0, width - margin(at: table.start)))
             }
             for item in markdown?.math ?? [] where item.end <= storage.length {
                 let place = NSRange(location: item.start, length: item.end - item.start)
                 // A long note paints a part at a time. A formula is drawn only as a whole.
-                guard NSIntersectionRange(window, place).length == place.length else { continue }
-                let scale: CGFloat = item.heading == 0 ? 1 : item.heading == 1 ? 1.65 : 1.24
-                let indent = (storage.attribute(.paragraphStyle, at: item.start, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
-                let room = max(80, (width > 0 ? width : 600) - indent)
-                if let picture = formula(item, body.pointSize * 1.12 * scale, room) {
-                    ReadingLayout.draw(item, picture, to: storage, room: room, clear: hidden(foreground))
-                }
+                if NSIntersectionRange(window, place).length == place.length { _ = drawFormula(item) }
             }
-            let breadth = max(width, 120)
+            for link in markdown?.pictures(in: text) ?? [] {
+                let place = NSRange(location: link.start, length: link.end - link.start)
+                if NSIntersectionRange(window, place).length == place.length { _ = drawPicture(link) }
+            }
+        }
+        if let markdown {
+            let line = (body.ascender - body.descender).rounded(.up)
+            for block in drawn {
+                var folded: FoldedBlock?
+                switch block.kind {
+                case .table(let index):
+                    let base = style(at: block.start)
+                    if let table = ReadingLayout.draw(markdown.tables[index], in: window, storage: storage, base: base, accent: accent,
+                                                      width: width > 0 ? width - base.headIndent : 0, wrapping: true) {
+                        folded = FoldedBlock(alone: true, line: line, columns: table.columns, cells: table.cells, stamp: stamp(block))
+                    }
+                case .formula(let index):
+                    folded = drawFormula(markdown.math[index]).map { FoldedBlock(alone: block.alone, breadth: $0, line: line) }
+                case .picture(let index):
+                    folded = drawPicture(markdown.links[index]).map { FoldedBlock(alone: block.alone, breadth: $0, line: line) }
+                case .note:
+                    guard let found = notes[block.start] else { continue }
+                    // The name as a link, and below it the text as the reading view shows it.
+                    let title: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: accent, .underlineStyle: 1, .paragraphStyle: paragraph]
+                    let base = style(at: block.start), room = space(at: block.start)
+                    let words = NSMutableAttributedString(string: NoteEmbed.name(text.substring(with: block.range)) + "\n", attributes: title)
+                    let page = NSTextStorage(string: found.shown), all = NSRange(location: 0, length: page.length)
+                    _ = apply(to: page, in: all, markdown: found.looks, reading: true,
+                              width: room - ReadingLayout.inset - ReadingLayout.outset, formula: formula, picture: picture)
+                    ReadingLayout.embed(all, in: page, accent: accent)
+                    words.append(GlyphParagraphs.shown(page, in: all) ?? page)
+                    ReadingLayout.groundMarked(words)
+                    let size = CGSize(width: room, height: LineDrawing.height(of: words, width: room))
+                    let card = LineDrawing([LineDrawing.Piece(text: words, area: CGRect(origin: .zero, size: size))], size: size)
+                    ReadingLayout.place(card, at: block.range, base: base, storage: storage, clear: hidden(foreground))
+                    // Formulas and pictures come later than the text, so a note with some is drawn again each time.
+                    folded = FoldedBlock(alone: true, line: line, stamp: found.waits ? nil : stamp(block))
+                case .properties: continue
+                }
+                guard let folded else { continue }
+                storage.addAttribute(.folded, value: folded, range: block.range)
+                if block.alone { ReadingLayout.keepLastLine(after: block.range, plain: defaults, storage: storage) }
+            }
+        }
+        if !rules.isEmpty {
             for rule in rules {
+                let breadth = max(width - margin(at: rule.location), 120)
                 // A thin line of the background, as wide as the text.
                 let flat = NSMutableParagraphStyle()
                 flat.paragraphSpacingBefore = 9
@@ -148,20 +290,9 @@ struct NoteTypography: Equatable, Codable {
                 storage.addAttribute(.kern, value: breadth - 4, range: NSRange(location: rule.location, length: 1))
             }
         }
-        if !embeds.isEmpty {
-            let inset = NSMutableParagraphStyle()
-            inset.lineSpacing = paragraph.lineSpacing
-            inset.firstLineHeadIndent = 14
-            inset.headIndent = 14
-            inset.tailIndent = -8
-            var attributes = defaults
-            attributes[.paragraphStyle] = inset
-            attributes[.backgroundColor] = accent.withAlphaComponent(0.09)
-            for block in embeds {
-                let body = NSRange(location: block.range.location + 1, length: block.range.length - 1)
-                let visible = NSIntersectionRange(window, body)
-                if visible.length > 0 { storage.setAttributes(attributes, range: visible) }
-            }
+        for block in embeds {
+            let visible = NSIntersectionRange(window, NSRange(location: block.range.location + 1, length: block.range.length - 1))
+            if visible.length > 0 { ReadingLayout.embed(visible, in: storage, accent: accent) }
         }
         return defaults
     }
@@ -212,7 +343,6 @@ struct NoteTypography: Equatable, Codable {
 
 @MainActor final class EditorPreferences: ObservableObject {
     #if os(macOS)
-    let assistantPanels = NSHashTable<AssistantPanel>.weakObjects()
     var configureOnLaunch = false
     #endif
     enum Theme: String, CaseIterable {
@@ -221,7 +351,7 @@ struct NoteTypography: Equatable, Codable {
             switch self { case .system: return nil; case .light: return .light; case .dark: return .dark }
         }
         var title: String {
-            switch self { case .system: return tr("System"); case .light: return tr("Light"); case .dark: return tr("Dark") }
+            switch self { case .system: return tr("System Default"); case .light: return tr("Light"); case .dark: return tr("Dark") }
         }
     }
     private let defaults: UserDefaults
@@ -234,218 +364,46 @@ struct NoteTypography: Equatable, Codable {
     @Published var typography: NoteTypography {
         didSet { defaults.set(try? JSONEncoder().encode(typography), forKey: "typography") }
     }
+    @Published var writing: WritingChoices {
+        didSet { if writing != oldValue { writing.save(to: defaults) } }
+    }
+    /// The keys that a person changed, by the English name of their commands. They stay on this device.
+    @Published var keys: [String: KeyChord] {
+        didSet { if keys != oldValue { defaults.set(try? JSONEncoder().encode(keys), forKey: "shortcuts") } }
+    }
+    /// The list of the keys waits for one, which must not call its command.
+    @Published var recordingKey = false
+    #if os(macOS)
+    /// The desk of the window that had the keyboard last, for the settings of its vault.
+    @Published var front: Desk?
+    #endif
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        writing = WritingChoices(defaults)
+        keys = Shortcuts.read(defaults)
         language = AppLanguage(rawValue: defaults.string(forKey: AppLanguage.key) ?? "") ?? .system
         theme = Theme(rawValue: defaults.string(forKey: "theme") ?? "") ?? .system
         typography = defaults.data(forKey: "typography").flatMap {
             try? JSONDecoder().decode(NoteTypography.self, from: $0)
         } ?? NoteTypography()
     }
+    static let textSizes = 10...40
+    /// The widest line where the width of lines is limited: about 38 letters of Japanese.
+    var column: CGFloat? { writing.limitsWidth ? typography.font.pointSize * 38 : nil }
+    /// Makes the text of the notes larger or smaller, or gives it the default size for 0.
+    func resizeText(_ steps: Int, telling desk: Desk?) {
+        let wanted = steps == 0 ? NoteTypography().size : typography.size + steps
+        let size = min(max(wanted, Self.textSizes.lowerBound), Self.textSizes.upperBound)
+        if size != typography.size { typography.size = size }
+        desk?.inform(tr("Text Size: {0}", size))
+    }
+    /// The name of a font, or nothing for the one of the system.
+    func family(_ role: FontRole) -> Binding<String> {
+        Binding(get: { (role == .text ? self.typography.family : self.typography.codeFamily) ?? "" }, set: { name in
+            if role == .text { self.typography.family = name } else { self.typography.codeFamily = name.isEmpty ? nil : name }
+        })
+    }
     var locale: Locale {
         language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)
-    }
-}
-
-struct EditorSettings: View {
-    var desk: Desk? = nil
-    @EnvironmentObject private var preferences: EditorPreferences
-    @State private var fontRole: FontRole?
-    @State private var search = ""
-    private let defaults = NoteTypography()
-
-    private enum FontRole: String, Identifiable {
-        case text = "Text Font", code = "Code Font"
-        var id: String { rawValue }
-        var fallback: String { self == .text ? tr("System Font") : tr("System Monospaced Font") }
-    }
-
-    private func family(_ role: FontRole) -> Binding<String> {
-        if role == .text { return $preferences.typography.family }
-        return Binding(get: { preferences.typography.codeFamily ?? "" },
-                       set: { preferences.typography.codeFamily = $0.isEmpty ? nil : $0 })
-    }
-
-    private func matches(_ keys: String...) -> Bool {
-        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return term.isEmpty || keys.contains { $0.localizedCaseInsensitiveContains(term) || tr($0).localizedCaseInsensitiveContains(term) }
-    }
-
-    var body: some View {
-        let general = matches("General", "Appearance", "Language")
-        let editor = matches("Editor", "Text Font", "Code Font", "Font Size · {0} pt", "Line Spacing · {0} pt", "Reset Typography")
-        #if os(macOS)
-        let other = matches("AI Panel", "OpenAI-compatible API", "API Settings")
-        #else
-        let other = matches("Vaults", "Manage Vaults", "Sync Settings", "Remove Ads or Restore Purchase")
-        #endif
-        VStack(spacing: 0) {
-            TextField(tr("Search Settings"), text: $search)
-                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
-                .padding(.horizontal).padding(.vertical, 8)
-            Form {
-                if general { generalSection }
-                if editor { editorSection }
-                #if os(macOS)
-                if other { Section(tr("AI Panel")) { APISettingsButton() } }
-                #else
-                if let desk, other {
-                    Section(tr("Vaults")) {
-                        if matches("Vaults", "Manage Vaults") { Button(tr("Manage Vaults")) { desk.present(.vault) } }
-                        if matches("Vaults", "Sync Settings") { Button(tr("Sync Settings")) { desk.present(.sync) } }
-                        if matches("Remove Ads or Restore Purchase") {
-                            Button(tr("Remove Ads or Restore Purchase")) { desk.present(.ads) }
-                        }
-                    }
-                }
-                #endif
-                if !general && !editor && !other { Text(tr("No results")).foregroundStyle(.secondary) }
-            }.formStyle(.grouped)
-        }
-        .sheet(item: $fontRole) { role in
-            FontPicker(title: tr(role.rawValue), defaultName: role.fallback, family: family(role))
-        }
-    }
-
-    private var generalSection: some View {
-        Section(tr("General")) {
-            if matches("General", "Language") {
-                HStack {
-                    Picker(tr("Language"), selection: $preferences.language) {
-                        ForEach(AppLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    reset(tr("Language"), preferences.language != .system) { preferences.language = .system }
-                }
-            }
-            if matches("General", "Appearance") {
-                HStack {
-                    Picker(tr("Appearance"), selection: $preferences.theme) {
-                        ForEach(EditorPreferences.Theme.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    reset(tr("Appearance"), preferences.theme != .system) { preferences.theme = .system }
-                }
-            }
-        }
-    }
-
-    private var editorSection: some View {
-        Section(tr("Editor")) {
-            if matches("Editor", "Text Font") { fontRow(.text) }
-            if matches("Editor", "Code Font") { fontRow(.code) }
-            if matches("Editor", "Font Size · {0} pt") {
-                HStack {
-                    Stepper(tr("Font Size · {0} pt", preferences.typography.size),
-                            value: $preferences.typography.size, in: 10...40)
-                    reset(tr("Font Size"), preferences.typography.size != defaults.size) {
-                        preferences.typography.size = defaults.size
-                    }
-                }
-            }
-            if matches("Editor", "Line Spacing · {0} pt") {
-                HStack {
-                    Stepper(tr("Line Spacing · {0} pt", preferences.typography.spacing),
-                            value: $preferences.typography.spacing, in: 0...18)
-                    reset(tr("Line Spacing"), preferences.typography.spacing != defaults.spacing) {
-                        preferences.typography.spacing = defaults.spacing
-                    }
-                }
-            }
-            VStack(alignment: .leading) {
-                Text(verbatim: tr("Aa Bb Cc · 0123\nThe quick brown fox"))
-                    .font(Font(preferences.typography.font))
-                    .lineSpacing(CGFloat(preferences.typography.spacing))
-                Text(verbatim: "let n = 123").font(Font(preferences.typography.codeFont))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 6)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(tr("Font Preview"))
-            if preferences.typography != defaults {
-                Button(tr("Reset Typography")) { preferences.typography = defaults }
-            }
-        }
-    }
-
-    private func fontRow(_ role: FontRole) -> some View {
-        let name = family(role)
-        let title = tr(role.rawValue)
-        let current = name.wrappedValue.isEmpty ? role.fallback : name.wrappedValue
-        let identifier = role == .text ? "editor.font" : "editor.codeFont"
-        let restore = reset(title, !name.wrappedValue.isEmpty) { name.wrappedValue = "" }
-        #if os(iOS)
-        return HStack {
-            Button { fontRole = role } label: {
-                HStack {
-                    Text(title)
-                    Spacer()
-                    Text(verbatim: current).foregroundStyle(.tint).lineLimit(1)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier(identifier)
-            restore
-        }
-        #else
-        return LabeledContent(title) {
-            Button(current) { fontRole = role }
-                .buttonStyle(.borderless).lineLimit(1)
-                .accessibilityIdentifier(identifier)
-            restore
-        }
-        #endif
-    }
-
-    @ViewBuilder private func reset(_ name: String, _ changed: Bool, _ action: @escaping () -> Void) -> some View {
-        if changed {
-            Button(action: action) { Image(systemName: "arrow.counterclockwise") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(tr("Reset {0}", name)).help(tr("Reset {0}", name))
-        }
-    }
-}
-
-private struct FontPicker: View {
-    let title: String
-    let defaultName: String
-    @Binding var family: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
-    @State private var families: [String] = []
-    var body: some View {
-        NavigationStack {
-            List {
-                if search.isEmpty { row("") }
-                ForEach(families.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) },
-                        id: \.self) { row($0) }
-            }
-            .navigationTitle(title)
-            .searchable(text: $search, prompt: Text(tr("Search Fonts")))
-            .onAppear { families = NoteTypography.families }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(tr("Cancel")) { dismiss() }.accessibilityIdentifier("fontList.cancel")
-                }
-            }
-        }
-        #if os(macOS)
-        .frame(width: 400, height: 460)
-        #endif
-    }
-    private func row(_ name: String) -> some View {
-        Button {
-            family = name
-            dismiss()
-        } label: {
-            HStack {
-                Text(name.isEmpty ? defaultName : name)
-                Spacer()
-                if !name.isEmpty { Text(verbatim: "Aa").font(.custom(name, size: 18)) }
-                if name == family { Image(systemName: "checkmark").foregroundStyle(.tint) }
-            }.contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(name == family ? .isSelected : [])
     }
 }

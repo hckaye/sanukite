@@ -72,7 +72,7 @@ internal fun ColumnScope.PropertiesPanel(d: Desk, editor: NativeEditor) {
             Icon(Icons.Default.Add, null)
             Text(tr("Add property"))
         }
-        if (fields.orEmpty().isEmpty() && !writable) Text(tr("No properties"))
+        if (fields.orEmpty().isEmpty() && !writable) EmptyPlace(tr("No properties"))
         LazyColumn(Modifier.weight(1f)) {
             items(fields.orEmpty()) { field ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
@@ -106,7 +106,7 @@ private fun PropertyDialog(d: Desk, editor: NativeEditor, source: PropertySource
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val changed = tr("The note changed. Reopen properties.")
+    val changed = tr("The note changed. Reopen its properties.")
     fun submit() {
         if (saving) return
         val property = if (removing) original ?: return else NoteProperty(name.trim(), kind, value)

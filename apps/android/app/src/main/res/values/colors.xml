@@ -1,6 +1,8 @@
 <resources>
-    <color name="quick_note_surface">#F8F8F4</color>
-    <color name="quick_note_text">#176451</color>
-    <color name="quick_note_button">#176451</color>
+    <color name="page">#FFFEFC</color>
+    <color name="accent">#057253</color>
+    <color name="quick_note_surface">#F7F6F2</color>
+    <color name="quick_note_text">#057253</color>
+    <color name="quick_note_button">#057253</color>
     <color name="quick_note_on_button">#FFFFFF</color>
 </resources>

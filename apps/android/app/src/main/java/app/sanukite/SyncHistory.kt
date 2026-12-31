@@ -51,7 +51,7 @@ internal fun ClearSyncHistory(d: Desk, available: Boolean) {
                 Text(old.name, style = MaterialTheme.typography.titleMedium)
                 if (old.count > 0) {
                     Text(if (old.count == 1L) tr("1 version ({0} bytes)", number.format(old.bytes))
-                    else tr("{0} versions ({1} bytes)", number.format(old.count), number.format(old.bytes)))
+                    else tr("Versions: {0} ({1} bytes)", number.format(old.count), number.format(old.bytes)))
                     Text(tr("Only older versions stored on the sync server for this vault will be deleted. Current files and local history will remain. This can’t be undone."))
                 }
             }
@@ -61,7 +61,7 @@ internal fun ClearSyncHistory(d: Desk, available: Boolean) {
                 Text(tr("Delete permanently"), color = MaterialTheme.colorScheme.error)
             }
         }, dismissButton = {
-            if (old.count > 0) TextButton({ preview = null }) { Text(tr("Cancel")) }
+            if (old.count > 0) TextButton({ preview = null }, Modifier.takesEnter()) { Text(tr("Cancel")) }
         })
 }
 
@@ -87,21 +87,19 @@ fun ColumnScope.MissingNotes(d: Desk) {
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Text(tr("Deleted and moved notes"), style = MaterialTheme.typography.titleLarge)
-    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+    Text(tr("Restore deleted notes"), style = MaterialTheme.typography.titleLarge)
     if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (path == null) {
-        if (names.isEmpty() && d.problem.isEmpty()) Text(tr("No notes to restore"))
-        LazyColumn(Modifier.weight(1f)) {
-            items(names, key = { it }) { name ->
-                TextButton({ path = name }, Modifier.fillMaxWidth()) { Text(name) }
-            }
+        if (names.isEmpty() && d.problem.isEmpty())
+            EmptyPlace(tr("No deleted notes. The notes that you delete can be restored here."), Modifier.weight(1f).fillMaxWidth())
+        else LazyColumn(Modifier.weight(1f)) {
+            items(names, key = { it }) { name -> Item(Entry(name).title, Entry(name).parent) { path = name } }
         }
     } else {
         if (note != null) {
-            Text(note.path, style = MaterialTheme.typography.titleMedium)
+            Text(noteName(note.path), style = MaterialTheme.typography.titleMedium)
             if (!d.external) Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
             TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
             fun work(action: suspend () -> Unit) {
@@ -120,7 +118,8 @@ fun ColumnScope.MissingNotes(d: Desk) {
             warning?.let { text ->
                 AlertDialog(onDismissRequest = { warning = null }, title = { Text(tr("Erase for good?")) },
                     text = { Text(text) },
-                    dismissButton = { TextButton({ warning = null }) { Text(tr("Cancel")) } },
+                    // This is final, so Enter does not do it.
+                    dismissButton = { TextButton({ warning = null }, Modifier.takesEnter()) { Text(tr("Cancel")) } },
                     confirmButton = { TextButton({
                         warning = null
                         work { erased = d.eraseMissing(note) ?: tr("Erased from this device."); path = null }
@@ -130,7 +129,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
         TextButton({ path = null }) { Text(tr("Back to list")) }
         if (note != null) LazyColumn(Modifier.weight(1f)) {
             item { SelectionContainer { Text(note.text.take(4096).ifEmpty { tr("(empty note)") }) } }
-            if (note.text.length > 4096) item { Text(tr("Preview truncated")) }
+            if (note.text.length > 4096) item { Text(tr("Partial preview")) }
         }
     }
 }
@@ -176,7 +175,7 @@ fun SyncHistory(d: Desk) {
     }
 
     Text(tr("Sanukite Sync history"), style = MaterialTheme.typography.titleLarge)
-    Text(path, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
+    Text(noteName(path), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
     val version = preview
     val retry = failed
     when {
@@ -201,11 +200,11 @@ fun SyncHistory(d: Desk) {
             TextButton({ preview = null; body = null }) { Text(tr("Back to list")) }
             if (text != null) LazyColumn {
                 item { SelectionContainer { Text(text.take(4096).ifEmpty { tr("(empty note)") }) } }
-                if (text.length > 4096) item { Text(tr("Preview truncated")) }
+                if (text.length > 4096) item { Text(tr("Partial preview")) }
             }
         }
         else -> {
-            if (entries.isEmpty() && !more) Text(tr("No synced versions"))
+            if (entries.isEmpty() && !more) EmptyPlace(tr("No synced versions"))
             LazyColumn(state = list) {
                 items(entries, key = { it.seq }) { row ->
                     val size = Formatter.formatShortFileSize(LocalContext.current, row.size)

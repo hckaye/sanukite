@@ -11,6 +11,7 @@ public partial class App : Application
     public App()
     {
         _ = RuntimeReady;
+        if (!Workspace.IsSmoke && Running.HandsOver()) Environment.Exit(0);
         // Read the last note and prepare the native editor concurrently. No
         // filesystem enumeration or network activity belongs on this path.
         resume = Task.Run(Resume.Prepare);
@@ -28,13 +29,14 @@ public partial class App : Application
         try
         {
             window = new Window();
-            window.Content = new Workspace(window, resume);
+            var workspace = new Workspace(window, resume);
+            window.Content = workspace;
             // A measurement may keep its window on the screen. The window then appears without
             // taking the keyboard from the program in use.
             if (Workspace.MeasuresVisible) window.AppWindow.Show(false);
             else
             {
-                window.Activate();
+                workspace.ShowWindow();
                 if (Workspace.IsSmoke) window.AppWindow.Hide();
             }
         }

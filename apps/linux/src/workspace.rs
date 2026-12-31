@@ -322,7 +322,7 @@ pub(crate) fn start(app: &gtk::Application) {
     speak_as(&list, t("Vault notes"));
     let pager = search::Pager::new(&rail, &list);
     let palette = button(t("Commands"), t("Commands   Ctrl+P"));
-    let changes = button(t("Changes"), t("Review AI and plugin changes"));
+    let changes = button(t("Suggested changes"), t("Review AI and plugin changes"));
     let drafts = button(t("Drafts and history"), t("Restore drafts and versions"));
     for b in [&palette, &changes, &drafts] {
         rail.append(b)

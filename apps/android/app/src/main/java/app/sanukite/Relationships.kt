@@ -3,6 +3,7 @@ package app.sanukite
 import android.graphics.Paint
 import android.graphics.RectF
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -11,6 +12,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,12 +27,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -68,7 +73,7 @@ internal class NoteGraph(val nodes: List<GraphNode>, val edges: List<Pair<Int, I
 @Composable
 internal fun PanelTitle(title: String, close: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Action(tr("Close"), Icons.Default.Close, close)
     }
 }
@@ -110,34 +115,45 @@ private fun <T : Any> ColumnScope.IndexResults(
     }
 }
 
+/** Words of another note, with those that were found in bold. */
+internal fun sentence(lead: String, name: String, tail: String) = buildAnnotatedString {
+    append(lead)
+    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(name) }
+    append(tail)
+}
+
+/** A sentence of another note. It opens the note at these words. */
+@Composable
+private fun Mention(lead: String, name: String, tail: String, open: () -> Unit) {
+    Text(sentence(lead, name, tail), Modifier.fillMaxWidth().clickable(onClick = open)
+        .heightIn(min = 48.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
+        maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @Composable
 internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
     val found = d.backlinks
     Header(tr("Backlinks ({0})", found.notes))
     found.byNote.forEach { (path, sentences) ->
-        Item(path) { checked { d.go(path) } }
-        sentences.forEach { sentence ->
-            Text(buildAnnotatedString {
-                append(sentence.lead)
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(sentence.name) }
-                append(sentence.tail)
-            }, Modifier.fillMaxWidth().clickable { checked { d.go(path, mention = sentence.hit) } }
-                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp).heightIn(min = 32.dp),
-                maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        val note = Entry(path)
+        Item(note.title, note.parent) { checked { d.go(path) } }
+        sentences.forEach { Mention(it.lead, it.name, it.tail) { checked { d.go(path, mention = it.hit) } } }
     }
     if (found.next != null) TextButton(d::moreBacklinks) { Text(tr("Show more")) }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
     if (d.note.version.isEmpty()) return
     val path = d.note.path
     var expanded by remember(d.vaultName, path) { mutableStateOf(false) }
     val state = if (expanded) tr("Expanded") else tr("Collapsed")
+    val place = remember { BringIntoViewRequester() }
+    LaunchedEffect(d.mentionsAsked) { if (d.mentionsAsked) expanded = true }
     Column {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded }
+        Row(Modifier.fillMaxWidth().bringIntoViewRequester(place).heightIn(min = 48.dp).clickable { expanded = !expanded }
             .semantics { stateDescription = state }, verticalAlignment = Alignment.CenterVertically) {
             Icon(if (expanded) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
             Text(tr("Unlinked mentions"), style = MaterialTheme.typography.titleMedium)
@@ -147,7 +163,14 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
             IndexResults(d, "", page, load = { d.mentions(path, page) }) { result ->
                 val next = page.following(result)
                 val previous = page.previous
-                if (result.items.isEmpty()) Text(tr("No matches"))
+                LaunchedEffect(d.mentionsAsked) {
+                    if (!d.mentionsAsked) return@LaunchedEffect
+                    withFrameNanos { }
+                    // More than fits, so that the title goes to the top and what was found is below it.
+                    place.bringIntoView(Rect(0f, 0f, 1f, 100_000f))
+                    d.mentionsAsked = false
+                }
+                if (result.items.isEmpty()) EmptyPlace(tr("No results"))
                 if (previous != null || next != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextButton({ previous?.let { page = it } }, enabled = previous != null) { Text(tr("Previous")) }
@@ -156,7 +179,10 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
                     }
                 }
                 result.items.forEach { hit ->
-                    Item(hit.path, hit.snippet) { checked { if (d.note.path == path) d.go(hit.path, mention = hit) } }
+                    fun open(found: Hit?) = checked { if (d.note.path == path) d.go(hit.path, mention = found) }
+                    val note = Entry(hit.path)
+                    Item(note.title, note.parent) { open(null) }
+                    if (hit.snippet.isNotBlank()) Mention(hit.lead, hit.name, hit.tail) { open(hit) }
                 }
             }
         }
@@ -169,8 +195,9 @@ internal fun ColumnScope.Tags(d: Desk) {
     PanelTitle(tr("Tags"), d::closePanel)
     SearchBox(tr("Search tags"), query) { query = it }
     IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
-        if (tags.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
-        LazyColumn(Modifier.weight(1f)) {
+        if (tags.isEmpty()) EmptyPlace(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"),
+            Modifier.weight(1f).fillMaxWidth())
+        else LazyColumn(Modifier.weight(1f)) {
             items(tags, key = { it.name }) { tag ->
                 Row(Modifier.fillMaxWidth().clickable { d.showNotes(false, "tag:#" + tag.name) }
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -193,37 +220,39 @@ internal fun GraphPanel(d: Desk) {
     // The graph owns vertical pan gestures, which would otherwise dismiss a bottom sheet.
     Dialog(onDismissRequest = d::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-                PanelTitle(tr("Graph view"), d::closePanel)
-                SearchBox(tr("Search notes"), query) { query = it }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(!local, { local = false }, label = { Text(tr("All notes")) })
-                    if (d.note.version.isNotEmpty()) {
-                        FilterChip(local, { local = true }, label = { Text(tr("Local graph")) })
+            Box(Modifier.safeDrawingPadding()) {
+                Column(Modifier.imePadding().padding(horizontal = 16.dp)) {
+                    PanelTitle(tr("Graph"), d::closePanel)
+                    SearchBox(tr("Search notes"), query) { query = it }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip(!local, { local = false }, tr("All notes"))
+                        if (d.note.version.isNotEmpty()) {
+                            Chip(local, { local = true }, tr("Current note"))
+                        }
+                        if (center == null) Chip(orphans, { orphans = !orphans }, tr("Unlinked notes"))
+                        else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
                     }
-                    if (center == null) FilterChip(orphans, { orphans = !orphans },
-                        label = { Text(tr("Unlinked notes")) })
-                    else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
-                }
-                if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
-                IndexResults(d, query, Triple(center, depth, orphans),
-                    load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
-                    if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
-                        style = MaterialTheme.typography.bodySmall)
-                    if (graph.nodes.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
-                    else {
-                        if (list) LazyColumn(Modifier.weight(1f)) {
-                            items(graph.nodes, key = { it.path }) { node ->
-                                Item(node.title, node.path) { d.go(node.path) }
+                    Problems(d)
+                    IndexResults(d, query, Triple(center, depth, orphans),
+                        load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
+                        if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (graph.nodes.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
+                        else {
+                            if (list) LazyColumn(Modifier.weight(1f)) {
+                                items(graph.nodes, key = { it.path }) { node ->
+                                    Item(node.title, Entry(node.path).parent) { d.go(node.path) }
+                                }
+                            } else GraphCanvas(graph, d.note.path) { d.go(it) }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(tr("Notes: {0} · Links: {1}", graph.nodes.size, graph.edges.size),
+                                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                             }
-                        } else GraphCanvas(graph, d.note.path) { d.go(it) }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("{0} notes · {1} links", graph.nodes.size, graph.edges.size),
-                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton({ list = !list }) { Text(if (list) tr("Graph view") else tr("List")) }
                         }
                     }
                 }
+                PassingNotices(d)
             }
         }
     }
@@ -249,7 +278,7 @@ private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (St
         graph.nodes.sortedWith(compareByDescending<GraphNode> { it.path == current }.thenByDescending { it.degree })
     }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
-    val title = tr("Graph view")
+    val title = tr("Graph")
     Canvas(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(colors.surfaceContainerLow, MaterialTheme.shapes.medium)
         .semantics { contentDescription = title }.onSizeChanged { bounds = it }
         .pointerInput(graph, bounds) {
@@ -261,7 +290,7 @@ private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (St
             }
         }) {
         val points = graph.nodes.map(::point)
-        graph.edges.forEach { (a, b) -> drawLine(colors.outlineVariant, points[a], points[b], 1.dp.toPx()) }
+        graph.edges.forEach { (a, b) -> drawLine(colors.outline, points[a], points[b], 1.dp.toPx()) }
         fun radius(node: GraphNode) = (5f + sqrt(node.degree.toFloat()).coerceAtMost(9f)).dp.toPx()
         for (node in graph.nodes) drawCircle(if (node.path == current) colors.primary else colors.secondary,
             radius(node), point(node))

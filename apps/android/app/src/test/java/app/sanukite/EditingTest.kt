@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.view.KeyEvent
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,6 +40,26 @@ class EditingTest {
         buffer.load("別の版")
         assertFalse(buffer.accept(second.revision, second.join(), false))
         assertEquals("別の版", buffer.text)
+    }
+
+    @Test fun theTextsOfTabsFollowTheirNamesAndTheOldestLeaveFirst() {
+        val texts = TabTexts(limit = 10)
+        texts.shown = "a.md"
+        texts.move("a.md", "A/a.md")
+        assertEquals("A/a.md", texts.shown)
+        texts.keep("a.md", 4, "a")
+        texts.keep("b.md", 4, "b")
+        texts.move("a.md", "c.md")
+        assertNull(texts.take("a.md"))
+        texts.keep("d.md", 4, "d")
+        assertNull("The one that was shown longest ago", texts.take("b.md"))
+        assertEquals("a", texts.take("c.md"))
+        assertNull("A text comes back once", texts.take("c.md"))
+        texts.keep("long.md", 11, "long")
+        assertNull(texts.take("long.md"))
+        texts.keep("e.md", 1, "e")
+        texts.forget("e.md")
+        assertNull(texts.take("e.md"))
     }
 
     @Test fun undoPasteAndDisjointReplacementsRetainBothUntouchedEnds() {
@@ -114,34 +135,121 @@ class EditingTest {
         assertEquals("image/png" to null, contentType("image/png"))
     }
 
-    @Test fun proposalDiffShowsOnlyTheReplacedLines() {
-        val before = "# 題\n[[旧名]] を参照\n末尾\n"
-        val after = "# 題\n[[新名]] を参照\n末尾\n"
-        assertEquals("Changes from line 2\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(before, after))
-        assertEquals("Changes from line 1\n\n+ 追加\n", replacement("同じ", "追加\n同じ"))
-        assertEquals("Changes from line 2\n\n− 削除\n", replacement("同じ\n削除\n", "同じ\n"))
-        val long = replacement("a\n".repeat(5_000), "b\n".repeat(5_000), limit = 200)
-        assertTrue(long.endsWith("… (truncated)") && long.length < 260)
+    @Test fun aVersionIsNamedByItsStateAndItsFirstWords() {
+        val dates = java.text.SimpleDateFormat("yyyy", java.util.Locale.ROOT)
+        assertEquals("Until 2026", Version("旅.md", "", until = 1_780_000_000).title(dates))
+        assertEquals("Earlier version", Version("旅.md", "").title(dates))
+        assertEquals("Not saved · 旅", Version("記録/旅.md", "", draft = "id").title(dates))
+        assertEquals("# 旅", Version("旅.md", "---\ntags: [a]\n---\n\n# 旅\n本文").start)
+        assertEquals("---", Version("旅.md", "---\n続き").start)
+        assertEquals("", Version("旅.md", "\n \n").start)
     }
 
-    @Test fun listMarkersKeepIndentationResetTasksAndStopOnEmptyLines() {
-        assertEquals("  - [ ] ", listContinuation("  - [x] 予約"))
-        assertEquals("10) ", listContinuation("9) 記録"))
-        assertEquals("", listContinuation("  * [ ] "))
-        assertNull(listContinuation("not a list"))
-        assertEquals("> 朝\n> 昼\n", formatLines("朝\n昼\n", LineStyle.QUOTE))
-        assertEquals("朝\n昼", formatLines("> 朝\n> 昼", LineStyle.QUOTE))
-        assertEquals("1. 朝\n2. 昼", formatLines("- 朝\n- 昼", LineStyle.NUMBER))
-        assertEquals("  - [ ] 朝", formatLines("  1. 朝", LineStyle.TASK))
-        assertEquals("朝\n昼", formatLines("\t朝\n    昼", LineStyle.OUTDENT))
+    @Test fun aCommandGetsTheWholeLinesOfTheSelection() {
+        fun parts(text: String, from: Int, to: Int) = touchedLines(text, from, to)
+        assertEquals(3 to EditLines("- 朝", "", "食"), parts("前\n\n- 朝食\n後", 6, 6))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0, 0))
+        assertEquals(0 to EditLines("a", "b\nc", "d"), parts("ab\ncd\ne", 1, 4))
+        // Whole lines that are selected do not take the one below with them.
+        assertEquals(0 to EditLines("", "ab\ncd", ""), parts("ab\ncd\ne", 0, 6))
+        assertEquals(6 to EditLines("", "", "e"), parts("ab\ncd\ne", 6, 6))
+    }
+
+    @Test fun enterAndTabGetTheBlockAroundTheLine() {
+        fun parts(text: String, at: Int) = touchedBlock(text, at, at)
+        assertEquals(3 to EditLines("- a\n- ", "", "b\n- c"), parts("前\n\n- a\n- b\n- c\n \n後", 9))
+        assertEquals(0 to EditLines("a\n", "", ""), parts("a\n", 2))
+        assertEquals(1 to EditLines("", "", "a"), parts("\na", 1))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0))
+        assertEquals(0 to EditLines("", "", ""), parts("\n\n", 0))
+        assertEquals(1 to EditLines("", "", ""), parts("\n\n", 1))
+    }
+
+    @Test fun enterAsksTheCoreOnlyInListsAndQuotes() {
+        for (line in listOf("- 牛乳", "  * a", "+ x", "9. 九", "\t10) x", "> 引用", "- ", "| a")) assertTrue(line, startsWithMarker(line))
+        for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
+    }
+
+    @Test fun wordsAndCharactersAreCountedWithoutMarksAndLineBreaks() {
+        assertEquals(0 to 0, countText(""))
+        assertEquals(3 to 15, countText("one, two\nthree 😀"))
+        assertEquals(1 to 3, countText("# a"))
+    }
+
+    private fun keys(shortcut: Shortcut, table: KeyTable = KeyTable()) = table.of(shortcut).joinToString(" / ")
+
+    @Test fun everyShortcutHasKeysOfItsOwn() {
+        val all = Shortcut.entries.flatMap { it.usual }
+        assertEquals(all.distinct(), all)
+        for (chord in all) assertTrue("$chord", chord.assignable && "null" !in "$chord")
+        assertEquals("Ctrl+Alt+1", keys(Shortcut.HEADING1))
+        assertEquals("Ctrl+Shift+Tab / Ctrl+Page Up", keys(Shortcut.PREVIOUS_TAB))
+        assertEquals("Alt+←", keys(Shortcut.BACK))
+        assertEquals("Shift+F3", keys(Shortcut.PREVIOUS_MATCH))
+        val table = KeyTable()
+        val help = shortcutLines(table)
+        assertTrue(help.any { it.label == "New note" && it.keys == "Ctrl+N" })
+        assertTrue(help.any { it.label == "Toggle task" && it.keys == "Ctrl+Enter" })
+        assertEquals(help.size, help.map { it.label }.toSet().size)
+        for (entry in Shortcut.entries) for (chord in entry.usual) assertEquals(entry, table.find(chord))
+        assertNull(table.find(Chord(KeyEvent.KEYCODE_E)))
+        for (shift in listOf(true, false)) for (code in listOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD))
+            assertEquals(Shortcut.LARGER, table.find(Chord(code, ctrl = true, shift = shift)))
+    }
+
+    @Test fun changedKeysTakeThePlaceOfTheUsualOnesAndAreKept() {
+        val free = Chord(KeyEvent.KEYCODE_J, ctrl = true)
+        val table = KeyTable().with(Shortcut.NEXT_TAB, free).with(Shortcut.GRAPH, null)
+        for (now in listOf(table, KeyTable.load(table.save()))) {
+            assertEquals(Shortcut.NEXT_TAB, now.find(free))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_TAB, ctrl = true)))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_G, ctrl = true)))
+            assertEquals("", keys(Shortcut.GRAPH, now))
+            assertTrue(now.changed(Shortcut.GRAPH) && !now.changed(Shortcut.NEW))
+            // What a command gave up is free for another one, and then keeps it from coming back.
+            assertEquals(Shortcut.NEXT_TAB, now.holder(listOf(free), Shortcut.NEW))
+            assertNull(now.holder(Shortcut.GRAPH.usual, Shortcut.NEW))
+            assertEquals(Shortcut.NEW, now.with(Shortcut.NEW, Shortcut.GRAPH.usual[1]).holder(Shortcut.GRAPH.usual, Shortcut.GRAPH))
+            assertEquals("Ctrl+G / Ctrl+Shift+G", keys(Shortcut.GRAPH, now.without(Shortcut.GRAPH)))
+        }
+        val again = KeyTable().with(Shortcut.NEW, free).with(Shortcut.NEW, Shortcut.NEW.usual.single())
+        assertEquals("", again.save())
+        assertEquals("NEW=", KeyTable.load("NEW=;LATER=29:4096;FIND=;;FIND=x:1;SAVE=29:4096;OPEN").without(Shortcut.FIND).save())
+        for (chord in listOf(Chord(KeyEvent.KEYCODE_A), Chord(KeyEvent.KEYCODE_V, ctrl = true), Chord(KeyEvent.KEYCODE_3, ctrl = true),
+            Chord(KeyEvent.KEYCODE_F10, shift = true), Chord(KeyEvent.KEYCODE_ENTER), Chord(KeyEvent.KEYCODE_TAB, alt = true),
+            Chord(KeyEvent.KEYCODE_SPACE, ctrl = true))) assertFalse("$chord", chord.assignable)
     }
 
     @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {
         val body = "aAaAあAa"
-        assertEquals(TextMatch(2, 2, 3, 0, 5), findText(body, "aa", 1, false))
-        assertEquals(TextMatch(0, 1, 3, 5, 2), findText(body, "aa", 6, false))
-        assertNull(findText(body, "aa", 0, true))
-        assertEquals(TextMatch(4, 1, 1, 4, 4), findText(body, "あ", 0, true))
+        assertEquals(TextMatch(2, 2, 3, 0, 5, 4), findText(body, TextQuery("aa"), 1))
+        assertEquals(TextMatch(0, 1, 3, 5, 2, 2), findText(body, TextQuery("aa"), 6))
+        assertNull(findText(body, TextQuery("aa", matchCase = true), 0))
+        assertEquals(TextMatch(4, 1, 1, 4, 4, 5), findText(body, TextQuery("あ", matchCase = true), 0))
+        assertNull(findText(body, TextQuery(""), 0))
+        assertNull("Half of a character", findText("a😀", TextQuery("\uDE00"), 0))
+    }
+
+    @Test fun wholeWordsEndAtLettersOfEveryScript() {
+        val body = "note notes _note note\u0301 Note, 𠮷note"
+        assertEquals(TextMatch(0, 1, 2, 23, 23, 4), findText(body, TextQuery("note", words = true), 0))
+        assertEquals(1, findText(body, TextQuery("note", matchCase = true, words = true), 0)!!.count)
+        assertEquals(6, findText(body, TextQuery("NOTE"), 0)!!.count)
+    }
+
+    @Test fun anExpressionFindsLinesAndPutsItsGroupsIntoTheReplacement() {
+        val body = "- 牛乳 2\n- 卵 10\n"
+        val query = TextQuery("^- (\\S+) (?<count>\\d+)$", regex = true)
+        assertEquals(TextMatch(7, 2, 2, 0, 0, 13), findText(body, query, 3))
+        assertEquals("2: 牛乳 $3 ${'$'}{x} $ - 牛乳 2 $", replacementAt(body, query, 0, "${'$'}{count}: $1 $3 ${'$'}{x} $ $& $$"))
+        assertNull(replacementAt(body, query, 1, "x"))
+        assertEquals("牛乳\n卵\n", replaceEvery(body, query, "$1", 100))
+        assertEquals("A price is $1", replaceEvery("A price is x", TextQuery("X"), "$1", 100))
+        assertNull(replaceEvery(body, query, "$1", 4))
+        // An empty match is a place. It does not hold the search.
+        assertEquals("> a\n> b", replaceEvery("a\nb", TextQuery("^", regex = true), "> ", 100))
+        assertEquals(TextMatch(2, 2, 2, 0, 0, 2), findText("a\nb", TextQuery("^", regex = true), 1))
+        assertEquals("Invalid regex", kotlinx.coroutines.runBlocking { searchText { findText("a", TextQuery("(", regex = true), 0) } }.problem)
     }
 
     @Test fun substitutedNamesAreNotInterpretedAsPlaceholders() {
@@ -170,6 +278,83 @@ class ReadingTest {
         assertEquals(listOf(true, false, false, false, false), listOf("strong", "item3", "bullet", "block", "code-name").map(::inlineStyle))
     }
 
+    /** The marks of a note with properties and marked words, as the core tells them. */
+    private val properties = "---\ntitle: 朝\ntags:\n  - 海\n---\n# 題 ==印==\n\n```rust\nlet a\n```\n- [ ] 一\n  - ![[次]]\n"
+    private val propertySpans = at(properties, "---\ntitle: 朝\ntags:\n  - 海\n---").let { (start, end) ->
+        listOf("code", "block", "properties").map { Span(it, start, end) } } + listOf(span("property", properties, "title"),
+        span("property", properties, "tags"), span("heading1", properties, "# 題 ==印=="), span("mark", properties, "==印=="),
+        span("code", properties, "```rust\nlet a\n```"), span("block", properties, "```rust\nlet a\n```"), span("code-keyword", properties, "let"),
+        span("item1", properties, "- [ ] 一\n  - ![[次]]"), span("task", properties, "[ ]"), span("item2", properties, "  - ![[次]]"),
+        properties.indexOf("- !").let { Span("bullet", it, it + 1) }, span("link", properties, "![[次]]"))
+    private val propertyHidden = listOf(Span("hidden", 0, 3), properties.indexOf("\n# ").let { Span("hidden", it - 3, it) },
+        span("hidden", properties, "# "), span("hidden", properties, "=="), properties.indexOf("==\n").let { Span("hidden", it, it + 2) },
+        span("hidden", properties, "```rust"), properties.indexOf("```\n").let { Span("hidden", it, it + 3) }, span("hidden", properties, "- [").let { Span("hidden", it.start, it.end - 1) },
+        properties.indexOf("  - !").let { Span("hidden", it, it + 2) })
+    private val propertyLink = listOf(at(properties, "![[次]]").let { NoteLink("次", it.first, it.second) })
+
+    @Test fun propertiesAreNoBlockOfCode() {
+        for (live in listOf(false, true)) {
+            val marks = if (live) liveMarks(properties, propertySpans, propertyHidden, propertyLink)
+                else readingMarks(properties, propertySpans, propertyHidden, propertyLink, emptyList())
+            fun of(kind: String) = marks.filter { it.kind == kind }.map { properties.substring(it.start, it.end) }
+            assertEquals(listOf("```rust\nlet a\n```") to listOf("```rust\nlet a\n```"), of("block") to of("code"))
+            assertEquals(listOf("title", "tags"), of("property"))
+            assertEquals(listOf("==印=="), of("mark"))
+            // The first dashes go, and the last ones are the line below.
+            assertEquals(listOf("---"), of("rule"))
+            assertEquals(if (live) emptyList() else listOf("---"), of("spent"))
+            assertEquals(live, marks.any { it.kind == "hidden" && it.start == 0 })
+        }
+        assertEquals(listOf(true, false, false), listOf("mark", "property", "properties").map(::inlineStyle))
+    }
+
+    @Test fun marksAtTheStartOfAHeadingAreNoLineBelowIt() {
+        val text = "==見== だ\n---\n"
+        val marks = liveMarks(text, listOf(span("heading2", text, "==見== だ\n---"), span("mark", text, "==見==")),
+            listOf(Span("hidden", 0, 2), Span("hidden", 3, 5), span("hidden", text, "---")), emptyList())
+        assertEquals(listOf(Span("hidden", 0, 2), Span("hidden", 3, 5)), marks.filter { it.kind == "hidden" })
+    }
+
+    @Test fun anEmbeddedNoteShowsNoMarks() {
+        val reading = readingMarks(properties, propertySpans, propertyHidden, propertyLink, emptyList())
+        val shown = excerpt(properties, Structure(emptyList(), emptyList(), emptyList(), targets = propertyLink, reading = reading))
+        assertEquals("題 印\n\nlet a\n[ ] 一\n- 次", shown.text)
+        fun of(kind: String) = shown.marks.filter { it.kind == kind }.map { shown.text.substring(it.start, it.end) }
+        assertEquals(listOf("題 印") to listOf("印"), of("heading1") to of("mark"))
+        assertEquals(listOf("let a\n") to listOf("let"), of("block") to of("code-keyword"))
+        assertEquals(listOf("[ ]") to listOf("-"), of("unchecked") to of("bullet"))
+        assertEquals("A note inside it stays a link", listOf("次") to listOf("次"), of("link") to of("underline"))
+        assertEquals(emptyList<String>(), of("hidden") + of("property") + of("rule") + of("spent"))
+    }
+
+    @Test fun aTableStaysWholeInAnEmbeddedNote() {
+        val text = "\n**前**\n| **a** |\n|--|\n| ![[b]] |\n"
+        val place = at(text, "| **a** |\n|--|\n| ![[b]] |")
+        val tables = listOf(NoteTable(place.first, place.second, listOf("left"), listOf(listOf(TableCell("a")), listOf(TableCell("b")))))
+        val links = listOf(at(text, "![[b]]").let { NoteLink("b", it.first, it.second) })
+        val hidden = listOf(1 to 3, 4 to 6, text.indexOf("**a").let { it to it + 2 }).map { Span("hidden", it.first, it.second) }
+        val shown = excerpt(text, Structure(emptyList(), emptyList(), emptyList(), targets = links, tables = tables,
+            reading = readingMarks(text, emptyList(), hidden, links, tables)))
+        assertEquals("前\n| **a** |\n|--|\n| ![[b]] |", shown.text)
+        assertEquals(listOf("| **a** |", "|--|", "| ![[b]] |"), tableLines(shown.text, shown.tables.single()).map { shown.text.substring(it) })
+    }
+
+    @Test fun aPictureInsideAnEmbeddedNoteIsItsName() {
+        for ((source, name) in listOf("![[次#今週|先]]" to "次#今週", "![[海.png|200]]" to "海.png", "![絵](a.png)" to "絵", "![](b.png)" to "b.png"))
+            assertEquals(source, name, embedName("前${source}後", NoteLink("", 1, 1 + source.length)).let { "前${source}後".substring(it.first, it.second) })
+    }
+
+    @Test fun theOutlineMarksThePartAroundAPlace() {
+        val outline = listOf(Heading("**一**", "一", 5), Heading("二", "二", 20))
+        assertEquals(listOf(-1, 0, 0, 1, 1), listOf(4, 5, 19, 20, 99).map(outline::around))
+        assertEquals(-1, emptyList<Heading>().around(3))
+    }
+
+    @Test fun aLargeNoteWaitsForAPauseAndAsLongAsReadingItTakes() {
+        assertTrue(readingPause(true, 5000) <= 16)
+        assertEquals(listOf(90L, 600L, 1000L), listOf(10L, 300L, 9000L).map { readingPause(false, it) })
+    }
+
     @Test fun aCalloutHasItsColourAndNoQuotation() {
         val text = "> [!tip] 名\n> 本文\n> > [!bug] 中\n\n> 引用\n"
         val marks = readingMarks(text, listOf(
@@ -183,6 +368,146 @@ class ReadingTest {
         assertEquals(listOf("> 引用"), of("quote"))
         assertEquals(3, of("inset").size)
         assertEquals(false, inlineStyle("callout-teal"))
+    }
+
+    @Test fun livePreviewLeavesOutTheMarksButNotWhatTheySay() {
+        val text = "# **題**\n\n> - [x] 済み\n  - 項目\n\n[[旅|表示]] [^1]\n\n> [!tip] 名\n\n題\n==\n"
+        val quote = text.indexOf("> - ")
+        val callout = text.indexOf("> [!tip]")
+        val note = text.indexOf("[^1]")
+        val link = at(text, "[[旅|表示]]").let { NoteLink("旅", it.first, it.second) }
+        val marks = liveMarks(text,
+            listOf(span("heading1", text, "# **題**"), span("strong", text, "**題**"), Span("quote", quote, text.indexOf("\n  - ")),
+                span("task", text, "[x]"), span("item1", text, "  - 項目"), Span("bullet", text.indexOf("- 項目"), text.indexOf("- 項目") + 1),
+                Span("link", link.start, link.end), Span("footnote", note, note + 4), Span("quote", callout, callout + 10),
+                Span("callout-teal", callout, callout + 10), Span("callout-title", callout + 9, callout + 10), span("heading1", text, "題\n==")),
+            listOf(Span("hidden", 0, 4), Span("hidden", 5, 7), Span("hidden", quote, quote + 4),
+                Span("hidden", text.indexOf("  - "), text.indexOf("- 項目")), Span("hidden", link.start, link.start + 4),
+                Span("hidden", link.end - 2, link.end), Span("hidden", note, note + 2), Span("hidden", note + 3, note + 4),
+                Span("hidden", callout, callout + 9), span("hidden", text, "==")), listOf(link))
+        fun of(kind: String) = marks.filter { it.kind == kind }.map { text.substring(it.start, it.end) }
+        assertEquals(listOf("# **", "**", "> ", "[[旅|", "]]", "[^", "]", "> [!tip] "), of("hidden"))
+        assertEquals(listOf("- ") to listOf("[x]"), of("lead") to of("checked"))
+        assertEquals(listOf("-") to listOf("[[旅|表示]]"), of("bullet") to of("underline"))
+        assertEquals(listOf("> - [x] 済み", "> [!tip] 名"), of("inset"))
+        assertEquals(emptyList<String>(), of("item1") + of("callout-title"))
+        // A callout keeps its ground and its title, and its words are no quotation.
+        assertEquals(listOf("> [!tip] 名") to listOf("名"), of("callout0-teal") to of("title-teal"))
+        assertEquals(listOf("[^1]") to listOf("> - [x] 済み"), of("footnote") to of("quote"))
+        assertEquals(marks.sortedBy { it.start }, marks)
+    }
+
+    @Test fun livePreviewColoursTheCodeOfABlock() {
+        val text = "```rust\nlet a\n```\n"
+        val marks = liveMarks(text, listOf(span("block", text, "```rust\nlet a\n```"), span("code-keyword", text, "let")),
+            listOf(span("hidden", text, "```rust")), emptyList())
+        assertEquals(listOf("block", "hidden", "code-keyword"), marks.map { it.kind })
+    }
+
+    /** What stands between two bars: the blocks of the live preview, each with the lines or the words that open it. */
+    private fun drawn(text: String, tables: List<NoteTable> = emptyList(), math: List<Formula> = emptyList(), vararg links: Pair<String, String>) =
+        liveBlocks(text, tables, math, links.map { (source, target) -> at(text, source).let { NoteLink(target, it.first, it.second) } })
+
+    @Test fun aBlockIsDrawnUntilTheSelectionReachesItsLines() {
+        val text = "前\n![[浜.png]]\n文 ![[浜.png|40]] と \$x\$\n> ![[旅]]\n末"
+        val formula = at(text, "\$x\$").let { Formula(it.first, it.second, false, false, 0, "x") }
+        val blocks = drawn(text, math = listOf(formula), links = arrayOf("![[浜.png]]" to "浜.png", "![[浜.png|40]]" to "浜.png", "![[旅]]" to "旅"))
+        val view = Structure(emptyList(), emptyList(), emptyList(), drawable = blocks)
+        fun open(first: Int, last: Int = first) = view.touched(text, first, last).map { text.substring(it.start, it.end) }
+        assertEquals(4, blocks.size)
+        assertEquals(listOf(null, 40), blocks.filter { it.item is NoteLink && !it.note }.map { it.width })
+        assertEquals(emptyList<String>(), open(0) + open(1) + open(text.length))
+        // A picture alone on its line opens from everywhere in it.
+        assertEquals(listOf("![[浜.png]]"), open(2))
+        assertEquals(listOf("![[浜.png]]"), open(text.indexOf("\n文")))
+        // Inside a sentence, only what the caret touches opens.
+        val line = text.indexOf("文")
+        assertEquals(emptyList<String>(), open(line) + open(line + 1))
+        assertEquals(listOf("![[浜.png|40]]"), open(line + 2))
+        assertEquals(listOf("![[浜.png|40]]"), open(text.indexOf(" と")))
+        assertEquals(listOf("\$x\$"), open(formula.end))
+        // A note covers the mark of the quote around it.
+        assertEquals(listOf("> ![[旅]]"), open(text.indexOf("旅")))
+        assertEquals(4, open(0, text.length).size)
+        assertEquals(blocks[0], view.blockAt(blocks[0].start))
+        assertNull(view.blockAt(blocks[0].start + 1))
+    }
+
+    @Test fun onlyWhatCanBeDrawnIsABlock() {
+        val text = "![[旅]] の話\n![[浜.svg]]\n![[表.pdf]]\n[[浜.png]]\n![[頁.html]]\n![絵](図.jpg)"
+        val blocks = drawn(text, links = arrayOf("![[旅]]" to "旅", "![[浜.svg]]" to "浜.svg", "![[表.pdf]]" to "表.pdf",
+            "[[浜.png]]" to "浜.png", "![[頁.html]]" to "頁.html", "![絵](図.jpg)" to "図.jpg"))
+        assertEquals(listOf("![絵](図.jpg)"), blocks.map { text.substring(it.start, it.end) })
+    }
+
+    private fun table(text: String, from: String, rows: List<List<String>>): NoteTable {
+        val start = text.indexOf(from)
+        var at = start
+        val ends = rows.map { row -> row.map { cell -> at = text.indexOf(cell, at) + cell.length; at } }
+        return NoteTable(start, at + 2, listOf("left", "left"), rows.map { row -> row.map { TableCell(it) } }, ends)
+    }
+
+    @Test fun aTapOnATableGoesToTheEndOfItsCell() {
+        val text = "> | a | b |\n> |--|--|\n> | cc | d |\n後"
+        val block = drawn(text, listOf(table(text, "| a", listOf(listOf("a", "b"), listOf("cc", "d"))))).single()
+        fun tap(row: Int?, column: Int) = text.substring(0, block.start + block.caretFor(row, column))
+        assertEquals("> | a | b |\n> |--|--|\n> | cc | d |", text.substring(block.start, block.end))
+        assertTrue(tap(0, 0).endsWith("| a"))
+        assertTrue(tap(1, 0).endsWith("| cc"))
+        assertTrue(tap(1, 1).endsWith("| d"))
+        assertTrue("A short row has no such cell", tap(1, 5).endsWith("| d"))
+        assertTrue("The line under the heading", tap(null, 0).endsWith("| d |"))
+        assertEquals(listOf(true, true, false), listOf(0, text.indexOf("後") - 1, text.indexOf("後")).map { block.opens(it, it) })
+        // The same table further down keeps its drawing, one with another word gets a new one.
+        val moved = drawn("前\n$text", listOf(table("前\n$text", "| a", listOf(listOf("a", "b"), listOf("cc", "d"))))).single()
+        val other = drawn(text, listOf(table(text.replace("cc", "ce"), "| a", listOf(listOf("a", "b"), listOf("ce", "d"))))).single()
+        assertTrue(block.same(moved) && !block.same(other))
+    }
+
+    @Test fun aTableStaysSourceWhereItWouldBeTooLargeOrCrooked() {
+        val text = "- | a | b |\n  | - | - |\n  | c | d |"
+        val rows = listOf(listOf("a", "b"), listOf("c", "d"))
+        assertEquals(0, drawn(text, listOf(table(text, "| a", rows))).size)
+        val large = NoteTable(0, 9, listOf("left", "left"), List(MOST_CELLS / 2 + 1) { emptyList() })
+        assertEquals(0, drawn("| a | b |", listOf(large)).size)
+        assertEquals(1, drawn("| a | b |", listOf(NoteTable(0, 9, large.align, large.rows.drop(1)))).size)
+        // What stands in a table is a part of it.
+        val picture = "| ![[浜.png]] | b |\n|--|--|"
+        assertEquals(1, drawn(picture, listOf(NoteTable(0, picture.length, large.align, emptyList())), links = arrayOf("![[浜.png]]" to "浜.png")).size)
+    }
+
+    @Test fun aFormulaOnSeveralLinesIsOneBlock() {
+        val text = "> 前\n> \$\$\n> x\n> \$\$\n後"
+        val formula = Formula(text.indexOf('$'), text.lastIndexOf('$') + 1, true, true, 0, "x")
+        val block = drawn(text, math = listOf(formula)).single()
+        assertEquals(listOf("> \$\$", "> x", "> \$\$"), tableLines(text, block).map { text.substring(it) })
+        assertTrue(block.opens(text.indexOf('x'), text.indexOf('x')) && !block.opens(1, 1))
+        assertEquals(formula.end, block.start + block.caretFor())
+    }
+
+    @Test fun onlyTheLinkedWordsOfACellAreALink() {
+        val pieces = listOf(CellPiece("観察日誌", emptyList(), target = "観察日誌"), CellPiece("を", emptyList()),
+            CellPiece("表", listOf("strong"), web = "https://example.com/"))
+        assertEquals(listOf("観察日誌", "観察日誌", null, "https://example.com/", null),
+            listOf(0, 3, 4, 5, 6).map { at -> pieces.pieceAt(at)?.takeIf { it.leads }?.let { it.target ?: it.web } })
+        assertNull(pieces.pieceAt(-1))
+        assertEquals(listOf(4, 6, 6), listOf(endOfCell("| 場所 |  |", 1, 5), endOfCell("a |   |", 3, 6), endOfCell("|  あ い  ", 1, 8)))
+    }
+
+    @Test fun aMarkerShowsOnlyWhereTheCaretTouchesIt() {
+        val text = "- a\n- [ ] b\n"
+        val view = Structure(emptyList(), emptyList(), emptyList(), drawn = listOf(Span("bullet", 0, 1), Span("lead", 4, 6), Span("unchecked", 6, 9)))
+        assertEquals(listOf(0, 0, -1, -1), (0..3).map(view::markerAt))
+        assertEquals(listOf(6, 6, 6, 6, 6, 6, -1), (4..10).map(view::markerAt))
+        assertEquals("b", text.substring(10, 11))
+    }
+
+    @Test fun aPictureTakesTheWidthThatItsLinkNames() {
+        assertEquals(200, pictureWidth("![[添付/図.png|200]]"))
+        assertEquals(200, pictureWidth("![[図.png|200x100]]"))
+        assertEquals(64, pictureWidth("![題|名| 64](図.png)"))
+        for (link in listOf("![[図.png]]", "![[図.png|説明]]", "![[図.png|0]]", "![題](a|20.png)", "![200](図.png)"))
+            assertEquals(link, null, pictureWidth(link))
     }
 
     @Test fun aLineHasRoomForItsFormula() {
@@ -205,6 +530,8 @@ class ReadingTest {
         assertEquals(50, fitted[0])
         assertEquals(true, fitted.sum() <= 300 && fitted[1] == fitted[2])
         assertEquals(true, fitColumns(List(12) { 90 }, 300, 60).sum() <= 300)
+        // Where the table becomes smaller as a whole instead, a column stays wide enough to read.
+        assertEquals(List(12) { 60 }, fitColumns(List(12) { 90 }, 300, 60, share = false))
     }
 }
 
@@ -227,5 +554,17 @@ class SharedNoteTest {
         assertEquals("$stamp.pdf", sharedFileName("...pdf", "pdf", stamp))
         assertEquals("a-b- $stamp.gif", sharedFileName("a|b].gif", "gif", stamp))
         assertEquals(60, sharedFileName("長".repeat(90) + ".png", "png", "").substringBefore(' ').length)
+    }
+
+    @Test fun aPickedFileKeepsItsNameAndANumberedPictureGetsItsTime() {
+        val stamp = "2026-12-31 101112"
+        assertEquals("資料.pdf", attachmentName("資料.PDF", "pdf", stamp))
+        assertEquals("2026.pdf", attachmentName("2026.pdf", "pdf", stamp))
+        assertEquals("Picture $stamp.jpg", attachmentName("1000000033.jpg", "jpg", stamp))
+        assertEquals("Picture $stamp.png", attachmentName(null, "png", stamp))
+        assertEquals("File $stamp.mp3", attachmentName("..mp3", "mp3", stamp))
+        assertEquals("pdf", attachmentType("資料.PDF", null))
+        assertEquals("jpg", attachmentType("写真", "image/jpeg"))
+        assertEquals("heic", attachmentType(null, "image/heic"))
     }
 }

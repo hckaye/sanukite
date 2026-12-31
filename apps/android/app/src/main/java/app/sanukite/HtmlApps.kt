@@ -48,6 +48,7 @@ fun HtmlApp(d: Desk) {
     val page = d.page
     val source = d.sourceShown || entry == null
     var editor by remember { mutableStateOf<EditText?>(null) }
+    val code = editorTypeface(d.preferences.codeFont, code = true)
     fun typed() = editor?.text?.toString() ?: file.text
     Surface(Modifier.fillMaxSize(), color = color.surface) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -73,8 +74,7 @@ fun HtmlApp(d: Desk) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val folder = entry.orEmpty().substringBeforeLast('/', "").length.let { if (it == 0) 0 else it + 1 }
                     files.forEach { path ->
-                        FilterChip(selected = path == file.path, onClick = { if (path != file.path) d.editSource(path) },
-                            label = { Text(path.drop(folder)) })
+                        Chip(path == file.path, { if (path != file.path) d.editSource(path) }, path.drop(folder))
                     }
                 }
             }
@@ -99,6 +99,7 @@ fun HtmlApp(d: Desk) {
                                 sourceEditor(context, d, file.text).also { editor = it }
                             },
                             update = {
+                                if (it.typeface != code) it.typeface = code
                                 it.setTextColor(color.onSurface.toArgb())
                                 it.highlightColor = color.primary.copy(alpha = .3f).toArgb()
                             },
@@ -139,9 +140,9 @@ fun HtmlApp(d: Desk) {
 /** HTML, CSS, JavaScript and JSON files of the Vault, or the files a link may mean. */
 @Composable
 fun Sources(d: Desk, item: @Composable (String, () -> Unit) -> Unit) {
-    Text(tr("HTML apps and sources"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+    Text(tr("HTML apps and source"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(vertical = 8.dp))
-    if (d.sources.isEmpty()) Text(tr("No source files"))
+    if (d.sources.isEmpty()) EmptyPlace(tr("No HTML, CSS, JavaScript or JSON files in this vault."))
     d.sources.forEach { path -> item(path) { d.openSource(path) } }
 }
 
@@ -187,7 +188,7 @@ private fun staticPage(context: Context, d: Desk, page: HtmlPage) = WebView(cont
         // A link leads to another file of this page or nowhere.
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = !local(page, request.url)
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            d.pageFailed(page, tr("Page stopped responding."))
+            d.pageFailed(page, tr("The page stopped responding."))
             return true
         }
     }

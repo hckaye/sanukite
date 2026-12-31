@@ -112,7 +112,7 @@ struct PdfReady: View {
         Form {
             Section {
                 Label(pdf.name, systemImage: "doc.richtext").lineLimit(2)
-                Text(tr("{0} pages", pdf.pages)).foregroundStyle(.secondary)
+                Text(tr("Pages: {0}", pdf.pages)).foregroundStyle(.muted)
                 if !pdf.missing.isEmpty { Text(tr("Not in the PDF: {0}", pdf.missing.joined(separator: ", "))) }
                 if !pdf.unknown.isEmpty { Text(tr("No font on this device has some of the characters.")) }
             }

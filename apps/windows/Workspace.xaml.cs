@@ -40,11 +40,15 @@ public sealed partial class Workspace : UserControl
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int SetForegroundWindow(IntPtr hwnd);
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, in int value, int size);
 
     // The size the window opens with and the smallest it can take, in pixels.
     private readonly Windows.Graphics.SizeInt32 opened, smallest;
+    private readonly OverlappedPresenter presenter;
+    private readonly bool maximized;
 
     internal Workspace(Window host, Task<Resume> preparation)
     {
@@ -55,16 +59,27 @@ public sealed partial class Workspace : UserControl
         window.Title = "Sanukite";
         // The presenter is made here. Native AOT hands out the one a new window has as its base
         // type, which carries neither limit, and a test for the overlapped type fails on it.
-        var presenter = OverlappedPresenter.Create();
+        presenter = OverlappedPresenter.Create();
+        Windows.Graphics.RectInt32? kept = prefs.Window is { } last ? new(last.X, last.Y, last.Width, last.Height) : null;
+        maximized = prefs.Window is { Maximized: true };
+        var work = (kept is { } before ? DisplayArea.GetFromRect(before, DisplayAreaFallback.Nearest)
+            : DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary)).WorkArea;
+        // The window takes the scale of its screen, so it goes there before its size counts.
+        if (kept != null) AppWindow.Move(new(work.X, work.Y));
         double scale = Math.Max(1, GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96d);
-        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         int width = Math.Min((int)(1220 * scale), (int)(work.Width * .96));
         int height = Math.Min((int)(805 * scale), (int)(work.Height * .95));
         presenter.PreferredMinimumWidth = Math.Min(width, (int)(570 * scale));
         presenter.PreferredMinimumHeight = Math.Min(height, (int)(480 * scale));
         AppWindow.SetPresenter(presenter);
-        AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height));
-        opened = new(width, height);
+        var place = kept is { } wanted ? OnScreen(wanted, work, (int)(8 * scale))
+            : new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height);
+        AppWindow.MoveAndResize(place);
+        AppWindow.Changed += (_, change) =>
+        {
+            if (change.DidPositionChange || change.DidSizeChange || change.DidPresenterChange) KeepPlace();
+        };
+        opened = new(place.Width, place.Height);
         smallest = new(presenter.PreferredMinimumWidth.Value, presenter.PreferredMinimumHeight.Value);
         Shell.RequestedTheme = prefs.Theme;
         Shell.ActualThemeChanged += (_, _) => ApplyTheme();
@@ -76,11 +91,7 @@ public sealed partial class Workspace : UserControl
         }
         Editor.TextChanging += (_, args) =>
         {
-            if (!args.IsContentChanging || injecting || !ready || current is null) return;
-            dirty = true;
-            editSnapshot = null;
-            ++serial;
-            if (!composing) AfterEditing();
+            if (args.IsContentChanging && !injecting && ready && current != null) Edited();
         };
         Editor.TextCompositionStarted += (_, _) =>
         {
@@ -92,6 +103,7 @@ public sealed partial class Workspace : UserControl
         Editor.TextCompositionEnded += (_, _) =>
         {
             composing = false;
+            Keep(false, new(0, Aim.Caret));
             if (dirty) AfterEditing();
             else ScheduleCheck();
         };
@@ -99,7 +111,7 @@ public sealed partial class Workspace : UserControl
         {
             // Pasting from inside this event raises it again, and WinUI ends the app for that.
             e.Handled = true;
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => Guard(PastePlainText));
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => Guard(PasteContent));
         };
         Editor.LostFocus += (_, _) => CloseCompletions();
         Editor.SizeChanged += (_, _) => PlaceCompletions();
@@ -110,15 +122,18 @@ public sealed partial class Workspace : UserControl
                 Editor.TextDocument.Selection.StartPosition != candidatesAt.Caret) CloseCompletions();
             if (!injecting && !composing && ready && !dirty)
                 Schedule(syntax, 150);
+            FollowCaret();
         };
         Editor.PreviewKeyDown += EditorKeys;
+        // No rich text: neither by the keys nor by the buttons of the menu in the text.
+        Editor.DisabledFormattingAccelerators = DisabledFormattingAccelerators.All;
         Editor.AddHandler(PointerPressedEvent, new PointerEventHandler(EditorPointer), true);
         ConfigureDivider(LeftDivider, true);
         ConfigureDivider(RightDivider, false);
         Shell.SizeChanged += (_, _) => Layout();
         Shell.Loaded += Start;
-        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => Save(finished: false)); };
-        naming.Tick += (_, _) => { naming.Stop(); Guard(Save); };
+        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => SaveOrTell(finished: false)); };
+        naming.Tick += (_, _) => { naming.Stop(); Guard(() => SaveOrTell(finished: true)); };
         syntax.Tick += (_, _) => { syntax.Stop(); Guard(Render); };
         monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); Guard(CheckSheet); };
         lookup.Tick += (_, _) =>
@@ -133,11 +148,36 @@ public sealed partial class Workspace : UserControl
             {
                 ScheduleCheck();
                 ScheduleSync();
+                Guard(CountSuggestions);
             }
         };
         AppWindow.Closing += Closing;
         ConfigureSync();
         ApplyTheme();
+    }
+
+    // The nearest place where the whole window can be seen. The frame around it, which is not drawn,
+    // may stand a little outside, as it does when the window takes half of the screen.
+    private static Windows.Graphics.RectInt32 OnScreen(Windows.Graphics.RectInt32 window, Windows.Graphics.RectInt32 work, int frame)
+    {
+        int width = Math.Min(window.Width, work.Width + 2 * frame), height = Math.Min(window.Height, work.Height + frame);
+        return new(Math.Clamp(window.X, work.X - frame, work.X + work.Width + frame - width),
+            Math.Clamp(window.Y, work.Y, work.Y + work.Height + frame - height), width, height);
+    }
+
+    private void KeepPlace()
+    {
+        if (closed || presenter.State == OverlappedPresenterState.Minimized) return;
+        var (at, size) = (AppWindow.Position, AppWindow.Size);
+        if (presenter.State == OverlappedPresenterState.Maximized)
+            prefs.Window = (prefs.Window ?? new(at.X, at.Y, opened.Width, opened.Height, true)) with { Maximized = true };
+        else prefs.Window = new(at.X, at.Y, size.Width, size.Height, false);
+    }
+
+    internal void ShowWindow()
+    {
+        if (maximized) presenter.Maximize();
+        window.Activate();
     }
 
     private void ApplyTheme()
@@ -146,13 +186,27 @@ public sealed partial class Workspace : UserControl
         // Windows builds without DWMWA_USE_IMMERSIVE_DARK_MODE keep their default caption.
         int dark = Shell.ActualTheme == ElementTheme.Dark ? 1 : 0;
         _ = DwmSetWindowAttribute(WindowNative.GetWindowHandle(window), 20, in dark, sizeof(int));
-        if (ready && panelsReady) { UpdateTitle(); Schedule(syntax, 1); }
+        if (ready && panelsReady) { UpdateTitle(); ShowState(); Schedule(syntax, 1); }
     }
 
-    private Brush Themed(string key)
+    private Microsoft.UI.System.ThemeSettings? contrast;
+    // Someone turns the high contrast of Windows on or off. Colours that code gave are given again.
+    private void ConfigureContrast()
     {
-        var mode = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast
-            ? "HighContrast" : (Shell.ActualTheme == ElementTheme.Light ? "Light" : "Default");
+        contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
+        contrast.Changed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closed) return;
+            tabState = default;
+            previewState = default;
+            ApplyTheme();
+        });
+    }
+
+    private Brush Themed(string key) => Toned(key, Shell.ActualTheme == ElementTheme.Light ? "Light" : "Default");
+    private Brush Toned(string key, string theme)
+    {
+        var mode = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast ? "HighContrast" : theme;
         return (Brush)((ResourceDictionary)Shell.Resources.ThemeDictionaries[mode])[key];
     }
 
@@ -169,18 +223,6 @@ public sealed partial class Workspace : UserControl
         catch (OperationCanceledException) { }
         catch (Exception ex) { Warn(ex); }
     }
-    private void Warn(Exception error) => Message(error is DllNotFoundException
-        ? Tr("sanukite.dll not found. Reinstall Sanukite.")
-        : error.Message, InfoBarSeverity.Error);
-
-    private void Message(string text, InfoBarSeverity severity = InfoBarSeverity.Informational)
-    {
-        if (closed) return;
-        var notice = Notice ?? (InfoBar)FindName(nameof(Notice));
-        notice.Message = text;
-        notice.Severity = severity;
-        notice.IsOpen = true;
-    }
 
     private void Layout()
     {
@@ -188,7 +230,8 @@ public sealed partial class Workspace : UserControl
         double width = Shell.ActualWidth;
         var left = !focused && (width >= 780 ? prefs.Left : showNarrowRail);
         var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
-        if (left && right && width < 870) left = false;
+        bool leaves = Rail is { Visibility: Visibility.Visible } && !left && HasFocus(Rail) ||
+            Inspector is { Visibility: Visibility.Visible } && !right && HasFocus(Inspector);
         if (Rail != null) Rail.Visibility = Visible(left);
         if (Inspector != null && Inspector.Visibility != Visible(right))
         {
@@ -196,17 +239,34 @@ public sealed partial class Workspace : UserControl
             if (right && Mentions.IsExpanded) Guard(() => LoadMentions());
             else if (!right) mentionToken?.Cancel();
         }
-        LeftDivider.Visibility = Visible(left);
-        RightDivider.Visibility = Visible(right);
-        var space = width - MinimumPageWidth;
-        var rightWidth = right ? PanelWidth(false, prefs.RightWidth, space - (left ? MinimumLeftWidth : 0)) : 0;
-        var leftWidth = left ? PanelWidth(true, prefs.LeftWidth, space - rightWidth) : 0;
-        Left.Width = new(leftWidth);
-        Right.Width = new(rightWidth);
+        sides = Arrange(width, left, right, prefs.LeftWidth, prefs.RightWidth);
+        LeftDivider.Visibility = Visible(left && !sides.LeftOver);
+        RightDivider.Visibility = Visible(right && !sides.RightOver);
+        Left.Width = new(sides.LeftOver ? 0 : sides.Left);
+        Right.Width = new(sides.RightOver ? 0 : sides.Right);
+        RailShade.Visibility = Visible(sides.LeftOver);
+        InspectorShade.Visibility = Visible(sides.RightOver);
+        if (Rail != null)
+        {
+            Grid.SetColumnSpan(Rail, sides.LeftOver ? 2 : 1);
+            Rail.HorizontalAlignment = sides.LeftOver ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+            Rail.Width = sides.LeftOver ? sides.Left : double.NaN;
+        }
+        if (Inspector != null)
+        {
+            Grid.SetColumn(Inspector, sides.RightOver ? 0 : 1);
+            Grid.SetColumnSpan(Inspector, sides.RightOver ? 2 : 1);
+            Inspector.HorizontalAlignment = sides.RightOver ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            Inspector.Width = sides.RightOver ? sides.Right : double.NaN;
+            Inspector.BorderThickness = new(sides.RightOver ? 1 : 0, 0, 0, 0);
+            if (right) MarkHeadingSoon();
+        }
+        if (leaves) FocusText();
         var available = width - Left.Width.Value - Right.Width.Value;
         PageArea.Padding = new(available > 680 ? 36 : 12, 12, available > 680 ? 36 : 12, 10);
         var source = prefs.Mode != "read";
         Editor.Visibility = Visible(source);
+        ShowEditingTools();
         if (!panelsReady) return;
         ModeLabel.Visibility = Visible(available > 460);
         var preview = prefs.Mode == "read" || (prefs.Mode == "split" && available > 620);
@@ -218,34 +278,52 @@ public sealed partial class Workspace : UserControl
             PreviewBox.BorderThickness = new(source ? 1 : 0, 0, 0, 0);
         }
         ModeLabel.Text = sheetVisible ? (sheet is { Html: true, ShowSource: false } ? Tr("Preview") : Tr("Source"))
-            : prefs.Mode switch { "read" => Tr("Read"), "live" => Tr("Live preview"), "split" when preview => Tr("Split"), _ => Tr("Edit") };
+            : ModeName(prefs.Mode == "split" && !preview ? "source" : prefs.Mode);
         AutomationProperties.SetName(ModeButton, Tr("View mode: ") + ModeLabel.Text);
         LayoutAgent();
     }
 
+    /// <summary>The buttons that write Markdown stay away while there is nothing to write in.</summary>
+    private void ShowEditingTools()
+    {
+        if (EditingTools == null) return;
+        // The name of the note is the first of them and stays.
+        foreach (var tool in EditingTools.Children.Skip(1)) tool.Visibility = Visible(prefs.ShowTools && prefs.Mode != "read");
+    }
     private void ToggleLeft(object? sender = null, RoutedEventArgs? e = null)
     {
+        // In focus mode the panel is hidden whatever its setting says, so the button shows it.
+        bool hidden = focused;
         focused = false;
-        if (Shell.ActualWidth < 780) { showNarrowRail = !showNarrowRail; showNarrowDetails = false; }
-        else if (Shell.ActualWidth < 870 && showNarrowDetails) { showNarrowDetails = false; prefs.Left = true; }
-        else prefs.Left = !prefs.Left;
+        if (Shell.ActualWidth < 780) { showNarrowRail = hidden || !showNarrowRail; showNarrowDetails = false; }
+        else prefs.Left = hidden || !prefs.Left;
         Layout();
     }
 
     private void ToggleRight(object? sender = null, RoutedEventArgs? e = null)
     {
+        bool hidden = focused;
         focused = false;
-        if (Shell.ActualWidth < 1050) { showNarrowDetails = !showNarrowDetails; showNarrowRail = false; }
-        else prefs.Right = !prefs.Right;
+        if (Shell.ActualWidth < 1050) { showNarrowDetails = hidden || !showNarrowDetails; showNarrowRail = false; }
+        else prefs.Right = hidden || !prefs.Right;
         Layout();
         Schedule(syntax, 10);
+    }
+
+    /// <summary>Opens the notes that name the open one without a link to it.</summary>
+    private void ShowMentions()
+    {
+        if (current is not { Version.Length: > 0 } || sheetVisible) { Message(Tr("Save the note first.")); return; }
+        if (Inspector is not { Visibility: Visibility.Visible }) ToggleRight();
+        Mentions.IsExpanded = true;
+        Mentions.Focus(FocusState.Programmatic);
     }
 
     private void ToggleFocus(object? sender = null, RoutedEventArgs? e = null)
     {
         focused = !focused;
         Layout();
-        FocusEditor();
+        FocusText();
     }
 
     private void Start(object sender, RoutedEventArgs e)
@@ -284,56 +362,31 @@ public sealed partial class Workspace : UserControl
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
     }
 
-    private void Closing(AppWindow sender, AppWindowClosingEventArgs args)
-    {
-        if (closed) return;
-        args.Cancel = true;
-        if (closing || dialogOpen || navigating || savingSettings) return;
-        if (composing) { Message(Tr("Finish composing text before closing.")); return; }
-        Guard(async () =>
-        {
-            closing = true;
-            Editor.IsReadOnly = true;
-            try
-            {
-                if (!await LeaveSheet()) return;
-                await Save();
-                Remember();
-                if (!IsSmoke) prefs.Persist();
-                await EndAgent();
-                watcher?.Dispose();
-                searchToken?.Cancel();
-                foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer })
-                    timer.Stop();
-                closed = true;
-                settingsWindow?.Close();
-                graphWindow?.Close();
-                window.Close();
-            }
-            finally
-            {
-                if (!closed) { closing = false; Editor.IsReadOnly = false; }
-            }
-        });
-    }
-
     // Do not allow content switches or an approval to race with native IME or a pending write.
     private async Task Navigate(Func<Task> operation, bool focusEditor = true)
     {
         if (closed || composing || sourceComposing || navigating || closing || dialogOpen) return;
         navigating = true;
+        var (shown, dialogs) = (current, asked);
         try
         {
             Editor.IsReadOnly = true;
-            await Save();
+            if (!await SaveToLeave()) return;
             Remember();
             await operation();
         }
         finally
         {
             navigating = false;
+            // The note is still open, and so is its text that is only a draft.
+            if (blockedReason != null) dirty = true;
+            TellUnsaved();
             Editor.IsReadOnly = false;
-            if (focusEditor && current != null) FocusEditor();
+            if (focusEditor && !inTree && current != null)
+            {
+                if (dialogs != asked && current == shown) ReturnFocus();
+                else FocusEditor();
+            }
         }
     }
 
@@ -377,14 +430,15 @@ public sealed partial class Workspace : UserControl
         back.Clear();
         forward.Clear();
         recentlyClosed.Clear();
+        pasts.Clear();
         searchToken?.Cancel();
         returningTo = null;
         displayedQuery = "";
         files = [];
         folders = [];
         attachments = [];
+        askedTargets = null;
         bookmarks.Clear();
-        modified.Clear();
         // A page and the note references it was given never follow into another Vault.
         CloseSheet();
         sources = [];
@@ -403,6 +457,7 @@ public sealed partial class Workspace : UserControl
         syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         awaitingReview = false;
         lastSyncError = null;
+        syncNeedsHelp = false;
         // Paths and even file contents can match across Vaults. Never reuse
         // the previous Vault's editor history or remove tabs from the new one.
         current = null;
@@ -422,7 +477,8 @@ public sealed partial class Workspace : UserControl
                 prefs.Persist();
                 await Refresh();
             });
-            Guard(CheckDrafts);
+            Guard(() => CheckDrafts(tell: true));
+            Guard(CountSuggestions);
             ScheduleSync();
         });
     }
@@ -439,10 +495,18 @@ public sealed partial class Workspace : UserControl
         Mentions.Expanding += (_, _) => Guard(() => LoadMentions());
         Mentions.Collapsed += (_, _) => ClearMentions();
         FindName(nameof(StatusBar));
+        State.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => ShowState());
+        ShowState();
         panelsReady = true;
         ApplyEditorSettings();
         ConfigureSearch();
         ConfigureExplorer();
+        ConfigureTextSize();
+        ConfigureScroll();
+        ConfigureOutline();
+        ConfigureTabs();
+        ConfigureContrast();
+        ConfigureFocus();
         ConfigureShortcuts();
         if (prefs.KeyBindings.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;
@@ -450,6 +514,29 @@ public sealed partial class Workspace : UserControl
         UpdateTitle();
         Schedule(syntax, 5);
         Guard(UpdateBacklinks);
+        Running.First?.Listen(folder => DispatcherQueue.TryEnqueue(() => StartedAgain(folder)));
+    }
+
+    private string? startedWith;
+    // The app was started once more. It has one window, so that one comes to the front.
+    private void StartedAgain(string folder)
+    {
+        if (closed) return;
+        if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        window.Activate();
+        _ = SetForegroundWindow(WindowNative.GetWindowHandle(window));
+        static string Plain(string path) => Path.TrimEndingDirectorySeparator(path);
+        if (folder.Length == 0 || Plain(folder).Equals(Plain(vault.Root), StringComparison.OrdinalIgnoreCase)) return;
+        bool waiting = startedWith != null;
+        startedWith = folder;
+        if (!waiting) Guard(async () =>
+        {
+            // An open dialog and the work in progress go first.
+            while (!closed && (!ready || composing || sourceComposing || navigating || closing || dialogOpen || syncing || savingSettings))
+                await Task.Delay(100);
+            (string next, startedWith) = (startedWith!, null);
+            await Navigate(() => Switch(next));
+        });
     }
 
     // A new note has a provisional path until its first line names it. Its draft is found by this path.
@@ -540,8 +627,8 @@ public sealed partial class Workspace : UserControl
         HideFind();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
-        var previous = !dirty && !composing && current is { Version.Length: > 0 } && current.Path == note.Path
-            ? current : null;
+        var settled = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } ? current : null;
+        var previous = settled?.Path == note.Path ? settled : null;
         current = note;
         dirty = false;
         editSnapshot = null;
@@ -554,16 +641,29 @@ public sealed partial class Workspace : UserControl
             Editor.IsReadOnly = false;
             var doc = Editor.TextDocument;
             bool same = previous != null && previous.Text == note.Text;
-            if (!same && !ReferenceEquals(note, preloaded))
+            if (previous == null) askedTargets = null;
+            if (settled != null && previous == null) KeepPast(settled);
+            // The steps of Undo come back with a tab that was open before.
+            bool returned = previous == null && ReturnPast(note);
+            if (!same && !returned && !ReferenceEquals(note, preloaded))
             {
                 if (previous == null || !TryUpdateDocument(previous.Text, note.Text)) SetDocument(note.Text);
             }
             preloaded = null;
-            if (!same) doc.ClearUndoRedoHistory();
+            if (!same && !returned)
+            {
+                SpaceLines();
+                doc.ClearUndoRedoHistory();
+            }
             pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
             int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
             doc.Selection.SetRange(cursor, cursor);
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            ReleaseHolds();
+            LeaveRoom(UsualRoom);
+            // The place on the page, whatever the width of the window and the size of the text are now.
+            var place = pos.Place ?? (pos.Scroll > 0 ? null : new Spot(0, 0));
+            if (place != null) ShowPlace(previous == null ? place.At : Moved(previous.Text, note.Text, place.At), Aim.Below, place.Below);
+            else DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
                 if (tick == serial) Scroller(Editor)?.ChangeView(null, pos.Scroll, null, true);
             });
@@ -571,8 +671,12 @@ public sealed partial class Workspace : UserControl
         finally { Editor.IsReadOnly = locked; injecting = false; }
         session.Active = note.Version == "" ? null : note.Path;
         if (!session.Tabs.Contains(note.Path)) session.Tabs.Add(note.Path);
-        showNarrowRail = false;
-        if (reveal) RevealNotes();
+        // The note that was chosen in a panel over the text can be seen.
+        if (reveal)
+        {
+            if (PanelOver) showNarrowRail = showNarrowDetails = false;
+            RevealNotes();
+        }
         Layout();
         FocusEditor();
         if (!panelsReady) return;
@@ -588,7 +692,8 @@ public sealed partial class Workspace : UserControl
             if (Scroller(VisualTreeHelper.GetChild(node, i)) is { } nested) return nested;
         return null;
     }
-    private Position Here => new(Editor.TextDocument.Selection.StartPosition, Scroller(Editor)?.VerticalOffset ?? 0);
+    private Position Here => new(Editor.TextDocument.Selection.StartPosition, Scroller(Editor)?.VerticalOffset ?? 0,
+        PlaceNow(prefs.Mode == "read"));
     private Visit CurrentVisit(string? result = null)
     {
         var query = Query?.Text ?? "";
@@ -600,7 +705,7 @@ public sealed partial class Workspace : UserControl
     {
         forward.Clear();
         if (current is { Version.Length: > 0 }) back.Push(CurrentVisit(result));
-        if (panelsReady) ForwardButton.IsEnabled = false;
+        if (panelsReady) Enable(ForwardButton, false, FocusText);
     }
     private void Remember()
     {
@@ -622,11 +727,18 @@ public sealed partial class Workspace : UserControl
     // TextChanging invalidates this on each native change including Undo.
     // Save and delayed Markdown rendering can share a single immutable read.
     private string Snapshot() => dirty ? editSnapshot ??= Source() : current!.Text;
+    private void Edited()
+    {
+        dirty = true;
+        editSnapshot = null;
+        ++serial;
+        if (!composing) AfterEditing();
+    }
     private void AfterEditing()
     {
-        if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Needs attention");
+        if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Cannot save");
         Schedule(autosave, Math.Clamp(prefs.AutoSaveDelay, 100, 5000));
-        Schedule(syntax, 180);
+        LookSoon();
     }
 
     // The provisional path of the last note that got its name, and that name. A menu may still hold the first.
@@ -643,7 +755,7 @@ public sealed partial class Workspace : UserControl
         try
         {
             if (composing || !dirty || current == null) return;
-            var note = current with { Text = Snapshot() };
+            var (open, note) = (current, current with { Text = Snapshot() });
             long tick = serial;
             var isNew = note.Version.Length == 0;
             if (isNew || note.Text != current.Text)
@@ -651,6 +763,8 @@ public sealed partial class Workspace : UserControl
                 try
                 {
                     var saved = isNew ? await vault.SaveNew(note, finished) : await vault.Save(note);
+                    // A slow disk can answer after the note was left. That says nothing about the open one.
+                    if (!ReferenceEquals(current, open)) return;
                     if (saved.Version.Length == 0)
                     {
                         bool blank = string.IsNullOrWhiteSpace(note.Text), settled = serial == tick;
@@ -678,15 +792,16 @@ public sealed partial class Workspace : UserControl
                 }
                 catch (Exception error)
                 {
+                    if (!ReferenceEquals(current, open)) return;
                     blockedReason = error.Message;
-                    State.Text = Tr("Needs attention");
+                    State.Text = Tr("Cannot save");
                     Recovery.Visibility = Visibility.Visible;
                     throw;
                 }
             }
             dirty = serial != tick;
             blockedReason = null;
-            if (session.Peer != null) { syncLabel = awaitingReview ? ReviewLabel : Tr("Pending upload"); ScheduleSync(); }
+            if (session.Peer != null) { syncNeedsHelp = false; syncLabel = awaitingReview ? ReviewLabel : Tr("Waiting to send"); ScheduleSync(); }
             State.Text = dirty ? Tr("Editing") : syncLabel;
         }
         finally { saveGate.Release(); }
@@ -730,7 +845,8 @@ public sealed partial class Workspace : UserControl
         {
             waitingExternal = latest?.Version ?? "";
             State.Text = Tr("Needs attention");
-            Message(Tr("The file changed on disk. Your draft is available."), InfoBarSeverity.Warning);
+            Message(Tr("Another program changed this note while you were writing. Both texts are kept."), InfoBarSeverity.Warning,
+                Tr("Save as another note…"), SaveAsAnother);
             return;
         }
         var returnFocus = Editor.FocusState != FocusState.Unfocused;
@@ -739,7 +855,7 @@ public sealed partial class Workspace : UserControl
         {
             session.Tabs.Remove(note.Path);
             LoadNote(Blank(), reveal: false);
-            Message(Tr("“{0}” was deleted.", note.Path));
+            Message(Tr("“{0}” was deleted.", NoteTitle(note.Path)));
         }
         else
         {
@@ -754,19 +870,18 @@ public sealed partial class Workspace : UserControl
         EnsurePanels();
         int ticket = ++scanTicket;
         var owner = vault;
-        var list = await owner.Call<string[]>("list", new() { ["includeAttachments"] = true });
+        string sort = Sorting switch { FileOrder.Descending => "nameDescending", FileOrder.Modified => "changed", _ => "name" };
+        var list = await owner.Call<string[]>("list", new() { ["includeAttachments"] = true, ["sort"] = sort });
         var pages = await owner.Call<string[]>("sourceList");
-        var directories = await owner.Call<string[]>("folders");
+        var directories = await owner.Call<string[]>("folders", new() { ["sort"] = sort });
         var marked = await owner.Call<string[]>("bookmarks");
-        var times = prefs.Order == FileOrder.Modified ? await Task.Run(() =>
-            list.Concat(pages).Distinct().ToDictionary(path => path,
-                path => File.GetLastWriteTimeUtc(Path.Combine(owner.Root, path)))) : new Dictionary<string,DateTime>();
         if (ticket != scanTicket || owner != vault) return;
         files = list.Where(p => p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
         attachments = list.Where(p => !p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
         sources = pages;
         folders = directories;
         bookmarks = marked.ToHashSet();
+        listed = true;
         if (current is { Version.Length: 0 } && !dirty && files.Contains(current.Path, StringComparer.OrdinalIgnoreCase))
         {
             session.Tabs.Remove(current.Path);
@@ -774,10 +889,10 @@ public sealed partial class Workspace : UserControl
             session.Tabs.Add(current.Path);
             UpdateTitle();
         }
-        modified = times;
         if (Query.Text.Trim().Length == 0) RefreshTree();
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
+        Guard(CheckLinks);
         if (Query.Text.Trim().Length > 0) await Search();
         await UpdateBacklinks();
     }

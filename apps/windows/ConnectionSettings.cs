@@ -37,7 +37,12 @@ public sealed partial class Workspace
         private bool Edited => Endpoint != owner.prefs.ApiEndpoint || Protocol != owner.prefs.ApiProtocol ||
             initialToken != Token || savedKey != SaveKey || initialModel != Model;
 
-        public ConnectionSettings(Workspace owner)
+        // What someone filled in so far, for the same form in another language.
+        internal sealed record Form(int Service, string Address, int Protocol, string Key, bool Remember, string Model, string[] Models);
+        public Form? Unfinished => CanSave && !Edited && Provider == initialProvider ? null
+            : new(Service.SelectedIndex, address.Text, protocol.SelectedIndex, key.Password, remember.IsChecked == true, Model, models);
+
+        public ConnectionSettings(Workspace owner, Form? form = null)
         {
             this.owner = owner;
             initialProvider = owner.Provider;
@@ -51,6 +56,16 @@ public sealed partial class Workspace
             initialToken = key.Password = owner.apiKey.Length == 0 ? stored ?? "" : owner.apiKey;
             savedKey = stored != null;
             remember.IsChecked = savedKey;
+            if (form != null)
+            {
+                Service.SelectedIndex = form.Service;
+                address.Text = form.Address;
+                lastAddress = Endpoint;
+                protocol.SelectedIndex = form.Protocol;
+                key.Password = form.Key;
+                remember.IsChecked = form.Remember;
+                SetModels(model, models = form.Models, form.Model, false);
+            }
             ToolTipService.SetToolTip(remember, Tr("Encrypted for your Windows account"));
             var row = new Grid { ColumnSpacing = 12 };
             row.ColumnDefinitions.Add(new ColumnDefinition());
@@ -136,6 +151,7 @@ public sealed partial class Workspace
             if (loading || !fetch.IsEnabled) return;
             Service.SelectedIndex = Array.IndexOf(Agents, "openai");
             loading = true;
+            bool here = fetch.FocusState != FocusState.Unfocused, found = false;
             Service.IsEnabled = address.IsEnabled = key.IsEnabled = model.IsEnabled = false;
             status.Text = Tr("Fetching models…");
             Validate();
@@ -146,8 +162,8 @@ public sealed partial class Workspace
                 models = list;
                 string current = Model;
                 SetModels(model, list, current == "" && list.Length == 1 ? list[0] : current, false);
-                status.Text = Tr("{0} models", list.Length);
-                model.IsEnabled = true;
+                status.Text = Tr("Models: {0}", list.Length);
+                found = model.IsEnabled = true;
                 model.Focus(FocusState.Programmatic);
                 model.IsDropDownOpen = true;
             }
@@ -159,6 +175,7 @@ public sealed partial class Workspace
                     Service.IsEnabled = address.IsEnabled = key.IsEnabled = model.IsEnabled = true;
                     loading = false;
                     Validate();
+                    if (here && !found) fetch.Focus(FocusState.Programmatic);
                 }
             }
         }

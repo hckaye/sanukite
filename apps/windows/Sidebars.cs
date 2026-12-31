@@ -1,6 +1,7 @@
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.System;
 
@@ -8,12 +9,91 @@ namespace Sanukite.Desktop;
 
 public sealed partial class Workspace
 {
-    private const int MinimumLeftWidth = 200, MinimumPageWidth = 360;
+    // The page keeps about 420 for its text and the room around it.
+    private const int MinimumLeftWidth = 200, MinimumRightWidth = 160, MinimumPageWidth = 460;
     private static int PanelWidth(bool left, double desired, double available)
     {
-        int min = left ? MinimumLeftWidth : 160;
+        int min = left ? MinimumLeftWidth : MinimumRightWidth;
         return (int)Math.Round(Math.Clamp(desired, min, Math.Max(min, available)));
     }
+
+    // How wide the panels are that shall be seen, and which of them lie over the text, because it
+    // would get too narrow beside them. 0 for a panel that is not shown.
+    private readonly record struct Sides(int Left, bool LeftOver, int Right, bool RightOver);
+    private static Sides Arrange(double width, bool left, bool right, double leftWidth, double rightWidth)
+    {
+        double space = width - MinimumPageWidth;
+        bool leftOver = left && space < MinimumLeftWidth, beside = left && !leftOver;
+        bool rightOver = right && space - (beside ? MinimumLeftWidth : 0) < MinimumRightWidth;
+        int second = right ? PanelWidth(false, rightWidth, rightOver ? width * 0.85 : space - (beside ? MinimumLeftWidth : 0)) : 0;
+        int first = left ? PanelWidth(true, leftWidth, leftOver ? width * 0.85 : space - (rightOver ? 0 : second)) : 0;
+        return new(first, leftOver, second, rightOver);
+    }
+
+    private bool PanelOver => sides is { LeftOver: true } or { RightOver: true };
+    private Sides sides;
+    // Puts away a panel that lies over the text. One that stands beside it stays.
+    private bool LeavePanel()
+    {
+        if (!PanelOver) return false;
+        showNarrowRail = showNarrowDetails = false;
+        Layout();
+        FocusText();
+        return true;
+    }
+    private void PressShade(object sender, PointerRoutedEventArgs e) => e.Handled = LeavePanel();
+
+    private void FocusText()
+    {
+        if (closed || dialogOpen) return;
+        if (sheetVisible) { if (SourceEditor.Visibility == Visibility.Visible) SourceEditor.Focus(FocusState.Programmatic); }
+        else if (prefs.Mode == "read") Preview?.Focus(FocusState.Programmatic);
+        else FocusEditor();
+    }
+
+    // Escape goes back one step: the search in the note, a panel that lies over the text, focus mode.
+    // From a panel beside the text the keyboard comes back to the text.
+    private bool StepBack()
+    {
+        if (!ready || closed || dialogOpen || composing || sourceComposing || composingFind || composingQuery) return false;
+        if (Finding) HideFind();
+        else if (LeavePanel()) { }
+        else if (focused) ToggleFocus();
+        else if (new UIElement?[] { Rail, Inspector, AgentPane }.Any(panel => panel is { Visibility: Visibility.Visible } && HasFocus(panel))) FocusText();
+        else return false;
+        return true;
+    }
+
+    // A button that stops working hands the keyboard on, which would stand nowhere otherwise.
+    private static void Enable(Control button, bool enabled, Action next)
+    {
+        bool leaves = !enabled && button.IsEnabled && button.FocusState != FocusState.Unfocused;
+        button.IsEnabled = enabled;
+        if (leaves) next();
+    }
+
+    // The control of the window that had the keyboard last. A press on a button with the mouse does
+    // not take the place of the text that someone writes.
+    private Control? lastFocus;
+    private int asked;
+    private void ConfigureFocus() => Shell.GotFocus += (_, e) =>
+    {
+        if (e.OriginalSource is Control control &&
+            control is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { FocusState: FocusState.Pointer }) lastFocus = control;
+    };
+    // After a dialog or a panel, back to where the keyboard was before.
+    private void ReturnFocus()
+    {
+        if (closed || dialogOpen) return;
+        if (lastFocus is not { IsLoaded: true } control || !control.Focus(FocusState.Programmatic)) FocusEditor();
+    }
+    // The keyboard is nowhere when the control that had it is gone. An open menu may have it.
+    private void KeepFocus() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    {
+        if (closed || dialogOpen || HasFocus(Shell) || VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)
+            .Any(popup => popup.Child is { } shown && HasFocus(shown))) return;
+        ReturnFocus();
+    });
 
     private void ConfigureDivider(ContentControl grip, bool left)
     {

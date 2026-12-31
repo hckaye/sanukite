@@ -8,6 +8,16 @@ struct VaultEntry: Identifiable, Equatable {
     var name: String { (path as NSString).lastPathComponent }
     var parent: String { (path as NSString).deletingLastPathComponent }
     var title: String { kind == .note ? String(name.dropLast(3)) : name }
+    /// The path without the ending of a note.
+    var shown: String { kind == .note && path.lowercased().hasSuffix(".md") ? String(path.dropLast(3)) : path }
+    /// Where it is, for the pointer that rests on its name. At the top of the vault the name says it all.
+    var hint: String { parent.isEmpty && title.count < 30 ? "" : shown }
+    /// An entry of a path, whatever it is.
+    init(file path: String) { self.init(path: path, kind: path.lowercased().hasSuffix(".md") ? .note : .attachment) }
+    init(path: String, kind: Kind) {
+        self.path = path
+        self.kind = kind
+    }
     var depth: Int { path.lazy.filter { $0 == "/" }.count }
     var link: String? {
         guard path.rangeOfCharacter(from: CharacterSet(charactersIn: "#|[]\r\n")) == nil else { return nil }
@@ -18,6 +28,20 @@ struct VaultEntry: Identifiable, Equatable {
         case .folder: return nil
         }
     }
+}
+
+/// The order of the notes in the list. The core sorts them, by the same names on every client.
+enum VaultSort: String, CaseIterable {
+    case name, nameDescending, changed
+    var title: String {
+        switch self {
+        case .name: return tr("Name (A to Z)")
+        case .nameDescending: return tr("Name (Z to A)")
+        case .changed: return tr("Latest Change First")
+        }
+    }
+    /// Folders have no change of their own.
+    var folders: VaultSort { self == .changed ? .name : self }
 }
 
 struct VaultTree {
@@ -38,9 +62,41 @@ struct VaultTree {
         children[item.parent, default: []].append(item)
     }
 
-    mutating func addNote(_ path: String) {
-        let entry = VaultEntry(path: path, kind: .note)
-        if children[entry.parent]?.contains(entry) != true { add(entry) }
+    /// Puts a new note where the next reading of the vault will have it.
+    mutating func addNote(_ path: String, sort: VaultSort = .name) {
+        let entry = VaultEntry(path: path, kind: .note), around = children[entry.parent] ?? []
+        guard !around.contains(entry) else { return }
+        let place = around.firstIndex { other in
+            switch other.kind {
+            case .folder: return false
+            case .source: return true
+            case .note, .attachment:
+                let order = entry.name.localizedStandardCompare(other.name)
+                return sort == .changed || order == (sort == .name ? .orderedAscending : .orderedDescending)
+            }
+        }
+        children[entry.parent, default: []].insert(entry, at: place ?? around.count)
+    }
+
+    func contains(_ path: String) -> Bool {
+        (children[(path as NSString).deletingLastPathComponent] ?? []).contains { $0.path == path }
+    }
+
+    /// Whether something has this path already. Many systems see no difference between A and a.
+    func takes(_ path: String) -> Bool {
+        (children[(path as NSString).deletingLastPathComponent] ?? []).contains {
+            $0.path.compare(path, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
+    var notes: [String] { rows(collapsed: []).compactMap { $0.kind == .note ? $0.path : nil } }
+
+    /// Whether a note has this name, or this path without its ending.
+    func hasNote(named name: String) -> Bool {
+        func same(_ text: String) -> Bool { text.compare(name, options: .caseInsensitive) == .orderedSame }
+        return children.values.contains { entries in
+            entries.contains { $0.kind == .note && (same($0.title) || same(String($0.path.dropLast(3)))) }
+        }
     }
 
     func destinations(for entry: VaultEntry?) -> [String] {
@@ -70,9 +126,21 @@ struct PendingDeletion: Identifiable {
     let id = UUID()
     let entry: VaultEntry
     let version: String
+    /// How many other notes link to it.
+    var links = 0
     let vault: UUID
     let session: UUID
     let document: Int
+
+    /// What goes with the note, and how it comes back.
+    func consequences(synced: Bool) -> String {
+        var lines: [String] = []
+        if links == 1 { lines.append(tr("1 note links to it.")) }
+        if links > 1 { lines.append(tr("{0} notes link to it.", links)) }
+        if synced { lines.append(tr("This note will also be deleted on synced devices.")) }
+        lines.append(tr("“Restore Deleted Notes” brings it back."))
+        return lines.joined(separator: "\n")
+    }
 }
 
 enum FileAction: Identifiable {
@@ -110,6 +178,19 @@ enum FileAction: Identifiable {
     var isFolder: Bool {
         if case .newFolder = self { return true }
         return entry?.kind == .folder
+    }
+    /// The present path of what gets a new one. A copy has none.
+    var origin: String {
+        switch self {
+        case .rename(let item), .move(let item): return item.path
+        default: return ""
+        }
+    }
+    /// What keeps a name from being a path at all. An empty name needs no words: its field is empty.
+    func objection(to name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let sign = trimmed.first(where: { $0 == "/" || $0 == "\\" }) { return tr("A name cannot contain “{0}”.", String(sign)) }
+        return trimmed.hasPrefix(".") ? tr("A name cannot begin or end with a period.") : ""
     }
     func destination(folder: String, name: String) -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)

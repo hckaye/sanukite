@@ -1,13 +1,51 @@
 import SwiftUI
 
+/// The name of a note or a file, with its folder below it in small letters.
+struct EntryName: View {
+    let entry: VaultEntry
+    init(_ path: String) { entry = VaultEntry(file: path) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: entry.title).oneLine()
+            if !entry.parent.isEmpty { Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).oneLine() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
+/// What an empty list says, in the middle of its room.
+struct EmptyLine: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(verbatim: text).foregroundStyle(.muted).multilineTextAlignment(.center)
+            .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A piece of a note with the words that were found in it.
+struct FoundWords: View {
+    let lead, name, tail: String
+    var body: some View {
+        Text(verbatim: lead) + Text(verbatim: name).bold() + Text(verbatim: tail)
+    }
+}
+
 struct SearchHitLabel: View {
     let hit: Hit
 
     var body: some View {
+        let entry = VaultEntry(path: hit.path, kind: .note)
         VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: hit.path).font(.body.weight(.medium)).lineLimit(2)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: entry.title).font(.body.weight(.medium)).lineLimit(2).layoutPriority(1)
+                if !entry.parent.isEmpty {
+                    Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).lineLimit(1).truncationMode(.middle)
+                }
+            }
             if !hit.snippet.isEmpty {
-                Text(verbatim: hit.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                FoundWords(lead: hit.lead, name: hit.name, tail: hit.tail)
+                    .font(.caption).foregroundStyle(.muted).lineLimit(3)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -16,12 +54,16 @@ struct SearchHitLabel: View {
 
 struct UnlinkedMentions: View {
     @ObservedObject var desk: Desk
-    @State private var expanded = false
+    @State private var expanded: Bool
     @State private var cursors: [String] = []
     @State private var page: SearchPage?
     @State private var problem = ""
     @State private var retry = 0
 
+    init(desk: Desk, expanded: Bool = false) {
+        self.desk = desk
+        _expanded = State(initialValue: expanded)
+    }
     private var request: [String] {
         guard expanded else { return [] }
         return [desk.syncID.uuidString, desk.note.path, desk.note.version, cursors.last ?? "",
@@ -34,7 +76,7 @@ struct UnlinkedMentions: View {
                 Text(problem).font(.footnote)
                 Button(tr("Retry")) { retry += 1 }
             } else if let page {
-                if page.items.isEmpty { Text(tr("No results")).foregroundStyle(.secondary) }
+                if page.items.isEmpty { Text(tr("No results")).foregroundStyle(.muted) }
                 ForEach(page.items) { hit in
                     Button { desk.go(hit.path, matching: hit) } label: { SearchHitLabel(hit: hit) }
                         .buttonStyle(.plain).disabled(desk.busy)
@@ -80,8 +122,12 @@ struct ResultSearch: View {
     let paths: [String]
     @Binding var selected: String?
     var autofocus = false
+    /// The rows for the present words are still on their way.
+    var searching = false
     let open: (String) -> Void
     @FocusState private var focused: Bool
+    /// Return was pressed before the rows came.
+    @State private var hurried = false
 
     var body: some View {
         TextField(title, text: $query)
@@ -94,12 +140,21 @@ struct ResultSearch: View {
                 if let selected, paths.contains(selected) { return }
                 selected = paths.first
             }
-            .onChange(of: query) { _, _ in selected = paths.first }
+            .onChange(of: query) { _, _ in
+                selected = paths.first
+                hurried = false
+            }
+            .onChange(of: searching) { _, searching in
+                guard !searching, hurried else { return }
+                hurried = false
+                if let first = paths.first { open(first) }
+            }
             .onKeyPress(.upArrow) { move(-1) }
             .onKeyPress(.downArrow) { move(1) }
             .onSubmit {
                 if let selected, paths.contains(selected) { open(selected) }
                 else if let first = paths.first { open(first) }
+                else { hurried = searching }
             }
     }
 
@@ -138,18 +193,18 @@ struct TagBrowser: View {
                         HStack {
                             Text(verbatim: "#" + item.tag).lineLimit(2)
                             Spacer()
-                            Text(verbatim: String(item.count)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(verbatim: String(item.count)).monospacedDigit().foregroundStyle(.muted)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(item.tag == selected ? Color.accentColor.opacity(0.15) : Color.clear)
+                    .listRowBackground(item.tag == selected ? Color.jade.opacity(0.15) : Color.clear)
                 }
                 .onChange(of: selected) { _, tag in if let tag { proxy.scrollTo(tag) } }
                 .disabled(loading || desk.busy)
                 .overlay {
                     if loading { ProgressView() }
-                    else if tags.isEmpty { Text(query.isEmpty ? tr("No tags") : tr("No results")).foregroundStyle(.secondary) }
+                    else if tags.isEmpty { EmptyLine(query.isEmpty ? tr("No tags yet. Write # and a word in a note.") : tr("No results")) }
                 }
             }
         }

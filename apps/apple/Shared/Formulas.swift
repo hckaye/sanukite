@@ -64,6 +64,8 @@ final class FormulaPicture: NSObject {
     var dark = false
     var changed: () -> Void = {}
     private var known: [FormulaLook: Entry] = [:]
+    /// Those that the page has asked for since it was told of new ones.
+    private var used: Set<FormulaLook> = []
     private var wishes: Set<Wish> = []
     private var task: Task<Void, Never>?
     #if os(iOS)
@@ -74,6 +76,7 @@ final class FormulaPicture: NSObject {
 
     func picture(_ formula: NoteFormula, size: CGFloat, room: CGFloat, core: Core) -> FormulaPicture? {
         let look = FormulaLook(tex: formula.tex, display: formula.display, size: size, dark: dark)
+        used.insert(look)
         switch known[look] {
         case .unreadable: return nil
         case .drawn(let picture) where picture.fits(room): return picture
@@ -87,6 +90,8 @@ final class FormulaPicture: NSObject {
     private func draw(_ core: Core) async {
         // The rest of the page adds its formulas first.
         await Task.yield()
+        // Never those of this page, or it would ask for them again and again.
+        if known.count > 500 { known = known.filter { used.contains($0.key) } }
         while !wishes.isEmpty {
             guard let first = wishes.first else { break }
             let part = Array(wishes.filter {
@@ -114,12 +119,12 @@ final class FormulaPicture: NSObject {
                                           whole: item.whole / zoom, room: first.room)
                 }
             }.value
-            if known.count > 500 { known.removeAll() }
             // Without an answer the source stays, or the page would ask again and again.
             for (wish, picture) in zip(part, drawn ?? part.map { _ in nil }) { known[wish.look] = picture.map { .drawn($0) } ?? .unreadable }
         }
         wishes = []
         task = nil
+        used = []
         changed()
     }
 }
@@ -156,13 +161,22 @@ final class CalloutMarks: NSObject {
     }
 }
 
-/// A paragraph of a callout, with the areas and the bars of the callouts around it.
-final class CalloutFragment: NSTextLayoutFragment {
+/// A paragraph with the areas and the bars of the callouts around it, the grounds of its marked words, or with
+/// what is drawn in its place.
+final class BlockFragment: NSTextLayoutFragment {
     var marks = CalloutMarks([])
-    private var breadth: CGFloat { textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width }
+    var marked: [NSRange] = []
+    var drawing: (place: Int, picture: LineDrawing)?
+    private var breadth: CGFloat {
+        let page = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        guard page > 100_000 else { return page }
+        // Long lines that do not wrap have a page without an end.
+        return textLineFragments.reduce(2_000) { max($0, $1.typographicBounds.maxX) }
+    }
     override var renderingSurfaceBounds: CGRect {
-        super.renderingSurfaceBounds.union(CGRect(x: -layoutFragmentFrame.minX, y: 0,
-                                                  width: breadth, height: layoutFragmentFrame.height))
+        guard !marks.kinds.isEmpty else { return super.renderingSurfaceBounds }
+        return super.renderingSurfaceBounds.union(CGRect(x: -layoutFragmentFrame.minX, y: 0,
+                                                         width: breadth, height: layoutFragmentFrame.height))
     }
     override func draw(at point: CGPoint, in context: CGContext) {
         let padding = textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
@@ -177,19 +191,53 @@ final class CalloutFragment: NSTextLayoutFragment {
             context.setFillColor(color.cgColor)
             context.fill(CGRect(x: area.minX, y: area.minY, width: 3, height: area.height))
         }
+        for range in marked { ground(range, at: point, in: context) }
         context.restoreGState()
+        if let drawing, let line = textLineFragments.first(where: { NSLocationInRange(drawing.place, $0.characterRange) }) {
+            let bounds = line.typographicBounds
+            drawing.picture.draw(at: CGPoint(x: point.x + bounds.minX + line.locationForCharacter(at: drawing.place).x,
+                                             y: point.y + bounds.minY), in: context)
+        }
         super.draw(at: point, in: context)
+    }
+    /// The words can go on in the next line, and each line has a ground of its own.
+    private func ground(_ range: NSRange, at point: CGPoint, in context: CGContext) {
+        context.setFillColor(Look.marker.cgColor)
+        for line in textLineFragments {
+            let part = NSIntersectionRange(range, line.characterRange), bounds = line.typographicBounds
+            guard part.length > 0 else { continue }
+            let from = line.locationForCharacter(at: part.location).x
+            let to = NSMaxRange(part) < NSMaxRange(line.characterRange) ? line.locationForCharacter(at: NSMaxRange(part)).x : bounds.width
+            let area = CGRect(x: point.x + bounds.minX + min(from, to), y: point.y + bounds.minY, width: abs(to - from), height: bounds.height)
+            let corner = min(3, area.width / 2, area.height / 2)
+            guard corner > 0 else { continue }
+            context.addPath(CGPath(roundedRect: area, cornerWidth: corner, cornerHeight: corner, transform: nil))
+            context.fillPath()
+        }
     }
 }
 
 extension GlyphParagraphs: NSTextLayoutManagerDelegate {
     func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: NSTextLocation,
                            in textElement: NSTextElement) -> NSTextLayoutFragment {
-        guard let paragraph = textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
-              let marks = paragraph.attributedString.attribute(.callout, at: 0, effectiveRange: nil) as? CalloutMarks
-        else { return NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange) }
-        let fragment = CalloutFragment(textElement: textElement, range: textElement.elementRange)
-        fragment.marks = marks
+        let plain = { NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange) }
+        guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0 else { return plain() }
+        let marks = text.attribute(.callout, at: 0, effectiveRange: nil) as? CalloutMarks
+        var drawing: (place: Int, picture: LineDrawing)?
+        text.enumerateAttribute(.drawing, in: NSRange(location: 0, length: text.length)) { value, place, stop in
+            guard let value = value as? LineDrawing else { return }
+            drawing = (place.location, value)
+            stop.pointee = true
+        }
+        var marked: [NSRange] = []
+        text.enumerateAttribute(.marked, in: NSRange(location: 0, length: text.length)) { value, place, _ in
+            if value != nil { marked.append(place) }
+        }
+        guard marks != nil || drawing != nil || !marked.isEmpty else { return plain() }
+        let fragment = BlockFragment(textElement: textElement, range: textElement.elementRange)
+        if let marks { fragment.marks = marks }
+        fragment.drawing = drawing
+        fragment.marked = marked
         return fragment
     }
 }

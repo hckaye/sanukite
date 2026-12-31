@@ -12,7 +12,7 @@ struct MissingNotes: View {
             if loading {
                 ProgressView(tr("Loading…"))
             } else if let path {
-                Section(path) {
+                Section(VaultEntry(file: path).shown) {
                     if let preview, preview.path == path {
                         Button(tr("Restore to Original Location")) { desk.restoreMissing(preview) }
                         Button(tr("Restore as New Note")) { desk.recover(preview.text) }
@@ -20,7 +20,8 @@ struct MissingNotes: View {
                             .alert(tr("Erase for good?"), isPresented: Binding(
                                 get: { warning != nil }, set: { if !$0 { warning = nil } }), presenting: warning) { _ in
                                 Button(tr("Erase"), role: .destructive) { erase(preview) }
-                                Button(tr("Cancel"), role: .cancel) {}
+                                // Return does not erase anything for good.
+                                Button(tr("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
                             } message: { text in Text(text) }
                     }
                     Button(tr("Back to List")) { self.path = nil }
@@ -31,8 +32,12 @@ struct MissingNotes: View {
                     if excerpt.endIndex != preview.text.endIndex { Text(tr("Partial preview")).font(.footnote) }
                 }
             } else {
-                if names.isEmpty && desk.problem.isEmpty { Text(tr("No notes to restore.")) }
-                ForEach(names, id: \.self) { name in Button(name) { path = name } }
+                ForEach(names, id: \.self) { name in Button { path = name } label: { EntryName(name) } }
+            }
+        }
+        .overlay {
+            if !loading, path == nil, names.isEmpty, desk.problem.isEmpty {
+                EmptyLine(tr("No deleted notes. The notes that you delete can be restored here."))
             }
         }
         .disabled(desk.busy)
@@ -105,7 +110,7 @@ struct SyncHistory: View {
     }
     var body: some View {
         List {
-            Section { Text(path).font(.headline) }
+            Section { Text(verbatim: VaultEntry(file: path).shown).font(.headline) }
             if request != nil {
                 ProgressView(tr("Loading history…"))
                 Button(tr("Cancel"), role: .cancel) { desk.panel = nil }
@@ -132,7 +137,6 @@ struct SyncHistory: View {
                     }
                 }
             } else {
-                if entries.isEmpty && !more { Text(tr("No synced versions.")) }
                 ForEach(entries, id: \.seq) { row in
                     Button {
                         request = .revision(row)
@@ -140,12 +144,15 @@ struct SyncHistory: View {
                         VStack(alignment: .leading) {
                             Text(row.date)
                             let size = ByteCountFormatter.string(fromByteCount: row.size, countStyle: .file)
-                            Text(tr("Version {0} · {1} encrypted", row.seq, size)).font(.caption).foregroundStyle(.secondary)
+                            Text(tr("Version {0} · {1} encrypted", row.seq, size)).font(.caption).foregroundStyle(.muted)
                         }
                     }
                 }
-                if more { Button(tr("Load Older Versions")) { request = .page(entries.last?.seq ?? 0) } }
+                if more { Button(tr("Show Older Versions")) { request = .page(entries.last?.seq ?? 0) } }
             }
+        }
+        .overlay {
+            if request == nil, failed == nil, preview == nil, entries.isEmpty, !more { EmptyLine(tr("No synced versions.")) }
         }
         .task(id: request) { await load() }
     }

@@ -2,28 +2,110 @@ package app.sanukite
 
 internal fun childPath(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
 internal fun notePath(name: String) = if (name.endsWith(".md", ignoreCase = true)) name else "$name.md"
+/** Whether a typed text can be the path of a folder inside the vault. */
+internal fun folderName(path: String) = path.split('/').all { part ->
+    part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
+}
+/** The place of a copy: beside the note, with a number when the name is taken. [taken] are the names there in lower case. */
+internal fun copyPath(path: String, taken: Set<String>): String {
+    val note = Entry(path)
+    val name = tr("{0} copy", note.title)
+    val free = generateSequence(1) { it + 1 }.map { "$name $it.md" }
+    return childPath(note.parent, (sequenceOf("$name.md") + free).first { it.lowercase() !in taken })
+}
 internal fun movedPath(path: String, from: String, to: String, folder: Boolean) = when {
     path == from -> to
     folder && path.startsWith("$from/") -> to + path.removePrefix(from)
     else -> path
 }
 
-internal data class Entry(val path: String, val folder: Boolean = false, val snippet: String = "") {
+/** What a person calls a note: its path without the ending that every note has. */
+internal fun noteName(path: String) = if (path.endsWith(".md", ignoreCase = true)) path.dropLast(3) else path
+/** The same for the target of a link, which can also name a heading. */
+internal fun linkName(target: String) = target.substringBefore('#').let { noteName(it).removePrefix("./") + target.removePrefix(it) }
+
+/** A row of a list. A search gives it the words around what it found. */
+internal data class Entry(val path: String, val folder: Boolean = false, val hit: Hit? = null) {
     val parent get() = path.substringBeforeLast('/', "")
     val name get() = path.substringAfterLast('/')
     val title get() = if (folder) name else name.dropLast(3)
 }
 
-/** A path-sorted list alone would interleave the children of "A" and "A notes". */
-internal class Library(notes: List<Hit>, folders: List<String>, reverse: Boolean) {
+/** Whether a note or a folder can go into [folder]. It is not there yet, and no folder goes into itself. */
+internal fun movable(entry: Entry, folder: String) = folder != entry.parent &&
+    (!entry.folder || folder != entry.path && !folder.startsWith(entry.path + "/"))
+
+/** The orders of the list. The core sorts, so that every client agrees. [id] is the name there. */
+internal enum class SortOrder(val id: String, private val label: String) {
+    NAME("name", "Name (A to Z)"),
+    NAME_DESCENDING("nameDescending", "Name (Z to A)"),
+    CHANGED("changed", "Latest change first");
+    val title get() = tr(label)
+}
+
+/** The words of what was typed, which can be found in any order. A space of either width parts them. */
+internal fun typedWords(typed: String) = typed.split(' ', '\u3000').filter { it.isNotEmpty() }
+internal fun String.hasAll(words: List<String>) = words.all { contains(it, ignoreCase = true) }
+/** What has the typed text in its name, and after it what has all of its words there. */
+internal fun <T> List<T>.namedLike(typed: String, name: (T) -> String): List<T> {
+    val whole = typed.trim()
+    if (whole.isEmpty()) return this
+    val words = typedWords(whole)
+    val (first, others) = partition { name(it).contains(whole, ignoreCase = true) }
+    return first + others.filter { name(it).hasAll(words) }
+}
+
+/** The templates among what the core offers. Without a [folder] that was chosen and one of the usual name, it offers
+ *  every note. */
+internal fun templatesIn(paths: List<String>, folder: String) = if (folder.isNotEmpty()) paths else paths.filter {
+    val top = it.substringBefore('/', "")
+    top.equals("Templates", ignoreCase = true) || top == "テンプレート"
+}
+
+/** Notes for a typed name or alias. Without one the notes opened last come first, and with one the best match. */
+internal fun openChoices(typed: String, recent: List<String>, notes: List<String>, aliases: Map<String, List<String>>): List<String> {
+    val name = noteName(typed.trim())
+    val known = notes.toHashSet()
+    val paths = (recent.filter { it in known } + notes).distinct()
+    if (name.isEmpty()) return paths.take(100)
+    val words = typedWords(name)
+    fun rank(path: String): Int {
+        val title = Entry(path).title
+        val others = aliases[path].orEmpty()
+        return when {
+            title.equals(name, ignoreCase = true) -> 0
+            title.startsWith(name, ignoreCase = true) -> 1
+            others.any { it.startsWith(name, ignoreCase = true) } -> 2
+            title.contains(name, ignoreCase = true) -> 3
+            noteName(path).contains(name, ignoreCase = true) || others.any { it.contains(name, ignoreCase = true) } -> 4
+            title.hasAll(words) -> 5
+            (others + noteName(path)).joinToString(" ").hasAll(words) -> 6
+            else -> 7
+        }
+    }
+    return paths.map { it to rank(it) }.filter { it.second < 7 }.sortedBy { it.second }.take(100).map { it.first }
+}
+
+/** The name of the note that can be made in "Open note", unless a note has this very name already. */
+internal fun nameToCreate(typed: String, notes: List<String>, aliases: Map<String, List<String>>): String? {
+    val name = newNoteName(noteName(typed.trim())) ?: return null
+    fun same(other: String) = other.equals(name, ignoreCase = true)
+    return name.takeIf { notes.none { same(Entry(it).title) || same(noteName(it)) } && aliases.values.none { it.any(::same) } }
+}
+
+/** The name of a note that can be made of what was typed. A link could not hold the other characters. */
+internal fun newNoteName(typed: String) = typed.trim().takeIf { name -> name.isNotEmpty() && name.none { it in "#|[]" } }
+
+/** Offered where no note answers to the name of a link. The note can come later. */
+internal fun newLink(typed: String): Candidate? = newNoteName(typed)?.takeUnless(::attachmentLink)
+    ?.let { Candidate(it, tr("Link to a new note: {0}", it), "") }
+
+/** Folders first, each with what it holds. Notes and folders keep the order in which they come. */
+internal class Library(notes: List<Hit>, folders: List<String>) {
     private val children = buildList<Entry> {
         folders.forEach { add(Entry(it, folder = true)) }
         notes.forEach { add(Entry(it.path)) }
-    }.groupBy { it.parent }.mapValues { (_, group) ->
-        val order = compareByDescending<Entry> { it.folder }
-        group.sortedWith(if (reverse) order.thenByDescending { it.name.lowercase() }
-            else order.thenBy { it.name.lowercase() })
-    }
+    }.groupBy { it.parent }
 
     fun visible(collapsed: Set<String>): List<Entry> {
         val visible = mutableListOf<Entry>()

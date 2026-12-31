@@ -1,133 +1,89 @@
 import SwiftUI
 
+/// Finds names by the words that a person typed, in any order.
 struct CommandFilter {
     private let term: String
+    private let words: [String]
 
     init(_ search: String) {
-        term = Self.fold(search.trimmingCharacters(in: .whitespacesAndNewlines))
+        words = Self.fold(search).split(whereSeparator: \.isWhitespace).map(String.init)
+        term = words.joined(separator: " ")
     }
 
     var isEmpty: Bool { term.isEmpty }
-
-    private static func fold(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .widthInsensitive], locale: .current)
+    /// Whether these are several words, and no question in the language of the search.
+    var isSeveralWords: Bool {
+        words.count > 1 && !words.contains { word in
+            word == "or" || word.hasPrefix("-") || word.hasPrefix("/") || word.contains { ":\"()".contains($0) }
+        }
     }
 
-    // Exact and contiguous matches come before abbreviations, in either UI language.
+    private static func fold(_ value: String) -> String {
+        // The wide space of Japanese is a space too.
+        value.folding(options: [.caseInsensitive, .widthInsensitive], locale: .current).replacingOccurrences(of: "\u{3000}", with: " ")
+    }
+
+    private func found(in label: String) -> Bool { words.allSatisfy { label.contains($0) } }
+
+    /// What was typed comes first as a whole, and then as words, in either language of the app.
     func rank(_ names: String...) -> Int? {
-        names.compactMap { name -> Int? in
-            let label = Self.fold(name)
+        let labels = names.map(Self.fold)
+        let whole = labels.compactMap { label -> Int? in
             if label == term { return 0 }
             if label.hasPrefix(term) { return 1 }
-            if label.contains(term) { return 2 }
-            var rest = label[...]
-            for character in term where !character.isWhitespace {
-                guard let index = rest.firstIndex(of: character) else { return nil }
-                rest = rest[rest.index(after: index)...]
-            }
-            return 3
+            return label.contains(term) ? 2 : nil
         }.min()
+        return whole ?? (found(in: labels.joined(separator: " ")) ? 3 : nil)
+    }
+    /// The same for a note with its other names. After its name count these, and at last its folder.
+    func rank(note path: String, others: [String] = []) -> Int? {
+        let entry = VaultEntry(file: path), title = Self.fold(entry.title), whole = Self.fold(entry.shown), names = others.map(Self.fold)
+        if title == term { return 0 }
+        if title.hasPrefix(term) { return 1 }
+        if names.contains(where: { $0.hasPrefix(term) }) { return 2 }
+        if title.contains(term) { return 3 }
+        if whole.contains(term) || names.contains(where: { $0.contains(term) }) { return 4 }
+        if found(in: title) { return 5 }
+        return found(in: ([whole] + names).joined(separator: " ")) ? 6 : nil
+    }
+    /// The notes that fit, the best ones first and otherwise in their order.
+    func notes(_ paths: [String], others: [String: [String]] = [:], most: Int = 100) -> [String] {
+        sorted(paths) { rank(note: $0, others: others[$0] ?? []) }.prefix(most).map { $0 }
+    }
+    func sorted<Item>(_ items: [Item], by rank: (Item) -> Int?) -> [Item] {
+        guard !isEmpty else { return items }
+        let ranked = items.enumerated().compactMap { index, item in rank(item).map { (score: $0, index: index, item: item) } }
+        return ranked.sorted { ($0.score, $0.index) < ($1.score, $1.index) }.map(\.item)
     }
 }
 
 struct CommandPalette: View {
     @ObservedObject var desk: Desk
-    let attach: () -> Void
-    let chooseFolder: (@escaping (Result<URL, Error>) -> Void) -> Void
+    let choose: (FileChoice) -> Void
+    @EnvironmentObject private var preferences: EditorPreferences
     @State private var query = ""
     @State private var selection: String?
-    @State private var rename = ""
-    @FocusState private var editingName: Bool
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     @State private var plugins: [Plugin] = []
     #endif
 
-    private struct Item: Identifiable {
-        enum Section { case daily, note, tools, vault, search }
-        let id: String
-        let title: String
-        let section: Section
-        let enabled: Bool
-        let perform: () -> Void
-    }
-
-    private var items: [Item] {
-        var result: [Item] = []
-        func add(_ key: String, _ section: Item.Section = .search,
-                 enabled: Bool = true, _ action: @escaping () -> Void) {
-            result.append(Item(id: key, title: tr(key), section: section, enabled: enabled, perform: action))
-        }
-        add("Open Today’s Note", .daily) { desk.openDailyNote() }
-        add("Bookmarks", .daily) { desk.present(.bookmarks) }
-        let path = desk.note.path
-        if !desk.note.version.isEmpty {
-            let marked = desk.bookmarks.contains(path)
-            add(marked ? "Remove Bookmark" : "Add Bookmark", .daily) { desk.setBookmark(path, enabled: !marked) }
-        }
-        add("Insert Template", .daily, enabled: desk.editable) { desk.present(.templates) }
-        add("Rename", .note, enabled: !query.isEmpty || !rename.isEmpty) {
-            if query.isEmpty { desk.rename(rename) }
-            else {
-                query = ""
-                Task { @MainActor in await Task.yield(); editingName = true }
-            }
-        }
-        add("Insert Attachment", .note, enabled: desk.editable, attach)
-        add("Find in Note", .note) { desk.pendingFind = false; desk.closePanel() }
-        add("Replace", .note, enabled: desk.editable) { desk.pendingFind = true; desk.closePanel() }
-        add("Export as PDF…", .note, enabled: !desk.source.isEmpty) { desk.exportPdf() }
-        add("Properties", .note) { desk.present(.properties) }
-        add("Drafts and History", .note) { desk.history() }
-        add("Restore Deleted or Moved Notes", .note) { desk.panel = .missing }
-        if desk.hasSyncHistory { add("Sanukite Sync History", .note) { desk.panel = .syncHistory } }
-        if desk.dirty {
-            add("Save a Copy", .note) { desk.recover(desk.source) }
-            if desk.core.selectedFolder { add("Save Changes to Scratchpad", .note) { desk.saveLocally() } }
-        }
-        add("List Open Tasks in Selection", .tools, enabled: desk.canRunCommand) { desk.command(action: "taskList") }
-        add("Convert Bullets to Markdown", .tools, enabled: desk.canRunCommand) { desk.command() }
-        if desk.lastApproval != nil { add("Undo Last Approval", .tools) { desk.undoApproval() } }
-        add("Search Vault", .vault) { desk.searchVault() }
-        add("Tags", .vault) { desk.present(.tags) }
-        add("Graph View", .vault) { desk.present(.graph) }
-        add("Change History", .vault) { desk.panel = .changes }
-        add("New Note") { desk.go() }
-        add("Open Note") { desk.present(.library) }
-        add("Save") { desk.closePanel(); desk.checkpoint() }
-        add("Outline and Links") { desk.present(.outline) }
-        add("Manage Vaults") { desk.present(.vault) }
-        add("Daily Notes and Templates") { desk.present(.noteOptions) }
-        add("Sync Settings") { desk.present(.sync) }
-        add("HTML Apps and Sources") { desk.listSources() }
-        add("Live Preview") { desk.switchMode(.live); desk.closePanel() }
-        add("Reading View") { desk.switchMode(.read); desk.closePanel() }
-        add("Source Mode") { desk.switchMode(.source); desk.closePanel() }
-        add("Delete Note") { desk.requestDeletion() }
+    private var items: [CommandItem] {
         #if os(macOS)
-        add("Settings") { desk.closePanel(); openSettings() }
-        add("Split Preview") { desk.closePanel(); desk.togglePreview() }
-        add("Focus Mode") { desk.closePanel(); desk.focusMode.toggle() }
-        for plugin in plugins {
-            for action in plugin.commands {
-                result.append(Item(id: plugin.id + "/" + action.id, title: action.title, section: .search,
-                                   enabled: desk.canRunCommand) {
-                    desk.command(plugin: plugin.id, action: action.id)
-                })
-            }
+        var list = PaletteCommands(desk: desk, preferences: preferences, choose: choose) {
+            desk.closePanel()
+            openSettings()
         }
+        list.addPlugins(plugins)
+        return list.items
         #else
-        add("Settings") { desk.present(.settings) }
+        return PaletteCommands(desk: desk, preferences: preferences, choose: choose) { desk.present(.settings) }.items
         #endif
-        return result
     }
 
-    private func matches(_ items: [Item], filter: CommandFilter) -> [Item] {
+    private func matches(_ items: [CommandItem], filter: CommandFilter) -> [CommandItem] {
         guard !filter.isEmpty else { return [] }
-        return items.compactMap { item -> (score: Int, entry: Item)? in
-            guard let score = filter.rank(item.title, item.id) else { return nil }
-            return (score, item)
-        }.sorted { $0.score < $1.score }.map(\.entry)
+        return filter.sorted(items) { filter.rank($0.title, $0.id) }
     }
 
     private var autofocus: Bool {
@@ -155,60 +111,56 @@ struct CommandPalette: View {
                 Form {
                     if filter.isEmpty {
                         sections(all)
-                    } else if results.isEmpty {
-                        Text(tr("No results")).foregroundStyle(.secondary)
                     } else {
-                        ForEach(results) { item in
-                            Button(action: item.perform) {
-                                HStack {
-                                    Text(verbatim: item.title)
-                                    Spacer()
-                                    if item.id == selection {
-                                        Image(systemName: "return").foregroundStyle(.tint).accessibilityHidden(true)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!item.enabled)
-                            .accessibilityAddTraits(item.id == selection ? .isSelected : [])
-                            .listRowBackground(item.id == selection ? Color.accentColor.opacity(0.18) : Color.clear)
-                        }
+                        ForEach(results) { row($0, chosen: $0.id == selection) }
                     }
                 }
                 .formStyle(.grouped)
+                .overlay { if !filter.isEmpty && results.isEmpty { EmptyLine(tr("No results")) } }
                 .disabled(!desk.ready || desk.busy)
                 .onChange(of: selection) { _, id in if let id { proxy.scrollTo(id) } }
             }
         }
-        .onAppear {
-            rename = desk.note.version.isEmpty ? "" : desk.note.path
-            #if os(macOS)
-            plugins = Plugin.installed(for: desk.core)
-            #endif
-        }
+        #if os(macOS)
+        .onAppear { plugins = Plugin.installed(for: desk.core) }
+        #endif
     }
 
-    @ViewBuilder private func sections(_ all: [Item]) -> some View {
+    @ViewBuilder private func sections(_ all: [CommandItem]) -> some View {
         Picker(tr("View"), selection: Binding(get: { desk.mode }, set: desk.switchMode)) {
             ForEach(Editing.allCases, id: \.self) { Text($0.title).tag($0) }
         }.pickerStyle(.segmented)
-        Section { buttons(all, .daily) }
-        Section(tr("Note")) {
-            TextField(tr("File Name"), text: $rename).focused($editingName)
-            buttons(all, .note)
+        ForEach(CommandItem.Part.allCases, id: \.self) { part in
+            let rows = all.filter { $0.part == part }
+            if !rows.isEmpty {
+                Section(part.title) {
+                    ForEach(rows) { row($0, chosen: false) }
+                }
+            }
         }
-        Section(tr("Vault")) { buttons(all, .vault) }
-        Section(tr("Built-in Plugins")) { buttons(all, .tools) }
-        #if os(macOS)
-        Extensions(desk: desk, session: desk.panelSession, plugins: $plugins, chooseFolder: chooseFolder)
-        #endif
-        Button(tr("Delete Note"), role: .destructive) { desk.requestDeletion() }
     }
 
-    private func buttons(_ items: [Item], _ section: Item.Section) -> some View {
-        ForEach(items.filter { $0.section == section }) { item in
-            Button(item.title, action: item.perform).disabled(!item.enabled)
+    private func row(_ item: CommandItem, chosen: Bool) -> some View {
+        Button(action: item.perform) {
+            HStack {
+                Text(verbatim: item.title).foregroundStyle(item.id == "Delete…" ? Color.danger : Color.primary)
+                Spacer()
+                #if os(macOS)
+                Text(verbatim: preferences.chord(for: item.id).label).foregroundStyle(.muted)
+                #endif
+                if chosen {
+                    Image(systemName: "return").foregroundStyle(.tint).accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(!item.enabled)
+        .accessibilityLabel(item.title)
+        #if os(macOS)
+        .accessibilityValue(preferences.chord(for: item.id).label)
+        #endif
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .listRowBackground(chosen ? Color.jade.opacity(0.18) : Color.clear)
     }
 }

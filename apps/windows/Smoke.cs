@@ -32,6 +32,12 @@ public sealed partial class Workspace
             AppWindow.Resize(opened);
             Check(shrunk.Width == smallest.Width && shrunk.Height == smallest.Height && AppWindow.Size.Width == opened.Width &&
                 AppWindow.Size.Height == opened.Height, "The window does not shrink below its smallest size");
+            var screen = new Windows.Graphics.RectInt32(100, 0, 1000, 800);
+            Check(OnScreen(new(300, 200, 600, 500), screen, 8) == new Windows.Graphics.RectInt32(300, 200, 600, 500) &&
+                OnScreen(new(92, 0, 516, 808), screen, 8) == new Windows.Graphics.RectInt32(92, 0, 516, 808) &&
+                OnScreen(new(5000, -900, 600, 500), screen, 8) == new Windows.Graphics.RectInt32(508, 0, 600, 500) &&
+                OnScreen(new(0, 700, 3000, 2000), screen, 8) == new Windows.Graphics.RectInt32(92, 0, 1016, 808),
+                "The window comes back where it was, and always on a screen");
             string folder = Directory.CreateTempSubdirectory("sanukite-win-").FullName;
             string slow = Path.Combine(folder, "slow");
             string fallback = Path.Combine(folder, "local");
@@ -126,11 +132,11 @@ public sealed partial class Workspace
             RequestSearch();
             await CommitSearch();
             Check(displayedQuery == "・ 目標" && FileList.SelectedItem is Row hit && hit.Path == note.Path &&
-                hit.Detail.IndexOf("・ 目標", StringComparison.Ordinal) is >= 0 and < 10,
+                hit.Detail.IndexOf("・ 目標", StringComparison.Ordinal) is >= 0 and < 10 && hit.Found == "・ 目標" && TreeTitle.Text == "検索結果（1件）",
                 "Search commit selects the right note and keeps the matching phrase in view");
             ToggleReading();
             await Render();
-            Check(Preview.Blocks.Count > 0 && Outline.Children.Count > 0, "Native preview");
+            Check(Preview.Blocks.Count > 0 && Outline.Items.Count > 0, "Native preview");
             ToggleReading();
             Check(prefs.Mode == "live" && Source() == sample, "Read toggle returns to original editing mode");
             SelectMode("source");
@@ -159,7 +165,7 @@ public sealed partial class Workspace
             await Refresh();
             Query.Text = "採";
             await Search();
-            Check(FileList.Items.Count == PageSize && NextPage.IsEnabled && !PreviousPage.IsEnabled,
+            Check(FileList.Items.Count == PageSize && NextPage.IsEnabled && !PreviousPage.IsEnabled && TreeTitle.Text == $"検索結果（{PageSize}+件）",
                 "Short Japanese search shows first page");
             await MovePage(true);
             var later = (Row)FileList.Items[1];
@@ -211,9 +217,11 @@ public sealed partial class Workspace
                 !session.Tabs.Contains(restoredMorning.Path), "A confirmed deletion closes the clean note");
             await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
+            // The note was written here, so its steps came back with it.
+            bool undoable = document.CanUndo();
             SelectMode("live");
             await Render();
-            Check(InlineStyles.Children.Count >= 1 && !document.CanUndo() && !dirty && Source() == sample,
+            Check(InlineStyles.Children.Count >= 1 && undoable && document.CanUndo() && !document.CanRedo() && !dirty && Source() == sample,
                 "Live styles preserve clean Unicode note and native history");
             await Open("次回.md");
             var beforeStyle = serial;
@@ -274,9 +282,12 @@ public sealed partial class Workspace
             previewState = default;
             var beforeQuote = Source();
             await DrawPreview(quote, await vault.Parse(quote, current.Path));
-            Check(Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>()
-                .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>()).Any(r => r.Text == "\n" + sample.Trim() + "\n")
-                && Source() == beforeQuote, "A note embed displays its section without changing the editor");
+            var quoted = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines).ToArray();
+            var quotedRuns = quoted.OfType<Microsoft.UI.Xaml.Documents.Run>().ToArray();
+            Check(quotedRuns.Any(r => r.Text.Trim() == "会議 🌸" && r.FontSize > Editor.FontSize) &&
+                quoted.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Any(l => l.Inlines is [Microsoft.UI.Xaml.Documents.Run { Text: "次回" }]) &&
+                !quotedRuns.Any(r => r.Text.Contains('#') || r.Text.Contains("[[")) && previewAreas is [{ Kind: "embed" }]
+                && Source() == beforeQuote, "A note embed displays its section in the looks of the reading view without changing the editor");
             await vault.Run("attach", new() { ["path"] = "添付/動き.gif", ["base64"] = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" });
             await vault.Run("attach", new() { ["path"] = "添付/図.svg", ["base64"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"#2a7\"/></svg>")) });
@@ -350,6 +361,14 @@ public sealed partial class Workspace
                 Check(Source().EndsWith($"参照 [[{suggested[0].Insert}]]") && !CompletionBox!.IsOpen, "A chosen candidate completes the link");
                 while (document.CanUndo() && Source() != beforeLink) document.Undo();
                 Check(Source() == beforeLink, "Completing a link can be undone");
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n[[まだ書いていない話");
+                await Render();
+                for (int n = 0; n < 50 && CompletionBox is not { IsOpen: true }; ++n) await Task.Delay(40);
+                Check(candidates is [{ Kind: "new", Insert: "まだ書いていない話", Label: "新しいノートへのリンク：まだ書いていない話" }],
+                    "A name without a note can be linked");
+                CloseCompletions();
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
             }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");
@@ -389,6 +408,9 @@ public sealed partial class Workspace
             var availability = await vault.Call<AgentList>("agentAvailability");
             ConfigureAgent();
             Check(availability != null && AgentProvider.Items.Count == 4, "Local AI availability, no prompts sent");
+            await CheckAgents();
+            Check((AgentSetup.Visibility == Visibility.Visible) == (availability is { Codex: false, Claude: false, Gemini: false }) &&
+                AgentInput.Visibility != AgentSetup.Visibility, "Without any AI the panel says what it needs");
             var delayedApproval = new TaskCompletionSource<Token>(TaskCreationOptions.RunContinuationsAsynchronously);
             CancellationToken request = default;
             var login = await WaitForLogin("QR ログイン", Label("確認中"), (dialog, cancel) =>
@@ -415,6 +437,7 @@ public sealed partial class Workspace
             Insert("ローカル");
             try { await Save(); } catch (IOException) { }
             Check(dirty && (await vault.Call<Revision[]>("drafts")).Length > 0, "Conflicting save preserves draft");
+            await CheckUnsaved(folder, Check);
             code = 0;
         }
         catch (Exception ex) { output.Add(ex.ToString()); }
@@ -469,7 +492,7 @@ public sealed partial class Workspace
             check(scanned == null && scanner.Status == "", "A picture without a QR code changes nothing");
             using (var other = await Code("https://example.com/"))
                 await scanner.Feed(other);
-            check(scanned == null && scanner.Status == "Sanukite Serverの招待QRコードではありません",
+            check(scanned == null && scanner.Status == "Sanukite Server の招待 QR コードではありません。",
                 "A QR code that is no invitation is refused");
             using (var code = await Code(invite, 3))
             using (var opaque = SoftwareBitmap.Convert(code, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore))

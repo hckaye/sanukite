@@ -1,10 +1,12 @@
 package app.sanukite
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 
 enum class FolderChange { SAME, PULL, PUSH, MISSING, CONFLICT }
@@ -130,4 +132,28 @@ fun folderChange(last: String?, local: String?, remote: String?, restore: Missin
         there -> FolderChange.PULL
         else -> FolderChange.SAME
     }
+}
+
+/** [json] with one more value, the content of [input]. The file is read straight into the text, and the text
+ *  stays ASCII, so that a large picture is in memory as few times as possible. */
+fun withBase64(json: String, key: String, input: InputStream, length: Long, limit: Long): String {
+    if (length > limit) throw FolderSizeException(limit)
+    val out = ByteArrayOutputStream((length.coerceAtLeast(0) * 4 / 3).toInt() + json.length + 1024)
+    val head = StringBuilder()
+    for (char in json.dropLast(1))
+        if (char.code < 128) head.append(char) else head.append("\\u").append(char.code.toString(16).padStart(4, '0'))
+    out.write("$head,\"$key\":\"".toByteArray())
+    val encoded = Base64.getEncoder().wrap(out)
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        total += n
+        if (total > limit) throw FolderSizeException(limit)
+        encoded.write(buffer, 0, n)
+    }
+    encoded.close()
+    out.write("\"}".toByteArray())
+    return out.toString("US-ASCII")
 }

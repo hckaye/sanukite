@@ -113,7 +113,7 @@ internal sealed class InviteScanner
         next.Visibility = cameras.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         view.Visibility = status.Visibility = Visibility.Visible;
         var (group, info) = cameras[chosen];
-        status.Text = cameras.Count > 1 ? $"{group.DisplayName}　{Prompt}" : Prompt;
+        status.Text = cameras.Count > 1 ? $"{group.DisplayName}  ·  {Prompt}" : Prompt;
         try
         {
             var media = new MediaCapture();

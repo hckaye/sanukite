@@ -9,6 +9,8 @@ struct Note: Decodable {
 struct Hit: Decodable, Identifiable {
     let path: String
     let snippet: String
+    /// The snippet around the words that were found.
+    let lead, name, tail: String
     let matchStart, matchEnd: Int?
     let matchText: String?
     var id: String { path }
@@ -25,6 +27,20 @@ struct Hit: Decodable, Identifiable {
         return NSRange(lower..<upper, in: text)
     }
 }
+extension Hit {
+    /// Notes that were found by the words of their names stand before the others, and only once.
+    static func joined(named: [String], page: [Hit], first: Bool) -> [Hit] {
+        guard !named.isEmpty else { return page }
+        let known = Set(named), rest = page.filter { !known.contains($0.path) }
+        guard first else { return rest }
+        let found = Dictionary(page.map { ($0.path, $0) }, uniquingKeysWith: { one, _ in one })
+        return named.map { path in
+            found[path] ?? Hit(path: path, snippet: "", lead: "", name: "", tail: "", matchStart: nil, matchEnd: nil, matchText: nil)
+        } + rest
+    }
+}
+/// Another name of a note, from its properties.
+struct NoteAlias: Decodable { let path, title: String }
 struct SearchPage: Decodable {
     let items: [Hit]
     let next: String?
@@ -34,7 +50,7 @@ struct LinkingSentence: Decodable, Equatable {
     let path, snippet, lead, name, tail, matchText: String
     let matchStart, matchEnd: Int
     var hit: Hit {
-        Hit(path: path, snippet: snippet, matchStart: matchStart, matchEnd: matchEnd, matchText: matchText)
+        Hit(path: path, snippet: snippet, lead: lead, name: name, tail: tail, matchStart: matchStart, matchEnd: matchEnd, matchText: matchText)
     }
 }
 struct LinkedMentions: Decodable, Equatable {
@@ -68,10 +84,12 @@ struct Version: Decodable, Identifiable {
     let until: Double?
     let compare: ConflictComparison?
 }
-/// What differs between the two versions of a conflict. The core words all of it.
+/// What differs between two versions. The core words all of it.
 struct ConflictComparison: Decodable {
     struct Row: Decodable { let kind, text: String }
-    let summary, legend: String
+    let summary: String
+    /// Which side has which mark. Only a conflict has one.
+    let legend: String?
     let rows: [Row]
 }
 struct KeptAll: Decodable {
@@ -176,8 +194,12 @@ struct Span: Decodable {
     let start, end: Int
 }
 struct Heading: Decodable {
+    /// As it is written, for a link to it.
     let title: String
+    /// Without Markdown.
+    var plain = ""
     let start: Int
+    var shown: String { plain.isEmpty ? title : plain }
 }
 struct NoteLink: Decodable {
     let target: String
@@ -217,12 +239,19 @@ struct Markdown: Decodable {
     var spans: [Span] = []
     var headings: [Heading] = []
     var links: [NoteLink] = []
+    var web: [WebLink] = []
     var tables: [NoteTable] = []
     var math: [NoteFormula] = []
+    /// What live preview draws, in the order of the note.
+    var blocks: [LiveBlock] = []
+    /// The targets of links that lead nowhere yet. The index of the vault knows them, not the parser.
+    var missing: Set<String> = []
+    /// The lines at the top with the properties of the note.
+    private(set) var properties: NSRange?
     // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
     private struct Piece: Decodable { let start, end: Int }
-    private enum CodingKeys: String, CodingKey { case spans, headings, links, tables, math, hidden }
+    private enum CodingKeys: String, CodingKey { case spans, headings, links, web, tables, math, hidden }
     private var paintIndex: [Int: [Span]] = [:]
     private static let block = 2048
     // Keep TextKit edits close to the viewport on long notes, with a buffer
@@ -230,6 +259,8 @@ struct Markdown: Decodable {
     static let windowThreshold = 24_576
     struct PaintWindow {
         private var previous: NSRange?
+        /// The part of a range that has its look. Only a long note has other parts.
+        func clip(_ range: NSRange) -> NSRange { previous.map { NSIntersectionRange($0, range) } ?? range }
         mutating func update(text: NSString, force: Bool, visible: () -> (Int, Int)) -> NSRange? {
             let length = text.length
             guard length > Markdown.windowThreshold else {
@@ -244,10 +275,25 @@ struct Markdown: Decodable {
             previous = text.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start))
             return previous
         }
+        /// The lines that an edit gave another look, together with some others, or nil where all of the part needs it.
+        mutating func parts(of change: LookChange, besides lines: [NSRange], in text: NSString) -> [NSRange]? {
+            if text.length > Markdown.windowThreshold {
+                guard let old = previous, old.location <= change.edit.location, NSMaxRange(change.edit) <= NSMaxRange(old) else { return nil }
+                previous = NSRange(location: old.location, length: old.length + change.delta)
+            } else if previous != nil { return nil }
+            let all = NSRange(location: 0, length: text.length), shown = NSIntersectionRange(previous ?? all, all)
+            let wanted = (change.parts + lines).compactMap { part -> NSRange? in
+                guard part.location <= text.length else { return nil }
+                let inside = NSRange(location: part.location, length: min(part.length, text.length - part.location))
+                let seen = NSIntersectionRange(text.lineRange(for: inside), shown)
+                return seen.length > 0 ? seen : nil
+            }
+            return LookChange.joined(wanted)
+        }
     }
     // Decode byte offsets in one pass, even with nested spans and decomposed text.
     mutating func toUTF16(in source: String) {
-        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
+        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !web.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
         spans += hidden.map { Span(kind: "hidden", start: $0.start, end: $0.end) }
         hidden = []
         var mapping = [Int: Int]()
@@ -260,10 +306,15 @@ struct Markdown: Decodable {
         for span in spans { mapping[span.start] = -1; mapping[span.end] = -1 }
         for heading in headings { mapping[heading.start] = -1 }
         for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
-        var bytes = 0, units = 0
+        for link in web { mapping[link.start] = -1; mapping[link.end] = -1 }
+        let places = mapping.keys.sorted()
+        var bytes = 0, units = 0, next = 0
         for scalar in source.unicodeScalars {
             if units & 4095 == 0 && Task.isCancelled { return }
-            if mapping[bytes] != nil { mapping[bytes] = units }
+            while next < places.count, places[next] <= bytes {
+                if places[next] == bytes { mapping[bytes] = units }
+                next += 1
+            }
             bytes += scalar.utf8.count
             units += scalar.utf16.count
         }
@@ -274,18 +325,24 @@ struct Markdown: Decodable {
         }
         headings = headings.compactMap {
             guard let a = mapping[$0.start], a >= 0 else { return nil }
-            return Heading(title: $0.title, start: a)
+            return Heading(title: $0.title, plain: $0.plain, start: a)
         }
         links = links.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
             return NoteLink(target: $0.target, start: a, end: b)
         }
+        web = web.compactMap {
+            guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
+            return WebLink(address: $0.address, start: a, end: b)
+        }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         buildPaintIndex(length: units)
+        findBlocks(in: source as NSString)
     }
     mutating func buildPaintIndex(length: Int) {
         paintIndex.removeAll()
+        properties = spans.first { $0.kind == "properties" }.map { NSRange(location: $0.start, length: $0.end - $0.start) }
         guard length > Self.windowThreshold else { return }
         func index(_ span: Span, into blocks: inout [Int: [Span]]) {
             for n in (span.start / Self.block)...((span.end - 1) / Self.block) {
@@ -296,6 +353,14 @@ struct Markdown: Decodable {
         for link in links {
             index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
         }
+        for link in web {
+            index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
+        }
+    }
+    /// The spans that a place can touch, without those of the rest of a long note.
+    func spans(around place: Int) -> [Span] {
+        guard !paintIndex.isEmpty else { return spans }
+        return (max(0, place - 3) / Self.block...max(0, place) / Self.block).flatMap { paintIndex[$0] ?? [] }
     }
     func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
         guard window.length > 0 else { return }
@@ -309,6 +374,7 @@ struct Markdown: Decodable {
             for span in spans { draw(span) }
             if reading {
                 for link in links { draw(Span(kind: "underline", start: link.start, end: link.end)) }
+                for link in web { draw(Span(kind: "underline", start: link.start, end: link.end)) }
             }
             return
         }
@@ -374,7 +440,7 @@ struct Failure: LocalizedError {
     var errorDescription: String? { reason }
 }
 struct Unauthorized: LocalizedError {
-    var errorDescription: String? { tr("Check your sign-in details.") }
+    var errorDescription: String? { tr("Check your credentials.") }
 }
 
 /// A lost connection or a busy server. The next attempt can succeed without the user.
@@ -415,7 +481,7 @@ struct Core {
     func followMove(_ defaults: UserDefaults) {
         guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
         for old in earlier where old != root.path {
-            for key in ["provider.", "destination.", "position."]
+            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments."]
             where defaults.object(forKey: key + root.path) == nil {
                 guard let value = defaults.object(forKey: key + old) else { continue }
                 defaults.set(value, forKey: key + root.path)
@@ -437,7 +503,7 @@ struct Core {
         }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite",
+        let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
                          "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }
         var request = fields
@@ -459,23 +525,24 @@ struct Core {
             else { throw Failure(response["error"] as? String ?? tr("Operation failed.")) }
             return data
         }
-        guard selectedFolder, !stateless, !operation.hasPrefix("agent"),
-              !operation.hasPrefix("official"), !operation.hasPrefix("oidc") else { return try invoke(root) }
+        guard selectedFolder, !stateless, !operation.hasPrefix("official"), !operation.hasPrefix("oidc")
+        else { return try invoke(root) }
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
         #if os(iOS)
         guard access else { throw Failure(tr("Choose the folder again.")) }
         #endif
-        guard external else { return try invoke(root) }
+        // A question to an AI takes long and writes no note, so other programs do not wait for it.
+        guard external, !operation.hasPrefix("agent") else { return try invoke(root) }
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
         if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
             "tags", "graph", "status",
-            "index", "history", "backlinks", "noteOptions",
-            "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
+            "index", "history", "backlinks", "aliases", "noteOptions",
+            "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
-            "appClose", "missingNotes", "missingNote", "eraseWarning"]
+            "appClose", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
             // to save.
@@ -501,6 +568,20 @@ struct Core {
         let result = try process(op, fields)
         let json = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
         return try JSONDecoder().decode(type, from: json)
+    }
+    /// The looks of a text. The typing waits for them, so the answer is read in one step.
+    func parse(_ text: String, path: String) throws -> Markdown {
+        struct Answer: Decodable {
+            let ok: Bool
+            let data: Markdown?
+            let error: String?
+        }
+        let request = ["op": "parse", "language": AppLanguage.current.rawValue, "root": root.path, "text": text, "path": path]
+        let output = call(request: String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self))
+        let answer = try JSONDecoder().decode(Answer.self, from: Data(output.utf8))
+        guard answer.ok, var parsed = answer.data else { throw Failure(answer.error ?? tr("Operation failed.")) }
+        parsed.toUTF16(in: text)
+        return parsed
     }
     func get<T: Decodable>(_ type: T.Type, _ op: String, _ fields: [String: Any] = [:]) async throws -> T {
         try await Task.detached(priority: .userInitiated) { try decoded(type, op, fields) }.value

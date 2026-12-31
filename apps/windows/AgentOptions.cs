@@ -12,7 +12,7 @@ public sealed partial class Workspace
     private string apiKey = "";
     private int optionsRevision;
     private bool updatingChoices, providerAvailable;
-    private static string[] ProviderNames => ["Codex", "Claude Code", "Gemini CLI", Tr("OpenAI compatible")];
+    private static string[] ProviderNames => ["Codex", "Claude Code", "Gemini CLI", Tr("OpenAI-compatible")];
     private string Provider => prefs.AgentProvider;
     private bool UsesApi => Provider == "openai";
     private string SelectedModel => prefs.Models.GetValueOrDefault(Provider, "");
@@ -31,6 +31,7 @@ public sealed partial class Workspace
             apiKey = "";
             apiModels = [];
             providerAvailable = SendButton.IsEnabled = false;
+            bool here = HasFocus(AgentProvider);
             EnableChoices(false);
             Guard(async () =>
             {
@@ -39,7 +40,11 @@ public sealed partial class Workspace
                     await ClearChat();
                     await CheckAgents();
                 }
-                finally { EnableChoices(true); }
+                finally
+                {
+                    EnableChoices(true);
+                    if (here && !closed && showAgent) AgentProvider.Focus(FocusState.Programmatic);
+                }
             });
         };
         AgentModel.SelectionChanged += (_, _) =>
@@ -127,7 +132,7 @@ public sealed partial class Workspace
         string agent = Provider;
         SendButton.IsEnabled = false;
         var choices = LoadChoices(true);
-        var installed = UsesApi ? null : await vault.Call<AgentList>("agentAvailability");
+        var installed = UsesApi && prefs.ApiEndpoint.Length > 0 ? null : await vault.Call<AgentList>("agentAvailability");
         await choices;
         if (closed || sending || activeTask != null || Provider != agent) return;
         bool available = agent switch { "codex" => installed!.Codex, "claude" => installed!.Claude,
@@ -141,6 +146,9 @@ public sealed partial class Workspace
         }
         if (UsesApi && prefs.ApiEndpoint.Length == 0) Activity.Text = Tr("No endpoint configured");
         providerAvailable = SendButton.IsEnabled = available;
+        bool nothing = prefs.ApiEndpoint.Length == 0 && installed is { Codex: false, Claude: false, Gemini: false };
+        AgentSetup.Visibility = Visible(nothing);
+        ThreadScroll.Visibility = AgentInput.Visibility = AgentChoices.Visibility = Visible(!nothing);
     }
 
     private static JsonObject ApiFields(string endpoint, string protocol, string key) => new()
@@ -150,5 +158,5 @@ public sealed partial class Workspace
 
     private void EditEndpoint(object sender, RoutedEventArgs e) => Guard(ConfigureEndpoint);
 
-    private Task ConfigureEndpoint() => ShowSettings(true);
+    private Task ConfigureEndpoint() => ShowSettings("AI");
 }

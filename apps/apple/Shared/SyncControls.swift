@@ -9,7 +9,7 @@ private extension SyncStatus.Item {
         // A file that sync leaves out comes with an explanation from the core.
         if let note { return note }
         let action = ["create": tr("New"), "update": tr("Update"), "delete": tr("Delete"), "download": tr("Download")]
-        let state = ["pending": tr("Pending"), "conflict": tr("Conflict"), "draft": tr("Draft")]
+        let state = ["pending": tr("Waiting to Send"), "conflict": tr("Conflict"), "draft": tr("Draft")]
         return [state[reason] ?? reason, action[operation] ?? operation, sizeLabel(bytes)].joined(separator: " · ")
     }
 }
@@ -37,7 +37,7 @@ struct SyncControls: View {
     }
     private var blocked: Bool { desk.busy || desk.syncing }
     var body: some View {
-        Section(tr("Location")) {
+        Section(tr("Sync Destination")) {
             Text(service).font(.headline)
             if !desk.destination.isEmpty {
                 Text(verbatim: location).font(.subheadline).textSelection(.enabled)
@@ -69,7 +69,7 @@ struct SyncControls: View {
             }
             if loading { ProgressView(tr("Checking status…")) }
             else if let details {
-                LabeledContent(tr("Pending"), value: tr("{0}", details.pending))
+                LabeledContent(tr("Waiting to Send"), value: tr("{0}", details.pending))
                 if details.conflicts > 0 {
                     Button(tr("Review Conflicts ({0})", details.conflicts)) { desk.conflicts() }.disabled(blocked)
                 }
@@ -89,8 +89,8 @@ struct SyncControls: View {
                         ForEach(items.indices, id: \.self) { index in
                             let item = items[index]
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: item.path).textSelection(.enabled)
-                                Text(item.summary).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: VaultEntry(file: item.path).shown).textSelection(.enabled)
+                                Text(item.summary).font(.caption).foregroundStyle(.muted)
                             }
                         }
                         if total > items.count { Text(tr("Showing first {0}", items.count)).font(.footnote) }
@@ -103,7 +103,7 @@ struct SyncControls: View {
                         ForEach(outside.items.indices, id: \.self) { index in
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(verbatim: outside.items[index].path).textSelection(.enabled)
-                                Text(outside.items[index].note).font(.caption).foregroundStyle(.secondary)
+                                Text(outside.items[index].note).font(.caption).foregroundStyle(.muted)
                             }
                         }
                         if outside.total > outside.items.count {
@@ -139,9 +139,9 @@ struct SyncControls: View {
                     Button(tr("Cancel"), role: .cancel) {}
                 } message: { status in
                     let notice = desk.provider == "official"
-                        ? tr("\nCancel automatic renewal separately. Server data is deleted 30 days after expiration.")
-                        : desk.provider.isEmpty ? tr("\nRevoke device access on the server separately.") : ""
-                    Text(tr("Pending changes ({0}) will not be sent. Local notes and attachments will remain.", status.pending) + notice)
+                        ? tr("Cancel automatic renewal separately. Server data is deleted 30 days after expiration.")
+                        : desk.provider.isEmpty ? tr("Revoke device access on the server separately.") : ""
+                    Text(tr("Pending changes ({0}) will not be sent. Local notes and attachments will remain.", status.pending) + (notice.isEmpty ? "" : "\n" + notice))
                 }
         }
     }
@@ -196,23 +196,23 @@ private struct FirstSync: View {
             } else if let preview {
                 switch preview.action {
                 case .create: Text(tr("Upload local files."))
-                case .open: Text(tr("Download remote files."))
+                case .open: Text(tr("Download files from the sync destination."))
                 case .merge: Text(tr("Merge both folders, keeping files found only on one side."))
                 }
                 LabeledContent(tr("This Device"), value: tr("{0} · {1}", preview.localCount, sizeLabel(preview.localBytes)))
-                LabeledContent(tr("Location"), value: tr("{0} · {1}", preview.remoteCount, sizeLabel(preview.remoteBytes)))
+                LabeledContent(tr("Sync Destination"), value: tr("{0} · {1}", preview.remoteCount, sizeLabel(preview.remoteBytes)))
                 if desk.provider == "official" {
-                    Text(tr("Remote size includes encryption and deletion records."))
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Text(tr("The size at the sync destination includes encryption and deletion records."))
+                        .font(.footnote).foregroundStyle(.muted)
                 }
                 if preview.overlap > 0 {
                     Text(tr("Matching names: {0}. Conflicting versions will be held for review.", preview.overlap))
                     ForEach(preview.samples, id: \.self) { path in
-                        Text(verbatim: path).font(.caption).textSelection(.enabled)
+                        Text(verbatim: VaultEntry(file: path).shown).font(.caption).textSelection(.enabled)
                     }
                 }
-                Button(tr("Start Sync")) { desk.approveSync(preview, id: id) }
-                    .buttonStyle(.borderedProminent).disabled(desk.busy || preview.token.isEmpty)
+                MainButton(tr("Start Sync")) { desk.approveSync(preview, id: id) }
+                    .disabled(desk.busy || preview.token.isEmpty)
             } else {
                 Text(tr("Cannot load the file list. Check your connection."))
             }

@@ -1,127 +1,155 @@
-using System.Text.RegularExpressions;
+using System.Text.Json.Nodes;
 using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.System;
 
 namespace Sanukite.Desktop;
+
+// The lines that a selection touches. The middle part is the selection.
+internal record Lines(string Before, string Selected, string After);
 
 public sealed partial class Workspace
 {
     private bool CanEdit => !composing && !composingFind && !navigating && !dialogOpen &&
         ready && !sheetVisible && current != null && !Editor.IsReadOnly;
 
-    private void FormatSelection(string marker)
+    // The core decides what a key or a command does to these lines, the same for every client.
+    // False where the key keeps its own meaning.
+    private bool Format(string action)
     {
-        if (!CanEdit) return;
+        if (!CanEdit) return false;
         if (prefs.Mode == "read") ToggleReading();
-        var selection = Editor.TextDocument.Selection;
+        var doc = Editor.TextDocument;
         var text = Snapshot();
-        int first = Math.Min(selection.StartPosition, text.Length), last = Math.Min(selection.EndPosition, text.Length);
-        int width = marker.Length;
-        var selected = text[first..last];
-        bool outside = first >= width && last + width <= text.Length &&
-            text[(first - width)..first] == marker && text[last..(last + width)] == marker;
-        bool inside = selected.Length >= width * 2 && selected.StartsWith(marker, StringComparison.Ordinal) &&
-            selected.EndsWith(marker, StringComparison.Ordinal);
-        if (outside)
+        int start = Math.Min(doc.Selection.StartPosition, text.Length), end = Math.Min(doc.Selection.EndPosition, text.Length);
+        // Whole lines that are selected end before the line below them.
+        if (end > start && text[end - 1] == '\n') end--;
+        int first = text.AsSpan(0, start).LastIndexOf('\n') + 1;
+        int last = text.IndexOf('\n', end) is int stop && stop >= 0 ? stop : text.Length;
+        if (action is "enter" or "indent" or "outdent") (first, last) = Block(text, first, last);
+        // This needs no Vault and no disk. A key press has to know at once whether it was used.
+        var next = Vault.Request<Lines?>(new()
         {
-            first -= width;
-            last += width;
+            ["op"] = "edit", ["action"] = action, ["tab"] = Math.Clamp(prefs.TabSize, 1, 8), ["language"] = UiText.Language,
+            ["lines"] = new JsonObject { ["before"] = text[first..start], ["selected"] = text[start..end], ["after"] = text[end..last] }
+        });
+        if (next == null) return false;
+        string before = text[first..last], after = next.Before + next.Selected + next.After;
+        if (before != after)
+        {
+            // One replacement is one step for Undo.
+            var (from, to, until) = ChangedRange(before, after);
+            doc.GetRange(first + from, first + to).SetText(TextSetOptions.None, after[from..until]);
         }
-        if (!outside && inside) selected = selected[width..^width];
-        string next = inside || outside ? selected : marker + selected + marker;
-        int start = inside || outside ? first : first + width;
-        Editor.TextDocument.GetRange(first, last).SetText(TextSetOptions.None, next);
-        selection.SetRange(start, start + selected.Length);
+        int caret = first + next.Before.Length;
+        doc.Selection.SetRange(caret, caret + next.Selected.Length);
         FocusEditor();
+        Keep(false, new(0, Aim.Caret));
+        return true;
     }
 
-    [GeneratedRegex(@"^([ \t]*(?:>[ \t]*)*)(?:(?:([-*+])|([0-9]{1,9})([.)]))[ \t]+(\[[xX ]\][ \t]+)?)?", RegexOptions.CultureInvariant)]
-    private static partial Regex ListMarker();
+    // The lines around these up to an empty one. Enter and Tab depend on the list or the table that a line belongs to.
+    private static (int First, int Last) Block(string text, int first, int last)
+    {
+        const int limit = 20_000;
+        int from = first, to = last;
+        while (first > 0 && from - first < limit)
+        {
+            int above = first < 2 ? 0 : text.LastIndexOf('\n', first - 2) + 1;
+            if (text.AsSpan(above, first - 1 - above).IsWhiteSpace()) break;
+            first = above;
+        }
+        while (last < text.Length && last - to < limit)
+        {
+            int below = text.IndexOf('\n', last + 1) is int stop && stop >= 0 ? stop : text.Length;
+            if (text.AsSpan(last + 1, below - last - 1).IsWhiteSpace()) break;
+            last = below;
+        }
+        return (first, last);
+    }
 
+    // Most lines are prose. They keep the key without a look at the whole note.
     private bool ContinueList()
     {
         if (!CanEdit || !prefs.ContinueLists) return false;
-        var selection = Editor.TextDocument.Selection;
-        var text = Snapshot();
-        int caret = Math.Min(selection.StartPosition, text.Length);
-        if (caret != selection.EndPosition) return false;
-        int start = text.AsSpan(0, caret).LastIndexOf('\n') + 1;
-        var line = text[start..caret];
-        var match = ListMarker().Match(line);
-        if (match.Length == 0) return false;
-        var g = match.Groups;
-        string prefix = g[1].Value;
-        if (line.AsSpan(match.Length).Trim().Length == 0 && (caret == text.Length || text[caret] == '\n'))
-        {
-            if (g[2].Success || g[3].Success || prefix.Contains('>'))
-            {
-                int at = g[2].Success || g[3].Success ? prefix.Length : prefix.LastIndexOf('>');
-                selection.SetRange(start + at, caret);
-                Insert("");
-                return true;
-            }
-            return false;
-        }
-        if (g[2].Success) prefix += g[2].Value + " ";
-        else if (g[3].Success)
-        {
-            var number = int.Parse(g[3].Value, System.Globalization.CultureInfo.InvariantCulture) + 1;
-            prefix += number.ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(g[3].Length, '0') + g[4].Value + " ";
-        }
-        if (g[5].Success) prefix += "[ ] ";
-        Insert("\n" + prefix);
-        return true;
+        int caret = Editor.TextDocument.Selection.StartPosition;
+        if (caret != Editor.TextDocument.Selection.EndPosition) return false;
+        Editor.TextDocument.GetRange(SelectedLines().start, caret).GetText(TextGetOptions.None, out string line);
+        return line.AsSpan().TrimStart(" \t") is [var mark, ..] &&
+            (mark is '-' or '*' or '+' or '>' or '|' || char.IsAsciiDigit(mark)) && Format("enter");
     }
 
-    private bool IndentLines(bool decrease)
-    {
-        if (!CanEdit) return false;
-        var selection = Editor.TextDocument.Selection;
-        var text = Snapshot();
-        int start = Math.Min(selection.StartPosition, text.Length), end = Math.Min(selection.EndPosition, text.Length);
-        int first = text.AsSpan(0, start).LastIndexOf('\n') + 1;
-        int width = Math.Clamp(prefs.TabSize, 1, 8);
-        if (!decrease && start == end && ListMarker().Match(text[first..start]).Length == 0)
-        {
-            Insert(new string(' ', width - (start - first) % width));
-            return true;
-        }
-        int last = end > start && text[end-1] == '\n' ? end - 1 : end;
-        last = text.IndexOf('\n', last) is int stop && stop >= 0 ? stop : text.Length;
-        string[] lines = text[first..last].Split('\n');
-        int total = 0;
-        for (int i = 0; i < lines.Length; ++i)
-        {
-            string line = lines[i];
-            if (decrease)
-            {
-                int drop = line.StartsWith('\t') ? 1 : Math.Min(width, line.Length - line.TrimStart(' ').Length);
-                lines[i] = line[drop..];
-            }
-            else lines[i] = new string(' ', width) + line;
-            int delta = lines[i].Length - line.Length;
-            if (i == 0) start = Math.Max(first, start + delta);
-            total += delta;
-        }
-        if (total == 0) return false;
-        Editor.TextDocument.GetRange(first, last).SetText(TextSetOptions.None, string.Join("\n", lines));
-        selection.SetRange(start, Math.Max(start, end + total));
-        return true;
-    }
+    // AltGr arrives as Ctrl+Alt and writes characters such as "@" on many keyboards.
+    private static bool WritesCharacter(VirtualKeyModifiers held) =>
+        held.HasFlag(VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu) && IsKeyDown(VirtualKey.RightMenu);
 
     private bool EditKey(VirtualKey key)
     {
-        bool ctrl = IsKeyDown(VirtualKey.Control), shift = IsKeyDown(VirtualKey.Shift);
-        if (!CanEdit || IsKeyDown(VirtualKey.Menu)) return false;
-        if (!ctrl && !shift && key == VirtualKey.Enter) return ContinueList();
-        if (!ctrl && key == VirtualKey.Tab) return IndentLines(shift);
-        if (key == VirtualKey.Escape && Finding) { HideFind(); return true; }
-        if (ctrl && !shift && key is VirtualKey.B or VirtualKey.I)
-        {
-            // RichEdit would otherwise create a rich-text style outside Markdown.
-            if (shortcuts.TryGetValue(new(key, VirtualKeyModifiers.Control), out var command)) command.Run();
-            return true;
-        }
-        return false;
+        if (!CanEdit) return false;
+        var pressed = PressedKey(key);
+        if (key == VirtualKey.Enter && pressed.Modifiers == VirtualKeyModifiers.None) return ContinueList();
+        if (key == VirtualKey.Tab && pressed.Modifiers is VirtualKeyModifiers.None or VirtualKeyModifiers.Shift)
+            return Format(pressed.Modifiers == VirtualKeyModifiers.None ? "indent" : "outdent");
+        if (WritesCharacter(pressed.Modifiers)) return false;
+        // RichEdit would otherwise create a rich-text style outside Markdown.
+        bool style = pressed.Modifiers == VirtualKeyModifiers.Control && key is VirtualKey.B or VirtualKey.I or VirtualKey.U;
+        if (!shortcuts.TryGetValue(pressed, out var command) || !style && !command.Early) return style;
+        command.Run();
+        return true;
     }
+
+    private void FormatClick(object sender, RoutedEventArgs e) => FormatMenu().ShowAt((FrameworkElement)sender);
+    private MenuFlyout FormatMenu()
+    {
+        var menu = new MenuFlyout();
+        void Add(string title, string action, string keys = "") => MenuAction(menu, Tr(title), "", () => Format(action), keys);
+        Add("Bold", "bold", "Ctrl+B");
+        Add("Italic", "italic", "Ctrl+I");
+        Add("Strikethrough", "strike", "Ctrl+Shift+X");
+        Add("Inline code", "code", "Ctrl+Shift+C");
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("Heading 1", "heading1", "Ctrl+Alt+1");
+        Add("Heading 2", "heading2", "Ctrl+Alt+2");
+        Add("Heading 3", "heading3", "Ctrl+Alt+3");
+        Add("Plain text", "text", "Ctrl+Alt+0");
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("Bulleted list", "bullets", "Ctrl+Shift+8");
+        Add("Numbered list", "numbers", "Ctrl+Shift+7");
+        Add("Task list", "tasks", "Ctrl+Shift+9");
+        Add("Quote", "quote");
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Add("Code block", "codeblock");
+        Add("Table", "table");
+        Add("Horizontal line", "rule");
+        Add("Web link", "weblink", "Ctrl+Shift+K");
+        return menu;
+    }
+
+    // Makes the text of notes larger or smaller by some steps, or takes the default for 0.
+    private void ResizeText(int steps)
+    {
+        double size = steps == 0 ? Preferences.DefaultFontSize : Math.Clamp(prefs.FontSize + steps, 11, 44);
+        if (size != prefs.FontSize)
+        {
+            prefs.FontSize = size;
+            ApplyEditorSettings();
+            Schedule(syntax, 1);
+            if (!IsSmoke) prefs.Persist();
+        }
+        Message(Tr("Text size: {0}", size));
+    }
+
+    private int turned;
+    private void ConfigureTextSize() => PageArea.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, e) =>
+    {
+        if (e.KeyModifiers != VirtualKeyModifiers.Control || composing) return;
+        e.Handled = true;
+        // A touchpad sends a step in small parts.
+        turned += e.GetCurrentPoint(PageArea).Properties.MouseWheelDelta;
+        int steps = turned / 120;
+        turned -= steps * 120;
+        if (steps != 0) ResizeText(steps);
+    }), true);
 }

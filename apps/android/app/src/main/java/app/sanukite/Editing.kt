@@ -1,59 +1,38 @@
 package app.sanukite
 
+import org.json.JSONObject
+import uniffi.sanukite.call
+
 const val LONG_NOTE = 64_000
 
-private val listMarker = Regex("""^([ \t]*)(?:([-+*])|(\d{1,9})([.)]))[ \t]+(\[[xX ]\]([ \t]+|$))?""")
-
-/** null lets the IME handle Enter, an empty prefix ends a list. */
-internal fun listContinuation(line: String): String? {
-    val match = listMarker.find(line) ?: return null
-    if (line.substring(match.value.length).isBlank()) return ""
-    val (indentation, bullet, number, delimiter, task) = match.destructured
-    val marker = if (bullet.isNotEmpty()) bullet else (number.toInt() + 1).toString() + delimiter
-    return indentation + marker + if (task.isEmpty()) " " else " [ ] "
+/** The lines that the selection touches, in the three parts that the core edits. The middle one is the selection. */
+internal data class EditLines(val before: String, val selected: String, val after: String) {
+    val all get() = before + selected + after
 }
 
-internal enum class LineStyle(val prefix: String) {
-    INDENT("    "), OUTDENT(""), HEADING("# "), QUOTE("> "), TASK("- [ ] "), BULLET("- "), NUMBER("1. ")
+/** Where those lines begin, and the lines. Whole lines that are selected end before the line below them. */
+internal fun touchedLines(text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> {
+    val end = if (to > from && text[to - 1] == '\n') to - 1 else to
+    val first = text.lastIndexOf('\n', from - 1) + 1
+    val last = text.indexOf('\n', end).let { if (it < 0) text.length else it }
+    return first to EditLines(text.substring(first, from), text.substring(from, end), text.substring(end, last))
 }
 
-internal fun formatLines(block: String, style: LineStyle): String {
-    val endsOnBreak = block.endsWith('\n')
-    val lines = block.removeSuffix("\n").split('\n')
-    val list = style == LineStyle.TASK || style == LineStyle.BULLET || style == LineStyle.NUMBER
-    val remove = lines.all { line ->
-        val content = line.trimStart(' ', '\t')
-        when (style) {
-            LineStyle.INDENT, LineStyle.OUTDENT -> false
-            LineStyle.NUMBER -> listMarker.find(content)?.groups?.get(3) != null
-            LineStyle.TASK -> listMarker.find(content)?.groups?.get(5) != null
-            LineStyle.BULLET -> listMarker.find(content)?.let { it.groups[2] != null && it.groups[5] == null } == true
-            else -> content.startsWith(style.prefix)
-        }
-    }
-    var number = 0
-    return lines.joinToString("\n", postfix = if (endsOnBreak) "\n" else "") { line ->
-        when (style) {
-            LineStyle.INDENT -> style.prefix + line
-            LineStyle.OUTDENT -> if (line.startsWith('\t')) line.drop(1)
-                else line.drop(line.take(4).takeWhile { it == ' ' }.length)
-            else -> {
-                val content = line.trimStart(' ', '\t')
-                val indent = line.substring(0, line.length - content.length)
-                val body = when {
-                    list -> content.drop(listMarker.find(content)?.value?.length ?: 0)
-                    remove -> content.removePrefix(style.prefix)
-                    else -> content
-                }
-                val prefix = when {
-                    remove -> ""
-                    style == LineStyle.NUMBER -> (++number).toString() + ". "
-                    else -> style.prefix
-                }
-                indent + prefix + body
-            }
-        }
-    }
+/** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
+internal fun editLines(action: String, lines: EditLines): EditLines? {
+    val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
+    val answer = JSONObject(call(JSONObject().put("op", "edit").put("action", action).put("lines", parts).toString()))
+    val next = answer.optJSONObject("data") ?: return null
+    return EditLines(next.getString("before"), next.getString("selected"), next.getString("after"))
+}
+
+/** Tells most lines from a list item or a quote, so that Enter does not wait for the core in them. */
+internal fun startsWithMarker(line: CharSequence): Boolean {
+    val start = line.indexOfFirst { it != ' ' && it != '\t' }
+    if (start < 0) return false
+    if (line[start] in "-+*>") return true
+    val end = (start until line.length).firstOrNull { line[it] !in '0'..'9' } ?: return false
+    return end > start && line[end] in ".)"
 }
 
 internal data class TextMatch(val start: Int, val number: Int, val count: Int, val previous: Int, val next: Int)

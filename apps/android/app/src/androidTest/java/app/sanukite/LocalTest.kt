@@ -27,6 +27,14 @@ class LocalTest {
         assertEquals(0, messages("en").length())
     }
 
+    @Test fun theCoreDecidesWhatAKeyDoesToTheLinesAroundTheCaret() {
+        assertEquals(EditLines("- 牛乳\n- ", "", ""), editLines("enter", EditLines("- 牛乳", "", "")))
+        assertEquals(EditLines("", "", ""), editLines("enter", EditLines("  - [ ] ", "", "")))
+        assertEquals(null, editLines("enter", EditLines("文章", "", "")))
+        assertEquals(EditLines("**", "太字", "**"), editLines("bold", EditLines("", "太字", "")))
+        assertEquals(EditLines("- [ ] ", "朝\n- [ ] 昼", ""), editLines("tasks", EditLines("", "朝\n昼", "")))
+    }
+
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "daily-" + UUID.randomUUID())

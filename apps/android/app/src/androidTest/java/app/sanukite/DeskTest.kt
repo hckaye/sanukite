@@ -3,8 +3,10 @@ package app.sanukite
 import android.os.Bundle
 import android.graphics.Typeface
 import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.BaseInputConnection
 import androidx.core.view.descendants
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -259,6 +261,47 @@ class DeskTest {
             assertTrue(onMain { !editor.applyProperty(before, change) })
             onMain { desk.closePanel(); desk.trash() }
             until("clean up properties") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
+    @Test fun keysAndCommandsWriteMarkdownInOneStepAlsoWhileAWordIsComposed() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val path = "書式-" + UUID.randomUUID() + ".md"
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path).writeText("- 牛乳")
+            onMain { desk.go(path) }
+            until("editable note") { onMain { !desk.busy && root.descendants.filterIsInstance<NativeEditor>()
+                .any { it.isEnabled && it.text.toString() == "- 牛乳" } } }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            fun press(key: Int) = onMain { editor.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)) }
+            fun text() = onMain { editor.text.toString() }
+            onMain { editor.requestFocus(); editor.setSelection(editor.length()) }
+            assertTrue(press(KeyEvent.KEYCODE_ENTER))
+            assertEquals("- 牛乳\n- ", text())
+            assertTrue(press(KeyEvent.KEYCODE_TAB))
+            assertEquals("- 牛乳\n    - ", text())
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("- 牛乳\n- ", text())
+            onMain {
+                editor.append("卵")
+                BaseInputConnection.setComposingSpans(editor.text)
+                editor.setSelection(editor.length() - 1, editor.length())
+                assertTrue(editor.composing)
+                assertTrue(editor.format("bold"))
+                assertTrue(!editor.composing)
+            }
+            assertEquals("- 牛乳\n- **卵**", text())
+            onMain { assertEquals("卵", editor.text.substring(editor.selectionStart, editor.selectionEnd)) }
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("- 牛乳\n- 卵", text())
+            onMain { editor.snapshot(); desk.trash() }
+            until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
         }
     }
 

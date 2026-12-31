@@ -9,18 +9,21 @@ import android.view.Gravity
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.widget.doOnTextChanged
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Live styling is implemented as spans, so the source text and undo stack stay plain. */
 class NativeEditor(context: Context, private val desk: Desk) : EditText(context) {
@@ -56,19 +59,27 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         }
     }
     val composing get() = BaseInputConnection.getComposingSpanStart(text) >= 0
+    /** Many keyboards compose every word. A button or a shortcut takes the word as it stands and goes on. */
+    fun settle() {
+        if (!composing) return
+        clearComposingText()
+        context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
+        snapshot()
+    }
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        private var initial: Structure? = null
+        private var initial = -1L
         private var mode: Mode? = null
         private var y = 0
         override fun onDown(event: MotionEvent): Boolean {
-            initial = if (!composing && !hasSelection() && desk.annotationsReady) structure else null
+            initial = if (hasSelection()) -1L else desk.revision
             mode = desk.mode
             y = scrollY
             return true
         }
         override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
-            val parsed = initial ?: return false
-            if (!isAttachedToWindow || desk.busy || desk.panel != Panel.CLOSED || shown != desk.display ||
+            val parsed = structure ?: return false
+            // The keyboard may have settled its word since the finger came down.
+            if (initial != desk.revision || !isAttachedToWindow || desk.busy || desk.panel != Panel.CLOSED || shown != desk.display ||
                 !desk.annotationsReady || parsed !== desk.structure || mode != desk.mode ||
                 composing || hasSelection() || scrollY != y) return false
             val lines = layout ?: return false
@@ -102,9 +113,41 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             return true
         }
     })
+    private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        private var size = 0f
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            size = desk.preferences.size.toFloat()
+            return true
+        }
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            size = (size * detector.scaleFactor).coerceIn(12f, 36f)
+            if (size.roundToInt() != desk.preferences.size) desk.preferences.textSize(size.roundToInt())
+            return true
+        }
+    }).apply { isQuickScaleEnabled = false }
+    private var pinching = false
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        pinch.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) pinching = false
+        else if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinching) {
+            // The text lets go of the first finger. What both do from here on changes its size.
+            pinching = true
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            taps.onTouchEvent(cancel)
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+        if (pinching) return true
         taps.onTouchEvent(event)
         return super.onTouchEvent(event)
+    }
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val turn = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        if (event.actionMasked != MotionEvent.ACTION_SCROLL || event.metaState and KeyEvent.META_CTRL_ON == 0 || turn == 0f)
+            return super.onGenericMotionEvent(event)
+        desk.resizeText(if (turn > 0) 1 else -1)
+        return true
     }
     init {
         background = null
@@ -403,11 +446,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
     fun complete(candidate: Candidate): Boolean {
         if (desk.mode == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
-        if (composing) {
-            // The word that the keyboard still composes gives way to the chosen name.
-            clearComposingText()
-            context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.restartInput(this)
-        }
+        settle()
         replace("[[" + candidate.insert + "]]", completion = true)
         return true
     }
@@ -437,63 +476,56 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 KeyEvent.KEYCODE_ESCAPE -> { desk.dismissMatching(); return true }
             }
         }
-        if (keyCode == KeyEvent.KEYCODE_TAB && (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON)) &&
-            desk.mode != Mode.READ && !composing && desk.panel == Panel.CLOSED) {
-            format(if (event.isShiftPressed) LineStyle.OUTDENT else LineStyle.INDENT)
+        if (keyCode == KeyEvent.KEYCODE_TAB && desk.mode != Mode.READ && desk.panel == Panel.CLOSED &&
+            (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))) {
+            if (tabLeaves) { tabLeaves = false; return false }
+            format(if (event.isShiftPressed) "outdent" else "indent")
             return true
         }
+        if (!KeyEvent.isModifierKey(keyCode)) tabLeaves = keyCode == KeyEvent.KEYCODE_ESCAPE
         if (keyCode == KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
-        return super.onKeyDown(keyCode, event)
+        // Android would take an Esc that nothing used for Back.
+        return super.onKeyDown(keyCode, event) || tabLeaves && desk.mode != Mode.READ
     }
+    /** After Esc, Tab moves the focus. A keyboard alone could not reach the bars around the text otherwise. */
+    private var tabLeaves = false
     private fun continueList(): Boolean {
         if (!desk.preferences.smartLists || !isEnabled || hasSelection() || selectionStart <= 0 ||
             composing || desk.mode == Mode.READ || desk.panel != Panel.CLOSED) return false
-        val caret = selectionStart
-        val start = text.lastIndexOf('\n', caret - 1) + 1
-        if (caret - start > 4096) return false
-        val prefix = listContinuation(TextUtils.substring(text, start, caret)) ?: return false
-        if (prefix.isEmpty() && (caret == length() || text[caret] == '\n')) {
-            text.delete(start, caret)
-            setSelection(start)
-        } else replace("\n" + prefix)
+        val start = text.lastIndexOf('\n', selectionStart - 1) + 1
+        return selectionStart - start <= 4096 &&
+            startsWithMarker(TextUtils.substring(text, start, selectionStart)) && format("enter")
+    }
+    /** Runs one of the commands of the core on the lines of the selection. False where the key keeps its own meaning. */
+    fun format(action: String): Boolean {
+        settle()
+        if (desk.mode == Mode.READ || !isEnabled || selectionStart < 0) return false
+        val (first, lines) = touchedLines(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd))
+        val next = editLines(action, lines) ?: return false
+        requestFocus()
+        // One replacement is one step to undo, and only what differs is written.
+        val change = propertyEdit(lines.all, next.all)
+        if (change.start != change.end || change.value.isNotEmpty())
+            text.replace(first + change.start, first + change.end, change.value)
+        val start = first + next.before.length
+        setSelection(start, start + next.selected.length)
+        snapshot(immediate = false)
         return true
     }
+    /** Puts the selection between the brackets of a link or takes it out of them. */
     fun wikiLink() {
-        if (hasSelection()) wrap("[[", "]]") else replace("[[")
-    }
-    fun wrap(left: String, right: String = left) {
-        if (composing || desk.mode == Mode.READ || !isEnabled || selectionStart < 0) return
+        settle()
+        if (!hasSelection()) { replace("[["); return }
+        if (desk.mode == Mode.READ || !isEnabled) return
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
         val selected = TextUtils.substring(text, start, end)
-        val around = start >= left.length && end + right.length <= length() &&
-            TextUtils.substring(text, start - left.length, start) == left &&
-            TextUtils.substring(text, end, end + right.length) == right
+        val linked = start >= 2 && end + 2 <= length() && TextUtils.substring(text, start - 2, start) == "[[" &&
+            TextUtils.substring(text, end, end + 2) == "]]"
         requestFocus()
-        if (around) {
-            text.replace(start - left.length, end + right.length, selected)
-            setSelection(start - left.length, end - left.length)
-        } else {
-            text.replace(start, end, left + selected + right)
-            setSelection(start + left.length, end + left.length)
-        }
-        snapshot(immediate = false)
-    }
-    internal fun format(style: LineStyle) {
-        if (composing || desk.mode == Mode.READ || !isEnabled || selectionStart < 0) return
-        val first = minOf(selectionStart, selectionEnd)
-        val last = maxOf(selectionStart, selectionEnd)
-        val start = text.lastIndexOf('\n', first - 1) + 1
-        val stop = if (last > first && text[last - 1] == '\n') last
-            else text.indexOf('\n', last).let { if (it == -1) length() else it }
-        val lines = TextUtils.substring(text, start, stop)
-        val changed = formatLines(lines, style)
-        if (lines == changed) return
-        requestFocus()
-        text.replace(start, stop, changed)
-        val end = start + changed.length
-        if (first == last) setSelection((first + changed.length - lines.length).coerceIn(start, end))
-        else setSelection(start, end)
+        if (linked) text.replace(start - 2, end + 2, selected) else text.replace(start, end, "[[$selected]]")
+        val at = if (linked) start - 2 else start + 2
+        setSelection(at, at + selected.length)
         snapshot(immediate = false)
     }
     fun clearMatch() { text?.removeSpan(searchHighlight) }
@@ -532,7 +564,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         return true
     }
     fun replace(value: String, delta: Int = 0, completion: Boolean = false) {
-        if (composing || desk.mode == Mode.READ) return
+        settle()
+        if (desk.mode == Mode.READ) return
         requestFocus()
         var start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
         val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)

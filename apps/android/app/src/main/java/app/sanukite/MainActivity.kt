@@ -99,7 +99,8 @@ class MainActivity : ComponentActivity() {
                     if (foreground) desk.watch()
                 }
                 LaunchedEffect(desk.ready, desk.busy, Inbox.waiting) {
-                    if (desk.ready && !desk.busy && !editor.composing) Inbox.take()?.let {
+                    if (desk.ready && !desk.busy) Inbox.take()?.let {
+                        editor.settle()
                         editor.snapshot()
                         desk.receive(it)
                     }
@@ -156,101 +157,121 @@ class MainActivity : ComponentActivity() {
     }
     override fun onDestroy() { store.close(); super.onDestroy() }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.isAltPressed && desk.ready && !desk.busy &&
-            desk.panel == Panel.CLOSED && (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
-                event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-            editor.snapshot()
-            if (!editor.composing) {
-                if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) desk.back() else desk.forward()
+        if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.CLOSED) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && desk.findOpen) {
+                desk.findOpen = false
+                return true
             }
-            return true
-        }
-        if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.CLOSED && desk.ready && !desk.busy &&
-            (event.isCtrlPressed || event.isMetaPressed)) {
-            editor.snapshot()
-            if (editor.composing) return true
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_N -> desk.go()
-                KeyEvent.KEYCODE_O -> desk.showNotes(search = true)
-                KeyEvent.KEYCODE_P -> desk.showCommands(focus = true)
-                KeyEvent.KEYCODE_S -> desk.checkpoint(false)
-                KeyEvent.KEYCODE_TAB -> desk.nextTab(if (event.isShiftPressed) -1 else 1)
-                KeyEvent.KEYCODE_PAGE_UP -> desk.nextTab(-1)
-                KeyEvent.KEYCODE_PAGE_DOWN -> desk.nextTab(1)
-                KeyEvent.KEYCODE_W -> desk.closeTab()
-                KeyEvent.KEYCODE_T -> if (event.isShiftPressed) {
-                    if (desk.canReopen) desk.reopenTab()
-                } else desk.go()
-                in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> {
-                    val at = if (event.keyCode == KeyEvent.KEYCODE_9) desk.tabs.lastIndex else event.keyCode - KeyEvent.KEYCODE_1
-                    desk.tabs.getOrNull(at)?.let { desk.go(it) }
-                }
-                KeyEvent.KEYCODE_G -> desk.showIndex(Panel.GRAPH)
-                KeyEvent.KEYCODE_SEMICOLON -> desk.panel = Panel.PROPERTIES
-                KeyEvent.KEYCODE_E -> desk.mode = if (desk.mode == Mode.READ) Mode.LIVE else Mode.READ
-                KeyEvent.KEYCODE_COMMA -> desk.panel = Panel.SETTINGS
-                KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_H -> {
-                    if (event.keyCode == KeyEvent.KEYCODE_F && event.isShiftPressed) {
-                        desk.showNotes(search = true, term = if (editor.hasFocus()) desk.selectedQuery() else null)
-                    } else {
-                        desk.findOpen = true
-                        desk.replaceOpen = event.keyCode == KeyEvent.KEYCODE_H && desk.mode != Mode.READ
-                    }
-                }
-                KeyEvent.KEYCODE_B, KeyEvent.KEYCODE_I, KeyEvent.KEYCODE_K -> {
-                    if (!editor.hasFocus()) return super.dispatchKeyEvent(event)
-                    when (event.keyCode) {
-                        KeyEvent.KEYCODE_B -> editor.wrap("**")
-                        KeyEvent.KEYCODE_I -> editor.wrap("*")
-                        else -> editor.wikiLink()
-                    }
-                }
-                else -> return super.dispatchKeyEvent(event)
-            }
-            return true
-        }
-        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ESCAPE &&
-            desk.panel == Panel.CLOSED && desk.findOpen) {
-            desk.findOpen = false
-            return true
+            if (desk.ready && !desk.busy && press(event)) return true
         }
         return super.dispatchKeyEvent(event)
     }
+    /** False for keys that belong to the text or to Android. */
+    private fun press(event: KeyEvent): Boolean {
+        val ctrl = event.isCtrlPressed || event.isMetaPressed
+        val shortcut = Shortcut.of(event.keyCode, ctrl, event.isShiftPressed, event.isAltPressed)
+        if (shortcut == null) {
+            if (!ctrl || event.isShiftPressed || event.isAltPressed ||
+                event.keyCode !in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) return false
+            editor.settle()
+            val at = if (event.keyCode == KeyEvent.KEYCODE_9) desk.tabs.lastIndex else event.keyCode - KeyEvent.KEYCODE_1
+            desk.tabs.getOrNull(at)?.let { desk.go(it) }
+            return true
+        }
+        val writes = shortcut.format != null || shortcut == Shortcut.LINK
+        if (writes && !editor.hasFocus()) return false
+        editor.settle()
+        editor.snapshot()
+        when (shortcut) {
+            Shortcut.NEW, Shortcut.NEW_TAB -> desk.go()
+            Shortcut.OPEN -> desk.showNotes(search = true)
+            Shortcut.SEARCH -> desk.showNotes(search = true, term = if (editor.hasFocus()) desk.selectedQuery() else null)
+            Shortcut.COMMANDS -> desk.showCommands(focus = true)
+            Shortcut.SETTINGS -> desk.panel = Panel.SETTINGS
+            Shortcut.FIND, Shortcut.REPLACE -> {
+                desk.findOpen = true
+                desk.replaceOpen = shortcut == Shortcut.REPLACE && desk.mode != Mode.READ
+            }
+            Shortcut.SAVE -> desk.checkpoint(false)
+            Shortcut.CLOSE_TAB -> desk.closeTab()
+            Shortcut.REOPEN_TAB -> if (desk.canReopen) desk.reopenTab()
+            Shortcut.NEXT_TAB, Shortcut.NEXT_PAGE -> desk.nextTab(1)
+            Shortcut.PREVIOUS_TAB, Shortcut.PREVIOUS_PAGE -> desk.nextTab(-1)
+            Shortcut.BACK -> desk.back()
+            Shortcut.FORWARD -> desk.forward()
+            Shortcut.READING -> desk.mode = if (desk.mode == Mode.READ) Mode.LIVE else Mode.READ
+            Shortcut.SIDEBAR -> if (resources.configuration.screenWidthDp >= WIDE) {
+                desk.preferences.showSidebar(!desk.preferences.sidebar)
+            } else desk.showNotes(search = false)
+            Shortcut.OUTLINE -> if (resources.configuration.screenWidthDp >= WIDE) {
+                desk.preferences.showOutline(!desk.preferences.outline)
+            } else desk.panel = Panel.OUTLINE
+            Shortcut.LINK -> editor.wikiLink()
+            Shortcut.LARGER -> desk.resizeText(1)
+            Shortcut.SMALLER -> desk.resizeText(-1)
+            Shortcut.DEFAULT_SIZE -> desk.resizeText(0)
+            Shortcut.PROPERTIES -> desk.panel = Panel.PROPERTIES
+            Shortcut.GRAPH, Shortcut.GRAPH_SHIFT -> desk.showIndex(Panel.GRAPH)
+            else -> shortcut.format?.let(editor::format)
+        }
+        return true
+    }
 }
+
+/** From this width in dp on, the lists stay beside the text. */
+internal const val WIDE = 800
 
 @Composable internal fun Action(label: String, image: ImageVector, run: () -> Unit) =
     IconButton(onClick = run) { Icon(image, label) }
 
-private enum class EditorTool(val label: String, val glyph: String, val edit: NativeEditor.() -> Unit) {
-    UNDO("Undo", "↶", { onTextContextMenuItem(android.R.id.undo) }),
-    REDO("Redo", "↷", { onTextContextMenuItem(android.R.id.redo) }),
-    LINK("Link", "[[ ]]", { wikiLink() }),
-    TASK("Task", "☐", { format(LineStyle.TASK) }),
-    INDENT("Indent", "→", { format(LineStyle.INDENT) }),
-    OUTDENT("Outdent", "←", { format(LineStyle.OUTDENT) }),
-    HEADING("Heading", "H", { format(LineStyle.HEADING) }),
-    BOLD("Bold", "B", { wrap("**") }),
-    ITALIC("Italic", "I", { wrap("*") }),
-    STRIKE("Strikethrough", "S", { wrap("~~") }),
-    CODE("Code", "</>", { wrap("`") }),
-    BULLET("Bullets", "• ≡", { format(LineStyle.BULLET) }),
-    NUMBER("Numbered list", "1.", { format(LineStyle.NUMBER) }),
-    QUOTE("Quote", "❝", { format(LineStyle.QUOTE) })
+/** The commands that write Markdown. [action] is their name in the core. */
+private enum class EditorTool(val label: String, val glyph: String, private val action: String? = null) {
+    UNDO("Undo", "↶"),
+    REDO("Redo", "↷"),
+    LINK("Insert link", "[[ ]]"),
+    TASK("Insert task", "☐", "tasks"),
+    INDENT("Indent", "→", "indent"),
+    OUTDENT("Outdent", "←", "outdent"),
+    HEADING1("Heading 1", "H1", "heading1"),
+    HEADING2("Heading 2", "H2", "heading2"),
+    HEADING3("Heading 3", "H3", "heading3"),
+    TEXT("Plain text", "¶", "text"),
+    BOLD("Bold", "B", "bold"),
+    ITALIC("Italic", "I", "italic"),
+    STRIKE("Strikethrough", "S", "strike"),
+    CODE("Inline code", "</>", "code"),
+    BULLET("Bulleted list", "• ≡", "bullets"),
+    NUMBER("Numbered list", "1.", "numbers"),
+    QUOTE("Quote", "❝", "quote"),
+    BLOCK("Code block", "{ }", "codeblock"),
+    TABLE("Table", "⊞", "table"),
+    RULE("Horizontal line", "―", "rule"),
+    WEB_LINK("Web link", "www", "weblink");
+
+    fun use(editor: NativeEditor) {
+        if (action != null) { editor.format(action); return }
+        editor.settle()
+        when (this) {
+            UNDO -> editor.onTextContextMenuItem(android.R.id.undo)
+            REDO -> editor.onTextContextMenuItem(android.R.id.redo)
+            else -> editor.wikiLink()
+        }
+    }
 }
 
 @Composable
 private fun EditorToolbar(editor: NativeEditor) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         for (tool in EditorTool.entries) {
-            IconButton(onClick = { tool.edit(editor) },
+            IconButton(onClick = { tool.use(editor) },
                 modifier = Modifier.semantics { contentDescription = tr(tool.label) }) {
                 Text(tool.glyph, maxLines = 1,
-                    fontWeight = if (tool == EditorTool.BOLD || tool == EditorTool.HEADING) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = if (tool == EditorTool.BOLD || tool.glyph[0] == 'H') FontWeight.Bold else FontWeight.Medium,
                     fontStyle = if (tool == EditorTool.ITALIC) FontStyle.Italic else FontStyle.Normal,
                     textDecoration = if (tool == EditorTool.STRIKE) TextDecoration.LineThrough else null,
                     fontSize = when (tool) {
-                        EditorTool.UNDO, EditorTool.REDO, EditorTool.TASK, EditorTool.QUOTE -> 24.sp
-                        EditorTool.LINK, EditorTool.CODE, EditorTool.BULLET -> 15.sp
+                        EditorTool.UNDO, EditorTool.REDO, EditorTool.TASK, EditorTool.QUOTE, EditorTool.TABLE -> 24.sp
+                        EditorTool.LINK, EditorTool.CODE, EditorTool.BULLET, EditorTool.BLOCK, EditorTool.WEB_LINK -> 15.sp
                         else -> 18.sp
                     })
             }
@@ -271,12 +292,9 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     PdfReady(d)
     var renaming by remember(d.vaultName) { mutableStateOf<String?>(null) }
     fun checked(run: () -> Unit) {
+        editor.settle()
         editor.snapshot()
-        when {
-            editor.composing -> d.problem = tr("Finish typing first.")
-            d.busy -> Unit
-            else -> run()
-        }
+        if (!d.busy) run()
     }
     fun panel(p: Panel) = checked { d.panel = p }
     BackHandler(d.panel != Panel.CLOSED || d.findOpen || d.canGoBack) {
@@ -286,7 +304,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         if (uri != null) d.attach(uri) { editor.replace(it) }
     }
     val width = LocalConfiguration.current.screenWidthDp
-    val wide = width >= 800
+    val wide = width >= WIDE
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Box(Modifier.weight(1f)) {
             val bothPanes = width >= 1000
@@ -484,10 +502,13 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     var query by rememberSaveable { mutableStateOf("") }
     var action by remember { mutableStateOf<FileAction?>(null) }
     val commands = mutableListOf<PaletteAction>()
-    fun command(label: String, enabled: Boolean = true, run: () -> Unit) {
-        if (!label.contains(query.trim(), ignoreCase = true)) return
+    // The commands that write Markdown are many. They have a list of their own.
+    var formatting by remember { mutableStateOf(false) }
+    fun command(label: String, enabled: Boolean = true, writes: Boolean = false, run: () -> Unit) {
+        if (formatting && !writes || !label.contains(query.trim(), ignoreCase = true)) return
         commands.add(PaletteAction(label, enabled && !d.busy, run))
     }
+    if (formatting) command(tr("Back"), writes = true) { formatting = false }
     command(if (d.mode == Mode.READ) tr("Find") else tr("Find and replace")) {
         d.replaceOpen = false
         d.findOpen = true
@@ -497,6 +518,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     if (d.note.version.isNotEmpty()) command(tr("Move to"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
+    if (d.mode != Mode.READ) command(tr("Formatting…")) { query = ""; formatting = true }
     if (d.mode != Mode.READ) command(tr("Insert attachment")) { d.closePanel(); attach() }
     if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
     command(tr("Open today’s note")) { d.openDailyNote() }
@@ -526,9 +548,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     if (d.note.version.isNotEmpty()) command(tr("Close tab")) { d.closeTab() }
     val (start, end) = remember(d.display) { minOf(d.cursor, d.cursorEnd) to maxOf(d.cursor, d.cursorEnd) }
     val selected = start in 0 until end && end <= d.source.length
-    if (query.isNotBlank() || selected) {
+    if (query.isNotBlank() || selected || formatting) {
         if (d.mode != Mode.READ) for (tool in EditorTool.entries) {
-            command(tr(tool.label)) { d.closePanel(); tool.edit(editor) }
+            command(tr(tool.label), writes = true) { d.closePanel(); tool.use(editor) }
         }
         if (query.isNotBlank()) for (mode in Mode.entries) {
             command(mode.title) { d.mode = mode; d.closePanel() }

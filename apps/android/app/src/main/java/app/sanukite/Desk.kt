@@ -138,6 +138,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         return source.substring(start, end).trim().takeIf { it.isNotEmpty() && '\n' !in it && '\r' !in it }
     }
     var mode by mutableStateOf(preferences.view)
+    /** Makes the text of notes larger or smaller by some steps, or takes the default for 0. */
+    fun resizeText(steps: Int) = preferences.textSize(if (steps == 0) DEFAULT_SIZE else preferences.size + steps)
     var status by mutableStateOf("Loading")
     var linked by mutableStateOf(key.has())
     var external by mutableStateOf(folders.linked(vault.name))

@@ -411,7 +411,7 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
             Item(entry.title, entry.parent) {
                 if (!template) d.go(path)
                 else d.insertTemplate(path) { text ->
-                    if (!editor.isAttachedToWindow || editor.composing) false
+                    if (!editor.isAttachedToWindow) false
                     else { editor.replace(text); true }
                 }
             }

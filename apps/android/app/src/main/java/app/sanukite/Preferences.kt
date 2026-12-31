@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private const val DEFAULT_SIZE = 17
+internal const val DEFAULT_SIZE = 17
 private const val DEFAULT_SPACING = 15
 private val delays = listOf(250, 500, 1000, 2000, 5000)
 

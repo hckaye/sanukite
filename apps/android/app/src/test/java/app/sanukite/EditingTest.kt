@@ -124,16 +124,34 @@ class EditingTest {
         assertTrue(long.endsWith("… (truncated)") && long.length < 260)
     }
 
-    @Test fun listMarkersKeepIndentationResetTasksAndStopOnEmptyLines() {
-        assertEquals("  - [ ] ", listContinuation("  - [x] 予約"))
-        assertEquals("10) ", listContinuation("9) 記録"))
-        assertEquals("", listContinuation("  * [ ] "))
-        assertNull(listContinuation("not a list"))
-        assertEquals("> 朝\n> 昼\n", formatLines("朝\n昼\n", LineStyle.QUOTE))
-        assertEquals("朝\n昼", formatLines("> 朝\n> 昼", LineStyle.QUOTE))
-        assertEquals("1. 朝\n2. 昼", formatLines("- 朝\n- 昼", LineStyle.NUMBER))
-        assertEquals("  - [ ] 朝", formatLines("  1. 朝", LineStyle.TASK))
-        assertEquals("朝\n昼", formatLines("\t朝\n    昼", LineStyle.OUTDENT))
+    @Test fun aCommandGetsTheWholeLinesOfTheSelection() {
+        fun parts(text: String, from: Int, to: Int) = touchedLines(text, from, to)
+        assertEquals(3 to EditLines("- 朝", "", "食"), parts("前\n\n- 朝食\n後", 6, 6))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0, 0))
+        assertEquals(0 to EditLines("a", "b\nc", "d"), parts("ab\ncd\ne", 1, 4))
+        // Whole lines that are selected do not take the one below with them.
+        assertEquals(0 to EditLines("", "ab\ncd", ""), parts("ab\ncd\ne", 0, 6))
+        assertEquals(6 to EditLines("", "", "e"), parts("ab\ncd\ne", 6, 6))
+    }
+
+    @Test fun enterAsksTheCoreOnlyInListsAndQuotes() {
+        for (line in listOf("- 牛乳", "  * a", "+ x", "9. 九", "\t10) x", "> 引用", "- ")) assertTrue(line, startsWithMarker(line))
+        for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
+    }
+
+    @Test fun everyShortcutHasKeysOfItsOwn() {
+        val keys = Shortcut.entries.map { it.keys }
+        assertEquals(keys.distinct(), keys)
+        assertTrue(keys.none { "null" in it })
+        assertEquals("Ctrl+Alt+1", Shortcut.HEADING1.keys)
+        assertEquals("Ctrl+Shift+Tab", Shortcut.PREVIOUS_TAB.keys)
+        assertEquals("Alt+←", Shortcut.BACK.keys)
+        val e = android.view.KeyEvent.KEYCODE_E
+        assertEquals(Shortcut.READING, Shortcut.of(e, ctrl = true, shift = false, alt = false))
+        assertNull(Shortcut.of(e, ctrl = false, shift = false, alt = false))
+        val equals = android.view.KeyEvent.KEYCODE_EQUALS
+        for (shift in listOf(true, false)) assertEquals(Shortcut.LARGER, Shortcut.of(equals, ctrl = true, shift = shift, alt = false))
+        for (entry in Shortcut.entries) assertEquals(entry, Shortcut.of(entry.code, entry.ctrl, entry.shift, entry.alt))
     }
 
     @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {

@@ -46,6 +46,12 @@ public sealed partial class Workspace
         if (!problem && !stays) Schedule(leaving, action == null ? 6000 : 12_000);
     }
 
+    // Only the notice that says this. Another one stays for whoever has to read it.
+    private void CloseNotice(string text)
+    {
+        if (Notice is { IsOpen: true } notice && notice.Message == text) notice.IsOpen = false;
+    }
+
     /// Something that can be taken back.
     private void OfferUndo(string text, Func<Task> back, InfoBarSeverity severity = InfoBarSeverity.Informational)
     {

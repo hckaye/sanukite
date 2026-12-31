@@ -25,7 +25,10 @@ impl Vault {
                     Err(_) => (),
                 }
             }
-            folders.sort();
+            folders.sort_by(|a, b| crate::order::compare(a, b));
+            if request["sort"] == "nameDescending" {
+                folders.reverse();
+            }
             return Ok(json!(folders));
         }
         let path = field(request, "path")?;

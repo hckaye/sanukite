@@ -444,7 +444,7 @@ fn names_from_other_programs_open_here_and_stay_out_of_sync() {
     );
     assert_eq!(a.sync()["held"], 3);
     b.sync();
-    assert_eq!(b.list(), ["What is this.md", "fine.md"]);
+    assert_eq!(b.list(), ["fine.md", "What is this.md"]);
     assert!(
         a.attempt(json!({"op":"save","path":"new?.md","text":"x","version":""}))
             .is_err()

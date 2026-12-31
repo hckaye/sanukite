@@ -612,7 +612,7 @@ impl Vault {
             }
             ensure!(found.len() <= 5000, crate::t("Too many source files."));
         }
-        found.sort();
+        found.sort_by(|a, b| crate::order::compare(a, b));
         Ok(json!(found))
     }
 

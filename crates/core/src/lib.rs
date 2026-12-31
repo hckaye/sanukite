@@ -17,6 +17,7 @@ mod isolate;
 mod login;
 pub mod markdown;
 mod math;
+pub mod order;
 mod pdf;
 mod sync;
 mod vault;

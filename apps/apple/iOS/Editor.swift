@@ -317,9 +317,9 @@ struct Editor: UIViewRepresentable {
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
                                                      reading: mode == .read, embeds: reading?.blocks ?? [],
-                                                     width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding) { [desk] in
-                desk.formulas.picture($0, size: $1, room: $2, core: desk.core)
-            }
+                                                     width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding,
+                                                     formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
+                                                     picture: { [desk] in desk.picture($0, room: $1) })
         }
     }
 }

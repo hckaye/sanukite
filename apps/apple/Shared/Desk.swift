@@ -167,6 +167,7 @@ private struct VaultSnapshot {
     private(set) var textGeneration = 0
     @Published var paint = 0
     let formulas = FormulaBook()
+    let pictures = PictureBook()
     @Published var structure = Markdown()
     @Published var reading: EmbeddedReading?
     @Published private(set) var searchPosition = SearchPosition(query: "")
@@ -608,6 +609,7 @@ private struct VaultSnapshot {
         deletion = nil
         reading = nil
         structure = Markdown()
+        pictures.forget()
         document += 1
         status = value.version.isEmpty ? "New Note" : "Saved"
         reveal(value.path)
@@ -959,6 +961,7 @@ private struct VaultSnapshot {
                     build = false
                     if generation == inventoryRevision { break }
                 }
+                pictures.retry()
                 refresh()
             } catch is CancellationError { } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }

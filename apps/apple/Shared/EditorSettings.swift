@@ -63,7 +63,8 @@ struct NoteTypography: Equatable, Codable {
     // Both native editors and the reading pane share the same TextKit attributes.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
                           reading: Bool, embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
-                          formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil }) -> [NSAttributedString.Key: Any] {
+                          formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil },
+                          picture: (NoteLink, CGFloat) -> NotePicture.State? = { _, _ in nil }) -> [NSAttributedString.Key: Any] {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
@@ -132,6 +133,16 @@ struct NoteTypography: Equatable, Codable {
                 let room = max(80, (width > 0 ? width : 600) - indent)
                 if let picture = formula(item, body.pointSize * 1.12 * scale, room) {
                     ReadingLayout.draw(item, picture, to: storage, room: room, clear: hidden(foreground))
+                }
+            }
+            for link in markdown?.pictures(in: storage.mutableString) ?? [] {
+                let place = NSRange(location: link.start, length: link.end - link.start)
+                guard NSIntersectionRange(window, place).length == place.length else { continue }
+                let indent = (storage.attribute(.paragraphStyle, at: link.start, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
+                let room = min(NotePicture.widest, max(80, (width > 0 ? width : 600) - indent))
+                if let state = picture(link, room) {
+                    ReadingLayout.draw(link, state, to: storage, room: room, clear: hidden(foreground),
+                                       name: [.font: body, .foregroundColor: accent, .underlineStyle: 1])
                 }
             }
             let breadth = max(width, 120)

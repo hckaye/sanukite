@@ -1,3 +1,4 @@
+import ImageIO
 import PDFKit
 import XCTest
 import UIKit
@@ -543,6 +544,71 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual((storage.attribute(.callout, at: title, effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-orange"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: title, effectiveRange: nil) as? UIColor, CodeColors.all["code-number"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, .label)
+    }
+
+    @MainActor
+    func testReadingViewDrawsPicturesUprightAndNamesTheUnreadableOnes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = Core(root: root, external: false)
+        // Wider than high in the file, and taken with the device on its side.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 800), format: format).image { page in
+            UIColor.systemBlue.setFill()
+            page.fill(CGRect(x: 0, y: 0, width: 1600, height: 800))
+        }
+        let bytes = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(target, try XCTUnwrap(photo.cgImage), [kCGImagePropertyOrientation: 6] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        try await core.run("attach", ["path": "添付/写真.jpg", "base64": (bytes as Data).base64EncodedString()])
+
+        let source = "![[写真.jpg|海辺]]\n\n![](添付/ない.png) と [[写真.jpg]]\n\n![](https://example.com/a.png)\n"
+        var markdown = try await core.get(Markdown.self, "parse", ["text": source, "path": "a.md"])
+        markdown.toUTF16(in: source)
+        let storage = NSTextStorage(string: source), text = source as NSString
+        XCTAssertEqual(markdown.pictures(in: text).count, 2)
+        let book = PictureBook()
+        func paint(_ width: CGFloat) {
+            _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: storage.length), markdown: markdown, reading: true,
+                                       width: width, picture: { book.picture($0.target, room: $1, core: core) })
+        }
+        paint(200)
+        let deadline = ContinuousClock.now + .seconds(20)
+        while book.picture("./添付/ない.png", room: 200, core: core) == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        paint(200)
+        XCTAssertEqual(storage.string, source)
+        let placed = try XCTUnwrap(storage.attribute(.picture, at: 0, effectiveRange: nil) as? PlacedPicture)
+        XCTAssertEqual(placed.label, "海辺")
+        XCTAssertEqual(placed.picture.size, CGSize(width: 200, height: 400))
+        XCTAssertFalse(placed.picture.fits(300))
+        XCTAssertTrue(placed.picture.fits(120))
+        let shown = try XCTUnwrap(GlyphParagraphs().textContentStorage(content(storage), textParagraphWith: text.paragraphRange(for: NSRange(location: 0, length: 0))))
+        let attachment = try XCTUnwrap(shown.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
+        XCTAssertEqual(attachment.bounds.size, CGSize(width: 200, height: 400))
+        XCTAssertEqual(attachment.accessibilityLabel, "海辺")
+        // Only the name of a file that is not there stays on the page.
+        func alpha(_ part: String) -> CGFloat? {
+            (storage.attribute(.foregroundColor, at: text.range(of: part).location, effectiveRange: nil) as? UIColor)?.cgColor.alpha
+        }
+        XCTAssertEqual(alpha("ない.png"), 1)
+        XCTAssertEqual(alpha("添付/ない"), 0)
+        XCTAssertNil(storage.attribute(.picture, at: text.range(of: "![](添付").location, effectiveRange: nil))
+        XCTAssertNil(storage.attribute(.picture, at: text.range(of: "![](https").location, effectiveRange: nil))
+    }
+
+    func testAPictureIsNamedByItsWordsOrItsFile() {
+        func name(_ raw: String) -> [String] {
+            let found = Markdown.pictureName(raw as NSString)
+            return [(raw as NSString).substring(with: found.file), found.label]
+        }
+        XCTAssertEqual(name("![[添付/海.png]]"), ["海.png", "海.png"])
+        XCTAssertEqual(name("![[海.png|200]]"), ["海.png", "海.png"])
+        XCTAssertEqual(name("![夏の海](<添付/海 2.png>)"), ["海 2.png", "夏の海"])
+        XCTAssertEqual(name("![](a%20b.png#x)"), ["a%20b.png", "a b.png"])
     }
 
     private func content(_ storage: NSTextStorage) -> NSTextContentStorage {

@@ -331,9 +331,9 @@ struct Editor: NSViewRepresentable {
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
                                                      reading: mode == .read, embeds: reading?.blocks ?? [],
-                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0) { [desk] in
-                desk.formulas.picture($0, size: $1, room: $2, core: desk.core)
-            }
+                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0,
+                                                     formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
+                                                     picture: { [desk] in desk.picture($0, room: $1) })
         }
     }
 }

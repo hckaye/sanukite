@@ -221,8 +221,8 @@ impl Ui {
                 }
                 let saved = ui
                     .call(
-                        "save",
-                        json!({"path":Page::blank().path,"version":"","text":copy}),
+                        "saveNew",
+                        json!({"path":Page::blank().path,"finished":true,"text":copy}),
                     )
                     .await?;
                 // The text is a note now. A draft of it would hold back the sync of the old note.
@@ -750,8 +750,8 @@ impl Ui {
                     let saved = match answer {
                         gtk::ResponseType::Accept => self.call("restoreMissing",
                             json!({"path":path,"version":preview["version"]})).await?,
-                        gtk::ResponseType::No => self.call("save",
-                            json!({"path":Page::blank().path,"version":"","text":preview["text"]})).await?,
+                        gtk::ResponseType::No => self.call("saveNew",
+                            json!({"path":Page::blank().path,"finished":true,"text":preview["text"]})).await?,
                         _ => return Ok(()),
                     };
                     self.load(serde_json::from_value(saved)?, 0);
@@ -855,8 +855,8 @@ impl Ui {
         {
             let saved = self
                 .call(
-                    "save",
-                    json!({"path":Page::blank().path,"version":"","text":value["text"]}),
+                    "saveNew",
+                    json!({"path":Page::blank().path,"finished":true,"text":value["text"]}),
                 )
                 .await?;
             if kind == "drafts" {

@@ -596,6 +596,46 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTheFirstLineNamesANewNoteWhenItIsFinished() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        let place = "2026-01-02 030405-678.md"
+        desk.note = Note(path: place, text: "", version: "")
+        desk.ready = true
+        func write(_ text: String, finished: Bool) async throws {
+            desk.changed()
+            desk.snapshot(text, marked: false)
+            try await desk.flush(finished: finished)
+        }
+        try await write("# 買い物", finished: false)
+        XCTAssertTrue(desk.dirty)
+        XCTAssertEqual(desk.note.path, place)
+        XCTAssertEqual(desk.status, "Draft saved")
+        let drafts = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(drafts.map(\.text), ["# 買い物"])
+        let files = try await desk.core.get([String].self, "list")
+        XCTAssertEqual(files, [])
+        try await write("# 買い物\n", finished: false)
+        XCTAssertFalse(desk.dirty)
+        XCTAssertEqual(desk.note.path, "買い物.md")
+        XCTAssertEqual(desk.source, "# 買い物\n")
+        XCTAssertEqual(desk.tabs, ["買い物.md"])
+        // A later first line renames nothing, and leaving a note finishes its line.
+        try await write("# 牛乳\n", finished: true)
+        XCTAssertEqual(desk.note.path, "買い物.md")
+        desk.note = Note(path: place, text: "", version: "")
+        try await write("買い物", finished: true)
+        XCTAssertEqual(desk.note.path, "買い物 2.md")
+    }
+
+    @MainActor
     func testARestoredDraftBecomesANoteAndLeavesTheDrafts() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

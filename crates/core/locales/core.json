@@ -273,6 +273,7 @@
   "Unsupported image format.": "この画像形式はプレビューできません",
   "Unsupported reasoning effort.": "このモデルでは指定した推論量を使用できません",
   "Unsupported sync action.": "未対応の同期操作です",
+  "Untitled": "無題",
   "Update links": "リンクの更新",
   "Use an absolute path for sync settings.": "同期の設定ファイルは絶対パスで指定してください",
   "Vault not found.": "保管庫が見つかりません",

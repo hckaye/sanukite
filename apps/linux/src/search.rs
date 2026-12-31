@@ -232,6 +232,23 @@ impl Ui {
         });
         let ui = self.clone();
         self.query.connect_next_match(move |_| ui.step_result(1));
+        // Enter in the field opens the row that the arrows chose.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let step = match key {
+                gdk::Key::Down => 1,
+                gdk::Key::Up => -1,
+                _ => return glib::Propagation::Proceed,
+            };
+            if !(state & gtk::accelerator_get_default_mod_mask()).is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            ui.step_result(step);
+            glib::Propagation::Stop
+        });
+        self.query.add_controller(keys);
         let ui = self.clone();
         self.query.connect_stop_search(move |field| {
             field.set_text("");
@@ -327,7 +344,12 @@ impl Ui {
             return;
         };
         match self.paths.borrow().iter().position(|p| p == path) {
-            Some(i) => selection.set_selected(i as u32),
+            Some(i) => {
+                if selection.selected() != i as u32 {
+                    selection.set_selected(i as u32);
+                    self.show_selected();
+                }
+            }
             // A note without a name, or one in a closed folder, has no row to mark.
             None if self.query.text().trim().is_empty() => {
                 selection.set_selected(gtk::INVALID_LIST_POSITION);

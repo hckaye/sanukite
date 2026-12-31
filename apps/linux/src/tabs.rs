@@ -14,6 +14,8 @@ impl Ui {
     /// Scrolls the strip to the open tab once the tabs have their places.
     pub fn show_active_tab(&self) {
         let strip = self.strip.clone();
+        // The strip learns its new width only some frames after the tabs changed.
+        let frames = Cell::new(0);
         self.tabs.add_tick_callback(move |tabs, _| {
             let mut child = tabs.first_child();
             while let Some(tab) = child {
@@ -25,7 +27,12 @@ impl Ui {
                 }
                 child = tab.next_sibling();
             }
-            glib::ControlFlow::Break
+            frames.set(frames.get() + 1);
+            if frames.get() < 12 {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
         });
     }
 

@@ -111,7 +111,7 @@ impl Ui {
             let saved = self
                 .call(
                     "saveNew",
-                    json!({"path":Page::blank().path,"text":item.before,"finished":true}),
+                    json!({"path":self.blank().path,"text":item.before,"finished":true}),
                 )
                 .await?;
             let path = saved["path"].as_str().unwrap_or_default().to_owned();

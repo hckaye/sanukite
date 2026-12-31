@@ -27,6 +27,8 @@ pub(crate) struct Desktop {
     pub tabs: gtk::Box,
     pub strip: gtk::ScrolledWindow,
     pub path_label: gtk::Label,
+    /// The buttons that write Markdown, beside the name of the note.
+    pub tools: gtk::Box,
     pub edit: sourceview5::View,
     pub buffer: RefCell<sourceview5::Buffer>,
     pub pasts: RefCell<Vec<undo::Past>>,
@@ -95,6 +97,8 @@ pub(crate) struct Desktop {
     pub edit_mode: Cell<Mode>,
     pub mode_button: gtk::MenuButton,
     pub close: Cell<bool>,
+    /// The program starts again after it has ended.
+    pub restart: Cell<bool>,
     pub debounce: RefCell<Option<glib::SourceId>>,
     pub monitor: RefCell<Option<gio::FileMonitor>>,
     pub folders: RefCell<std::collections::HashMap<PathBuf, gio::FileMonitor>>,
@@ -480,10 +484,12 @@ pub(crate) fn start(app: &gtk::Application) {
         ],
     ]);
     let format = icon_menu(Icon::Format, t("Formatting"), &formatting);
-    row.append(&format);
+    let tools = gtk::Box::new(Horizontal, 4);
+    tools.append(&format);
     for b in [&task, &link, &attach] {
-        row.append(b)
+        tools.append(b)
     }
+    row.append(&tools);
     page.append(&row);
     let text = sourceview5::Buffer::new(None);
     let editor = canvas::Editor::new(&text);
@@ -623,6 +629,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let export_status = gtk::Box::new(Horizontal, 4);
     export_status.set_visible(false);
     let state = button(t("Starting"), t("Save and sync"));
+    state.set_halign(gtk::Align::End);
     status_bar.append(&ai);
     status_bar.append(&stats);
     status_bar.append(&export_status);
@@ -647,6 +654,7 @@ pub(crate) fn start(app: &gtk::Application) {
         tabs,
         strip,
         path_label,
+        tools,
         edit,
         buffer: RefCell::new(text),
         pasts: Default::default(),
@@ -715,6 +723,7 @@ pub(crate) fn start(app: &gtk::Application) {
         edit_mode: Cell::new(Mode::Live),
         mode_button: mode,
         close: Default::default(),
+        restart: Default::default(),
         debounce: Default::default(),
         monitor: Default::default(),
         folders: Default::default(),

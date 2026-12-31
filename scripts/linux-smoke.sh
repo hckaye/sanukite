@@ -801,14 +801,33 @@ xdotool key alt+Right
 await focused '^books/first\.md .*Sanukite'
 xdotool key ctrl+w
 await focused '^second\.md .*Sanukite'
-echo 'Filtering settings and opening graph view'
-xdotool key ctrl+comma
-await focused '^Settings$'
-sleep 1
-xdotool type --delay 70 'attachment'
-sleep 1
-xdotool key Escape
-await focused '^second\.md .*Sanukite'
+echo 'Filtering settings, changing one and taking it back, and opening graph view'
+# Finds a setting, and presses these keys in its control.
+setting() {
+    xdotool key ctrl+comma
+    await focused '^Settings$'
+    sleep 1
+    xdotool type --delay 70 "$1"
+    sleep 1
+    shift
+    xdotool key --delay 200 Tab Tab "$@"
+    sleep 1
+    xdotool key Escape
+    await focused 'Sanukite$'
+}
+kept() { grep -Eq "$1" data/sanukite/desktop.json; }
+setting 'character count' space
+await kept '"show_count":false'
+setting 'character count' Tab space
+await kept '"show_count":true'
+setting 'auto-save' space Down Down Return
+await kept '"save_delay":1000'
+setting 'auto-save' Tab space
+await kept '"save_delay":300'
+setting 'new note location' space Down Return
+await kept '"new_note_in_folder":true'
+setting 'new note location' space Up Return
+await kept '"new_note_in_folder":false'
 palette graph Commands
 await focused '^Graph view$'
 sleep 2

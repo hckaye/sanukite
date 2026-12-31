@@ -237,10 +237,16 @@ impl Ui {
                 }
             }
             "close" => self.lock_editor(false, |ui| async move {
+                let again = ui.restart.take();
                 if ui.save_to_close().await? {
                     // The tabs are forgotten when they cannot be written. The window still closes.
                     let _ = ui.remember();
                     ui.command("close").await?;
+                    if again {
+                        std::process::Command::new(std::env::current_exe()?)
+                            .arg(ui.root())
+                            .spawn()?;
+                    }
                 }
                 Ok(())
             }),
@@ -334,7 +340,7 @@ impl Ui {
             "apps" => self.spawn(|ui| async move { ui.choose_sheet().await }),
             "sync" => self.spawn(|ui| async move { ui.sync_menu().await }),
             "settings" if !self.busy.get() => {
-                self.spawn(|ui| async move { ui.preferences_dialog().await })
+                self.spawn(|ui| async move { ui.preferences_dialog("appearance").await })
             }
             // Opening the queue should not commit an unrelated, unfinished edit.
             "help" => self.open_manual(),
@@ -362,7 +368,7 @@ impl Ui {
                 let saved = ui
                     .call(
                         "saveNew",
-                        json!({"path":Page::blank().path,"finished":true,"text":copy}),
+                        json!({"path":ui.blank().path,"finished":true,"text":copy}),
                     )
                     .await?;
                 // The text is a note now. A draft of it would hold back the sync of the old note.
@@ -837,7 +843,7 @@ impl Ui {
             "graph" => self.show_graph().await?,
             "new" | "new-tab" => {
                 self.set_mode(self.edit_mode.get());
-                self.load(Page::blank(), 0);
+                self.load(self.blank(), 0);
             }
             "daily-note" => {
                 let now = glib::DateTime::now_local()?;
@@ -973,7 +979,7 @@ impl Ui {
                         gtk::ResponseType::Accept => self.call("restoreMissing",
                             json!({"path":path,"version":preview["version"]})).await?,
                         gtk::ResponseType::No => self.call("saveNew",
-                            json!({"path":Page::blank().path,"finished":true,"text":preview["text"]})).await?,
+                            json!({"path":self.blank().path,"finished":true,"text":preview["text"]})).await?,
                         _ => return Ok(()),
                     };
                     self.load(serde_json::from_value(saved)?, 0);

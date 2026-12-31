@@ -723,7 +723,7 @@ impl Ui {
         if c["path"] == path {
             if choice != "both" && choice != "manual" && c[choice].is_null() {
                 self.config.borrow_mut().tabs.retain(|p| p != &path);
-                self.load(Page::blank(), 0);
+                self.load(self.blank(), 0);
                 self.remember()?;
             } else {
                 self.load(self.read(&path).await?, self.text().cursor_position());

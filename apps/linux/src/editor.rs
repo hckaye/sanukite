@@ -22,6 +22,8 @@ pub(crate) struct Session {
     pub pinned: std::collections::BTreeSet<String>,
     /// The order of the notes, as the core names it. Empty is by name.
     pub sort: String,
+    /// New notes go beside the open one. Otherwise they go to the top of the vault.
+    pub new_note_in_folder: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -86,6 +88,9 @@ fn folders(root: &Path) -> Vec<PathBuf> {
     found.truncate(FOLDERS);
     found
 }
+
+/// The pause in typing after which the text is laid out again, in milliseconds.
+const RENDER: u64 = 300;
 
 #[derive(Clone)]
 pub(crate) struct ReturnPoint {
@@ -208,6 +213,16 @@ impl Page {
 }
 
 impl Ui {
+    /// A note that has no file yet, at the place this vault has for new notes.
+    pub fn blank(&self) -> Page {
+        let mut page = Page::blank();
+        let open = self.page.borrow();
+        let folder = explorer::split(&open.path).0;
+        if self.config.borrow().new_note_in_folder && !folder.is_empty() {
+            page.path = format!("{folder}/{}", page.path);
+        }
+        page
+    }
     pub async fn startup(&self) -> Result<()> {
         let arg = std::env::args_os().nth(1).map(PathBuf::from);
         let mut path = arg.unwrap_or_else(|| self.root());
@@ -289,21 +304,27 @@ impl Ui {
             (conf.active.clone(), conf.caret, conf.offset)
         };
         let page = if path.is_empty() {
-            Page::blank()
+            self.blank()
         } else {
             match self.read(&path).await {
                 Ok(p) => p,
                 Err(e) => {
                     self.report(&e.to_string());
-                    Page::blank()
+                    self.blank()
                 }
             }
         };
+        let written = !page.version.is_empty();
         self.load(page, pos);
-        let mode = Mode::for_action(&self.config.borrow().edit_mode)
-            .filter(|mode| *mode != Mode::Read)
-            .unwrap_or(Mode::Live);
-        self.set_mode(mode);
+        let view = self.preferences.borrow().view();
+        let own = Mode::for_action(&self.config.borrow().edit_mode);
+        let own = own.filter(|mode| *mode != Mode::Read);
+        // Reading starts from the view for writing, which is where it leads back to.
+        let writing = if view == Mode::Read { Mode::Live } else { view };
+        self.set_mode(own.unwrap_or(writing));
+        if view == Mode::Read && written {
+            self.set_mode(Mode::Read);
+        }
         self.set_editable(self.mode.get() != Mode::Read);
         self.focus_document();
         self.restore_scroll(offset);
@@ -338,7 +359,13 @@ impl Ui {
     pub fn remember(&self) -> Result<()> {
         let mut cfg = self.config.borrow_mut();
         let page = self.page.borrow();
-        cfg.edit_mode = self.edit_mode.get().action().to_string();
+        // A vault in the usual view has none of its own, and follows when another one is chosen.
+        let view = self.edit_mode.get();
+        cfg.edit_mode = if view == self.preferences.borrow().view() {
+            String::new()
+        } else {
+            view.action().to_string()
+        };
         cfg.active = if page.version.is_empty() {
             String::new()
         } else {
@@ -557,7 +584,7 @@ impl Ui {
                 return Ok(());
             }
         }
-        self.load(Page::blank(), 0);
+        self.load(self.blank(), 0);
         Ok(())
     }
     pub async fn reopen_tab(&self) -> Result<()> {
@@ -955,7 +982,7 @@ impl Ui {
             self.inform(t("Reloaded external changes."));
         } else {
             self.config.borrow_mut().tabs.retain(|p| p != &path);
-            self.load(Page::blank(), 0);
+            self.load(self.blank(), 0);
             self.remember()?;
             self.inform(&tr!("{0} was deleted.", path));
         }
@@ -1264,7 +1291,7 @@ impl Ui {
         }
         let ui = self.clone();
         self.debounce.replace(Some(glib::timeout_add_local_once(
-            Duration::from_millis(320),
+            Duration::from_millis(RENDER),
             move || {
                 ui.debounce.take();
                 // An input method that commits its text and reports nothing more about
@@ -1274,13 +1301,29 @@ impl Ui {
                 }
                 if !ui.composing.get() {
                     ui.spawn(|ui| async move { ui.render().await });
-                    ui.spawn(|ui| async move {
-                        ui.save_or_tell(false).await;
-                        Ok(())
-                    });
+                    ui.save_later();
                 }
             },
         )));
+    }
+    /// Saves now, or after the rest of the time that someone chose.
+    fn save_later(&self) {
+        let save = |ui: &Ui| {
+            ui.spawn(|ui| async move {
+                ui.save_or_tell(false).await;
+                Ok(())
+            });
+        };
+        let rest = self.preferences.borrow().save_delay.saturating_sub(RENDER);
+        if rest == 0 {
+            return save(self);
+        }
+        let ui = self.clone();
+        let timer = glib::timeout_add_local_once(Duration::from_millis(rest), move || {
+            ui.debounce.take();
+            save(&ui);
+        });
+        self.debounce.replace(Some(timer));
     }
     pub fn text_changed(&self) {
         self.snapshot.take();

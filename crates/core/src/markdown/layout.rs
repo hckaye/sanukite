@@ -5,6 +5,18 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
+/// Where the paragraph ends that a text begins with.
+fn blank(text: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if at > 0 && line.trim_matches([' ', '\t', '>', '\r', '\n']).is_empty() {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
 /// An open element whose delimiters surround its content.
 struct Frame {
     range: Range<usize>,
@@ -30,6 +42,9 @@ pub(super) struct Layout<'a> {
     // What the text of a cell is inside of now.
     look: Vec<&'static str>,
     link: Option<usize>,
+    // Where the words between two pairs of equals signs begin.
+    mark: Option<usize>,
+    properties: bool,
 }
 
 impl<'a> Layout<'a> {
@@ -49,6 +64,8 @@ impl<'a> Layout<'a> {
             coloured: 0,
             look: vec![],
             link: None,
+            mark: None,
+            properties: false,
         }
     }
 
@@ -206,7 +223,16 @@ impl<'a> Layout<'a> {
             }
             Tag::MetadataBlock(_) => {
                 self.span("block", range.start, self.trimmed_end(range));
+                self.span("properties", range.start, self.trimmed_end(range));
                 self.fences(range);
+                let mut at = range.start;
+                for line in self.text[range.clone()].split_inclusive('\n') {
+                    let name = line.find(':').unwrap_or(0);
+                    if !line.starts_with([' ', '\t', '-', '#']) {
+                        self.span("property", at, at + name);
+                    }
+                    at += line.len();
+                }
             }
             Tag::FootnoteDefinition(name) => {
                 let end = range.start + name.len() + "[^]:".len();
@@ -304,6 +330,9 @@ impl<'a> Layout<'a> {
     }
 
     fn write(&mut self, value: &str) {
+        if value.is_empty() {
+            return;
+        }
         if let Some(cell) = self
             .tables
             .last_mut()
@@ -325,8 +354,62 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// `==words==` are marked as with a pen. The signs count only as a pair around words of one
+    /// paragraph, so that a comparison in a sentence stays as it is.
+    fn marks(&mut self, range: &Range<usize>, value: &str, table: bool) {
+        let raw = &self.text[range.clone()];
+        let mut from = 0;
+        for (at, _) in raw.match_indices("==") {
+            let (before, after) = (
+                self.text[..range.start + at].chars().next_back(),
+                self.text[range.start + at + 2..].chars().next(),
+            );
+            let word = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && c != '=');
+            let begins = self.mark.is_none()
+                && before != Some('=')
+                && word(after)
+                && self.closes(range.start + at + 2, table);
+            let ends = self.mark.is_some() && word(before) && after != Some('=');
+            if !begins && !ends {
+                continue;
+            }
+            if table && raw == value {
+                self.write(&raw[from..at]);
+                from = at + 2;
+            }
+            let place = range.start + at;
+            self.hide(place, place + 2);
+            if let Some(start) = self.mark.take() {
+                self.span("mark", start, place + 2);
+                self.look.retain(|look| *look != "mark");
+            } else {
+                self.mark = Some(place);
+                self.look.push("mark");
+            }
+        }
+        if table {
+            self.write(if raw == value { &raw[from..] } else { value });
+        }
+    }
+    fn closes(&self, at: usize, table: bool) -> bool {
+        let rest = &self.text[at..];
+        let end = if table {
+            rest.find(['|', '\n'])
+        } else {
+            blank(rest)
+        };
+        let rest = &rest[..end.unwrap_or(rest.len())];
+        rest.match_indices("==").any(|(n, _)| {
+            let before = rest[..n].chars().next_back();
+            before.is_some_and(|c| !c.is_whitespace() && c != '=')
+                && !rest[n + 2..].starts_with('=')
+        })
+    }
+
     pub fn event(&mut self, event: &Event<'_>, range: &Range<usize>) {
         match event {
+            Event::Start(Tag::MetadataBlock(_)) => self.properties = true,
+            Event::End(TagEnd::MetadataBlock(_)) => self.properties = false,
             Event::Start(Tag::Strong) => self.look.push("strong"),
             Event::Start(Tag::Emphasis) => self.look.push("italic"),
             Event::Start(Tag::Strikethrough) => self.look.push("strike"),
@@ -337,6 +420,9 @@ impl<'a> Layout<'a> {
                 self.look.pop();
             }
             Event::End(TagEnd::Link | TagEnd::Image) => self.link = None,
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell,
+            ) if self.mark.take().is_some() => self.look.retain(|look| *look != "mark"),
             _ => {}
         }
         match event {
@@ -369,7 +455,11 @@ impl<'a> Layout<'a> {
                 if let Some(code) = &mut self.code {
                     code.add(range);
                 }
-                if self.inside_table(range) {
+                let table = self.inside_table(range);
+                let prose = self.code.is_none() && !self.properties;
+                if prose && matches!(event, Event::Text(_)) && value.contains("==") {
+                    self.marks(range, value, table);
+                } else if table {
                     self.write(value);
                 }
             }

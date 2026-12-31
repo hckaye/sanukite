@@ -616,6 +616,10 @@ impl Vault {
         }
         let old = self.bytes(path)?;
         ensure!(
+            old.is_some() || version.is_empty() || data.is_none(),
+            crate::t("The file is no longer in its folder.")
+        );
+        ensure!(
             rev(old.as_deref()) == version,
             crate::t("The file changed. Compare the two versions.")
         );
@@ -832,6 +836,7 @@ impl Vault {
                     return self.note(to);
                 }
                 self.commit(p()?, version()?, None, true)?;
+                self.move_history(p()?, to, version()?)?;
                 self.move_shortcuts(p()?, to)?;
                 let mut renamed = self.note(to)?;
                 if suggest {

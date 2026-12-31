@@ -25,7 +25,7 @@ pub struct Style {
     pub strike: bool,
     pub underline: bool,
     /// A tint behind the text.
-    pub shaded: bool,
+    pub shade: Option<(u32, f32)>,
     /// How far above the baseline.
     pub rise: f32,
     pub link: Option<Rc<Target>>,
@@ -565,7 +565,7 @@ mod tests {
             mono: false,
             strike: false,
             underline: false,
-            shaded: false,
+            shade: None,
             rise: 0.,
             link: None,
         };

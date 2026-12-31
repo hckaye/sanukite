@@ -172,7 +172,8 @@ private struct VaultSnapshot {
     }
     var hasNextPage: Bool { nextCursor?.isEmpty == false }
     @Published var hits: [Hit] = []
-    @Published var incoming: [String] = []
+    @Published var incoming = LinkedMentions()
+    private var incomingPath: String?
     @Published var choices: [String] = []
     @Published var missingLink: String?
     @Published var deletion: PendingDeletion?
@@ -878,16 +879,31 @@ private struct VaultSnapshot {
     }
     private func refresh() {
         refreshJob?.cancel()
-        incoming = []
         let current = core, path = note.path
+        if incomingPath != path { incoming = LinkedMentions() }
+        incomingPath = path
+        // Pages that were already opened stay open when the index changes.
+        let shown = max(30, incoming.items.count)
         refreshJob = Task {
             do {
                 try await Task.sleep(for: .milliseconds(100))
                 if !query.isEmpty { search() }
-                let entries = try await current.get([String].self, "backlinks", ["path": path])
+                let entries = try await current.get(LinkedMentions.self, "linkedMentions", ["path": path, "limit": shown])
                 try Task.checkCancellation()
                 incoming = entries
             } catch is CancellationError { } catch { problem = error.localizedDescription }
+        }
+    }
+    func moreIncoming() {
+        guard let cursor = incoming.next else { return }
+        let current = core, path = note.path, before = incoming
+        Task {
+            do {
+                let page = try await current.get(LinkedMentions.self, "linkedMentions",
+                                                 ["path": path, "limit": 30, "cursor": cursor])
+                guard note.path == path, incoming == before else { return }
+                incoming = LinkedMentions(items: before.items + page.items, next: page.next, notes: page.notes)
+            } catch { problem = error.localizedDescription }
         }
     }
     func previousPage() {

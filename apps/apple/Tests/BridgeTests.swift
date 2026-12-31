@@ -259,6 +259,16 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.selection, (diary as NSString).range(of: "小旅行"))
         let saved = try await desk.core.get(Note.self, "read", ["path": "目次.md"])
         XCTAssertEqual(saved.text, source)
+
+        let linked = try await desk.core.get(LinkedMentions.self, "linkedMentions", ["path": "日記.md", "limit": 30])
+        XCTAssertEqual(linked.byNote.map(\.path), ["旅.md", "目次.md"])
+        XCTAssertEqual(linked.notes, 2)
+        let sentence = try XCTUnwrap(linked.items.last)
+        XCTAssertEqual(sentence.snippet, sentence.lead + sentence.name + sentence.tail)
+        desk.go(sentence.path, matching: sentence.hit)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "目次.md")
+        XCTAssertEqual((source as NSString).substring(with: desk.selection), sentence.matchText)
     }
 
     func testLargeNoteCoalescesUTF16EditsWithoutNormalizingText() throws {

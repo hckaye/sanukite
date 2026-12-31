@@ -27,4 +27,14 @@ class SearchPageTest {
         assertEquals(0, from.restoredIndex(changed.take(1)))
         assertEquals(0, from.restoredIndex(emptyList()))
     }
+
+    @Test fun sentencesOfANoteStayTogetherOverPages() {
+        fun sentence(path: String, start: Int) = LinkingSentence(Hit(path, matchStart = start), "", "宿", "")
+        val first = LinkedMentions(listOf(sentence("計画.md", 4), sentence("記録.md", 0)), "続き", 3)
+        val all = first.with(LinkedMentions(listOf(sentence("記録.md", 30), sentence("買い物.md", 8)), null, 3))
+        assertEquals(listOf("計画.md", "記録.md", "買い物.md"), all.byNote.keys.toList())
+        assertEquals(listOf(0, 30), all.byNote.getValue("記録.md").map { it.hit.matchStart })
+        assertNull(all.next)
+        assertEquals(3, all.notes)
+    }
 }

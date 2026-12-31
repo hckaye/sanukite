@@ -193,7 +193,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var missingLink by mutableStateOf<String?>(null)
         private set
     private var choiceHeading: String? = null
-    var backlinks by mutableStateOf<List<String>>(emptyList())
+    var backlinks by mutableStateOf(LinkedMentions())
     private var backlinksFor: String? = null
     var records by mutableStateOf<List<JSONObject>>(emptyList())
     var proposal by mutableStateOf<JSONObject?>(null)
@@ -661,13 +661,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val file = note.path
         if (backlinksFor != file) {
             backlinksFor = file
-            backlinks = emptyList()
+            backlinks = LinkedMentions()
         }
         relations = task {
             delay(100)
             if (query.isNotBlank()) search(query)
-            val incoming = io { it.list("backlinks", "path" to file).strings() }
+            // Pages that were already opened stay open when the index changes.
+            val shown = backlinks.items.size.coerceAtLeast(30)
+            val incoming = io { it.linkedMentions(file, limit = shown) }
             if (note.path == file) backlinks = incoming
+        }
+    }
+    fun moreBacklinks() {
+        val file = note.path
+        val before = backlinks
+        val cursor = before.next ?: return
+        task {
+            val more = io { it.linkedMentions(file, cursor) }
+            if (note.path == file && backlinks === before) backlinks = before.with(more)
         }
     }
     private fun cancelSearch() {
@@ -1413,7 +1424,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         analysis?.cancel()
         files = emptyList()
         backlinksFor = null
-        backlinks = emptyList()
+        backlinks = LinkedMentions()
         restoreList = null
         folderIssues = emptyList()
         vault = next

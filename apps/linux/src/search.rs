@@ -49,6 +49,15 @@ impl Position {
     }
 }
 
+// Words of another note that wrap inside a narrow panel.
+fn quotation(text: &str) -> gtk::Label {
+    let label = caption(text);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label
+}
+
 pub(crate) struct Mentions {
     pub expander: gtk::Expander,
     rows: gtk::Box,
@@ -415,31 +424,18 @@ impl Ui {
                 let Some(note) = item["path"].as_str() else {
                     continue;
                 };
-                let hit = serde_json::from_value::<SearchHit>(item.clone()).ok();
                 let snippet = item["snippet"].as_str().unwrap_or("").replace('\n', " ");
                 let row = button("", &format!("{note}\n{snippet}"));
                 let labels = gtk::Box::new(Vertical, 3);
                 let name = caption(note);
                 name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
                 labels.append(&name);
-                let context = caption(&snippet);
-                context.set_wrap(true);
-                context.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                let context = quotation(&snippet);
                 context.set_lines(3);
                 context.add_css_class("dim-label");
                 labels.append(&context);
                 row.set_child(Some(&labels));
-                let target = note.to_string();
-                let owner = ui.clone();
-                row.connect_clicked(move |_| {
-                    let note = target.clone();
-                    let hit = hit.clone();
-                    owner.transition(move |ui| async move {
-                        let page = ui.read(&note).await?;
-                        let selection = hit.and_then(|hit| hit.range(&page.text));
-                        ui.navigate_to(page, "", None, selection).await
-                    });
-                });
+                ui.wire_hit(&row, note, item);
                 rows.append(&row);
             }
             let next = answer["next"]
@@ -462,6 +458,95 @@ impl Ui {
             }
             Ok(())
         });
+    }
+
+    // Opens the note of a hit and selects the words it names.
+    fn wire_hit(&self, row: &gtk::Button, note: &str, item: &Value) {
+        let hit = serde_json::from_value::<SearchHit>(item.clone()).ok();
+        let target = note.to_string();
+        let owner = self.clone();
+        row.connect_clicked(move |_| {
+            let note = target.clone();
+            let hit = hit.clone();
+            owner.transition(move |ui| async move {
+                let page = ui.read(&note).await?;
+                let selection = hit.and_then(|hit| hit.range(&page.text));
+                ui.navigate_to(page, "", None, selection).await
+            });
+        });
+    }
+
+    pub async fn backlinks(&self) -> Result<()> {
+        self.refresh_mentions();
+        let path = self.page.borrow().path.clone();
+        self.back_title.set_text(t("Backlinks"));
+        clear(&self.back_refs);
+        if path.is_empty() {
+            return Ok(());
+        }
+        self.more_backlinks(String::new(), String::new()).await
+    }
+
+    /// Adds the next sentences that link here. The first one of a note follows its name.
+    async fn more_backlinks(&self, cursor: String, mut note: String) -> Result<()> {
+        let root = self.root();
+        let path = self.page.borrow().path.clone();
+        let ticket = self.back_ticket.get() + 1;
+        self.back_ticket.set(ticket);
+        let page = self
+            .call(
+                "linkedMentions",
+                json!({"path":path, "limit":30, "cursor":cursor}),
+            )
+            .await?;
+        if self.back_ticket.get() != ticket
+            || self.root() != root
+            || self.page.borrow().path != path
+        {
+            return Ok(());
+        }
+        self.back_title
+            .set_text(&tr!("Backlinks ({0})", page["notes"]));
+        let rows = &self.back_refs;
+        if cursor.is_empty() {
+            clear(rows);
+        } else if let Some(more) = rows.last_child() {
+            rows.remove(&more);
+        }
+        for item in page["items"].as_array().into_iter().flatten() {
+            let word = |name: &str| item[name].as_str().unwrap_or_default();
+            if word("path") != note {
+                note = word("path").to_owned();
+                let target = note.clone();
+                self.section(rows, &note, move |ui| ui.go(target.clone(), String::new()));
+            }
+            let escape = |name: &str| glib::markup_escape_text(word(name));
+            let row = button("", word("snippet"));
+            speak_as(&row, word("snippet"));
+            let label = quotation("");
+            label.set_markup(&format!(
+                "{}<b>{}</b>{}",
+                escape("lead"),
+                escape("name"),
+                escape("tail")
+            ));
+            label.set_lines(4);
+            row.set_child(Some(&label));
+            row.add_css_class("linking-sentence");
+            self.wire_hit(&row, &note, item);
+            rows.append(&row);
+        }
+        if let Some(next) = page["next"].as_str().map(str::to_owned) {
+            let more = button(t("Show more"), t("Show more"));
+            let ui = self.clone();
+            more.connect_clicked(move |more| {
+                more.set_sensitive(false);
+                let (next, note) = (next.clone(), note.clone());
+                ui.spawn(|ui| async move { ui.more_backlinks(next, note).await });
+            });
+            rows.append(&more);
+        }
+        Ok(())
     }
 
     pub async fn search(&self) -> Result<()> {

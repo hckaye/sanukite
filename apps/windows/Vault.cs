@@ -30,6 +30,10 @@ internal record GraphNode(string Path, string Label, double X, double Y, int Deg
 internal record GraphEdge(int Source, int Target);
 internal record LinkGraph(GraphNode[] Nodes, GraphEdge[] Edges, bool Truncated);
 internal record MatchPage(Match[] Items, string? Next);
+// A sentence of another note, split around the words of its link to the open note.
+internal record Mention(string Path, string Snippet, string Lead, string Name, string Tail,
+    int? MatchStart, int? MatchEnd, string? MatchText) : Match(Path, Snippet, MatchStart, MatchEnd, MatchText);
+internal record MentionPage(Mention[] Items, string? Next, int Notes);
 internal record NoteEmbed(string Target, string Path, string Text, bool Truncated);
 internal record Span(string Kind, int Start, int End);
 internal record Heading(string Title, int Level, int Start);

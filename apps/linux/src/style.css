@@ -11,6 +11,7 @@
 .section { font-size:12px; font-weight:600; opacity:0.8; padding:14px 7px 6px; }
 .inspector { padding:8px 12px; min-width:126px; }
 .inspector button, .toolbar button { padding:5px 8px; }
+.inspector button.linking-sentence { padding:4px 8px 4px 14px; font-weight:normal; }
 .tab.active { background:#ceefdf; border-radius:7px; color:#164c38; }
 .tab.active button { color:#164c38; }
 .completion-active { background:#ceefdf; color:#164c38; }

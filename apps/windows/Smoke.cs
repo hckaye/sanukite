@@ -302,6 +302,10 @@ public sealed partial class Workspace
             SelectMode("source");
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");
+            var linking = await LinkedMentions(vault, "次回.md", "", 10);
+            Check(linking.Notes == backlinks.Length && linking.Items.Any(m => m.Path == note.Path && m.Name != "" &&
+                m.Snippet == m.Lead + m.Name + m.Tail && m.Selection(sample) is { Length: > 0 }),
+                "The sentence of a backlink");
             var proposal = await vault.Call<Proposal>("command", new() { ["path"] = note.Path, ["version"] = note.Version, ["start"] = TextMap.ByteAt(sample, sample.IndexOf('・')), ["end"] = TextMap.ByteAt(sample, sample.Length), ["command"] = "markdownList" });
             Check(proposal.After.Contains("- 資料") && (await vault.Read(note.Path)).Text == sample, "Selection byte offsets and JS proposal");
             var approved = await vault.Call<Note>("approve", new() { ["id"] = proposal.Id });

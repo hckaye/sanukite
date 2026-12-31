@@ -44,6 +44,59 @@ pub(super) fn mentions(db: &Connection, path: &str) -> Result<search::Expression
 }
 
 impl Vault {
+    /// The sentences in other notes that link here, one entry for each link. Entries of the
+    /// same note follow each other.
+    pub(super) fn linked_mentions(&self, db: &Connection, request: &Value) -> Result<Value> {
+        let path = field(request, "path")?;
+        ensure!(note_path(path), crate::t("Select a Markdown file."));
+        let limit = request["limit"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
+        let (term, from, after): (String, String, Option<usize>) = match request["cursor"].as_str()
+        {
+            Some(cursor) if !cursor.is_empty() => serde_json::from_str(cursor)?,
+            _ => (path.to_owned(), String::new(), None),
+        };
+        ensure!(term == path, crate::t("Reopen the search results."));
+        let keys = self.keys_of(db, path)?;
+        let mut sources = self.inbound(db, path)?;
+        sources.remove(path);
+        let mut body = db.prepare(
+            "SELECT docs.body FROM files JOIN docs ON docs.rowid=files.rowid WHERE files.path=?",
+        )?;
+        let mut items = vec![];
+        let mut next = None;
+        'notes: for source in sources.range(from.clone()..) {
+            let Some(text) = body
+                .query_row([source], |row| row.get::<_, String>(0))
+                .optional()?
+            else {
+                continue;
+            };
+            let found =
+                markdown::linked(&text, source, |target| keys.contains(&target_key(target)));
+            for hit in found {
+                if *source == from && after.is_some_and(|after| hit.link.start <= after) {
+                    continue;
+                }
+                if items.len() == limit {
+                    let last: &Value = &items[limit - 1];
+                    next = Some(serde_json::to_string(&(
+                        path,
+                        &last["path"],
+                        &last["matchStart"],
+                    ))?);
+                    break 'notes;
+                }
+                let snippet = format!("{}{}{}", hit.lead, hit.name, hit.tail);
+                items.push(
+                    json!({"path":source,"snippet":snippet,"lead":hit.lead,"name":hit.name,
+                    "tail":hit.tail,"matchStart":hit.link.start,"matchEnd":hit.link.end,
+                    "matchText":&text[hit.link]}),
+                );
+            }
+        }
+        Ok(json!({"items":items,"next":next,"notes":sources.len()}))
+    }
+
     pub(super) fn note_embeds(&self, db: &Connection, request: &Value) -> Result<Value> {
         let current = field(request, "path")?;
         ensure!(note_path(current), crate::t("Select a Markdown file."));

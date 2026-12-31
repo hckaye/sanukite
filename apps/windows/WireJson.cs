@@ -11,6 +11,7 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(Note))]
 [JsonSerializable(typeof(Revision[]))]
 [JsonSerializable(typeof(MatchPage))]
+[JsonSerializable(typeof(MentionPage))]
 [JsonSerializable(typeof(NoteEmbed[]))]
 [JsonSerializable(typeof(TagCount[]))]
 [JsonSerializable(typeof(NoteAlias[]))]

@@ -2,6 +2,14 @@ package app.sanukite
 
 data class SearchResults(val items: List<Hit>, val next: String?)
 
+/** A sentence of another note, split around the words of its link to the open note. */
+data class LinkingSentence(val hit: Hit, val lead: String, val name: String, val tail: String)
+data class LinkedMentions(val items: List<LinkingSentence> = emptyList(), val next: String? = null, val notes: Int = 0) {
+    /** The sentences by note, in the order of the pages. */
+    val byNote get() = items.groupBy { it.hit.path }
+    fun with(more: LinkedMentions) = LinkedMentions(items + more.items, more.next, more.notes)
+}
+
 // Keep only the cursor chain in navigation history. No note text or past result pages.
 class SearchPage private constructor(val cursor: String, private val skipped: Int, val previous: SearchPage?) {
     companion object { val first = SearchPage("", 0, null) }

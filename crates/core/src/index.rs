@@ -266,22 +266,31 @@ impl Vault {
             Ok(format!("./{stem}"))
         }
     }
-    fn inbound(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
+    // The link keys that lead to exactly this note.
+    fn keys_of(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
         let stem = target_key(path);
         let title = stem.rsplit('/').next().unwrap_or("");
-        let mut keys = vec![format!("./{stem}"), stem.clone(), title.to_owned()];
-        keys.extend(
-            db.prepare("SELECT target FROM aliases WHERE path=?")?
-                .query_map([path], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        );
+        let mut keys = BTreeSet::from([format!("./{stem}"), stem.clone(), title.to_owned()]);
+        for alias in db
+            .prepare("SELECT target FROM aliases WHERE path=?")?
+            .query_map([path], |r| r.get::<_, String>(0))?
+        {
+            keys.insert(alias?);
+        }
+        let mut exact = BTreeSet::new();
+        for key in keys {
+            if self.resolve(db, &key)? == [path] {
+                exact.insert(key);
+            }
+        }
+        Ok(exact)
+    }
+    fn inbound(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
         let mut candidates = BTreeSet::new();
         let mut q = db.prepare("SELECT path FROM links WHERE target=?")?;
-        for target in keys {
-            if self.resolve(db, &target)? == [path] {
-                for entry in q.query_map([target], |r| r.get::<_, String>(0))? {
-                    candidates.insert(entry?);
-                }
+        for target in self.keys_of(db, path)? {
+            for entry in q.query_map([target], |r| r.get::<_, String>(0))? {
+                candidates.insert(entry?);
             }
         }
         Ok(candidates)
@@ -556,6 +565,9 @@ impl Vault {
         }
         if op == "backlinks" {
             return Ok(json!(self.inbound(&db, field(r, "path")?)?));
+        }
+        if op == "linkedMentions" {
+            return self.linked_mentions(&db, r);
         }
         if op == "noteEmbeds" {
             return self.note_embeds(&db, r);

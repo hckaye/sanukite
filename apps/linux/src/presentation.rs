@@ -577,6 +577,13 @@ impl Presentation {
             start: offsets.at(start),
             end: offsets.at(start + line.len()),
         });
+        if line[..lead].contains('\t') {
+            self.reading.push(Style {
+                tag: "tabless",
+                start: offsets.at(start),
+                end: offsets.at(start + line.len()),
+            });
+        }
         self.reading.push(Style {
             tag: HANGS[marker.min(HANGS.len()) - 1],
             start: offsets.at(start),
@@ -774,6 +781,7 @@ impl Presentation {
 const TAGS: &[&str] = &[
     "syntax",
     "fences",
+    "tabless",
     "lead",
     "title",
     "head",
@@ -1105,6 +1113,11 @@ impl Ui {
                 ("foreground", &clear),
             ],
         );
+        // A tab has the width up to its stop, however small its letter is.
+        let mut stops = gtk::pango::TabArray::new(2, true);
+        stops.set_tab(0, gtk::pango::TabAlign::Left, 1);
+        stops.set_tab(1, gtk::pango::TabAlign::Left, 2);
+        buffer.create_tag(Some("tabless"), &[("tabs", &stops)]);
         for name in HANGS {
             buffer.create_tag(Some(name), &[]);
         }

@@ -258,7 +258,9 @@ impl Ui {
                 let spaces = i as i32 + 1;
                 let more = level * gtk::pango::SCALE / spaces - space.size().0;
                 tag.set_letter_spacing(more);
-                tag.set_left_margin(more.max(0) / 2 / gtk::pango::SCALE);
+                // A tab goes to its stop.
+                let lost = if spaces == 1 { 0 } else { more.max(0) / 2 };
+                tag.set_left_margin(lost / gtk::pango::SCALE);
                 tag.set_tabs(Some(&stops));
             }
         }

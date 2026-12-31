@@ -277,7 +277,8 @@ struct Workspace: View {
                 if desk.core.selectedFolder { desk.refreshLibrary() }
             } else {
                 desk.editor?.capture()
-                desk.checkpoint()
+                // Another app in front does not end the first line of a new note.
+                desk.checkpoint(finished: mode == .background)
             }
         }
         .onChange(of: preferences.language) { _, _ in desk.objectWillChange.send() }

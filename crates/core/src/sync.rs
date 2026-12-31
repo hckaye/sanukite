@@ -104,6 +104,8 @@ impl Vault {
             [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,
                         r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,r.get::<_,i64>(5)?,
                         r.get::<_,i64>(6)?,r.get::<_,i64>(7)?)))?;
+        let unnamed = self.unnamed_drafts()?;
+        let (pending, drafts) = (pending - unnamed, drafts - unnamed);
         Ok(
             json!({"pending":if linked {pending}else{0},"conflicts":conflicts,
                   "drafts":drafts,"linked":linked,"review":review,"pendingDeletes":if linked { deletes } else { 0 },

@@ -530,6 +530,7 @@ public sealed partial class Workspace
 
     private Task CloseTab(string path) => Navigate(async () =>
     {
+        path = Settled(path);
         if (IsSource(path))
         {
             if (sheet?.Path == path && !await LeaveSheet()) return;

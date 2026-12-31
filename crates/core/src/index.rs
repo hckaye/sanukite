@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS links(path TEXT, target TEXT, PRIMARY KEY(path,target
 CREATE INDEX IF NOT EXISTS targets ON links(target);
 ";
 impl Vault {
-    fn index_db(&self) -> Result<Connection> {
+    pub(crate) fn index_db(&self) -> Result<Connection> {
         let index = db(&self.state.join("search.sqlite"), SCHEMA)?;
         if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 4 {
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
@@ -226,7 +226,7 @@ impl Vault {
     fn resolve(&self, db: &Connection, target: &str) -> Result<Vec<String>> {
         Self::resolve_key(db, &target_key(target))
     }
-    fn resolve_key(db: &Connection, k: &str) -> Result<Vec<String>> {
+    pub(crate) fn resolve_key(db: &Connection, k: &str) -> Result<Vec<String>> {
         if k.is_empty() {
             return Ok(vec![]);
         }

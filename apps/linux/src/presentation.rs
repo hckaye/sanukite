@@ -117,13 +117,16 @@ enum InlineAction {
 pub(crate) struct Presentation {
     generation: u64,
     styles: Vec<Style>,
-    tasks: Vec<(i32, i32, bool)>,
+    tasks: Vec<(i32, i32)>,
     headings: Vec<(String, i32)>,
     links: Vec<Link>,
-    // Only the reader draws these. The editor keeps showing every character of the source.
+    // Only the reader has these. The editor keeps the indentation of the source.
     reading: Vec<Style>,
-    bullets: Vec<i32>,
-    rules: Vec<(i32, i32)>,
+    // Only the editor has these: the marks of quotes and code blocks, on the lines that the
+    // caret is not on.
+    marks: Vec<Style>,
+    // Quotes and code blocks look the same on every line of them, also where the caret is.
+    frames: Vec<Style>,
     tables: Vec<(i32, i32, markdown::Table)>,
     visible: Option<(i32, i32)>,
     active: Option<(i32, i32)>,
@@ -173,11 +176,43 @@ impl Presentation {
                 end: offsets.at(range.end),
             });
         }
+        let blocks: Vec<_> = doc
+            .spans
+            .iter()
+            .filter(|s| s.kind == "block")
+            .map(|s| s.start..s.end)
+            .collect();
+        for range in &doc.hidden {
+            let after = blocks.partition_point(|b| b.start <= range.start);
+            if after > 0 && range.end <= blocks[after - 1].end {
+                view.marks.push(Style {
+                    tag: "syntax",
+                    start: offsets.at(range.start),
+                    end: offsets.at(range.end),
+                });
+            }
+        }
+        // The ends of the quotes around the current place.
+        let mut quotes: Vec<usize> = vec![];
         for span in doc.spans {
-            view.span(&offsets, span);
+            if span.kind == "quote" {
+                quotes.retain(|end| *end > span.start);
+                quotes.push(span.end);
+                view.quote(&offsets, &span, quotes.len());
+            } else if span.kind == "code" && blocks.iter().any(|b| b.start == span.start) {
+                // The text of a whole block, which has no delimiters of its own here.
+                view.frames.push(Style {
+                    tag: "listing",
+                    start: offsets.at(span.start),
+                    end: offsets.at(span.end),
+                });
+            } else {
+                view.span(&offsets, span);
+            }
         }
         // A list item can begin on the line of its indentation.
         view.reading.sort_by_key(|s| s.start);
+        view.marks.sort_by_key(|s| s.start);
         view.tables = doc
             .tables
             .into_iter()
@@ -222,6 +257,31 @@ impl Presentation {
             self.styles.push(Style { tag, start, end });
         }
     }
+    fn quote(&mut self, offsets: &Offsets<'_>, span: &markdown::Span, depth: usize) {
+        let text = &offsets.text[span.start..span.end];
+        self.frames.push(Style {
+            tag: QUOTES[(depth - 1).min(QUOTES.len() - 1)],
+            start: offsets.at(span.start),
+            end: offsets.at(span.start + text.trim_end().len()),
+        });
+        if depth > 1 {
+            // The outermost quote has the marks of all.
+            return;
+        }
+        let mut at = span.start;
+        for line in text.split_inclusive('\n') {
+            let lead = line.len() - line.trim_start_matches([' ', '\t', '>']).len();
+            if let Some(last) = line[..lead].rfind('>') {
+                let end = last + 1 + usize::from(line[last + 1..].starts_with(' '));
+                self.marks.push(Style {
+                    tag: "syntax",
+                    start: offsets.at(at),
+                    end: offsets.at(at + end),
+                });
+            }
+            at += line.len();
+        }
+    }
     fn span(&mut self, offsets: &Offsets<'_>, span: markdown::Span) {
         let source = offsets.text;
         let (a, b) = (span.start, span.end);
@@ -238,6 +298,7 @@ impl Presentation {
                 match s {
                     "heading1" => "title",
                     "heading2" => "head",
+                    "heading3" => "third",
                     _ => "bold",
                 }
             }
@@ -248,8 +309,8 @@ impl Presentation {
                 {
                     self.style("syntax", start - 2, start);
                 }
-                self.tasks.push((start, end, !raw.contains(' ')));
-                "task"
+                self.tasks.push((start, end));
+                "box"
             }
             "link" => {
                 if raw.starts_with('!') {
@@ -289,14 +350,20 @@ impl Presentation {
                 }
             }
             "tag" => "task",
-            "quote" => "quote",
-            "bullet" => return self.bullets.push(start),
-            "rule" => return self.rules.push((start, end)),
-            "block" | "footnote" | "continued" => {
-                let tag = match kind {
-                    "block" => "block",
-                    "footnote" => "footnote",
-                    _ => "continued",
+            "bullet" => "dot",
+            "rule" => "line",
+            "block" => {
+                return self.frames.push(Style {
+                    tag: "block",
+                    start,
+                    end,
+                });
+            }
+            "footnote" | "continued" => {
+                let tag = if kind == "footnote" {
+                    "footnote"
+                } else {
+                    "continued"
                 };
                 return self.reading.push(Style { tag, start, end });
             }
@@ -316,14 +383,16 @@ const TAGS: &[&str] = &[
     "syntax",
     "title",
     "head",
+    "third",
     "ref",
     "bold",
     "strike",
     "italic",
     "code",
     "task",
-    "quote",
-    "block",
+    "box",
+    "dot",
+    "line",
     "footnote",
     "item1",
     "item2",
@@ -333,6 +402,9 @@ const TAGS: &[&str] = &[
     "item6",
     "continued",
 ];
+// These stay on a line when the caret comes to it.
+const FRAMES: &[&str] = &["quote1", "quote2", "quote3", "block", "listing"];
+const QUOTES: [&str; 3] = ["quote1", "quote2", "quote3"];
 const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
 
 // A table keeps the order and the alignment of its columns. A wide one scrolls by itself.
@@ -431,8 +503,20 @@ impl Ui {
                 buffer.create_tag(Some(name), &[("invisible", &true)]);
             }
         }
-        buffer.create_tag(Some("title"), &[("weight", &700i32), ("scale", &1.5f64)]);
-        buffer.create_tag(Some("head"), &[("weight", &700i32), ("scale", &1.24f64)]);
+        for (name, scale, above) in [
+            ("title", 1.7f64, 16i32),
+            ("head", 1.4, 14),
+            ("third", 1.2, 10),
+        ] {
+            buffer.create_tag(
+                Some(name),
+                &[
+                    ("weight", &700i32),
+                    ("scale", &scale),
+                    ("pixels-above-lines", &above),
+                ],
+            );
+        }
         buffer.create_tag(
             Some("ref"),
             &[("underline", &gtk::pango::Underline::Single)],
@@ -440,22 +524,37 @@ impl Ui {
         buffer.create_tag(Some("task"), &[("weight", &700i32)]);
         buffer.create_tag(Some("bold"), &[("weight", &700i32)]);
         buffer.create_tag(Some("italic"), &[("style", &gtk::pango::Style::Italic)]);
+        for name in QUOTES {
+            // The margins of a quote inside a quote add up. The bar stands in each.
+            buffer.create_tag(
+                Some(name),
+                &[("left-margin", &18i32), ("accumulative-margin", &true)],
+            );
+        }
+        buffer.create_tag(Some("block"), &[("pixels-inside-wrap", &2i32)]);
         buffer.create_tag(
-            Some("quote"),
-            &[
-                ("left-margin", &48i32),
-                ("style", &gtk::pango::Style::Italic),
-            ],
+            Some("listing"),
+            &[("family", &"monospace"), ("scale", &0.9f64)],
         );
         buffer.create_tag(
             Some("code"),
             &[("family", &"monospace"), ("scale", &0.94f64)],
         );
         buffer.create_tag(Some("strike"), &[("strikethrough", &true)]);
+        // The view draws a box, a dot or a line in the place of these. A box is as wide for an
+        // open task as for a done one.
+        // Pango takes an alpha of zero for a color without one, so a trace of it stays.
+        let clear = "rgba(0,0,0,0.004)";
         buffer.create_tag(
-            Some("block"),
-            &[("paragraph-background", &"rgba(128,128,128,0.13)")],
+            Some("box"),
+            &[
+                ("family", &"monospace"),
+                ("scale", &0.76f64),
+                ("foreground", &clear),
+            ],
         );
+        buffer.create_tag(Some("dot"), &[("foreground", &clear)]);
+        buffer.create_tag(Some("line"), &[("foreground", &clear)]);
         buffer.create_tag(Some("footnote"), &[("rise", &5000i32), ("scale", &0.76f64)]);
         for name in ITEMS {
             // Margins of nested items add up, and a wrapped line starts below the text.
@@ -625,8 +724,8 @@ impl Ui {
         if layout.generation != self.generation.get() {
             return None;
         }
-        let index = layout.tasks.partition_point(|&(_, end, _)| end <= from);
-        let &(marker, _, _) = layout.tasks.get(index)?;
+        let index = layout.tasks.partition_point(|&(_, end)| end <= from);
+        let &(marker, _) = layout.tasks.get(index)?;
         (marker < to).then_some(marker)
     }
 
@@ -833,16 +932,24 @@ impl Ui {
             buffer.remove_tag_by_name(name, &from, &to);
         }
     }
+    fn clear_frames(buffer: &gtk::TextBuffer, start: i32, end: i32) {
+        let (from, to) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
+        for name in FRAMES {
+            buffer.remove_tag_by_name(name, &from, &to);
+        }
+    }
 
     // Gravity-aware marks keep the old decorated window aligned after an
     // insertion or deletion. No need to scan every line when a parse finishes.
     fn clear_live(&self) {
         if let Some((from, to)) = self.live_marks.take() {
-            Self::clear_styles(
-                self.text.upcast_ref(),
+            let buffer = self.text.upcast_ref();
+            let (start, end) = (
                 self.text.iter_at_mark(&from).offset(),
                 self.text.iter_at_mark(&to).offset(),
             );
+            Self::clear_styles(buffer, start, end);
+            Self::clear_frames(buffer, start, end);
             self.text.delete_mark(&from);
             self.text.delete_mark(&to);
         }
@@ -932,33 +1039,7 @@ impl Ui {
         } else {
             if let Some((first, last)) = old {
                 Self::clear_styles(&buffer, first, last);
-            }
-            // Change only the visible checkboxes. Each replacement preserves
-            // the number of Unicode scalars used by links and cursor offsets.
-            let first = view.tasks.partition_point(|t| t.0 < start);
-            for &(at, to, done) in view.tasks[first..]
-                .iter()
-                .take_while(|t| t.0 < end)
-                .take(800)
-            {
-                let mut marker = buffer.iter_at_offset(at);
-                if marker.char() == '[' {
-                    buffer.delete(&mut marker, &mut buffer.iter_at_offset(at + 1));
-                    buffer.insert(&mut marker, if done { "☑" } else { "☐" });
-                    buffer.apply_tag_by_name("preview-tail", &marker, &buffer.iter_at_offset(to));
-                }
-            }
-            let first = view.bullets.partition_point(|at| *at < start);
-            for &at in view.bullets[first..]
-                .iter()
-                .take_while(|at| **at < end)
-                .take(800)
-            {
-                let mut marker = buffer.iter_at_offset(at);
-                if matches!(marker.char(), '-' | '*' | '+') {
-                    buffer.delete(&mut marker, &mut buffer.iter_at_offset(at + 1));
-                    buffer.insert(&mut marker, "•");
-                }
+                Self::clear_frames(&buffer, first, last);
             }
             (0, 0)
         };
@@ -980,14 +1061,18 @@ impl Ui {
                 &buffer.iter_at_offset(span.end.min(end)),
             );
         }
-        if live {
-            return;
-        }
-        // A list or a code block can begin far above the visible lines.
+        // A quote, a list or a code block can begin far above the visible lines.
+        let more = if live { &view.marks } else { &view.reading };
+        let hidden = |s: &&Style| s.start < active.1 && s.end > active.0;
         for span in view
-            .reading
+            .frames
             .iter()
             .take_while(|s| s.start < end)
+            .chain(
+                more.iter()
+                    .take_while(|s| s.start < end)
+                    .filter(|s| !hidden(s)),
+            )
             .filter(|s| s.end > start)
             .take(2000)
         {
@@ -999,18 +1084,74 @@ impl Ui {
         }
     }
 
-    // Widgets take the place of tables and rules. Each covers exactly its source, so links,
-    // the outline and the selection keep their positions.
+    /// The shapes below the visible text of a view. The tags say where they are, since those
+    /// move with the text while someone types.
+    pub fn paint(&self, view: &gtk::TextView, snapshot: &gtk::Snapshot) {
+        let buffer = view.buffer();
+        let area = view.visible_rect();
+        let (top, _) = view.line_at_y(area.y());
+        let (mut bottom, _) = view.line_at_y(area.y() + area.height());
+        bottom.forward_to_line_end();
+        let brush = canvas::Brush {
+            view,
+            snapshot,
+            palette: self.palette.get(),
+            size: self.preferences.borrow().size() as f32,
+        };
+        let mark = buffer.tag_table().lookup("syntax");
+        for &name in FRAMES.iter().chain(&["code", "box", "dot", "line"]) {
+            let Some(tag) = buffer.tag_table().lookup(name) else {
+                continue;
+            };
+            let mut at = top;
+            if at.has_tag(&tag) && !at.starts_tag(Some(&tag)) {
+                at.backward_to_tag_toggle(Some(&tag));
+            } else if !at.starts_tag(Some(&tag)) {
+                at.forward_to_tag_toggle(Some(&tag));
+            }
+            while at < bottom && at.starts_tag(Some(&tag)) {
+                let mut end = at;
+                end.forward_to_tag_toggle(Some(&tag));
+                let shape = match name {
+                    "quote1" => canvas::Shape::Quote(0),
+                    "quote2" => canvas::Shape::Quote(1),
+                    "quote3" => canvas::Shape::Quote(2),
+                    "block" => canvas::Shape::Block,
+                    "box" => {
+                        let mut mark = at;
+                        mark.forward_char();
+                        canvas::Shape::Task(mark.char() != ' ')
+                    }
+                    "code" => canvas::Shape::Code,
+                    "dot" => canvas::Shape::Bullet,
+                    "line" => canvas::Shape::Rule,
+                    _ => break,
+                };
+                let (mut from, mut to) = (at, end);
+                if name == "code"
+                    && let Some(mark) = &mark
+                {
+                    // The ground is as high as the text, not as a hidden mark beside it.
+                    while from < end && from.has_tag(mark) {
+                        from.forward_char();
+                    }
+                    while to > from && to.ends_tag(Some(mark)) {
+                        to.backward_to_tag_toggle(Some(mark));
+                    }
+                }
+                brush.draw(shape, &from, &to);
+                at = end;
+                if !at.starts_tag(Some(&tag)) && !at.forward_to_tag_toggle(Some(&tag)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Widgets take the place of tables. Each covers exactly its source, so links, the outline and
+    // the selection keep their positions.
     fn show_blocks(&self, view: &Presentation) {
         let buffer = self.reader.buffer();
-        for &(start, end) in view.rules.iter().take(200) {
-            let rule = gtk::Separator::new(Horizontal);
-            rule.add_css_class("rule");
-            cover(&buffer, start, end, |at| {
-                let anchor = buffer.create_child_anchor(at);
-                self.reader.add_child_at_anchor(&rule, &anchor);
-            });
-        }
         let mut cells = 0;
         for (start, end, table) in &view.tables {
             cells += table.rows.len() * table.align.len();
@@ -1061,9 +1202,6 @@ impl Ui {
         let mut child = self.reader.first_child();
         while let Some(block) = child {
             child = block.next_sibling();
-            if block.has_css_class("rule") && block.width_request() != (width + 40).max(40) {
-                block.set_size_request((width + 40).max(40), -1);
-            }
             if let Some(area) = block.downcast_ref::<gtk::ScrolledWindow>() {
                 fit(area, (width + 40).max(120));
             }
@@ -1259,10 +1397,14 @@ mod tests {
                 .take((end - start) as usize)
                 .collect()
         };
-        assert_eq!(view.bullets.len(), 2);
-        assert!(view.bullets.iter().all(|at| text(*at, at + 1) == "-"));
+        let drawn = |tag: &str| -> Vec<String> {
+            let spans = view.styles.iter().filter(|s| s.tag == tag);
+            spans.map(|s| text(s.start, s.end)).collect()
+        };
+        assert_eq!(drawn("dot"), ["-", "-"]);
+        assert_eq!(drawn("box"), ["[ ]"]);
+        assert_eq!(drawn("line"), ["---"]);
         assert_eq!(view.tasks.len(), 1);
-        assert_eq!(view.rules.len(), 1);
         let (start, end, table) = &view.tables[0];
         assert!(text(*start, *end).starts_with("| 名") && text(*start, *end).ends_with("[[次]] |"));
         assert_eq!(table.rows[1][1].target.as_deref(), Some("次"));
@@ -1271,6 +1413,38 @@ mod tests {
         assert!(!view.reading.iter().any(|s| within(&s)));
         let nested = view.reading.iter().find(|s| s.tag == "item2").unwrap();
         assert_eq!(text(nested.start, nested.end), "  - 二");
+    }
+
+    #[test]
+    fn the_editor_hides_the_marks_of_quotes_and_code_blocks() {
+        let source = "📓\n> 一\n> > 二\n続き\n\n```rust\nlet a = 1;\n```\n`短い`\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let text = |span: &Style| -> String {
+            let length = (span.end - span.start) as usize;
+            source
+                .chars()
+                .skip(span.start as usize)
+                .take(length)
+                .collect()
+        };
+        let marks: Vec<_> = view.marks.iter().map(text).collect();
+        for mark in ["> ", "> > ", "```rust", "```"] {
+            assert!(marks.iter().any(|m| m == mark), "{mark} in {marks:?}");
+        }
+        assert_eq!(marks.len(), 4);
+        let frames: Vec<_> = view.frames.iter().map(|s| (s.tag, text(s))).collect();
+        assert_eq!(frames[0], ("quote1", "> 一\n> > 二\n続き".to_owned()));
+        assert_eq!(frames[1].0, "quote2");
+        let block = "```rust\nlet a = 1;\n```".to_owned();
+        assert!(frames.contains(&("block", block.clone())));
+        assert!(
+            frames
+                .iter()
+                .any(|f| f.0 == "listing" && f.1.trim_end() == block)
+        );
+        let code: Vec<_> = view.styles.iter().filter(|s| s.tag == "code").collect();
+        assert_eq!(code.len(), 1);
+        assert_eq!(text(code[0]), "`短い`");
     }
 
     #[gtk::test]

@@ -232,12 +232,9 @@ impl Ui {
             os_folder: os_folder || next.os_folder,
             ..next
         });
-        let vault_name = caption(&format!(
-            "{}  ▾",
-            root.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        vault_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        self.vault_button.set_child(Some(&vault_name));
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        self.vault_name.set_text(&name);
+        speak_as(&self.vault_button, &tr!("Vault: {0}", name));
         self.previous.borrow_mut().clear();
         self.forward.borrow_mut().clear();
         self.closed.borrow_mut().clear();
@@ -435,7 +432,7 @@ impl Ui {
             self.load(page, pos.unwrap_or_default());
         }
         if pos.is_none() {
-            self.report(t("Heading not found."));
+            self.inform(t("Heading not found."));
         }
         if let Some((start, end)) = matched {
             self.text.select_range(
@@ -584,7 +581,7 @@ impl Ui {
         let point = loop {
             let last = from.borrow().last().cloned();
             let Some(point) = last else {
-                self.report(t("Note deleted."));
+                self.inform(t("Note deleted."));
                 return Ok(());
             };
             // Another program or device may have deleted a note since.
@@ -688,7 +685,14 @@ impl Ui {
         } else {
             &page.path
         };
-        self.path_label.set_text(title);
+        let (folder, name) = title.rsplit_once('/').unwrap_or(("", title));
+        let mut line = String::new();
+        for part in folder.split('/').filter(|part| !part.is_empty()) {
+            line.push_str(part);
+            line.push_str(" / ");
+        }
+        line.push_str(name.strip_suffix(".md").unwrap_or(name));
+        self.path_label.set_text(&line);
         self.win.set_title(Some(&format!("{title}  ·  Sanukite")));
         clear(&self.tabs);
         let mut cfg = self.config.borrow_mut();
@@ -702,13 +706,27 @@ impl Ui {
                 .to_string_lossy();
             let tab = gtk::Box::new(Horizontal, 0);
             tab.add_css_class("tab");
-            let b = button(&format!("{label:.24}"), &path);
+            let b = button("", &path);
+            let title = caption(&label);
+            title.set_max_width_chars(24);
+            // More tabs than fit are scrolled, not squeezed to nothing.
+            title.set_width_chars(title.text().chars().count().min(8) as i32);
+            b.set_child(Some(&title));
+            speak_as(&b, &label);
             tab.append(&b);
+            let close = icon_button(Icon::Close, &tr!("Close {0}", label));
+            let ui = self.clone();
+            let to_close = path.clone();
+            close.connect_clicked(move |_| {
+                let path = to_close.clone();
+                ui.transition(move |ui| async move {
+                    ui.close_tab(&path, true).await?;
+                    ui.remember()
+                });
+            });
+            tab.append(&close);
             if path == page.path {
                 tab.add_css_class("active");
-                let close = button("×", &tr!("Close {0}", label));
-                self.wire(&close, "close-tab");
-                tab.append(&close);
                 let strip = self.strip.clone();
                 let tabs = self.tabs.clone();
                 tab.add_tick_callback(move |tab, _| {
@@ -739,7 +757,13 @@ impl Ui {
             self.tabs.append(&tab);
         }
         if page.version.is_empty() {
-            self.tabs.append(&caption(t("Untitled")))
+            let tab = gtk::Box::new(Horizontal, 0);
+            tab.add_css_class("tab");
+            tab.add_css_class("active");
+            let title = caption(t("Untitled"));
+            title.add_css_class("untitled");
+            tab.append(&title);
+            self.tabs.append(&tab);
         }
         drop(cfg);
         self.select_path(self.return_result.borrow().as_deref().unwrap_or(&page.path));
@@ -871,12 +895,12 @@ impl Ui {
         }
         if let Some(page) = page {
             self.load(page, self.text.cursor_position());
-            self.report(t("Reloaded external changes."));
+            self.inform(t("Reloaded external changes."));
         } else {
             self.config.borrow_mut().tabs.retain(|p| p != &path);
             self.load(Page::blank(), 0);
             self.remember()?;
-            self.report(&tr!("{0} was deleted.", path));
+            self.inform(&tr!("{0} was deleted.", path));
         }
         Ok(())
     }
@@ -971,6 +995,18 @@ impl Ui {
                 self.search().await?;
             }
             self.backlinks().await?;
+            self.count_proposals().await?;
+        }
+        Ok(())
+    }
+    /// How many proposals wait for a decision stands on their button.
+    pub async fn count_proposals(&self) -> Result<()> {
+        let root = self.root();
+        let waiting = self.call("proposals", json!({})).await?;
+        if root == self.root() {
+            let count = waiting.as_array().map_or(0, Vec::len);
+            self.badge.set_text(&count.to_string());
+            self.badge.set_visible(count > 0);
         }
         Ok(())
     }

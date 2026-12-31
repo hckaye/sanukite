@@ -12,6 +12,9 @@ impl std::ops::Deref for Ui {
 pub(crate) struct Desktop {
     pub win: gtk::ApplicationWindow,
     pub vault_button: gtk::Button,
+    pub vault_name: gtk::Label,
+    pub count: gtk::Label,
+    pub badge: gtk::Label,
     pub rail: gtk::Box,
     pub query: gtk::SearchEntry,
     pub results: gtk::StringList,
@@ -41,7 +44,7 @@ pub(crate) struct Desktop {
     pub export_status: gtk::Box,
     pub exporting: Cell<bool>,
     pub state: gtk::Button,
-    pub banner: gtk::Label,
+    pub notice: notice::Notice,
     pub suggestions: gtk::Box,
     pub completion: RefCell<Option<Completion>>,
     pub assistant: agents::Controls,
@@ -53,6 +56,9 @@ pub(crate) struct Desktop {
     pub config: RefCell<Session>,
     pub preferences: RefCell<settings::Preferences>,
     pub typography: gtk::CssProvider,
+    pub colors: gtk::CssProvider,
+    pub palette: Cell<look::Palette>,
+    pub desktop: Cell<look::Desktop>,
     pub page: RefCell<Page>,
     pub previous: RefCell<Vec<ReturnPoint>>,
     pub forward: RefCell<Vec<ReturnPoint>>,
@@ -89,6 +95,8 @@ pub(crate) struct Desktop {
     pub conversation: RefCell<Option<String>>,
     pub sending: Cell<bool>,
     pub focus_layout: Cell<Option<(bool, bool, bool)>>,
+    /// What a window that got narrow put away: the sidebar and the outline.
+    pub folded: Cell<[Option<bool>; 2]>,
     pub status: RefCell<String>,
     pub sync_failure: RefCell<Option<String>>,
 }
@@ -196,6 +204,25 @@ pub(crate) fn caption(s: &str) -> gtk::Label {
     l
 }
 
+fn menu(sections: &[&[(&str, &str)]]) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for section in sections {
+        let items = gio::Menu::new();
+        for (label, action) in *section {
+            items.append(Some(label), Some(&format!("win.{action}")));
+        }
+        menu.append_section(None, &items);
+    }
+    menu
+}
+/// An icon with a word beside it, for the few controls of the window that need one.
+fn beside(shown: Icon, word: &str) -> gtk::Box {
+    let line = gtk::Box::new(Horizontal, 6);
+    line.append(&icon(shown));
+    line.append(&caption(word));
+    line
+}
+
 fn with_sidebar(sidebar: &gtk::Box, content: &gtk::Box, left: bool) -> gtk::Paned {
     let pane = gtk::Paned::builder()
         .orientation(Horizontal)
@@ -244,43 +271,36 @@ pub(crate) fn start(app: &gtk::Application) {
     request_text_input();
     let provider = gtk::CssProvider::new();
     provider.load_from_data(include_str!("style.css"));
-    gtk::style_context_add_provider_for_display(
-        &gdk::Display::default().unwrap(),
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
     let typography = gtk::CssProvider::new();
-    gtk::style_context_add_provider_for_display(
-        &gdk::Display::default().unwrap(),
-        &typography,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-    );
+    let colors = gtk::CssProvider::new();
+    colors.load_from_data(&look::LIGHT.css());
+    for (source, order) in [(&colors, 0), (&provider, 0), (&typography, 1)] {
+        gtk::style_context_add_provider_for_display(
+            &gdk::Display::default().unwrap(),
+            source,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + order,
+        );
+    }
     let win = gtk::ApplicationWindow::builder()
         .title("Sanukite")
         .application(app)
         .default_width(1220)
         .default_height(790)
         .build();
-    let rail = gtk::Box::new(Vertical, 10);
+    let rail = gtk::Box::new(Vertical, 8);
     rail.add_css_class("rail");
-    let brand = caption("Sanukite");
-    brand.set_hexpand(true);
-    brand.add_css_class("brand");
-    let heading = gtk::Box::new(Horizontal, 3);
-    heading.append(&brand);
-    let preferences_button = named(
-        gtk::Button::from_icon_name("preferences-system-symbolic"),
-        t("Settings"),
-    );
-    preferences_button.set_tooltip_text(Some(t("Settings   Ctrl+,")));
-    preferences_button.add_css_class("flat");
-    heading.append(&preferences_button);
-    rail.append(&heading);
-    let vault_button = button("▾", t("Open folder"));
+    let vault_name = caption("");
+    vault_name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    let vault_line = gtk::Box::new(Horizontal, 4);
+    vault_line.append(&vault_name);
+    vault_line.append(&icon(Icon::Unfold));
+    let vault_button = button("", t("Open folder   Ctrl+Shift+O"));
+    vault_button.set_child(Some(&vault_line));
     vault_button.set_hexpand(true);
-    let create = button("＋", t("New note   Ctrl+N"));
+    vault_button.add_css_class("vault");
+    let create = icon_button(Icon::NewNote, t("New note   Ctrl+N"));
     create.add_css_class("create");
-    let top = gtk::Box::new(Horizontal, 4);
+    let top = gtk::Box::new(Horizontal, 6);
     top.append(&vault_button);
     top.append(&create);
     rail.append(&top);
@@ -290,22 +310,33 @@ pub(crate) fn start(app: &gtk::Application) {
         .build();
     speak_as(&query, t("Search notes"));
     rail.append(&query);
-    let label = caption(t("Notes"));
-    label.add_css_class("section");
-    label.set_hexpand(true);
-    let folder = named(
-        gtk::Button::from_icon_name("folder-new-symbolic"),
-        t("New folder"),
+    let count = caption(t("Notes"));
+    count.add_css_class("section");
+    count.set_hexpand(true);
+    let folder = icon_button(Icon::NewFolder, t("New folder   Ctrl+Shift+N"));
+    let more = icon_menu(
+        Icon::More,
+        t("More actions for notes"),
+        &menu(&[
+            &[(t("New note"), "new"), (t("New folder"), "new-folder")],
+            &[
+                (t("Open today's note"), "daily-note"),
+                (t("Bookmarks"), "bookmarks"),
+                (t("Tags"), "tags"),
+                (t("Graph view"), "graph"),
+            ],
+            &[
+                (t("Collapse all"), "collapse"),
+                (t("Expand all"), "expand"),
+                (t("Refresh index"), "refresh"),
+            ],
+            &[(t("Export vault…"), "export-vault")],
+        ]),
     );
-    folder.add_css_class("flat");
-    folder.set_tooltip_text(Some(t("New folder   Ctrl+Shift+N")));
-    let section = gtk::Box::new(Horizontal, 4);
-    let tags = button("#", t("Tags"));
-    let graph = button("◎", t("Graph view"));
-    section.append(&label);
-    section.append(&tags);
-    section.append(&graph);
+    let section = gtk::Box::new(Horizontal, 2);
+    section.append(&count);
     section.append(&folder);
+    section.append(&more);
     rail.append(&section);
     let results = gtk::StringList::new(&[]);
     let selection = gtk::SingleSelection::new(Some(results.clone()));
@@ -313,28 +344,38 @@ pub(crate) fn start(app: &gtk::Application) {
     selection.set_can_unselect(true);
     let factory = gtk::SignalListItemFactory::new();
     let list = gtk::ListView::new(Some(selection), Some(factory.clone()));
-    list.set_single_click_activate(true);
     speak_as(&list, t("Vault notes"));
     let pager = search::Pager::new(&rail, &list);
-    let palette = button(t("Commands"), t("Commands   Ctrl+P"));
-    let changes = button(t("Changes"), t("Review AI and plugin changes"));
-    let drafts = button(t("Drafts and history"), t("Restore drafts and versions"));
-    for b in [&palette, &changes, &drafts] {
-        rail.append(b)
+    let palette = button("", t("Commands   Ctrl+P"));
+    palette.set_child(Some(&beside(Icon::Commands, t("Commands"))));
+    palette.set_hexpand(true);
+    speak_as(&palette, t("Commands"));
+    let changes = icon_button(Icon::Changes, t("Changes"));
+    let badge = gtk::Label::new(None);
+    badge.add_css_class("badge");
+    badge.set_valign(gtk::Align::Center);
+    badge.set_visible(false);
+    let waiting = gtk::Box::new(Horizontal, 4);
+    waiting.append(&icon(Icon::Changes));
+    waiting.append(&badge);
+    changes.set_child(Some(&waiting));
+    let preferences_button = icon_button(Icon::Settings, t("Settings   Ctrl+,"));
+    let foot = gtk::Box::new(Horizontal, 2);
+    for b in [&palette, &changes, &preferences_button] {
+        foot.append(b)
     }
+    rail.append(&foot);
     let main = gtk::Box::new(Vertical, 0);
     main.set_hexpand(true);
     let toolbar = gtk::Box::new(Horizontal, 3);
     toolbar.add_css_class("toolbar");
-    let left = button("☰", t("Sidebar"));
-    let back = button("←", t("Back   Alt+←"));
-    let forward = button("→", t("Forward   Alt+→"));
-    let right = button("☷", t("Outline and links"));
-    // DejaVu Sans has this square. It has no U+26F6, the square with four corners that stood
-    // here, and a system with no other font for that character drew a box with its number.
-    let focus = button("▣", t("Focus mode   F11"));
+    let left = icon_button(Icon::Sidebar, t("Sidebar   Ctrl+Shift+B"));
+    let back = icon_button(Icon::Back, t("Back   Alt+←"));
+    let forward = icon_button(Icon::Forward, t("Forward   Alt+→"));
+    let right = icon_button(Icon::Outline, t("Outline and links"));
+    let focus = icon_button(Icon::Focus, t("Focus mode   F11"));
     let modes = gio::Menu::new();
-    for variant in [Mode::Source, Mode::Live, Mode::Split, Mode::Read] {
+    for variant in [Mode::Live, Mode::Source, Mode::Split, Mode::Read] {
         modes.append(
             Some(variant.label()),
             Some(&format!("win.{}", variant.action())),
@@ -347,6 +388,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .build();
     mode.add_css_class("flat");
     name_mode(&mode, Mode::Live);
+    hide_tip_with_menu(&mode);
     let tabs = gtk::Box::new(Horizontal, 4);
     let strip = gtk::ScrolledWindow::builder()
         .child(&tabs)
@@ -360,21 +402,31 @@ pub(crate) fn start(app: &gtk::Application) {
     toolbar.append(&mode);
     toolbar.append(&focus);
     toolbar.append(&right);
+    let actions = icon_menu(
+        Icon::More,
+        t("More actions for this note"),
+        &gio::Menu::new(),
+    );
+    toolbar.append(&actions);
     main.append(&toolbar);
-    let banner = caption("");
-    banner.set_visible(false);
-    banner.add_css_class("banner");
-    main.append(&banner);
-    let page = gtk::Box::new(Vertical, 5);
+    let notice = notice::Notice::new();
+    main.append(&notice.area);
+    let page = gtk::Box::new(Vertical, 0);
+    page.add_css_class("page");
     page.set_hexpand(true);
     let row = gtk::Box::new(Horizontal, 4);
     row.add_css_class("breadcrumb");
     let path_label = caption("");
-    path_label.set_hexpand(true);
-    row.append(&path_label);
-    let link = button(t("Link"), t("Insert link   Ctrl+K"));
-    let task = button("☐", t("Insert task   Ctrl+Enter to toggle"));
-    let attach = button(t("Attach file"), t("Add attachment"));
+    path_label.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+    let path_button = button("", t("Rename or move a note   F2"));
+    path_button.set_child(Some(&path_label));
+    path_button.add_css_class("path");
+    path_button.set_halign(gtk::Align::Start);
+    path_button.set_hexpand(true);
+    row.append(&path_button);
+    let link = icon_button(Icon::Link, t("Insert link   Ctrl+K"));
+    let task = icon_button(Icon::Task, t("Insert task"));
+    let attach = icon_button(Icon::Attach, t("Attach file"));
     let formatting = gio::Menu::new();
     for (label, action) in [
         (t("Bold"), "win.bold"),
@@ -384,29 +436,15 @@ pub(crate) fn start(app: &gtk::Application) {
     ] {
         formatting.append(Some(label), Some(action));
     }
-    let format = gtk::MenuButton::builder()
-        .icon_name("format-text-bold-symbolic")
-        .menu_model(&formatting)
-        .tooltip_text(t("Formatting"))
-        .build();
-    format.add_css_class("flat");
-    if let Some(toggle) = format.first_child() {
-        speak_as(&toggle, t("Formatting"));
-    }
+    let format = icon_menu(Icon::Format, t("Formatting"), &formatting);
     row.append(&format);
     for b in [&task, &link, &attach] {
         row.append(b)
     }
-    let find_button = named(
-        gtk::Button::from_icon_name("edit-find-symbolic"),
-        t("Find in note"),
-    );
-    find_button.set_tooltip_text(Some(t("Find in note   Ctrl+F")));
-    find_button.add_css_class("flat");
-    row.append(&find_button);
     page.append(&row);
     let text = sourceview5::Buffer::new(None);
-    let edit = sourceview5::View::with_buffer(&text);
+    let editor = canvas::Editor::new(&text);
+    let edit: sourceview5::View = editor.clone().upcast();
     let extra = gio::Menu::new();
     extra.append_submenu(Some(t("Formatting")), &formatting);
     let notes = gio::Menu::new();
@@ -424,20 +462,15 @@ pub(crate) fn start(app: &gtk::Application) {
     edit.set_right_margin(32);
     edit.set_top_margin(16);
     edit.set_bottom_margin(80);
-    edit.set_pixels_below_lines(5);
-    edit.set_highlight_current_line(true);
     edit.add_css_class("manuscript");
     speak_as(&edit, t("Markdown editor"));
-    let reader = gtk::TextView::builder()
-        .editable(false)
-        .cursor_visible(false)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .left_margin(32)
-        .right_margin(28)
-        .top_margin(16)
-        .bottom_margin(80)
-        .pixels_below_lines(6)
-        .build();
+    let page_view = canvas::Reader::new();
+    let reader: gtk::TextView = page_view.clone().upcast();
+    reader.set_editable(false);
+    reader.set_cursor_visible(false);
+    reader.set_wrap_mode(gtk::WrapMode::WordChar);
+    reader.set_top_margin(16);
+    reader.set_bottom_margin(80);
     reader.add_css_class("manuscript");
     speak_as(&reader, t("Read"));
     reader.buffer().set_enable_undo(false);
@@ -468,7 +501,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let back_refs = gtk::Box::new(Vertical, 2);
     for (title, block) in [
         (t("Outline"), &outline),
-        (t("Link"), &links),
+        (t("Links"), &links),
         (t("Backlinks"), &back_refs),
     ] {
         let l = caption(title);
@@ -509,6 +542,7 @@ pub(crate) fn start(app: &gtk::Application) {
             .child(&prompt)
             .height_request(58)
             .hexpand(true)
+            .css_classes(["composer"])
             .build(),
     );
     let app_request = gtk::ToggleButton::with_label(t("Create app"));
@@ -517,13 +551,15 @@ pub(crate) fn start(app: &gtk::Application) {
     composer.append(&app_request);
     let send = button(t("Send"), t("Send   Ctrl+Enter"));
     send.add_css_class("suggested-action");
+    send.set_valign(gtk::Align::End);
     composer.append(&send);
     chat.append(&screen);
     chat.append(&composer);
     main.append(&chat);
     let status_bar = gtk::Box::new(Horizontal, 8);
     status_bar.add_css_class("status");
-    let ai = button("AI", t("AI assistant"));
+    let ai = button("", t("AI assistant   Ctrl+`"));
+    ai.set_child(Some(&beside(Icon::Spark, "AI")));
     speak_as(&ai, t("AI assistant"));
     let stats = caption("");
     stats.set_hexpand(true);
@@ -540,6 +576,9 @@ pub(crate) fn start(app: &gtk::Application) {
     let ui = Ui(Rc::new(Desktop {
         win,
         vault_button,
+        vault_name,
+        count,
+        badge,
         rail,
         query,
         results,
@@ -569,7 +608,7 @@ pub(crate) fn start(app: &gtk::Application) {
         export_status,
         exporting: Cell::new(false),
         state,
-        banner,
+        notice,
         suggestions,
         completion: Default::default(),
         assistant,
@@ -579,6 +618,9 @@ pub(crate) fn start(app: &gtk::Application) {
         app_request,
         chat,
         config: RefCell::new(session),
+        palette: Cell::new(look::LIGHT),
+        desktop: Cell::new(preferences.desktop),
+        colors,
         preferences: RefCell::new(preferences),
         typography,
         page: Default::default(),
@@ -617,6 +659,7 @@ pub(crate) fn start(app: &gtk::Application) {
         conversation: Default::default(),
         sending: Default::default(),
         focus_layout: Default::default(),
+        folded: Default::default(),
         status: RefCell::new(t("Saved").into()),
         sync_failure: RefCell::default(),
     }));
@@ -630,6 +673,8 @@ pub(crate) fn start(app: &gtk::Application) {
         sidebar.connect_map(move |_| {
             let Some(pane) = split.upgrade() else { return };
             let width = view.preferences.borrow().sidebar_widths[index].max(0);
+            // The other panel may come back in the same frame and change the room of this pane.
+            let frames = Cell::new(3);
             pane.add_tick_callback(move |pane, _| {
                 if pane.width() <= 0 {
                     return glib::ControlFlow::Continue;
@@ -639,13 +684,22 @@ pub(crate) fn start(app: &gtk::Application) {
                 } else {
                     (pane.width() - width).max(0)
                 });
-                glib::ControlFlow::Break
+                frames.set(frames.get() - 1);
+                if frames.get() > 0 {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
             });
         });
         let view = ui.clone();
         let side = sidebar.clone();
+        let known = Cell::new(0);
         pane.connect_position_notify(move |pane| {
-            if side.is_mapped() && pane.width() > 0 {
+            // Only a drag changes the divider alone. A window that changes its size moves it too,
+            // and squeezes a panel before it folds it away.
+            let resized = known.replace(pane.width()) != pane.width();
+            if side.is_mapped() && pane.width() > 0 && !resized {
                 let width = if index == 0 {
                     pane.position()
                 } else {
@@ -655,6 +709,10 @@ pub(crate) fn start(app: &gtk::Application) {
             }
         });
     }
+    let view = ui.clone();
+    editor.draw_with(move |to| view.paint(view.edit.upcast_ref(), to));
+    let view = ui.clone();
+    page_view.draw_with(move |to| view.paint(&view.reader, to));
     ui.wire_explorer(&factory);
     ui.wire_editor();
     ui.wire_find();
@@ -688,11 +746,9 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&preferences_button, "settings");
     ui.wire(&create, "new");
     ui.wire(&folder, "new-folder");
-    ui.wire(&tags, "tags");
-    ui.wire(&graph, "graph");
     ui.wire(&palette, "commands");
     ui.wire(&changes, "changes");
-    ui.wire(&drafts, "recovery");
+    ui.wire(&path_button, "rename");
     ui.wire(&left, "rail");
     ui.wire(&right, "details");
     ui.wire(&focus, "focus");
@@ -701,12 +757,23 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&link, "link");
     ui.wire(&attach, "attach");
     ui.wire(&task, "task");
-    ui.wire(&find_button, "find");
     ui.wire(&ai, "agent");
     ui.wire(&ui.state, "sync");
+    let view = ui.clone();
+    actions.set_create_popup_func(move |button| {
+        button.set_menu_model(Some(&view.note_actions()));
+    });
+    let view = ui.clone();
+    ui.win.connect_realize(move |win| {
+        let view = view.clone();
+        if let Some(surface) = win.surface() {
+            surface.connect_layout(move |_, width, _| view.fold(width));
+        }
+    });
     ui.edit.set_editable(false);
     ui.win.present();
     ui.spawn(|ui| async move { ui.startup().await });
+    ui.spawn(|ui| async move { ui.follow_desktop().await });
 }
 
 impl Ui {
@@ -721,10 +788,65 @@ impl Ui {
             }
         });
     }
-    pub fn report(&self, message: &str) {
-        self.banner.set_text(message);
-        self.banner.set_tooltip_text(Some(message));
-        self.banner.set_visible(!message.is_empty());
+    /// What the open note can have done to it. A note without a file has no place yet.
+    fn note_actions(&self) -> gio::Menu {
+        let find: &[_] = &[
+            (t("Find in note"), "find"),
+            (t("Find and replace"), "replace"),
+        ];
+        let insert: &[_] = &[
+            (t("Properties"), "properties"),
+            (t("Insert template…"), "template"),
+        ];
+        let page = self.page.borrow();
+        if page.version.is_empty() {
+            return menu(&[find, insert, &[(t("Drafts and history"), "recovery")]]);
+        }
+        menu(&[
+            find,
+            &[
+                (t("Rename…"), "rename"),
+                (t("Move to…"), "move"),
+                (t("Duplicate…"), "duplicate"),
+                (self.bookmark_label(&page.path), "bookmark"),
+            ],
+            &[
+                (t("Copy link"), "copy-link"),
+                (t("Copy path"), "copy-path"),
+                (t("Show in file manager"), "reveal"),
+            ],
+            insert,
+            &[(t("Drafts and history"), "recovery")],
+            &[(t("Delete…"), "delete")],
+        ])
+    }
+    /// A narrow window keeps its room for the note. The panels come back with the room, as they
+    /// were, and their buttons show them at any width.
+    fn fold(&self, width: i32) {
+        if self.focus_layout.get().is_some() {
+            return;
+        }
+        let mut folded = self.folded.get();
+        for (index, (panel, room)) in [(&self.rail, 780), (&self.summary, 1050)]
+            .into_iter()
+            .enumerate()
+        {
+            let change = match folded[index] {
+                None if width < room => {
+                    folded[index] = Some(panel.is_visible());
+                    false
+                }
+                Some(before) if width >= room => {
+                    folded[index] = None;
+                    before
+                }
+                _ => continue,
+            };
+            // The window is being laid out right now.
+            let panel = panel.clone();
+            glib::idle_add_local_once(move || panel.set_visible(change));
+        }
+        self.folded.set(folded);
     }
     pub fn wire(&self, b: &gtk::Button, name: &'static str) {
         let ui = self.clone();

@@ -22,6 +22,8 @@ pub(crate) struct Preferences {
     wrap: bool,
     readable: bool,
     pub sidebar_widths: [i32; 2],
+    /// What the desktop said last, for the first frame of the next start.
+    pub desktop: look::Desktop,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -36,11 +38,15 @@ impl Default for Preferences {
             wrap: true,
             readable: false,
             sidebar_widths: [246, 220],
+            desktop: Default::default(),
         }
     }
 }
 
 impl Preferences {
+    pub fn size(&self) -> i32 {
+        self.size.clamp(10, 48)
+    }
     pub fn set_language(&self) {
         let choice = std::env::var("SANUKITE_LANGUAGE").unwrap_or_else(|_| self.language.clone());
         if matches!(choice.as_str(), "ja" | "en") {
@@ -97,7 +103,10 @@ fn setting<T: IsA<gtk::Widget> + Clone>(
 ) {
     let item = row(group, title, control);
     let hint = tr!("Reset {0}", title);
-    let reset = named(gtk::Button::from_icon_name("edit-undo-symbolic"), &hint);
+    let reset = named(
+        gtk::Button::builder().child(&icon(Icon::Reset)).build(),
+        &hint,
+    );
     reset.set_tooltip_text(Some(&hint));
     reset.add_css_class("flat");
     let control = control.clone();
@@ -205,8 +214,14 @@ impl Ui {
     pub fn apply_preferences(&self) {
         let prefs = self.preferences.borrow();
         if let Some(settings) = gtk::Settings::default() {
+            let system = self.desktop.get();
             match prefs.theme {
-                Theme::System => settings.reset_property("gtk-application-prefer-dark-theme"),
+                Theme::System => {
+                    settings.reset_property("gtk-application-prefer-dark-theme");
+                    if system.dark {
+                        settings.set_gtk_application_prefer_dark_theme(true);
+                    }
+                }
                 Theme::Light => settings.set_gtk_application_prefer_dark_theme(false),
                 Theme::Dark => settings.set_gtk_application_prefer_dark_theme(true),
             }
@@ -221,10 +236,16 @@ impl Ui {
                 .or_else(|| schemes.scheme(if dark { "classic-dark" } else { "classic" }));
             self.text.set_style_scheme(scheme.as_ref());
             self.update_source_theme();
-            let accent = if dark { "#83dfc2" } else { "#126e5a" };
+            let contrast = system.contrast
+                || settings
+                    .gtk_theme_name()
+                    .is_some_and(|name| name.to_lowercase().contains("contrast"));
+            let palette = look::Palette::choose(dark, contrast);
+            self.palette.set(palette);
+            self.colors.load_from_data(&palette.css());
             for name in ["task", "ref"] {
                 if let Some(tag) = self.text.tag_table().lookup(name) {
-                    tag.set_foreground(Some(accent));
+                    tag.set_foreground(Some(palette.jade));
                 }
             }
         }
@@ -235,8 +256,20 @@ impl Ui {
             ".manuscript {{ font: {size}px \"{body}\", sans-serif; }}\n\
              .source-document {{ font: {size}px \"{code}\", monospace; }}"
         ));
-        if let Some(tag) = self.text.tag_table().lookup("code") {
-            tag.set_family(Some(&prefs.code));
+        for name in ["code", "listing", "box"] {
+            if let Some(tag) = self.text.tag_table().lookup(name) {
+                tag.set_family(Some(&prefs.code));
+            }
+        }
+        // Lines stand 1.6 times the size of the text apart, whatever room the font asks for.
+        let font = self.edit.create_pango_context();
+        let metrics = font.metrics(Some(&description(&prefs.body, size)), None);
+        let height = (metrics.ascent() + metrics.descent()) / gtk::pango::SCALE;
+        let room = (size * 8 / 5 - height).max(2);
+        for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
+            view.set_pixels_above_lines(room / 2);
+            view.set_pixels_inside_wrap(room);
+            view.set_pixels_below_lines(room - room / 2 + 2);
         }
         self.edit.set_tab_width(prefs.tab_width.clamp(2, 8));
         self.edit.set_show_line_numbers(prefs.line_numbers);
@@ -516,6 +549,7 @@ impl Ui {
         dialog.close();
         if accepted {
             let next = Preferences {
+                desktop: self.desktop.get(),
                 language: match language.selected() {
                     1 => "en",
                     2 => "ja",

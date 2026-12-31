@@ -407,6 +407,7 @@ impl Ui {
         };
         preview.request.set(preview.request.get() + 1);
         dialog.close();
+        self.spawn(|ui| async move { ui.count_proposals().await });
         if changed && root == self.root() {
             self.show_filenames();
             if let Err(error) = self.remember() {

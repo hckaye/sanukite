@@ -30,7 +30,14 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("vault", "Open folder", "<Ctrl><Shift>o"),
     ("export-vault", "Export vault…", ""),
     ("rename", "Rename or move a note", "F2"),
+    ("move", "Move to…", ""),
+    ("duplicate", "Duplicate…", ""),
+    ("copy-link", "Copy link", ""),
+    ("copy-path", "Copy path", ""),
+    ("reveal", "Show in file manager", ""),
     ("delete", "Delete", ""),
+    ("collapse", "Collapse all", ""),
+    ("expand", "Expand all", ""),
     ("attach", "Attach file", ""),
     ("apps", "Open HTML app or source", ""),
     ("link", "Insert link", "<Ctrl>k"),
@@ -102,15 +109,6 @@ impl Ui {
         });
         self.win.add_controller(tabs);
         for &(name, _, keys) in COMMANDS {
-            if keys.is_empty()
-                && Mode::for_action(name).is_none()
-                && !matches!(
-                    name,
-                    "inline-code" | "daily-note" | "bookmarks" | "template"
-                )
-            {
-                continue;
-            }
             let action = gio::SimpleAction::new(name, None);
             let ui = self.clone();
             action.connect_activate(move |_, _| ui.dispatch(name));
@@ -139,7 +137,7 @@ impl Ui {
             "search-selection" => self.search_selection(),
             "tags" => self.spawn(|ui| async move { ui.browse_tags().await }),
             "mentions" if self.page.borrow().version.is_empty() => {
-                self.report(t("Save the note first."))
+                self.inform(t("Save the note first."))
             }
             "mentions" => {
                 self.summary.set_visible(true);
@@ -151,6 +149,21 @@ impl Ui {
                 self.mentions.expander.grab_focus();
             }
             "properties" => self.properties(),
+            "collapse" | "expand" => self.entry_action(name, String::new(), true),
+            // The tree has these for every note. Here they are for the open one.
+            "move" | "duplicate" | "copy-link" | "copy-path" | "reveal" => {
+                let path = self.page.borrow().path.clone();
+                if self.page.borrow().version.is_empty() {
+                    self.inform(t("Save the note first."));
+                    return;
+                }
+                let action = match name {
+                    "copy-link" => "link",
+                    "copy-path" => "copy",
+                    _ => name,
+                };
+                self.entry_action(action, path, false);
+            }
             "link" if self.text.has_selection() => self.toggle_format("[["),
             "link" => self.insert("[["),
             "find" | "replace" => self.show_find(name == "replace"),
@@ -440,7 +453,7 @@ impl Ui {
         options: Vec<String>,
     ) -> Option<usize> {
         if options.is_empty() {
-            self.report(t("No matching items."));
+            self.inform(t("No matching items."));
             return None;
         }
         let dialog = gtk::Dialog::builder()
@@ -453,17 +466,24 @@ impl Ui {
         dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         let body = dialog.content_area();
         let query = named(gtk::SearchEntry::new(), &tr!("Search {0}", title));
+        body.set_spacing(8);
+        body.add_css_class("picker");
         body.append(&query);
         let menu = named(gtk::ListBox::new(), title);
         for entry in &options {
-            let label = caption(entry);
-            label.set_margin_start(18);
-            label.set_margin_top(7);
-            label.set_margin_bottom(7);
-            label.set_tooltip_text(Some(entry));
-            menu.append(&label);
-            // The keyboard is on the row around the label.
-            if let Some(row) = label.parent() {
+            // What follows a gap, like the keys of a command or a count, stands at the other edge.
+            let (name, detail) = entry.split_once("    ").unwrap_or((entry, ""));
+            let line = gtk::Box::new(Horizontal, 16);
+            let label = caption(name);
+            label.set_hexpand(true);
+            let detail = caption(detail.trim());
+            detail.add_css_class("detail");
+            line.append(&label);
+            line.append(&detail);
+            line.set_tooltip_text(Some(entry));
+            menu.append(&line);
+            // The keyboard is on the row around the text.
+            if let Some(row) = line.parent() {
                 speak_as(&row, entry);
             }
         }
@@ -510,7 +530,9 @@ impl Ui {
                 }
             }
         });
-        body.append(&scroll(&menu));
+        let choices = scroll(&menu);
+        choices.add_css_class("boxed");
+        body.append(&choices);
         dialog.run_future().await;
         dialog.close();
         answer.get()
@@ -577,7 +599,7 @@ impl Ui {
             show.set_child(Some(&label));
             let view = ui.clone();
             show.connect_clicked(move |_| view.show_folder(&folder));
-            let close = button("×", t("Close"));
+            let close = icon_button(Icon::Close, t("Close"));
             let status = ui.export_status.downgrade();
             close.connect_clicked(move |_| {
                 if let Some(status) = status.upgrade() {
@@ -624,7 +646,7 @@ impl Ui {
                 let paths: Vec<String> =
                     serde_json::from_value(self.call("bookmarks", json!({})).await?)?;
                 if paths.is_empty() {
-                    self.report(t("No bookmarks."));
+                    self.inform(t("No bookmarks."));
                 } else if let Some(index) = self.pick(t("Bookmarks"), paths.clone()).await {
                     self.navigate(&paths[index], "", None).await?;
                 }
@@ -637,7 +659,7 @@ impl Ui {
                 let templates: Vec<String> =
                     serde_json::from_value(self.call("templateList", json!({})).await?)?;
                 if templates.is_empty() {
-                    self.report(t("No templates."));
+                    self.inform(t("No templates."));
                 } else if let Some(index) = self.pick(t("Insert template"), templates.clone()).await
                 {
                     let now = glib::DateTime::now_local()?;
@@ -687,7 +709,7 @@ impl Ui {
             "reopen-tab" => self.reopen_tab().await?,
             "next-tab" | "previous-tab" => self.switch_tab(name == "next-tab").await?,
             "attach" if self.mode.get() == Mode::Read => {
-                self.report(t("Switch to edit mode to attach a file."))
+                self.inform(t("Switch to edit mode to attach a file."))
             }
             "attach" => {
                 if let Some(file) = self.choose(false).await {

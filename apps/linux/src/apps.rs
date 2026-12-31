@@ -1552,7 +1552,7 @@ impl Ui {
     pub async fn choose_sheet(&self) -> Result<()> {
         let all: Vec<String> = serde_json::from_value(self.call("sourceList", json!({})).await?)?;
         if all.is_empty() {
-            self.report(t("No HTML apps or source files."));
+            self.inform(t("No HTML apps or source files."));
             return Ok(());
         }
         if let Some(index) = self

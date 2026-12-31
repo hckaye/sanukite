@@ -1,35 +1,116 @@
-.rail { background-color:#182322; color:#dbe9e5; padding:12px; min-width:156px; }
-.rail list, .rail button { color:#dbe9e5; background:transparent; }
-.rail button:hover, .rail list row:hover { background:#253b36; }
-.rail row { padding:3px 9px; border-radius:7px; }
-.rail row:selected { background:#31524a; color:white; }
-.rail button.create { background:#a1f3cd; color:#172823; font-weight:bold; font-size:19px; }
+/* The colors behind an @ are those of look.rs. The sidebar is dark in both themes. */
+window { background:@panel; color:@ink; }
+button, menubutton > button, combobox button, entry, dropdown > button { border-radius:6px; }
+button, combobox button.combo, dropdown > button {
+  background:@canvas; color:@ink; border:1px solid @rule; box-shadow:none; text-shadow:none; min-height:22px; padding:5px 12px;
+}
+button:hover, combobox button.combo:hover, dropdown > button:hover { background:mix(@canvas,@ink,0.06); }
+button:active, button:checked { background:mix(@canvas,@ink,0.11); }
+button:disabled { color:alpha(@ink,0.4); }
+button.flat, menubutton.flat > button { background:transparent; border-color:transparent; }
+button.flat:hover, menubutton.flat > button:hover { background:alpha(currentColor,0.08); }
+button.flat:active, button.flat:checked, menubutton.flat > button:checked { background:alpha(currentColor,0.14); }
+button.flat:disabled { background:transparent; color:alpha(currentColor,0.35); }
+button.icon, .icon > button, button.flat.icon { padding:5px; min-width:20px; min-height:20px; }
+button.suggested-action { background:@jade; color:@canvas; border-color:@jade; font-weight:600; }
+button.suggested-action:hover { background:mix(@jade,@ink,0.15); }
+button.suggested-action:disabled { background:alpha(@jade,0.35); border-color:transparent; }
+button.destructive-action { background:@canvas; color:@danger; border-color:@danger; font-weight:600; }
+button:focus-visible, menubutton > button:focus-visible, row:focus-visible, switch:focus-visible, checkbutton:focus-visible {
+  outline:2px solid @jade; outline-offset:-1px;
+}
+entry, spinbutton, searchentry {
+  background:@canvas; color:@ink; border:1px solid @field; box-shadow:none; border-radius:6px; min-height:30px;
+}
+entry:focus-within, spinbutton:focus-within { outline:2px solid @jade; outline-offset:-1px; border-color:transparent; }
+entry > text > placeholder { color:@muted; opacity:1; }
+spinbutton button { background:transparent; border-color:transparent; border-radius:0; }
+switch { background:alpha(@ink,0.22); border:1px solid @field; }
+switch:checked { background:@jade; border-color:@jade; }
+switch > slider { background:@canvas; border-color:@field; }
+check, radio { background:@canvas; border:1.5px solid @field; color:@canvas; box-shadow:none; }
+check:checked, radio:checked { background:@jade; border-color:@jade; color:@canvas; }
+popover > contents { background:@canvas; color:@ink; border:1px solid @rule; border-radius:8px; box-shadow:0 4px 16px alpha(black,0.16); }
+popover.menu modelbutton { border-radius:5px; padding:5px 10px; min-height:22px; }
+popover.menu modelbutton:hover, popover.menu modelbutton:selected { background:@tint; color:@ink; }
+separator, paned > separator { background:@rule; }
+paned > separator.wide { background:transparent; border:none; box-shadow:none; min-width:5px; margin:0; padding:0; }
+paned > separator.wide:hover { background:@jade; }
+tooltip { background:#182322; color:#dbe9e5; border-radius:6px; }
+listbox, list, listview { background:@canvas; color:@ink; }
+row:hover { background:alpha(currentColor,0.05); }
+row:selected { background:@tint; color:@ink; }
+.boxed { border:1px solid @rule; border-radius:8px; }
+scrollbar { background:transparent; border:none; }
+scrollbar slider { background:alpha(currentColor,0.32); }
+textview, textview > text { background:@canvas; color:@ink; }
+textview > text > selection, entry > text > selection { background:alpha(@jade,0.28); color:inherit; }
+expander-widget > box > title { border-radius:6px; }
+
+.rail { background:#182322; color:#dbe9e5; padding:10px 8px; min-width:180px; }
+.rail listview { background:transparent; color:#dbe9e5; }
+.rail listview > row { padding:0 6px; border-radius:6px; color:#dbe9e5; }
+.rail listview > row:hover { background:#22332f; }
+.rail listview > row:selected { background:#31524a; color:white; }
+.rail listview > row drawingarea { color:#a4b9b4; }
+.rail button { background:transparent; color:#dbe9e5; border-color:transparent; }
+.rail button:hover { background:#22332f; }
+.rail button:active, .rail button:checked { background:#31524a; }
+.rail button:focus-visible, .rail row:focus-visible { outline-color:#a1f3cd; }
+.rail button.create { background:#a1f3cd; color:#132421; }
+.rail button.create:hover { background:#c0f8de; }
+.rail .vault { font-weight:700; padding:5px 8px; }
+.rail .vault drawingarea { color:#a4b9b4; }
+.rail entry { background:#22332f; color:#dbe9e5; border-color:#6d827c; }
+.rail entry:focus-within { outline-color:#a1f3cd; }
+.rail entry > text > placeholder, .rail entry > image { color:#a4b9b4; opacity:1; }
+.rail .section { color:#a4b9b4; opacity:1; padding:4px 8px; }
+.rail .badge { background:#a1f3cd; color:#132421; border-radius:9px; padding:0 6px; font-size:11px; font-weight:700; }
 .rail .pages button { padding:4px 6px; min-width:30px; }
 .pages label { font-size:12px; }
-.brand { font-size:21px; font-weight:700; color:#a1f3cd; padding:8px; }
-.toolbar, .status { background:alpha(currentColor,0.045); padding:6px 10px; }
-.section { font-size:12px; font-weight:600; opacity:0.8; padding:14px 7px 6px; }
-.inspector { padding:8px 12px; min-width:126px; }
-.inspector button, .toolbar button { padding:5px 8px; }
-.tab.active { background:#ceefdf; border-radius:7px; color:#164c38; }
-.tab.active button { color:#164c38; }
-.completion-active { background:#ceefdf; color:#164c38; }
-.note-embed { border-left:3px solid #438d7e; background:alpha(currentColor,0.045); padding:8px 12px; margin:5px 0; }
-.note-embed button { padding:2px 0; }
-.rule { background:alpha(currentColor,0.28); min-height:1px; margin:9px 0; }
-.table { border-top:1px solid alpha(currentColor,0.25); border-left:1px solid alpha(currentColor,0.25); }
-.table-head, .table-cell { border-right:1px solid alpha(currentColor,0.25); border-bottom:1px solid alpha(currentColor,0.25); border-radius:0; padding:6px 11px; min-height:0; font-weight:normal; }
-.table-head { background:alpha(currentColor,0.07); font-weight:bold; }
-.cell-link { text-decoration:underline; }
-.breadcrumb { padding:12px 22px 4px 36px; }
-.find { padding:3px 14px 8px; }
+
+.toolbar { background:@panel; padding:5px 8px; border-bottom:1px solid @rule; }
+.toolbar button { color:@ink; }
+.tab { border:1px solid transparent; border-radius:6px; color:@muted; }
+.tab button { color:inherit; padding:4px 8px; }
+.tab button.icon { padding:3px; margin:2px 3px 2px 0; min-width:16px; min-height:16px; }
+.tab:hover { background:alpha(@ink,0.05); }
+.tab.active { background:@canvas; border-color:@rule; color:@jade; font-weight:600; }
+.tab .untitled { padding:5px 10px; }
+.page { background:@canvas; }
+.breadcrumb { padding:8px 14px 2px 26px; }
+.breadcrumb .path { padding:3px 8px; font-size:13px; color:@muted; font-weight:normal; }
+.breadcrumb button.icon, .breadcrumb .icon > button { color:@muted; }
+.section { font-size:12px; font-weight:600; color:@muted; padding:14px 7px 4px; }
+.inspector { background:@panel; padding:4px 8px; min-width:126px; border-left:1px solid @rule; }
+.inspector button { padding:3px 8px; font-weight:normal; }
+.completions { background:@canvas; border-top:1px solid @rule; padding:6px 14px; }
+.completion-active { background:@tint; color:@ink; }
+.note-embed { border-left:3px solid alpha(@jade,0.45); background:@panel; border-radius:0 8px 8px 0; padding:8px 12px; margin:5px 0; }
+.note-embed button { padding:2px 0; color:@jade; }
+.table { border-top:1px solid @rule; border-left:1px solid @rule; }
+.table-head, .table-cell { background:transparent; border:none; border-right:1px solid @rule; border-bottom:1px solid @rule; border-radius:0; padding:6px 11px; min-height:0; font-weight:normal; }
+.table-head { background:@panel; font-weight:bold; }
+.cell-link { text-decoration:underline; color:@jade; }
+.find { background:@panel; border-top:1px solid @rule; border-bottom:1px solid @rule; padding:6px 14px; }
 .find button { min-width:18px; padding:4px 7px; }
-.find .counter { font-size:12px; opacity:0.76; }
+.find .counter { font-size:12px; color:@muted; }
 .preferences { padding:16px 0; }
-.preferences .group { background:alpha(currentColor,0.045); border-radius:10px; padding:8px 16px; }
+.preferences .group { background:@canvas; border:1px solid @rule; border-radius:8px; padding:8px 16px; }
 .preferences .sample { padding:8px 0; }
-.chat { padding:10px 17px; background:alpha(currentColor,0.04); border-top:1px solid alpha(currentColor,0.12); }
-.banner { padding:9px 18px; background:#fff1ce; color:#805521; }
-.status { font-size:12px; }
+.chat { padding:10px 17px; background:@panel; border-top:1px solid @rule; }
+.chat textview, .chat textview > text { background:transparent; }
+.chat scrolledwindow.composer { background:@canvas; border:1px solid @field; border-radius:6px; }
+.notice { padding:4px 8px 4px 18px; background:@tint; color:@ink; }
+.notice.error { background:@notice; color:@warning; }
+.notice button { color:inherit; }
+.status { background:@panel; border-top:1px solid @rule; padding:2px 8px; font-size:12px; color:@muted; }
+.status button { padding:2px 8px; min-height:20px; font-weight:normal; }
 .result-row { padding:7px 9px; }
-.sync-summary { background:alpha(currentColor,0.045); border-radius:9px; padding:10px 13px; }
+.sync-summary { background:@canvas; border:1px solid @rule; border-radius:8px; padding:10px 13px; }
+.picker { padding:12px; }
+.picker row { padding:6px 12px; border-radius:6px; }
+.picker .detail { color:@muted; font-size:13px; }
+.dialog-action-area { padding:10px 12px; }
+.dialog-action-box button { margin-left:6px; }
+label:focus-visible, label:focus { outline:none; }

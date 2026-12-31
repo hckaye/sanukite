@@ -156,7 +156,7 @@ impl Ui {
             return Ok(());
         }
         if tags.is_empty() {
-            self.report(t("No tags."));
+            self.inform(t("No tags."));
         } else {
             let labels = tags
                 .iter()

@@ -18,14 +18,18 @@ use std::{
 mod agents;
 mod apps;
 mod camera;
+mod canvas;
 mod commands;
 mod connections;
 mod editor;
 mod explorer;
 mod find;
 mod graph;
+mod icons;
+mod look;
 mod managed;
 mod measure;
+mod notice;
 mod oauth;
 mod presentation;
 mod properties;
@@ -36,6 +40,7 @@ mod sync_review;
 mod webkit;
 mod workspace;
 use editor::*;
+use icons::*;
 use presentation::*;
 use workspace::*;
 

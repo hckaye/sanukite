@@ -48,7 +48,7 @@ impl Ui {
         };
         let count = number("count")?;
         if count == 0 {
-            self.report(t("No earlier versions."));
+            self.inform(t("No earlier versions."));
             return Ok(());
         }
         let bytes = number("bytes")?;
@@ -83,7 +83,7 @@ impl Ui {
         let count = deleted["count"]
             .as_u64()
             .context(t("Could not read version history."))?;
-        self.report(&tr!("Deleted versions: {0}", count));
+        self.inform(&tr!("Deleted versions: {0}", count));
         Ok(())
     }
 
@@ -101,7 +101,7 @@ impl Ui {
                 .await?;
             let page = result.as_array().context(t("Cannot load sync history."))?;
             if page.is_empty() {
-                self.report(t("No earlier versions."));
+                self.inform(t("No earlier versions."));
                 return Ok(None);
             }
             let mut rows: Vec<String> = page
@@ -359,7 +359,7 @@ impl Ui {
                 if linked {
                     self.disconnect().await?;
                 }
-                self.report(t("Deletion requested."));
+                self.inform(t("Deletion requested."));
                 Ok(false)
             }
             "manage" => {

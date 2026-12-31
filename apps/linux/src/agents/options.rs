@@ -87,7 +87,10 @@ fn field(row: &gtk::Box, title: &'static str, width: i32) -> (gtk::Entry, gtk::B
     entry.set_hexpand(true);
     entry.set_placeholder_text(Some(t("Default")));
     let select = tr!("Select {0}", title);
-    let button = named(gtk::Button::from_icon_name("pan-down-symbolic"), &select);
+    let button = named(
+        gtk::Button::builder().child(&icon(Icon::Unfold)).build(),
+        &select,
+    );
     button.set_tooltip_text(Some(&select));
     let control = gtk::Box::new(Horizontal, 0);
     control.add_css_class("linked");
@@ -165,7 +168,7 @@ impl Controls {
         let row = gtk::Box::new(Horizontal, 8);
         let (model, select_model) = field(&row, t("Model"), 12);
         let fetch = named(
-            gtk::Button::from_icon_name("view-refresh-symbolic"),
+            gtk::Button::builder().child(&icon(Icon::Reload)).build(),
             t("Load models"),
         );
         fetch.set_tooltip_text(Some(t("Load models")));

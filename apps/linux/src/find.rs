@@ -6,6 +6,7 @@ pub(crate) struct FindBar {
     replacement: gtk::Entry,
     replace_row: gtk::Box,
     expand: gtk::ToggleButton,
+    arrow: gtk::DrawingArea,
     case: gtk::ToggleButton,
     words: gtk::ToggleButton,
     regex: gtk::ToggleButton,
@@ -36,7 +37,9 @@ impl FindBar {
         area.add_css_class("find");
         area.set_visible(false);
         let row = gtk::Box::new(Horizontal, 3);
-        let expand = toggle("▸", t("Find and replace"));
+        let expand = toggle("", t("Find and replace"));
+        let arrow = icon(Icon::Fold);
+        expand.set_child(Some(&arrow));
         let query = named(gtk::Entry::new(), t("Find in note"));
         query.set_placeholder_text(Some(t("Find")));
         query.set_hexpand(true);
@@ -44,11 +47,12 @@ impl FindBar {
         let counter = caption("");
         counter.add_css_class("counter");
         let case = toggle("Aa", t("Match case"));
-        let words = toggle("↔", t("Whole words"));
+        let words = toggle("", t("Whole words"));
+        words.set_child(Some(&icon(Icon::Words)));
         let regex = toggle(".*", t("Regular expression"));
-        let previous = button("↑", t("Previous match   Shift+Enter"));
-        let next = button("↓", t("Next match   Enter"));
-        let close = button("×", t("Close   Esc"));
+        let previous = icon_button(Icon::Up, t("Previous match   Shift+Enter"));
+        let next = icon_button(Icon::Down, t("Next match   Enter"));
+        let close = icon_button(Icon::Close, t("Close   Esc"));
         row.append(&expand);
         row.append(&query);
         row.append(&counter);
@@ -78,6 +82,7 @@ impl FindBar {
             replacement,
             replace_row,
             expand,
+            arrow,
             case,
             words,
             regex,
@@ -98,7 +103,10 @@ impl Ui {
         let ui = self.clone();
         f.expand.connect_toggled(move |toggle| {
             let replace = toggle.is_active();
-            toggle.set_label(if replace { "▾" } else { "▸" });
+            show_icon(
+                &ui.find.arrow,
+                if replace { Icon::Unfold } else { Icon::Fold },
+            );
             ui.find.replace_row.set_visible(replace);
             ui.find.query.grab_focus();
         });

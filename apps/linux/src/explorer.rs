@@ -87,6 +87,8 @@ impl Ui {
                 }
             })
             .collect();
+        self.count
+            .set_label(&tr!("Notes ({0})", self.filenames.borrow().len()));
         self.results.splice(0, self.results.n_items(), &labels);
         self.select_path(&self.page.borrow().path);
     }
@@ -153,9 +155,10 @@ impl Ui {
         self.wire_drag();
         factory.connect_setup(|_, item| {
             let row = gtk::Box::new(Horizontal, 5);
-            let arrow = gtk::Image::new();
+            let arrow = icon(Icon::Note);
+            arrow.set_content_width(16);
+            arrow.set_content_height(16);
             let label = caption("");
-            label.set_lines(2);
             label.set_max_width_chars(24);
             label.set_hexpand(true);
             row.append(&arrow);
@@ -168,7 +171,10 @@ impl Ui {
         factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = item.child().and_downcast::<gtk::Box>().unwrap();
-            let arrow = row.first_child().and_downcast::<gtk::Image>().unwrap();
+            let arrow = row
+                .first_child()
+                .and_downcast::<gtk::DrawingArea>()
+                .unwrap();
             let label = row.last_child().and_downcast::<gtk::Label>().unwrap();
             let value = item
                 .item()
@@ -190,6 +196,9 @@ impl Ui {
             row.set_margin_start(12 * depth);
             arrow.set_visible(tree);
             arrow.set_opacity(if folder { 1.0 } else { 0.6 });
+            // A long name ends in an ellipsis here and is whole in the tooltip.
+            // A result has its note on the first line and the text around the match on the second.
+            label.set_lines(if tree { 1 } else { 2 });
             let margin = if tree { 3 } else { 7 };
             row.set_margin_top(margin);
             row.set_margin_bottom(margin);
@@ -197,18 +206,25 @@ impl Ui {
             row.set_tooltip_text(Some(path));
             if folder {
                 if ui.config.borrow().collapsed.contains(path) {
-                    arrow.set_icon_name(Some("pan-end-symbolic"));
+                    show_icon(&arrow, Icon::Fold);
                     speak_row(&row, &tr!("{0}, collapsed", value));
                 } else {
-                    arrow.set_icon_name(Some("pan-down-symbolic"));
+                    show_icon(&arrow, Icon::Unfold);
                     speak_row(&row, &tr!("{0}, expanded", value));
                 }
             } else if ui.is_bookmarked(path) {
                 arrow.set_opacity(1.0);
-                arrow.set_icon_name(Some("starred-symbolic"));
+                show_icon(&arrow, Icon::Star);
                 speak_row(&row, &tr!("{0}, bookmarked", value));
             } else {
-                arrow.set_icon_name(Some("text-x-generic-symbolic"));
+                show_icon(
+                    &arrow,
+                    if apps::is_source(path) {
+                        Icon::App
+                    } else {
+                        Icon::Note
+                    },
+                );
                 speak_row(&row, &value);
             }
         });
@@ -228,6 +244,21 @@ impl Ui {
             ui.entry_menu(path.unwrap_or_default(), x, y);
         });
         self.pager.scroller.add_controller(gesture);
+
+        // One click opens an entry. The list can do this by itself, but its selection then
+        // follows the pointer and no longer shows which note is open.
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_PRIMARY);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        click.connect_released(move |_, count, x, y| {
+            if count == 1
+                && let Some(path) = ui.entry_at(x, y)
+            {
+                ui.activate_entry(path);
+            }
+        });
+        self.pager.scroller.add_controller(click);
 
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -476,14 +507,17 @@ impl Ui {
             1,
             1,
         )));
-        popup.connect_closed(|popup| {
+        let ui = self.clone();
+        popup.connect_closed(move |popup| {
             let popup = popup.clone();
+            // The tree marks the open note again.
+            ui.select_path(&ui.page.borrow().path);
             glib::idle_add_local_once(move || popup.unparent());
         });
         popup.popup();
     }
 
-    fn entry_action(&self, id: &'static str, path: String, folder: bool) {
+    pub fn entry_action(&self, id: &'static str, path: String, folder: bool) {
         match id {
             "open" => self.activate_entry(path),
             "bookmark" => self.transition(move |ui| async move { ui.toggle_bookmark(&path).await }),

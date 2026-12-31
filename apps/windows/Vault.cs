@@ -377,8 +377,9 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
 {
     internal static Resume Prepare()
     {
-        var settings = Workspace.IsSmoke ? new Preferences() : Preferences.Load();
-        UiText.Configure(Workspace.IsSmoke ? "ja" : settings.Language);
+        // The checks read Japanese labels, also after they save the settings on an English computer.
+        var settings = Workspace.IsSmoke ? new Preferences { Language = "ja" } : Preferences.Load();
+        UiText.Configure(settings.Language);
         var args = Environment.GetCommandLineArgs();
         string? root = null;
         if (Workspace.IsSmoke)

@@ -287,6 +287,7 @@ public sealed partial class Workspace
         Choice(Tr("Theme"), [Tr("System"), Tr("Light"), Tr("Dark")], (int)prefs.Theme, 0, index =>
         {
             surface.RequestedTheme = Shell.RequestedTheme = prefs.Theme = (ElementTheme)index;
+            if (graphWindow?.Content is Grid graph) graph.RequestedTheme = prefs.Theme;
             Keep();
         });
         var sample = new TextBlock { Text = "Aa Bb 123   あいうえお 漢字", TextWrapping = TextWrapping.Wrap };

@@ -158,7 +158,23 @@ public sealed partial class Workspace
             else return;
             e.Handled = true;
         };
-        frame.Closed += (_, _) => { graphWindow = null; selectGraph = null; ++revision; };
+        // The colours come from the main window, so they are taken again when its theme changes.
+        Windows.Foundation.TypedEventHandler<FrameworkElement, object> recolor = (_, _) =>
+        {
+            panel.RequestedTheme = prefs.Theme;
+            panel.Background = canvas.Background = Themed("CanvasBrush");
+            caption.Foreground = Themed("MutedBrush");
+            DarkCaption(frame);
+            Draw();
+        };
+        Shell.ActualThemeChanged += recolor;
+        frame.Closed += (_, _) =>
+        {
+            Shell.ActualThemeChanged -= recolor;
+            graphWindow = null;
+            selectGraph = null;
+            ++revision;
+        };
         DisplayToolWindow(frame);
         Select(local);
     }

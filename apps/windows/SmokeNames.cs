@@ -932,6 +932,11 @@ public sealed partial class Workspace
             "A ring and its name mark the open note in the graph");
         ((IInvokeProvider)new ButtonAutomationPeer(target!)).Invoke();
         await Until(() => Task.FromResult(!navigating && current?.Path == "文書.md"), "Open a linked note from the graph");
+        var theme = (prefs.Theme, Shell.RequestedTheme);
+        Shell.RequestedTheme = prefs.Theme = Shell.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+        await Until(() => Task.FromResult(graphWindow?.Content is Grid { ActualTheme: var now } page && now == Shell.ActualTheme &&
+            page.Background == Themed("CanvasBrush")), "An open graph follows the theme");
+        (prefs.Theme, Shell.RequestedTheme) = theme;
         graphWindow!.Close();
         await ReturnToPrevious();
         await vault.Save(new("夏休み.md", "🌸 [[旅行]] 家族のお出かけ", ""));

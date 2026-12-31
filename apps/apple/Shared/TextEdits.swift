@@ -14,6 +14,7 @@ struct TextEdits {
     private var suffix: Int
     private var changed = false
     private var valid = true
+    var touched: Bool { changed || !valid }
 
     init(length: Int) {
         originalLength = length
@@ -67,19 +68,32 @@ struct TextEdits {
 // the main actor. An explicit save or navigation always wins over idle work.
 @MainActor final class EditorBuffer: NSObject {
     private var edits = TextEdits(length: 0)
+    /// The same since the last step of the journal. A composition is not a step before it ends.
+    private var strokes = TextEdits(length: 0)
     private var job: Task<Void, Never>?
     private var sequence = 0
 
     func observe(_ storage: NSTextStorage) {
         NotificationCenter.default.addObserver(self, selector: #selector(edited(_:)),
             name: NSTextStorage.didProcessEditingNotification, object: storage)
-        reset(length: storage.length)
+        load(length: storage.length)
     }
     @objc private func edited(_ notification: Notification) {
         guard let storage = notification.object as? NSTextStorage,
               storage.editedMask.contains(.editedCharacters) else { return }
         sequence += 1
         edits.record(storage.editedRange, delta: storage.changeInLength, newLength: storage.length)
+        strokes.record(storage.editedRange, delta: storage.changeInLength, newLength: storage.length)
+    }
+    /// Another text is in the view.
+    func load(length: Int) {
+        reset(length: length)
+        strokes = TextEdits(length: length)
+    }
+    private func keepStep(_ desk: Desk, in storage: NSTextStorage) {
+        guard strokes.touched else { return }
+        desk.journal.add(strokes.change(in: storage.mutableString), after: desk.source)
+        strokes = TextEdits(length: storage.length)
     }
     func reset(length: Int) {
         job?.cancel()
@@ -105,11 +119,13 @@ struct TextEdits {
             guard let updated, self.sequence == sequence, !desk.composing else { desk.editor?.capture(); return }
             self.reset(length: storage.length)
             desk.snapshot(updated, marked: false)
+            self.keepStep(desk, in: storage)
         }
     }
     func capture(_ desk: Desk, in storage: NSTextStorage, marked: Bool) {
         guard desk.needsSnapshot || marked != desk.composing else { return }
         reset(length: storage.length)
         desk.snapshot(storage.string, marked: marked)
+        if !marked { keepStep(desk, in: storage) }
     }
 }

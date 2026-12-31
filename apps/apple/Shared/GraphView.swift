@@ -70,7 +70,7 @@ struct GraphView: View {
                                 HStack {
                                     Text(verbatim: node.path).lineLimit(2)
                                     Spacer()
-                                    Text(verbatim: String(node.degree)).foregroundStyle(.secondary)
+                                    Text(verbatim: String(node.degree)).foregroundStyle(.muted)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
@@ -79,7 +79,7 @@ struct GraphView: View {
                             .id(request)
                     }
                 } else if !loading {
-                    Text(tr("No results")).foregroundStyle(.secondary)
+                    Text(tr("No results")).foregroundStyle(.muted)
                 } else { Color.clear }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,7 +87,7 @@ struct GraphView: View {
             .overlay { if loading { ProgressView() } }
             if let graph, graph.truncated {
                 Text(tr("Showing {0} notes. Refine the search to see others.", graph.nodes.count))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.muted)
             }
         }
         .padding()
@@ -135,7 +135,7 @@ private struct GraphCanvas: View {
                             link.move(to: points[edge.source])
                             link.addLine(to: points[edge.target])
                             let highlighted = hovered == edge.source || hovered == edge.target
-                            context.stroke(link, with: .color(highlighted ? .teal : .secondary.opacity(0.4)),
+                            context.stroke(link, with: .color(highlighted ? Color.jade : Color.muted.opacity(0.7)),
                                            lineWidth: highlighted ? 2 : 1)
                         }
                     }.accessibilityHidden(true)
@@ -191,7 +191,7 @@ private struct GraphCanvas: View {
         let diameter = min(24, 9 + 3 * CGFloat(max(node.degree, 0)).squareRoot())
         return Button { open(node.path) } label: {
             Circle()
-                .fill(active ? Color.teal : Color.secondary)
+                .fill(active ? Color.jade : Color.muted)
                 .frame(width: diameter, height: diameter)
                 .overlay(alignment: .bottom) {
                     if active || CGFloat(graph.nodes.count) <= 25 * scale {

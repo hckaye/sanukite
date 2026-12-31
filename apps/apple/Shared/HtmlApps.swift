@@ -252,7 +252,7 @@ struct HtmlApp: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text((source ? desk.sourceFile?.path : desk.pageEntry) ?? "")
                         .font(.subheadline).lineLimit(1).truncationMode(.middle)
-                    Text(state(source)).font(.caption).foregroundStyle(.secondary)
+                    Text(state(source)).font(.caption).foregroundStyle(.muted)
                 }
                 Spacer()
                 if source { Button(tr("Save")) { desk.saveSource() }.disabled(!desk.sourceDirty) }
@@ -297,7 +297,7 @@ struct HtmlApp: View {
                 let skipped = page.missing.count + page.blocked.count
                 if skipped > 0 {
                     Text(tr("Skipped resources: {0}", skipped))
-                        .font(.footnote).foregroundStyle(.secondary).padding(.horizontal).padding(.vertical, 5)
+                        .font(.footnote).foregroundStyle(.muted).padding(.horizontal).padding(.vertical, 5)
                 }
             }
         }

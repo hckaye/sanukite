@@ -102,7 +102,7 @@ struct Notices: View {
         if !desk.problem.isEmpty { Notice(desk: desk) }
         if let news = desk.news {
             HStack(spacing: 10) {
-                Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "info.circle").foregroundStyle(.muted).accessibilityHidden(true)
                 Text(news.text).font(.callout)
                 Spacer()
                 if let undo = news.undo {
@@ -112,7 +112,7 @@ struct Notices: View {
                     }.disabled(desk.busy)
                 }
                 Button { desk.news = nil } label: {
-                    Image(systemName: "xmark").frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
+                    Image(systemName: "xmark").frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tr("Dismiss This Message"))

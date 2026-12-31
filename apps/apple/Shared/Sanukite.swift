@@ -20,6 +20,7 @@ struct SanukiteApp: App {
                 .environmentObject(preferences)
                 .environment(\.locale, preferences.locale)
                 .preferredColorScheme(preferences.theme.scheme)
+                .tint(Color.jade)
                 #if os(macOS)
                 .frame(minWidth: 760, minHeight: 480)
                 #endif
@@ -27,11 +28,13 @@ struct SanukiteApp: App {
         .commands { WorkspaceCommands(preferences: preferences) }
         #if os(macOS)
         Settings {
-            EditorSettings()
+            // The lines of a vault are those of the window that was in front.
+            NavigationStack { EditorSettings(desk: preferences.front) }
                 .environmentObject(preferences)
                 .environment(\.locale, preferences.locale)
                 .preferredColorScheme(preferences.theme.scheme)
-                .frame(width: 490, height: 570)
+                .tint(Color.jade)
+                .frame(width: 540, height: 620)
         }
         #endif
     }
@@ -64,42 +67,33 @@ struct WorkspaceCommands: Commands {
         // ⌘N creates a note, as on the other desktop clients, in place of a new window.
         CommandGroup(replacing: .newItem) {
             Group {
-                Button(tr("New Note")) { desk?.go() }.keyboardShortcut("n")
-                if supportsMultipleWindows {
-                    Button(tr("New Window")) { openWindow(id: "notes") }
-                        .keyboardShortcut("n", modifiers: [.command, .shift])
-                }
-                Button(tr("Open Note")) { show(.library) }.keyboardShortcut("o")
-                Button(tr("Save")) {
-                    if desk?.panel == .app { desk?.saveSource() } else { desk?.checkpoint() }
-                }.keyboardShortcut("s")
-                Button(tr("Export as PDF…")) { desk?.exportPdf() }
+                item(.newNote)
+                if supportsMultipleWindows { item(.newWindow) }
+                item(.openNote)
+                item(.save)
+                item(.pdf)
             }.disabled(desk == nil)
         }
         CommandGroup(before: .sidebar) {
             Group {
-                Button(tr("Live Preview")) { desk?.switchMode(.live) }.keyboardShortcut("1")
-                Button(tr("Source")) { desk?.switchMode(.source) }.keyboardShortcut("2")
-                #if os(macOS)
-                Button(tr("Split View")) { desk?.togglePreview() }.keyboardShortcut("e", modifiers: [.command, .shift])
-                #endif
-                Button(tr("Reading View")) { desk?.switchMode(.read) }.keyboardShortcut("3")
+                item(.live)
+                item(.source)
+                item(.split)
+                item(.read)
             }.disabled(desk == nil)
             // iPadOS has this command and its shortcut in the menu of every split view, and
             // ends an app that adds the shortcut a second time.
             #if os(macOS)
-            Button(tr("Toggle Sidebar")) { toggleSidebar() }
-                .keyboardShortcut("s", modifiers: [.control, .command]).disabled(sidebar == nil)
+            item(.sidebar).disabled(sidebar == nil)
             #endif
-            Button(tr("Focus Mode")) { desk?.focusMode.toggle() }
-                .keyboardShortcut("f", modifiers: [.command, .control, .shift]).disabled(sidebar == nil)
+            item(.focus).disabled(sidebar == nil)
             Divider()
             // The editor of the iPad has the keys of these itself: its system may use them in a menu.
             #if os(macOS)
             Group {
-                Button(tr("Larger Text")) { preferences.resizeText(1, telling: desk) }.keyboardShortcut("+")
-                Button(tr("Smaller Text")) { preferences.resizeText(-1, telling: desk) }.keyboardShortcut("-")
-                Button(tr("Default Text Size")) { preferences.resizeText(0, telling: desk) }.keyboardShortcut("0")
+                item(.larger)
+                item(.smaller)
+                item(.usualSize)
                 Divider()
             }
             #endif
@@ -107,74 +101,57 @@ struct WorkspaceCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Group {
                 Divider()
-                Button(tr("Find in Note")) { desk?.find() }
-                    #if os(macOS)
-                    .keyboardShortcut("f")
-                    #endif
+                item(.find)
                 #if os(macOS)
-                Button(tr("Find Next")) { desk?.findNext() }.keyboardShortcut("g")
+                item(.findNext)
                 #endif
-                Button(tr("Replace")) { desk?.find(replace: true) }
-                    #if os(macOS)
-                    .keyboardShortcut("f", modifiers: [.command, .option])
-                    #endif
-                Button(tr("Search Notes")) { desk?.searchVault() }
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                item(.replace)
+                item(.search)
             }.disabled(desk == nil)
         }
         #if os(macOS)
         CommandGroup(replacing: .textFormatting) {
-            FormatItems(desk: desk, keys: true)
+            FormatItems(desk: desk, keys: preferences.styleKeys)
         }
         CommandGroup(replacing: .help) {
-            Button(tr("Keyboard Shortcuts")) { show(.shortcuts) }.keyboardShortcut("/").disabled(desk == nil)
+            item(.shortcuts).disabled(desk == nil)
             if let manual = Shortcuts.manual { Link(tr("Manual"), destination: manual) }
         }
         #endif
         CommandMenu(tr("Note")) {
             Group {
-                Button(tr("New Tab")) { desk?.go() }.keyboardShortcut("t")
-                Button(tr("Close Tab")) {
-                    if let desk { desk.closeTab(desk.note.path) }
-                }.keyboardShortcut("w", modifiers: [.command, .option])
-                Button(tr("Reopen Closed Tab")) { desk?.reopenTab() }
-                    .keyboardShortcut("t", modifiers: [.command, .shift])
-                Button(tr("Next Tab")) { desk?.cycleTab(1) }
-                    .keyboardShortcut(.tab, modifiers: .control)
-                Button(tr("Previous Tab")) { desk?.cycleTab(-1) }
-                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                item(.newTab)
+                item(.closeTab)
+                item(.reopenTab)
+                item(.nextTab)
+                item(.previousTab)
                 Divider()
             }.disabled(desk == nil)
             Group {
-                Button(tr("Open Today’s Note")) { desk?.openDailyNote() }
-                Button(Panel.bookmarks.title) { show(.bookmarks) }
-                Button(Panel.templates.title) { show(.templates) }.disabled(desk?.mode == .read)
-                Button(Panel.tags.title) { show(.tags) }
-                Button(Panel.graph.title) { show(.graph) }
-                Button(Panel.properties.title) { show(.properties) }
-                    #if os(macOS)
-                    .keyboardShortcut(";")
-                    #endif
-                Button(Panel.outline.title) { show(.outline) }
-                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                item(.daily)
+                item(.bookmarks)
+                item(.templates).disabled(desk?.mode == .read)
+                item(.tags)
+                item(.graph)
+                item(.properties)
+                item(.outline)
                 Divider()
             }.disabled(desk == nil)
             Group {
-                Button(tr("Back")) { desk?.back() }.keyboardShortcut("[")
-                Button(tr("Forward")) { desk?.forward() }.keyboardShortcut("]")
-                Button(tr("Insert Link")) { desk?.insertLink() }.keyboardShortcut("k")
-                Button(tr("Toggle Task or Follow Link")) { desk?.toggleOrFollow() }
-                    #if os(macOS)
-                    .keyboardShortcut(.return)
-                    #endif
-                Button(tr("Insert Task")) { desk?.format("tasks") }
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
-                Button(tr("Attach File…")) { desk?.chooseAttachment(.file) }
+                item(.back)
+                item(.forward)
+                item(.link)
+                item(.toggle)
+                item(.task)
+                item(.attach)
                 Divider()
-                Button(tr("Commands")) { show(.commands) }.keyboardShortcut("p")
-                Button(Panel.changes.title) { show(.changes) }
-                    .keyboardShortcut("p", modifiers: [.command, .shift])
-                Button(tr("Sync")) { desk?.syncNow() }.keyboardShortcut("r")
+            }.disabled(desk == nil)
+            Group {
+                item(.commands)
+                item(.changes)
+                item(.assistant)
+                item(.sync)
+                Divider()
             }.disabled(desk == nil)
             Group {
                 Button(tr("Indent")) { desk?.format("indent") }
@@ -182,10 +159,15 @@ struct WorkspaceCommands: Commands {
             }.disabled(desk == nil)
         }
     }
-    // A busy sheet disables its own buttons. A key equivalent must not replace it either.
-    @MainActor private func show(_ panel: Panel) {
-        guard let desk, !desk.busy else { return }
-        desk.present(panel)
+    @MainActor private func item(_ command: AppCommand) -> some View {
+        Button(tr(command.rawValue)) { run(command) }.keyboardShortcut(preferences.menuKey(command))
+    }
+    @MainActor private func run(_ command: AppCommand) {
+        if command == .newWindow { openWindow(id: "notes") }
+        #if os(macOS)
+        if command == .sidebar { toggleSidebar() }
+        #endif
+        desk?.run(command, preferences)
     }
     #if os(macOS)
     @MainActor private func toggleSidebar() {
@@ -202,10 +184,7 @@ struct Workspace: View {
     @EnvironmentObject private var preferences: EditorPreferences
     @SceneStorage("workspace.sidebarHidden") private var sidebarHidden: Bool?
     @SceneStorage("workspace.inspector") private var inspector = false
-    #if os(macOS)
-    @SceneStorage("workspace.splitPreview") private var splitPreview = false
-    @StateObject private var assistant = AssistantPanel()
-    #else
+    #if os(iOS)
     @StateObject private var store = Store()
     @Environment(\.horizontalSizeClass) private var size
     #endif
@@ -243,7 +222,7 @@ struct Workspace: View {
                     VStack(alignment: .leading) {
                         Button { desk.present(.vault) } label: {
                             HStack {
-                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.teal)
+                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.jade)
                                 Text(desk.core.name).font(.headline).lineLimit(1)
                                 Image(systemName: "chevron.down").font(.caption)
                             }
@@ -261,17 +240,10 @@ struct Workspace: View {
                 }
             }
         }
-        .tint(.teal)
-        #if os(macOS)
-        .onAppear {
-            desk.splitPreview = splitPreview
-            QuitDelegate.desks.add(desk)
-        }
-        .onDisappear { Task { await desk.keepBeforeClosing() } }
-        .onChange(of: desk.splitPreview) { _, value in splitPreview = value }
-        #else
-        .onChange(of: compact) { _, narrow in if narrow { desk.focusMode = false } }
+        .modifier(WindowState(desk: desk, wide: !compact))
+        #if os(iOS)
         .modifier(QuickEntryGate(desk: desk))
+        .background { ChangedKeys(desk: desk) }
         #endif
         .focusedSceneValue(\.desk, desk)
         .focusedSceneValue(\.sidebarVisibility, sidebar)
@@ -282,9 +254,8 @@ struct Workspace: View {
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
         .sheet(isPresented: Binding(get: { desk.panel != nil }, set: { if !$0 { desk.panel = nil } }),
                onDismiss: {
-                   #if os(macOS)
-                   if assistant.waitingForSheet { assistant.configure() }
-                   #endif
+                   desk.returnFocus()
+                   if desk.assistant.waitingForSheet { desk.configureAssistant() }
                    if let replace = desk.pendingFind {
                        desk.pendingFind = nil
                        desk.find(replace: replace)
@@ -345,130 +316,19 @@ struct Workspace: View {
 
     private var paper: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button { desk.present(.vault) } label: {
-                    Image(systemName: "square.stack.3d.up").frame(minWidth: 30, minHeight: 38)
-                }.accessibilityLabel(tr("Vaults"))
-                VStack(alignment: .leading, spacing: 3) {
-                    let named = !desk.note.version.isEmpty
-                    let title = Text(desk.note.path.isEmpty ? "Sanukite" : named ? desk.note.path : tr("New Note"))
-                        .font(.headline).lineLimit(1).truncationMode(.middle)
-                    if named {
-                        Button { desk.fileAction = .rename(VaultEntry(path: desk.note.path, kind: .note)) } label: { title }
-                            .help(tr("Rename…")).accessibilityHint(tr("Rename…"))
-                    } else { title }
-                    HStack(spacing: 8) {
-                        if desk.status != "New Note" { Text(tr(desk.status)).layoutPriority(1) }
-                        if let counts = desk.counts, counts.characters > 0 { Text(verbatim: counts.label) }
-                    }
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .sheet(item: $desk.fileAction) { FileActionEditor(desk: desk, action: $0) }
-                Spacer()
-                if !compact {
-                    Menu { FormatItems(desk: desk) } label: {
-                        Image(systemName: "textformat").frame(minWidth: 40, minHeight: 40)
-                    }
-                    .fixedSize()
-                    #if os(macOS)
-                    .menuStyle(.borderlessButton)
-                    #endif
-                    .disabled(!desk.editable)
-                    .accessibilityLabel(tr("Format")).help(tr("Format"))
-                    #if os(macOS)
-                    icon("paperclip", tr("Attach File…")) { desk.chooseAttachment(.file) }.disabled(!desk.editable)
-                    #else
-                    Menu { AttachItems(desk: desk) } label: {
-                        Image(systemName: "paperclip").frame(minWidth: 44, minHeight: 44)
-                    }
-                    .disabled(!desk.editable)
-                    .accessibilityLabel(tr("Attach"))
-                    #endif
-                    #if os(macOS)
-                    icon("rectangle.split.2x1", tr("Split View")) { desk.togglePreview() }
-                    #endif
-                    icon(desk.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                         tr("Focus Mode")) { desk.focusMode.toggle() }
-                }
-                Button(tr(desk.connection)) { desk.present(.sync) }.font(.footnote)
-                Button { desk.present(.commands) } label: {
-                    Image(systemName: "ellipsis.circle").frame(minWidth: 36, minHeight: 40)
-                }.accessibilityLabel(tr("Open Commands"))
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 7)
+            PaperHeader(desk: desk, compact: compact)
             Divider()
             if !desk.focusMode && desk.visibleTabs.count > 1 {
                 NoteTabs(desk: desk)
                 Divider()
             }
-            #if os(macOS)
-            VSplitView {
-                HSplitView {
-                    noteBody.frame(minWidth: 190)
-                    if desk.splitPreview && !desk.focusMode {
-                        Editor(desk: desk, preview: true, reading: desk.reading).frame(minWidth: 190)
-                            .modifier(FitTables(desk: desk))
-                    }
-                }.frame(minHeight: 180)
-                if assistant.root == desk.core.root {
-                    Assistant(core: desk.core, desk: desk, panel: assistant)
-                        .frame(height: desk.focusMode ? 0 : nil)
-                        .clipped().accessibilityHidden(desk.focusMode)
-                        .allowsHitTesting(!desk.focusMode)
-                }
-            }
-            .onChange(of: desk.core.root) { _, root in
-                if assistant.root != root { assistant.close() }
-            }
-            .onChange(of: desk.ready, initial: true) { _, ready in
-                if ready { assistant.attach(desk, to: preferences) }
-            }
-            #else
-            noteBody
-            #endif
+            PaperStage(desk: desk, assistant: desk.assistant, compact: compact)
             if desk.panel == nil { Notices(desk: desk) }
             Divider()
-            HStack {
-                icon("chevron.left", tr("Back")) { desk.back() }
-                if !compact || !desk.ahead.isEmpty {
-                    icon("chevron.right", tr("Forward")) { desk.forward() }.disabled(desk.ahead.isEmpty)
-                }
-                Spacer()
-                icon("magnifyingglass", tr("Search")) { desk.present(.library) }
-                Spacer()
-                Button { desk.go() } label: {
-                    Image(systemName: "plus").font(.headline).foregroundStyle(.white)
-                        .frame(width: 42, height: 36).background(Color.teal, in: Capsule())
-                }.accessibilityLabel(tr("New Note"))
-                Spacer()
-                icon("list.bullet.indent", tr("Outline and Links")) {
-                    if compact { desk.present(.outline) } else { inspector = desk.focusMode || !inspector }
-                    desk.focusMode = false
-                }
-                Spacer()
-                #if os(macOS)
-                icon("bubble.left.and.bubble.right", tr("AI Panel")) {
-                    if assistant.root == nil { assistant.root = desk.core.root }
-                    else if !desk.focusMode { assistant.close() }
-                    desk.focusMode = false
-                }
-                Spacer()
-                #endif
-                #if os(macOS)
-                SettingsLink {
-                    Image(systemName: "gearshape").frame(minWidth: 40, minHeight: 40)
-                }
-                .accessibilityLabel(tr("Settings")).help(tr("Settings"))
-                #else
-                icon("gearshape", tr("Settings")) { desk.present(.settings) }
-                #endif
+            PaperBar(desk: desk, compact: compact) {
+                if compact { desk.present(.outline) } else { inspector = desk.focusMode || !inspector }
+                desk.focusMode = false
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .buttonStyle(.plain)
-            .background(.bar)
         }
         #if os(iOS)
         .toolbar {
@@ -507,25 +367,6 @@ struct Workspace: View {
             }
         }
         #endif
-    }
-    private var noteBody: some View {
-        let reading = desk.mode == .read ? desk.reading : nil
-        return Editor(desk: desk)
-            .modifier(LinkDrop(desk: desk))
-            .modifier(FitTables(desk: desk))
-            .opacity(reading == nil ? 1 : 0)
-            .accessibilityHidden(reading != nil)
-            .allowsHitTesting(reading == nil)
-            .modifier(AttachPanels(desk: desk))
-            .overlay {
-                if let reading { Editor(desk: desk, reading: reading) }
-                else { LinkSuggestions(desk: desk) }
-            }
-    }
-
-    private func icon(_ image: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: image).frame(minWidth: 40, minHeight: 40) }
-            .accessibilityLabel(label).help(label)
     }
 }
 
@@ -576,7 +417,7 @@ struct Outline: View {
             }
         }
     }
-    private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary) }
+    private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.muted) }
 }
 
 private struct NewLinkPrompt: ViewModifier {
@@ -610,6 +451,9 @@ private struct DeletionPrompt: ViewModifier {
         } message: { item in
             if item.entry.kind == .folder {
                 Text(tr("Only empty folders can be deleted."))
+            } else if item.entry.kind == .attachment {
+                Text((desk.linked || desk.core.external ? tr("This file will also be deleted on synced devices.") + " " : "")
+                    + tr("It can be brought back only while the notice about it is there."))
             } else if !item.version.isEmpty && (desk.linked || desk.core.external) {
                 Text(tr("This note will also be deleted on synced devices."))
             }
@@ -677,13 +521,14 @@ struct Panels: View {
     @ViewBuilder private func content(_ panel: Panel) -> some View {
         switch panel {
         case .settings: EditorSettings(desk: desk)
-        case .library: Library(desk: desk)
+        case .library: Library(desk: desk, onSheet: true)
         case .tags: TagBrowser(desk: desk)
         case .graph: GraphView(desk: desk)
         case .properties: PropertyListView(desk: desk)
         case .pdf:
             if let pdf = desk.pdf { PdfReady(desk: desk, pdf: pdf) } else { ProgressView(tr("Exporting…")).padding(40) }
         case .shortcuts: ShortcutList()
+        case .assistant: Assistant(desk: desk, panel: desk.assistant, onSheet: true)
         case .noteOptions: NoteOptionsView(desk: desk).id(desk.panelSession)
         case .bookmarks, .templates: NotePicker(desk: desk, panel: panel)
         case .outline: Outline(desk: desk)
@@ -743,7 +588,7 @@ struct Panels: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: item.title).font(.body.weight(.medium))
                                 if let description = item.description, !description.isEmpty {
-                                    Text(verbatim: description).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(verbatim: description).font(.subheadline).foregroundStyle(.muted)
                                 }
                             }
                             .textSelection(.enabled)
@@ -861,7 +706,7 @@ struct Connection: View {
         Form {
             Section(desk.core.name) {
                 Text(tr(desk.connection))
-                if desk.linked, let failure = desk.syncFailure { Text(failure).foregroundStyle(.secondary) }
+                if desk.linked, let failure = desk.syncFailure { Text(failure).foregroundStyle(.muted) }
             }
             if desk.core.isScratch {
                 if desk.canReconnect { Button(tr("Reconnect Folder")) { desk.reconnect() } }
@@ -900,7 +745,7 @@ struct Connection: View {
                     if let origin {
                         Text(tr("Server: {0}", origin)).textSelection(.enabled)
                     } else if invalidInvite {
-                        Text(tr("Invalid invitation link.")).foregroundStyle(.red)
+                        Text(tr("Invalid invitation link.")).foregroundStyle(.danger)
                     }
                     SecureField(tr("PIN (if required)"), text: $desk.pairingPin)
                         #if os(iOS)

@@ -199,10 +199,12 @@ impl Ui {
             .connect_visible_notify(move |_| ui.refresh_mentions());
         let ui = self.clone();
         self.query.connect_changed(move |entry| {
-            ui.reset_results(Position::default());
             if entry.text().trim().is_empty() {
+                ui.reset_results(Position::default());
                 ui.show_filenames();
             } else {
+                // The rows stay until the next ones are there, so that nothing flickers.
+                ui.renew_results(Position::default());
                 ui.pager.queued.set(true);
             }
         });
@@ -215,7 +217,8 @@ impl Ui {
         });
         let ui = self.clone();
         self.query.connect_activate(move |_| {
-            if ui.paths.borrow().is_empty() && !ui.query.text().trim().is_empty() {
+            let waits = ui.pager.queued.get() || ui.search_id.borrow().is_some();
+            if (waits || ui.paths.borrow().is_empty()) && !ui.query.text().trim().is_empty() {
                 ui.activate_query.set(true);
                 if ui.search_id.borrow().is_none() {
                     ui.spawn(|ui| async move { ui.search().await });
@@ -285,6 +288,15 @@ impl Ui {
     }
 
     pub fn reset_results(&self, position: Position) {
+        self.renew_results(position);
+        self.pager.controls(t("Searching…"), true);
+        self.paths.borrow_mut().clear();
+        self.results.splice(0, self.results.n_items(), &[]);
+        self.pager.scroller.vadjustment().set_value(0.0);
+    }
+
+    /// Begins another search. What the last one found is still shown.
+    fn renew_results(&self, position: Position) {
         self.cancel_search(&self.search_id);
         self.pager.queued.set(false);
         self.pager.epoch.set(self.pager.epoch.get().wrapping_add(1));
@@ -293,13 +305,9 @@ impl Ui {
         self.pager
             .row
             .set_visible(!self.query.text().trim().is_empty());
-        self.pager.controls(t("Searching…"), true);
         self.activate_query.set(false);
         self.return_result.take();
         self.pager.hits.borrow_mut().clear();
-        self.paths.borrow_mut().clear();
-        self.results.splice(0, self.results.n_items(), &[]);
-        self.pager.scroller.vadjustment().set_value(0.0);
     }
 
     fn turn_page(&self, forward: bool) {
@@ -376,6 +384,19 @@ impl Ui {
         let _ = self
             .list
             .activate_action("list.scroll-to-item", Some(&index.to_variant()));
+        self.tell_result();
+    }
+    /// The keyboard stays in the field, so a screen reader is told what Enter would open.
+    fn tell_result(&self) {
+        if self.typing_a_search() {
+            let path = self.selected_path();
+            let name = path.as_deref().map(explorer::note_title);
+            notice::announce(&self.query, name.unwrap_or(t("No results")), false);
+        }
+    }
+    fn typing_a_search(&self) -> bool {
+        let now = gtk::prelude::GtkWindowExt::focus(&self.win);
+        now.is_some_and(|now| now.is_ancestor(&self.query))
     }
     fn open_result(&self) {
         let path = self
@@ -641,9 +662,8 @@ impl Ui {
             items.push([path, part("lead"), part("name"), part("tail")].join(FOUND));
         }
         self.say_empty(paths.is_empty().then_some(t("No note matches.")), false);
-        let selected = self
-            .selected_path()
-            .or_else(|| self.return_result.borrow().clone());
+        // The best result is the choice, unless someone comes back to another one.
+        let selected = self.return_result.borrow().clone();
         let count = paths.len();
         let more = response["next"].as_str().is_some_and(|s| !s.is_empty());
         let found = position.offset + count;
@@ -656,6 +676,7 @@ impl Ui {
             self.results.n_items(),
             &items.iter().map(String::as_str).collect::<Vec<_>>(),
         );
+        self.pager.scroller.vadjustment().set_value(0.0);
         if let Some(path) = selected {
             self.select_path(&path);
         } else if count > 0
@@ -663,6 +684,7 @@ impl Ui {
         {
             selection.set_selected(0);
         }
+        self.tell_result();
         self.pager.next.replace(
             response["next"]
                 .as_str()

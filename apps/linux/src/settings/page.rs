@@ -242,6 +242,24 @@ impl Form {
         button
     }
 
+    /// A row that only tells something.
+    fn fact(&self, title: &str, value: &str) {
+        self.row(title, &fact_label(value));
+    }
+
+    /// What a page is about, below its rows.
+    fn explain(&self, words: &str) {
+        let sections = self.sections.borrow();
+        let group = sections.last().and_then(|section| section.groups.last());
+        if let Some(group) = group {
+            let label = commands::message(words);
+            label.set_selectable(false);
+            label.set_max_width_chars(40);
+            label.add_css_class("explains");
+            group.append(&label);
+        }
+    }
+
     /// Closes the window first.
     fn leave_for(&self, title: &str, word: &str, command: &'static str) {
         let dialog = self.dialog.downgrade();
@@ -651,15 +669,52 @@ impl Form {
 
     fn others(self: &Rc<Self>) {
         self.section("sync", t("Sync"));
-        self.leave_for(t("Sync and conflicts"), t("Open"), "sync");
+        let state = {
+            let config = self.ui.config.borrow();
+            let status = self.ui.status.borrow();
+            match &config.peer {
+                Some(peer) => format!("{peer} · {status}"),
+                None if config.os_folder => status.clone(),
+                None => t("On this device").to_owned(),
+            }
+        };
+        let linked = self.ui.config.borrow().peer.is_some();
+        self.fact(t("Sync status"), &state);
+        self.leave_for(
+            t("Sync and conflicts"),
+            if linked { t("Open") } else { t("Set up sync") },
+            "sync",
+        );
+        self.explain(t(
+            "Notes and attachments sync both ways, including deletions. Conflicting versions are kept for review.",
+        ));
         self.section("ai", t("AI"));
+        let (provider, address) = self.ui.assistant.state();
+        self.fact(t("AI panel"), &provider);
         let parent = self.dialog.downgrade();
+        let shown = Rc::new(RefCell::new(None::<gtk::Label>));
+        let value = shown.clone();
         let connection = self.link(t("OpenAI-compatible API"), t("Connection…"), move |ui| {
             if let Some(parent) = parent.upgrade() {
-                ui.spawn(move |ui| async move { ui.edit_connection(&parent).await });
+                let value = value.clone();
+                ui.spawn(move |ui| async move {
+                    let result = ui.edit_connection(&parent).await;
+                    if let Some(value) = &*value.borrow() {
+                        value.set_text(&ui.assistant.state().1);
+                    }
+                    result
+                });
             }
         });
         connection.set_sensitive(!self.ui.sending.get());
+        if let Some(row) = connection.parent().and_downcast::<gtk::Box>() {
+            let value = fact_label(&address);
+            row.insert_child_after(&value, row.first_child().as_ref());
+            shown.replace(Some(value));
+        }
+        self.explain(t(
+            "The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.",
+        ));
         self.section("keys", t("Keyboard shortcuts"));
         self.ui.list_keys(self);
         self.section("help", t("Help"));
@@ -670,6 +725,15 @@ impl Form {
         self.leave_for(t("Manual"), t("Open in browser"), "help");
         self.leave_for(t("About Sanukite"), t("Show"), "about");
     }
+}
+
+fn fact_label(value: &str) -> gtk::Label {
+    let label = caption(value);
+    label.set_xalign(1.0);
+    label.set_max_width_chars(34);
+    label.set_tooltip_text((!value.is_empty()).then_some(value));
+    label.add_css_class("fact");
+    label
 }
 
 impl Ui {

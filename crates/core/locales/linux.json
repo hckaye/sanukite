@@ -371,6 +371,7 @@
   "Note {0}.md": "ノート {0}.md",
   "Notes": "ノート",
   "Notes ({0})": "ノート  {0}",
+  "Notes and attachments sync both ways, including deletions. Conflicting versions are kept for review.": "ノートと添付ファイルの変更・削除を双方向に同期します。競合した場合は両方を残します。",
   "Notes stay on your devices as Markdown files. Sync and AI are used only when you set them up.": "ノートは、Markdown のファイルとして端末に保存されます。同期と AI は、設定したときだけ使います。",
   "Notes: {0} · Links: {1}": "ノート {0}件・リンク {1}件",
   "Nothing to undo. Changes that you approve appear here.": "取り消せる変更はありません。承認した変更が、ここに並びます。",

@@ -150,6 +150,15 @@ fn choose(menu: &gtk::ListBox, row: &gtk::ListBoxRow) {
     }
 }
 
+/// The keyboard stays in the field, so a screen reader is told the choice.
+fn tell(row: &gtk::ListBoxRow, urgent: bool) {
+    if let Some(line) = row.child()
+        && let Some(label) = line.first_child().and_downcast::<gtk::Label>()
+    {
+        notice::announce(&label, &line.tooltip_text().unwrap_or_default(), urgent);
+    }
+}
+
 fn shown(menu: &gtk::ListBox) -> Vec<gtk::ListBoxRow> {
     let mut rows = vec![];
     let mut next = menu.row_at_index(0);
@@ -173,6 +182,9 @@ pub(crate) fn choose_best(menu: &gtk::ListBox, fits: impl Fn(i32) -> bool) {
     let best = rows.iter().find(|row| fits(row.index()));
     if let Some(row) = best.or(rows.first()) {
         choose(menu, row);
+        if menu.is_mapped() {
+            tell(row, false);
+        }
     }
 }
 
@@ -210,12 +222,7 @@ pub(crate) fn steer(query: &gtk::SearchEntry, menu: &gtk::ListBox) {
         };
         if let Some(row) = rows.get(next) {
             choose(&menu, row);
-            if let Some(line) = row.child()
-                && let Some(label) = line.first_child().and_downcast::<gtk::Label>()
-            {
-                // The keyboard stays in the field, so a screen reader is told.
-                notice::announce(&label, &line.tooltip_text().unwrap_or_default(), true);
-            }
+            tell(row, true);
         }
         glib::Propagation::Stop
     });

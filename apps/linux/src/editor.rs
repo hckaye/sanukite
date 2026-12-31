@@ -500,6 +500,10 @@ impl Ui {
             self.remember_location((!query.is_empty()).then(|| page.path.clone()));
         }
         self.return_result.take();
+        // The list shows the notes again. Alt+Left brings the search back.
+        if !same || !query.is_empty() {
+            self.query.set_text("");
+        }
         if heading.is_none() && query.is_empty() && matched.is_none() {
             if !same {
                 self.restore_tab(page);
@@ -1595,7 +1599,7 @@ impl Ui {
     }
     // The core ranks notes, aliases and headings of any note identically on every OS.
     async fn suggest(&self, generation: u64) -> Result<()> {
-        self.hide_suggestions();
+        // The candidates of the letters before stay until the next ones are there.
         let caret = self.text().cursor_position();
         let mut prior = self.text().iter_at_offset(caret);
         prior.backward_chars(140);
@@ -1603,12 +1607,14 @@ impl Ui {
             .text()
             .text(&prior, &self.text().iter_at_offset(caret), false);
         let Some((_, value)) = prefix.rsplit_once("[[") else {
+            self.hide_suggestions();
             return Ok(());
         };
         if self.mode.get() == Mode::Read
             || self.text().has_selection()
             || value.contains([']', '[', '\n', '|'])
         {
+            self.hide_suggestions();
             return Ok(());
         }
         let source = self.snapshot();
@@ -1624,8 +1630,10 @@ impl Ui {
             || self.text().has_selection()
             || self.mode.get() == Mode::Read
         {
+            // Another key asks again.
             return Ok(());
         }
+        self.completion.take();
         clear(&self.suggestions);
         let mut choices = Completion {
             generation,
@@ -1673,8 +1681,11 @@ impl Ui {
         }
         if let Some((first, _)) = choices.entries.first() {
             first.add_css_class("completion-active");
+            notice::announce(first, &choices.entries[0].1, false);
             self.completion.replace(Some(choices));
             self.place_suggestions();
+        } else {
+            self.candidates.popdown();
         }
         Ok(())
     }
@@ -1723,6 +1734,8 @@ impl Ui {
         choices.entries[choices.selected]
             .0
             .add_css_class("completion-active");
+        let (row, name) = &choices.entries[choices.selected];
+        notice::announce(row, name, true);
         true
     }
     // False when the text or the caret moved after the candidates were computed.
@@ -1765,8 +1778,12 @@ pub(crate) struct Completion {
 }
 
 impl Completion {
-    pub fn current(&self, ui: &Ui) -> bool {
+    /// Whether they are for the text as it is.
+    pub fn belongs(&self, ui: &Ui) -> bool {
         ui.generation.get() == self.generation
+    }
+    pub fn current(&self, ui: &Ui) -> bool {
+        self.belongs(ui)
             && ui.text().cursor_position() == self.caret
             && !ui.text().has_selection()
             && ui.can_edit()

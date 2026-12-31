@@ -161,7 +161,9 @@ impl Ui {
         let ui = self.clone();
         buffer.connect_cursor_position_notify(move |_| {
             // The candidates belong to one place of the caret in the editor.
-            let moved = ui.completion.borrow().as_ref().map(|c| !c.current(&ui));
+            // While someone types they are renewed.
+            let left = |c: &Completion| c.belongs(&ui) && !c.current(&ui);
+            let moved = ui.completion.borrow().as_ref().map(left);
             if moved == Some(true) {
                 ui.hide_suggestions();
             }

@@ -109,6 +109,8 @@ stacksidebar, stacksidebar scrolledwindow, stacksidebar list { background:transp
 stacksidebar row { border-radius:6px; padding:8px 12px; min-height:0; }
 .problem { color:@danger; }
 .preferences .group { background:@canvas; border:1px solid @rule; border-radius:8px; padding:8px 16px; }
+.preferences .fact, .preferences .explains { color:@muted; }
+.preferences .explains { font-size:13px; padding:4px 0 6px; }
 .preferences .sample { padding:8px 0; }
 .chat { padding:10px 17px; background:@panel; border-top:1px solid @rule; }
 .chat textview, .chat textview > text { background:transparent; }

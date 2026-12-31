@@ -246,6 +246,12 @@ impl Controls {
             .set_tooltip_text((!text.is_empty()).then_some(text));
     }
 
+    /// Who answers now, and the address of the API that was entered.
+    pub(crate) fn state(&self) -> (String, String) {
+        let name = self.provider.active_text().unwrap_or_default();
+        (name.to_string(), self.settings.borrow().endpoint.clone())
+    }
+
     pub(super) fn title(&self) -> String {
         let settings = self.settings.borrow();
         let title = self.provider.active_text().unwrap_or_default();

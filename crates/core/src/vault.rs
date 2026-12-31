@@ -581,7 +581,7 @@ impl Vault {
     }
     /// Saves a text over a version that another program or device wrote meanwhile, when both
     /// changed different lines of `base`. What the file held stays in the history.
-    fn save_merged(&self, path: &str, version: &str, base: &str, text: &str) -> Result<Value> {
+    pub fn save_merged(&self, path: &str, version: &str, base: &str, text: &str) -> Result<Value> {
         ensure!(note_path(path), crate::t("Select a Markdown file."));
         for _ in 0..3 {
             let now = self.read_note(path, false)?;
@@ -597,7 +597,15 @@ impl Vault {
             match self.save(path, found, &merged) {
                 // Written once more in between.
                 Err(_) if self.bytes(path)?.is_some_and(|b| hash(&b) != found) => (),
-                saved => return saved,
+                Err(error) => return Err(error),
+                Ok(saved) => {
+                    // The save that failed kept its text as a draft, which is part of the note now.
+                    self.db.execute(
+                        "DELETE FROM drafts WHERE path=? AND version=?",
+                        params![path, version],
+                    )?;
+                    return Ok(saved);
+                }
             }
         }
         bail!(crate::t("The file changed. Compare the two versions."))

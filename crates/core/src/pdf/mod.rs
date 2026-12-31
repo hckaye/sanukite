@@ -345,7 +345,7 @@ impl Flow {
         for line in lines(&mut self.book, &title, room, room) {
             self.put(line, left + 12.);
         }
-        let doc = markdown::layout_at(text, None);
+        let doc = laid_out(text, None);
         self.note(text, &doc, &Extras::default(), left + 12., false);
         self.close(usize::MAX, self.areas.len().saturating_sub(1));
     }
@@ -360,6 +360,15 @@ impl Flow {
         // How far the words of the last item at each depth stand from its marker.
         let mut hangs = [20_f32; 8];
         while start < source.len() {
+            // Lines that hold nothing but a comment leave no gap.
+            let after = doc.comments.partition_point(|c| c.start <= start);
+            if let Some(comment) = doc.comments[..after].last()
+                && comment.end > start
+                && source[..comment.end].ends_with('\n')
+            {
+                start = comment.end;
+                continue;
+            }
             let stop = source[start..]
                 .find('\n')
                 .map_or(source.len(), |n| start + n);
@@ -506,7 +515,7 @@ impl Flow {
                         .find(|h| h.start >= start && h.start < end)
                 {
                     self.marks.push(Mark {
-                        title: heading.title.clone(),
+                        title: heading.plain.clone(),
                         level: heading.level,
                         page: self.pages.len() - 1,
                         y: self.y,
@@ -566,6 +575,14 @@ impl Flow {
         }
         self.close(usize::MAX, floor);
     }
+}
+
+/// A note for paper, which has no comments.
+fn laid_out(text: &str, path: Option<&str>) -> Document {
+    let mut doc = markdown::layout_at(text, path);
+    doc.hidden.extend(doc.comments.iter().cloned());
+    doc.hidden.sort_by_key(|range| (range.start, range.end));
+    doc
 }
 
 /// The parts of one line of the source that are shown, without the delimiters.
@@ -685,7 +702,10 @@ impl Reader<'_> {
             while !self.text.is_char_boundary(end) {
                 end += 1;
             }
-            let value = self.text[at..end].replace('\t', "    ");
+            let mut value = self.text[at..end].replace('\t', "    ");
+            if spans.iter().any(|s| s.kind == "titlecase" && s.start == at) {
+                value[..1].make_ascii_uppercase();
+            }
             // The indentation of the source is not part of the line, except in code.
             let value = if shown.pieces.len() == shown.marker && !block && !marked {
                 value.trim_start().to_owned()
@@ -950,7 +970,7 @@ impl Vault {
                 field(&saved, "text")?
             }
         };
-        let doc = markdown::layout_at(source, Some(path));
+        let doc = laid_out(source, Some(path));
         let mut extras = Extras::default();
         let mut notes = vec![];
         for link in &doc.links {

@@ -6,7 +6,7 @@ use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
 /// Where the paragraph ends that a text begins with.
-fn blank(text: &str) -> Option<usize> {
+pub(super) fn blank(text: &str) -> Option<usize> {
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         if at > 0 && line.trim_matches([' ', '\t', '>', '\r', '\n']).is_empty() {
@@ -45,6 +45,7 @@ pub(super) struct Layout<'a> {
     // Where the words between two pairs of equals signs begin.
     mark: Option<usize>,
     properties: bool,
+    folds: Vec<super::Fold>,
 }
 
 impl<'a> Layout<'a> {
@@ -66,6 +67,7 @@ impl<'a> Layout<'a> {
             link: None,
             mark: None,
             properties: false,
+            folds: vec![],
         }
     }
 
@@ -160,7 +162,19 @@ impl<'a> Layout<'a> {
             before.len(),
             self.trimmed_end(range),
         );
+        let end = self.trimmed_end(range);
+        let next = |at: usize| self.text[at..].find('\n').map(|n| at + n + 1);
+        if let Some(sign) = self.text[close.clone()].strip_prefix(']')
+            && !sign.is_empty()
+            && let Some(start) = next(title.end).filter(|start| *start < end)
+        {
+            let closed = sign == "-";
+            let end = next(end).unwrap_or(self.text.len());
+            self.folds.push(super::Fold { start, end, closed });
+        }
         if title.is_empty() {
+            // The name of the kind begins with a capital letter where a client can show it so.
+            self.span("titlecase", name.start, name.end);
             self.hide(open.start, open.end);
             self.hide(close.start, close.end);
             title = name;
@@ -580,5 +594,7 @@ impl<'a> Layout<'a> {
         }
         doc.tables = self.tables;
         doc.math = self.math;
+        doc.folds = self.folds;
+        super::comments::apart(self.text, doc);
     }
 }

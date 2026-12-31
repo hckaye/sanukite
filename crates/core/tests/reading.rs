@@ -218,6 +218,68 @@ fn a_heading_has_a_plain_title_and_a_link_in_a_table_its_target() {
 }
 
 #[test]
+fn a_comment_is_left_out_of_what_is_read() {
+    let without = |text: &str| {
+        let doc = parse(text);
+        let mut out = text.to_owned();
+        for part in doc["comments"].as_array().unwrap().iter().rev() {
+            let place = |name: &str| part[name].as_u64().unwrap() as usize;
+            out.replace_range(place("start")..place("end"), "");
+        }
+        out
+    };
+    let text = "海 %%[[山]] **a**%% と\n\n%%\n# 題\n\n![[絵.png]]\n%%\n\n終 %%1\n\n2%%\n";
+    assert_eq!(without(text), "海  と\n\n終 %%1\n\n2%%\n");
+    assert_eq!(
+        spans(text, "comment"),
+        ["%%[[山]] **a**%%", "%%\n# 題\n\n![[絵.png]]\n%%"]
+    );
+    let doc = parse(text);
+    assert_eq!((&doc["links"], &doc["headings"]), (&json!([]), &json!([])));
+    assert_eq!(doc["hidden"], json!([]));
+    assert_eq!(without("a\n%%x%%\nb %%y%%"), "a\nb ");
+    assert_eq!(without("%%x%%\n\nb"), "b");
+    assert_eq!(without("- %%x%%\n> a\n> %%y%%\n> b\n"), "- \n> a\n> b\n");
+    for whole in [
+        "`%%a%%` $%%b%%$",
+        "```\n%%a%%\n```",
+        "---\na: '%%b%%'\n---\n",
+        "100%% と 5",
+        "[a](x%%y) [b](x%%y)",
+    ] {
+        assert_eq!(without(whole), whole);
+    }
+    let table = parse("| a %%b%% c | %%d |\n|--|--|\n");
+    assert_eq!(table["tables"][0]["rows"][0][0]["text"], "a  c");
+    assert_eq!(table["tables"][0]["rows"][0][1]["text"], "%%d");
+}
+
+#[test]
+fn a_callout_can_be_folded() {
+    let text = "> [!warning]- 注意\n> 本文\n> > [!tip]+\n> > 中\n\n> [!note] 題\n> a\n\n> [!faq]-\n\n> [!faq]- b\n> c";
+    let folds = parse(text)["folds"].clone();
+    let folds: Vec<_> = folds
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fold| {
+            let place = |name: &str| fold[name].as_u64().unwrap() as usize;
+            let body = &text[place("start")..place("end")];
+            (body, fold["closed"].as_bool().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        folds,
+        [
+            ("> 本文\n> > [!tip]+\n> > 中\n", true),
+            ("> > 中\n", false),
+            ("> c", true)
+        ]
+    );
+    assert_eq!(spans(text, "titlecase"), ["tip", "faq"]);
+}
+
+#[test]
 fn properties_have_names() {
     let text = "---\ntags: [海]\ndate: 2026-01-01T09:00\nlist:\n  - a: b\n# c: d\n---\n本文: x\n";
     assert_eq!(spans(text, "property"), ["tags", "date", "list"]);
@@ -242,7 +304,8 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
     let pieces = [
         "- ", "1. ", "> ", "  ", "\t", "\n", "\n\n", "#", " ", "**", "*", "~~", "`", "```", "|",
         "---", "|--|", "[[", "]]", "[^1]", "[^1]:", "[", "](a.md)", "![", "日本", "é", "🗻", "[ ]",
-        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x", "==",
+        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x", "==", "%%",
+        "> [!a]- ", "\n> ",
     ];
     let mut seed = 7u64;
     for _ in 0..30_000 {
@@ -257,6 +320,19 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
             bits ^= seed.rotate_left(31) >> 20;
         }
         read(&text);
+        let doc = parse(&text);
+        for part in ["comments", "folds"].map(|name| doc[name].as_array().unwrap()) {
+            let mut last = 0;
+            for range in part {
+                let place = |name: &str| range[name].as_u64().unwrap() as usize;
+                assert!(
+                    text.get(place("start")..place("end"))
+                        .is_some_and(|t| !t.is_empty())
+                );
+                assert!(place("start") >= last, "{range} in {text:?}");
+                last = place("start");
+            }
+        }
         for table in parse(&text)["tables"].as_array().unwrap() {
             let columns = table["align"].as_array().unwrap().len();
             for row in table["rows"].as_array().unwrap() {

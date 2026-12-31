@@ -357,7 +357,10 @@ impl Ui {
             Some(i) => {
                 if selection.selected() != i as u32 {
                     selection.set_selected(i as u32);
-                    self.show_selected();
+                    // New rows have no height until they are laid out, and a list that is
+                    // told to scroll before that moves although the row is in sight.
+                    let ui = self.clone();
+                    glib::idle_add_local_once(move || ui.show_selected());
                 }
             }
             // A note without a name, or one in a closed folder, has no row to mark.

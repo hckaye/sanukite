@@ -78,6 +78,14 @@ impl Form {
         row
     }
 
+    /// Finds the last row by these words too.
+    pub fn also(&self, words: &str) {
+        let mut sections = self.sections.borrow_mut();
+        if let Some((name, _)) = sections.last_mut().and_then(|s| s.rows.last_mut()) {
+            *name = format!("{name} {}", words.to_lowercase());
+        }
+    }
+
     /// A row with an arrow that takes the control back to its default while it differs.
     pub fn setting<T: IsA<gtk::Widget> + Clone>(
         self: &Rc<Self>,
@@ -652,8 +660,13 @@ impl Form {
             }
         });
         connection.set_sensitive(!self.ui.sending.get());
+        self.section("keys", t("Keyboard shortcuts"));
+        self.ui.list_keys(self);
         self.section("help", t("Help"));
-        self.leave_for(t("Keyboard shortcuts"), t("Show"), "shortcuts");
+        let pages = self.pages.clone();
+        self.link(t("Keyboard shortcuts"), t("Show"), move |_| {
+            pages.set_visible_child_name("keys");
+        });
         self.leave_for(t("Manual"), t("Open in browser"), "help");
         self.leave_for(t("About Sanukite"), t("Show"), "about");
     }
@@ -730,6 +743,9 @@ impl Ui {
             let title = t("Reset the settings?");
             let answer = self.ask_in(&dialog, title, &question, t("Reset"), "");
             if answer.await == gtk::ResponseType::Accept {
+                // One that was exchanged could not go back while the other one has its keys.
+                self.usual_keys();
+                form.prefer(|_| ());
                 let restores = form.restores.borrow().clone();
                 for restore in restores {
                     restore();

@@ -1,7 +1,8 @@
 use super::*;
 use base64::Engine;
 
-const COMMANDS: &[(&str, &str, &str)] = &[
+/// What a command is called, its name in the program and the keys it comes with.
+pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("new", "New note", "<Ctrl>n"),
     ("new-folder", "New folder", "<Ctrl><Shift>n"),
     ("daily-note", "Open today's note", ""),
@@ -91,96 +92,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("about", "About Sanukite", ""),
 ];
 
-/// The keys of a command as the rest of the window writes them: Ctrl+Shift+O for
-/// `<Ctrl><Shift>o` and Alt+← for `<Alt>Left`, which are the forms GTK takes them in.
-fn key_label(keys: &str) -> String {
-    let Some(end) = keys.rfind('>') else {
-        return keys.to_owned();
-    };
-    let (modifiers, key) = keys.split_at(end + 1);
-    let key = match key {
-        "grave" => "`".to_owned(),
-        "comma" => ",".to_owned(),
-        "semicolon" => ";".to_owned(),
-        "plus" => "+".to_owned(),
-        "minus" => "−".to_owned(),
-        "slash" => "/".to_owned(),
-        "Page_Up" => "Page Up".to_owned(),
-        "Page_Down" => "Page Down".to_owned(),
-        "Left" => "←".to_owned(),
-        "Right" => "→".to_owned(),
-        key if key.chars().count() == 1 => key.to_uppercase(),
-        key => key.to_owned(),
-    };
-    format!("{}{key}", modifiers.replace('<', "").replace('>', "+"))
-}
-
-/// Every command that has keys, and the keys that belong to no command.
-pub(crate) fn shortcuts() -> Vec<(String, String)> {
-    let commands = COMMANDS
-        .iter()
-        .filter(|(_, _, keys)| !keys.is_empty())
-        .map(|&(_, name, keys)| (t(name).to_owned(), key_label(keys)));
-    let others = [
-        (t("Open a tab by its place"), "Ctrl+1 – Ctrl+8"),
-        (t("Last tab"), "Ctrl+9"),
-        (t("Toggle a task or follow a link"), "Ctrl+Enter"),
-        (t("Indent a list item"), "Tab"),
-        (t("Outdent a list item"), "Shift+Tab"),
-        (t("Menu of a note or folder"), "Shift+F10"),
-    ];
-    commands
-        .chain(others.map(|(name, keys)| (name.to_owned(), keys.to_owned())))
-        .collect()
-}
-
-// With Shift, a digit gives another character on every layout, and GTK does not find a shortcut
-// with the digit then. The key itself says which one it is.
-fn list_key(display: &gdk::Display, code: u32) -> Option<&'static str> {
-    display
-        .map_keycode(code)?
-        .into_iter()
-        .filter(|(place, _)| place.level() == 0)
-        .find_map(|(_, key)| match key {
-            gdk::Key::_7 => Some("numbers"),
-            gdk::Key::_8 => Some("bullets"),
-            gdk::Key::_9 => Some("tasks"),
-            _ => None,
-        })
-}
-
 impl Ui {
-    pub fn install_commands(&self, app: &gtk::Application) {
-        // GTK otherwise uses Ctrl+Tab to move focus between groups of controls.
-        let tabs = gtk::EventControllerKey::new();
-        tabs.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let ui = self.clone();
-        tabs.connect_key_pressed(move |keys, key, code, modifiers| {
-            let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
-            if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
-                && modifiers - gdk::ModifierType::SHIFT_MASK == gdk::ModifierType::CONTROL_MASK
-            {
-                ui.dispatch(if modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-                    "previous-tab"
-                } else {
-                    "next-tab"
-                });
-                glib::Propagation::Stop
-            } else if modifiers == gdk::ModifierType::CONTROL_MASK
-                && let Some(number @ 1..=9) = key.to_unicode().and_then(|c| c.to_digit(10))
-            {
-                ui.go_to_tab(number as usize);
-                glib::Propagation::Stop
-            } else if modifiers == gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK
-                && let Some(list) = keys.widget().and_then(|w| list_key(&w.display(), code))
-            {
-                ui.dispatch(list);
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-        self.win.add_controller(tabs);
+    pub fn install_commands(&self) {
         self.wire_text_size();
         let sort = gio::SimpleAction::new_stateful(
             "sort",
@@ -200,24 +113,13 @@ impl Ui {
             });
         });
         self.win.add_action(&sort);
-        for &(name, _, keys) in COMMANDS {
+        for &(name, ..) in COMMANDS {
             let action = gio::SimpleAction::new(name, None);
             let ui = self.clone();
             action.connect_activate(move |_, _| ui.dispatch(name));
             self.win.add_action(&action);
-            if !keys.is_empty() {
-                // The plus is on the key of the equals sign on many keyboards, and the block of
-                // digits has keys of its own.
-                let more: &[&str] = match name {
-                    "larger" => &["<Ctrl>equal", "<Ctrl>KP_Add"],
-                    "smaller" => &["<Ctrl>KP_Subtract"],
-                    "default-size" => &["<Ctrl>KP_0"],
-                    _ => &[],
-                };
-                let keys: Vec<_> = [keys].iter().chain(more).copied().collect();
-                app.set_accels_for_action(&format!("win.{name}"), &keys);
-            }
         }
+        self.wire_keys();
     }
     pub fn dispatch(&self, name: &'static str) {
         if self.composing.get() {
@@ -344,10 +246,9 @@ impl Ui {
             }
             // Opening the queue should not commit an unrelated, unfinished edit.
             "help" => self.open_manual(),
-            "shortcuts" => self.spawn(|ui| async move {
-                ui.show_shortcuts().await;
-                Ok(())
-            }),
+            "shortcuts" if !self.busy.get() => {
+                self.spawn(|ui| async move { ui.preferences_dialog("keys").await })
+            }
             "about" => self.spawn(|ui| async move { ui.show_about().await }),
             "changes" | "undo" => self.lock_editor(false, move |ui| async move {
                 ui.review_changes(name == "undo", None).await
@@ -387,18 +288,22 @@ impl Ui {
                 ui.refresh().await
             }),
             "commands" => self.spawn(|ui| async move {
+                let keys = ui.key_names();
                 if let Some(i) = ui
                     .pick(
                         t("Commands"),
                         COMMANDS
                             .iter()
-                            .map(|&(id, name, key)| {
+                            .map(|&(id, name, _)| {
                                 let title = if id == "bookmark" {
                                     ui.bookmark_label(&ui.page.borrow().path)
                                 } else {
                                     t(name)
                                 };
-                                format!("{title}    {}", key_label(key))
+                                match keys.get(id) {
+                                    Some(keys) => format!("{title}    {keys}"),
+                                    None => title.to_owned(),
+                                }
                             })
                             .collect(),
                     )

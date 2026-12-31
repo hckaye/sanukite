@@ -30,6 +30,7 @@ mod graph;
 mod help;
 mod history;
 mod icons;
+mod keys;
 mod look;
 mod managed;
 mod measure;

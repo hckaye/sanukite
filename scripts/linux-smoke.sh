@@ -768,7 +768,7 @@ await test -d editor/books
 await focused '^first\.md .*Sanukite'
 sleep 1
 xdotool key F2
-await focused '^Rename or move$'
+await focused '^Rename$'
 sleep 1
 xdotool key ctrl+a
 xdotool type --delay 60 books/first
@@ -815,11 +815,23 @@ setting() {
     xdotool key Escape
     await focused 'Sanukite$'
 }
-kept() { grep -Eq "$1" data/sanukite/desktop.json; }
+kept() { grep -Fq "$1" data/sanukite/desktop.json; }
 setting 'character count' space
 await kept '"show_count":false'
 setting 'character count' Tab space
 await kept '"show_count":true'
+echo 'Changing the keys of a command, being told of a clash, and taking them back'
+setting 'suggested changes' space ctrl+b
+if kept '"changes":'; then echo 'Two commands got the same keys'; exit 1; fi
+setting 'suggested changes' space ctrl+shift+5
+await kept '"changes":"<Ctrl><Shift>5"'
+xdotool key ctrl+shift+5
+await focused '^Suggested changes$'
+sleep 1
+xdotool key Escape
+await focused 'Sanukite$'
+setting 'suggested changes' Tab space
+await kept '"keys":{}'
 setting 'auto-save' space Down Down Return
 await kept '"save_delay":1000'
 setting 'auto-save' Tab space
@@ -829,7 +841,7 @@ await kept '"new_note_in_folder":true'
 setting 'new note location' space Up Return
 await kept '"new_note_in_folder":false'
 palette graph Commands
-await focused '^Graph view$'
+await focused '^Graph$'
 sleep 2
 xdotool type --delay 70 first
 sleep 1
@@ -1297,7 +1309,7 @@ last_button() {
 client=$!
 await focused 'Sanukite'
 sleep 2
-palette 同期先
+palette 同期と
 await focused '^同期先$'
 xdotool type --delay 50 Server
 sleep 1
@@ -1350,7 +1362,7 @@ await cmp -s replica/later.md paired/later.md
 echo 'Holding a file that another program removed, then deleting it once the person confirms'
 rm paired/later.md
 sync_status() {
-    palette 同期先
+    palette 同期と
     await focused '^同期の状態$'
     sleep 1
 }
@@ -1487,7 +1499,7 @@ if [ -n "${SANUKITE_CAMERA:-}" ]; then
     client=$!
     await focused 'Sanukite'
     sleep 2
-    palette 同期先
+    palette 同期と
     await focused '^同期先$'
     xdotool type --delay 50 Server
     sleep 1

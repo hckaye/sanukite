@@ -97,6 +97,8 @@ pub(crate) struct Desktop {
     pub edit_mode: Cell<Mode>,
     pub mode_button: gtk::MenuButton,
     pub close: Cell<bool>,
+    pub tips: RefCell<Vec<(gtk::Widget, &'static str)>>,
+    pub early_keys: RefCell<std::collections::HashMap<keys::Chord, &'static str>>,
     /// The program starts again after it has ended.
     pub restart: Cell<bool>,
     pub debounce: RefCell<Option<glib::SourceId>>,
@@ -723,6 +725,8 @@ pub(crate) fn start(app: &gtk::Application) {
         edit_mode: Cell::new(Mode::Live),
         mode_button: mode,
         close: Default::default(),
+        tips: Default::default(),
+        early_keys: Default::default(),
         restart: Default::default(),
         debounce: Default::default(),
         monitor: Default::default(),
@@ -793,7 +797,7 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire_find();
     ui.apply_preferences();
     ui.wire_agent();
-    ui.install_commands(app);
+    ui.install_commands();
     let view = ui.clone();
     let mut last = std::time::Instant::now();
     glib::timeout_add_local(Duration::from_secs(10), move || {
@@ -834,6 +838,11 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&task, "tasks");
     ui.wire(&ai, "agent");
     ui.wire(&ui.state, "sync");
+    ui.tip(&ui.mode_button, "mode");
+    // The words come with the usual keys.
+    if !ui.preferences.borrow().keys.is_empty() {
+        ui.tell_keys();
+    }
     for (label, name) in [
         (t("New note"), "new"),
         (t("Open folder…"), "open-folder"),
@@ -930,7 +939,12 @@ impl Ui {
         }
         self.folded.set(folded);
     }
+    /// The tip of this one names the keys of a command, whichever they are.
+    pub fn tip(&self, widget: &impl IsA<gtk::Widget>, name: &'static str) {
+        self.tips.borrow_mut().push((widget.clone().upcast(), name));
+    }
     pub fn wire(&self, b: &gtk::Button, name: &'static str) {
+        self.tip(b, name);
         let ui = self.clone();
         b.connect_clicked(move |_| ui.dispatch(name));
     }

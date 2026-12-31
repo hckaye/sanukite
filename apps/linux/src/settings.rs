@@ -1,6 +1,10 @@
 use super::*;
 
 mod page;
+pub(crate) use page::Form;
+
+/// The keys that someone chose, by the name of the command. Empty ones were taken away.
+pub(crate) type Keys = std::collections::BTreeMap<String, String>;
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +35,7 @@ pub(crate) struct Preferences {
     readable: bool,
     pub continue_lists: bool,
     pub sidebar_widths: [i32; 2],
+    pub keys: Keys,
     /// What the desktop said last, for the first frame of the next start.
     pub desktop: look::Desktop,
 }
@@ -53,6 +58,7 @@ impl Default for Preferences {
             readable: false,
             continue_lists: true,
             sidebar_widths: [246, 220],
+            keys: Keys::new(),
             desktop: Default::default(),
         }
     }

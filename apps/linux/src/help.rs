@@ -1,4 +1,4 @@
-//! The keyboard shortcuts, the manual, and what the program is made of.
+//! The manual, and what the program is made of.
 use super::*;
 use commands::{message, viewer};
 
@@ -6,52 +6,6 @@ const MANUAL: &str = "https://github.com/hckaye/sanukite/blob/main/docs/linux.md
 const NOTICES: &str = "THIRD-PARTY-NOTICES.txt";
 
 impl Ui {
-    pub async fn show_shortcuts(&self) {
-        let layout = gtk::Box::new(Vertical, 8);
-        let filter = named(gtk::SearchEntry::new(), t("Search shortcuts"));
-        filter.set_placeholder_text(Some(t("Search shortcuts")));
-        layout.append(&filter);
-        let list = gtk::ListBox::new();
-        list.set_selection_mode(gtk::SelectionMode::None);
-        list.add_css_class("shortcuts");
-        speak_as(&list, t("Keyboard shortcuts"));
-        let mut names = vec![];
-        for (name, keys) in commands::shortcuts() {
-            let row = gtk::Box::new(Horizontal, 12);
-            let title = caption(&name);
-            title.set_hexpand(true);
-            title.set_wrap(true);
-            row.append(&title);
-            let shown = caption(&keys);
-            shown.add_css_class("keys");
-            row.append(&shown);
-            list.append(&row);
-            names.push(format!("{name} {keys}").to_lowercase());
-        }
-        let query = filter.clone();
-        list.set_filter_func(move |row| {
-            let query = query.text().trim().to_lowercase();
-            names
-                .get(row.index() as usize)
-                .is_some_and(|name| query.split_whitespace().all(|word| name.contains(word)))
-        });
-        let shown = list.downgrade();
-        filter.connect_search_changed(move |_| {
-            if let Some(list) = shown.upgrade() {
-                list.invalidate_filter();
-            }
-        });
-        let area = scroll(&list);
-        area.set_vexpand(true);
-        layout.append(&area);
-        let dialog = self.dialog(t("Keyboard shortcuts"), &layout);
-        dialog.set_default_size(560, 620);
-        commands::dismiss_filter(&dialog, &filter);
-        dialog.add_button(t("Close"), gtk::ResponseType::Close);
-        dialog.run_future().await;
-        dialog.close();
-    }
-
     pub fn open_manual(&self) {
         self.open_web(MANUAL);
     }
@@ -92,7 +46,7 @@ impl Ui {
         let answer = dialog.run_future().await;
         dialog.close();
         match answer {
-            gtk::ResponseType::Help => self.show_shortcuts().await,
+            gtk::ResponseType::Help => self.dispatch("shortcuts"),
             gtk::ResponseType::Apply => {
                 let text = gio::spawn_blocking(notices).await.ok().flatten();
                 let text = text.unwrap_or_else(|| {

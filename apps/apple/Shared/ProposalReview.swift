@@ -162,7 +162,7 @@ struct ProposalReview: View {
                     }
                 } header: {
                     HStack {
-                        Text(verbatim: source).lineLimit(2).truncationMode(.middle)
+                        Text(verbatim: Source.author(source)).lineLimit(2).truncationMode(.middle)
                         Spacer()
                         Button(list.hasAll(of: source) ? tr("Deselect All") : tr("Select All")) { list.turnAll(of: source) }
                             .disabled(locked || list.waiting(of: source).isEmpty)

@@ -79,6 +79,20 @@ public sealed partial class Workspace
             Check(Snapshot() == longText && Source() == longText, "Undo invalidates delayed render and save snapshot");
             session.Tabs.Remove(original.Path);
             LoadNote(Blank());
+            var place = current!.Path;
+            Insert("買い物");
+            await Task.Yield();
+            await Save(finished: false);
+            Check(dirty && current!.Path == place && !(await vault.Call<string[]>("list")).Contains(place) &&
+                (await vault.Call<Revision[]>("drafts")).Any(d => d.Path == place && d.Text == "買い物"),
+                "An unfinished first line stays a draft");
+            Insert("\n");
+            await Task.Yield();
+            await Save(finished: false);
+            Check(!dirty && current!.Path == "買い物.md" && !session.Tabs.Contains(place), "A line break names the note");
+            await vault.Run("delete", new() { ["path"] = current.Path, ["version"] = current.Version });
+            session.Tabs.Remove(current.Path);
+            LoadNote(Blank());
             string sample = "# 会議 🌸\n\n・ 資料\n・ 目標\n\n[[次回]]\n";
             Check(Source() == "", "Empty RichEditBox text");
             Insert(sample);
@@ -87,6 +101,7 @@ public sealed partial class Workspace
             Check(dirty, "TextChanging");
             await Save();
             var note = current!;
+            Check(note.Path == "会議 🌸.md" && session.Tabs.Contains(note.Path), "The first line names a new note");
             Check((await vault.Read(note.Path)).Text == sample, "Save round trip");
             await Open(note.Path, query: "資料");
             await ReturnToPrevious();

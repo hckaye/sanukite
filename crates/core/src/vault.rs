@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 pub(crate) mod erase;
 mod export;
 mod folders;
+mod naming;
 mod place;
 mod shortcuts;
 mod typing;
@@ -221,6 +222,8 @@ impl Vault {
             let _lock = v.lock()?;
             v.recover()?;
         }
+        // The text stays a draft when it cannot become a file now, as in a folder without access.
+        let _ = v.finish_left_behind();
         Ok(v)
     }
     pub fn lock(&self) -> Result<File> {
@@ -545,6 +548,9 @@ impl Vault {
             crate::t("The note contains invalid characters.")
         );
         let _guard = self.lock()?;
+        self.save_locked(path, version, text)
+    }
+    fn save_locked(&self, path: &str, version: &str, text: &str) -> Result<Value> {
         if version.is_empty() && text.is_empty() {
             // Creating a file from the tree must not replace an unsaved draft
             // or leave an empty draft behind when the name is already taken.
@@ -746,9 +752,13 @@ impl Vault {
             "eraseWarning" => self.erase_warning(p()?),
             "eraseMissing" => self.erase_missing(p()?, version()?),
             "save" => self.save(p()?, version()?, field(r, "text")?),
+            "saveNew" => self.save_new(p()?, field(r, "text")?, r["finished"] == true),
             "draft" => {
                 let _lock = self.lock()?;
-                self.draft(p()?, version()?, field(r, "text")?)?;
+                match version()? {
+                    "" => self.draft_new(p()?, field(r, "text")?)?,
+                    version => self.draft(p()?, version, field(r, "text")?)?,
+                }
                 Ok(Value::Null)
             }
             "drafts" => {

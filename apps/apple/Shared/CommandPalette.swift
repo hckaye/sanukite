@@ -181,7 +181,7 @@ struct CommandPalette: View {
             }
         }
         .onAppear {
-            rename = desk.note.path
+            rename = desk.note.version.isEmpty ? "" : desk.note.path
             #if os(macOS)
             plugins = Plugin.installed(for: desk.core)
             #endif

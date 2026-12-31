@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextRange
@@ -86,9 +88,7 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
     }
     if (action == FileAction.MOVE) {
         val choices = remember(d.folderPaths, entry) {
-            (listOf("") + d.folderPaths).filter { folder ->
-                folder != parent && (!entry.folder || folder != entry.path && !folder.startsWith(entry.path + "/"))
-            }
+            (listOf("") + d.folderPaths).filter { movable(entry, it) }
         }
         PathPicker(tr("Move “{0}”", entry.name), choices, tr("Vault root"), close) { folder ->
             d.rename(childPath(folder, entry.name), entry.path, entry.folder)
@@ -181,6 +181,8 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
                 onClick = { close(); d.toggleBookmark(entry.path) })
             action(FileAction.DUPLICATE)
             DropdownMenuItem(text = { Text(tr("Export as PDF…")) }, onClick = { close(); d.exportPdf(entry.path) })
+            DropdownMenuItem(text = { Text(tr("Share text…")) }, onClick = { close(); d.shareText(entry.path) })
+            DropdownMenuItem(text = { Text(tr("Share file…")) }, onClick = { close(); d.shareFile(entry.path) })
             DropdownMenuItem(text = { Text(tr("Copy link")) },
                 onClick = { copy(linkTo(entry.path)) })
         }
@@ -196,18 +198,21 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
 }
 
 @Composable
-private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boolean,
+private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boolean, moving: Boolean, target: Boolean,
                      open: () -> Unit, request: (FileAction) -> Unit) {
     val color = MaterialTheme.colorScheme
     val selected = if (searching) suggested else !entry.folder && d.note.path == entry.path
     val collapsed = entry.path in d.collapsedFolders
     val depth = if (searching) 0 else entry.path.count { it == '/' }.coerceAtMost(5)
     var menu by remember(entry.path) { mutableStateOf(false) }
+    // The finger that opened the menu went on to move something.
+    LaunchedEffect(moving) { if (moving) menu = false }
     val label = tr("Options for {0}", entry.name)
     val state = if (collapsed) tr("Collapsed") else tr("Expanded")
     val click = if (entry.folder) ({ d.toggleFolder(entry.path) }) else open
     Row(Modifier.fillMaxWidth()
-        .background(if (selected) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
+        .background(if (selected || target) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
+        .then(if (target) Modifier.border(2.dp, color.primary, MaterialTheme.shapes.small) else Modifier)
         .heightIn(min = 48.dp).padding(start = (depth * 14).dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 48.dp)
             .opensMenu(entry.path) { menu = true }
@@ -238,6 +243,50 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
         }
     }
 }
+
+/** A note or a folder on its way to another folder of the list. */
+private class Moving(val entry: Entry) {
+    /** The height of the pointer in the list. */
+    var at by mutableFloatStateOf(0f)
+    /** Where it goes when the pointer lets go now. Null leaves it where it is. */
+    var folder by mutableStateOf<String?>(null)
+}
+
+/** A long press and then a movement, or a mouse alone, takes a row of the list along. A finger that moves at once
+ *  scrolls, and one that only presses opens the menu. */
+private fun Modifier.movesRows(list: LazyListState, take: (Int) -> Boolean, move: (Float) -> Unit, drop: (Boolean) -> Unit) = pointerInput(list) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val row = list.rowAt(down.position.y) ?: return@awaitEachGesture
+        suspend fun AwaitPointerEventScope.next() = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+        fun away(change: PointerInputChange) = (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+        if (down.type == PointerType.Mouse) {
+            if (!currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+        } else {
+            val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                do { val change = next() } while (change != null && change.pressed && !away(change))
+                true
+            }
+            if (ended != null) return@awaitEachGesture
+        }
+        var moving = false
+        var dropped = false
+        try {
+            while (true) {
+                val change = next() ?: break
+                if (!moving && away(change)) {
+                    if (!take(row)) break
+                    moving = true
+                }
+                // Neither the list nor the row takes this for a gesture of its own.
+                if (moving) { change.consume(); move(change.position.y) }
+                if (!change.pressed) { dropped = moving; break }
+            }
+        } finally { if (moving) drop(dropped) }
+    }
+}
+private fun LazyListState.rowAt(y: Float) =
+    layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
 
 @Composable
 internal fun ResultField(label: String, value: String, change: (String) -> Unit, focus: FocusRequester,
@@ -387,10 +436,49 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         }
     }
     if (!searching && d.emptyVault) EmptyVault(d)
-    LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list) {
-        items(rows, key = { it.path }) { row ->
-            EntryRow(d, row, searching, suggested = searching && rows.getOrNull(selected) == row,
-                open = { choose(row) }, request = { d.asking = row to it })
+    // The gesture below keeps its first look at this, so it stays the same one for every vault.
+    var moving by remember { mutableStateOf<Moving?>(null) }
+    val shown by rememberUpdatedState(rows)
+    val still by rememberUpdatedState(searching || d.external)
+    /** The folder under the pointer, or the one that the note under it is in. Below the list it is the vault itself. */
+    fun aim(load: Moving) {
+        val under = list.rowAt(load.at)?.let { shown.getOrNull(it) }
+        val folder = if (under == null) "" else if (under.folder) under.path else under.parent
+        load.folder = folder.takeIf { movable(load.entry, it) }
+    }
+    val edge = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(moving) {
+        val load = moving ?: return@LaunchedEffect
+        // Near an edge the list goes on by itself.
+        while (true) {
+            withFrameNanos { }
+            val step = if (load.at < edge) -edge / 6 else if (load.at > list.layoutInfo.viewportSize.height - edge) edge / 6 else 0f
+            if (step != 0f && list.scrollBy(step) != 0f) aim(load)
+        }
+    }
+    Box(Modifier.fillMaxSize().padding(top = 8.dp)) {
+        LazyColumn(Modifier.fillMaxSize().movesRows(list, take = { index ->
+            val entry = shown.getOrNull(index)
+            if (still || d.busy || entry == null) false else { moving = Moving(entry); true }
+        }, move = { y -> moving?.let { it.at = y; aim(it) } }, drop = { dropped ->
+            val load = moving
+            moving = null
+            val folder = load?.folder
+            if (dropped && folder != null) d.rename(childPath(folder, load.entry.name), load.entry.path, load.entry.folder)
+        }), state = list) {
+            items(rows, key = { it.path }) { row ->
+                EntryRow(d, row, searching, suggested = searching && rows.getOrNull(selected) == row,
+                    moving = moving != null, target = row.folder && moving?.folder == row.path,
+                    open = { choose(row) }, request = { d.asking = row to it })
+            }
+        }
+        moving?.let { load ->
+            val folder = load.folder
+            Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp), shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primary) {
+                Text(if (folder == null) load.entry.title else tr("Move to {0}", folder.ifEmpty { tr("Vault root") }),
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

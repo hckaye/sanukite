@@ -588,6 +588,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.note.version.isNotEmpty()) command(tr("Move…"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
+    if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
+    if (d.note.version.isNotEmpty()) command(tr("Share file…")) { d.shareFile() }
     if (d.mode != Mode.READ) command(tr("Formatting…")) { query = ""; formatting = true }
     if (d.mode != Mode.READ) {
         command(tr("Attach file…")) { d.closePanel(); pickers.file() }
@@ -812,7 +814,13 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
                     dismissButton = { TextButton({ restoring = null }) { Text(tr("Cancel")) } })
             }
         }
-        TextButton({ d.detachTree() }, enabled = !d.scanningFolder && !d.busy) { Text(tr("Disconnect and keep local copy")) }
+        var leaving by remember(d.vaultName) { mutableStateOf(false) }
+        TextButton({ leaving = true }, enabled = !d.scanningFolder && !d.busy) { Text(tr("Disconnect and keep local copy")) }
+        if (leaving) AlertDialog(onDismissRequest = { leaving = false },
+            title = { Text(tr("Disconnect this folder?")) },
+            text = { Text(tr("The notes stay in this app and in the folder. Later changes in one place no longer reach the other.")) },
+            confirmButton = { TextButton({ leaving = false; d.detachTree() }, enabled = !d.busy) { Text(tr("Disconnect")) } },
+            dismissButton = { TextButton({ leaving = false }) { Text(tr("Cancel")) } })
         return
     }
     if (d.linked) SyncSummary(d)

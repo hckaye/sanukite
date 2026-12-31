@@ -38,6 +38,13 @@ class LibraryTest {
         for (typed in listOf(" ", "a#b", "[[a", "a|b")) assertEquals(null, newNoteName(typed))
     }
 
+    @Test fun nothingMovesToWhereItIsOrIntoItself() {
+        val note = Entry("A/朝.md")
+        assertEquals(listOf("", "B", "A/C"), listOf("", "A", "B", "A/C").filter { movable(note, it) })
+        val folder = Entry("A/C", folder = true)
+        assertEquals(listOf("", "B", "A/C2"), listOf("", "A", "B", "A/C", "A/C/D", "A/C2").filter { movable(folder, it) })
+    }
+
     @Test fun aTypedFolderStaysInTheVaultAndHasANameForEverySystem() {
         for (path in listOf("添付", "資料/2026", "a b")) assertEquals(path, true, folderName(path))
         for (path in listOf("", "/", "a//b", "..", "a/../b", ".git", "a:b", "a|b", "a\nb")) assertEquals(path, false, folderName(path))

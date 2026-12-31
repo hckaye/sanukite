@@ -18,6 +18,10 @@ internal data class Entry(val path: String, val folder: Boolean = false, val sni
     val title get() = if (folder) name else name.dropLast(3)
 }
 
+/** Whether a note or a folder can go into [folder]. It is not there yet, and no folder goes into itself. */
+internal fun movable(entry: Entry, folder: String) = folder != entry.parent &&
+    (!entry.folder || folder != entry.path && !folder.startsWith(entry.path + "/"))
+
 /** The orders of the list. The core sorts, so that every client agrees. [id] is the name there. */
 internal enum class SortOrder(val id: String, private val label: String) {
     NAME("name", "Name (A to Z)"),

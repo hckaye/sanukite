@@ -1,12 +1,14 @@
 package app.sanukite
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Parcelable
 import androidx.compose.runtime.*
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
@@ -26,6 +28,8 @@ enum class Mode(private val label: String) {
     LIVE("Live preview"), RAW("Source"), READ("Reading view");
     val title get() = tr(label)
 }
+/** What Android can pass from app to app in one piece. */
+private const val LONGEST_SHARE = 100_000
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
                     val search: SearchPosition? = null, val blank: Boolean = false)
 
@@ -1953,6 +1957,31 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+    /** Hands the text of a note to another app. The open note goes with what is on the screen. */
+    fun shareText(path: String = note.path) = task {
+        val text = if (settled(path) == note.path) source else read(path).text
+        check(text.length <= LONGEST_SHARE) { tr("This text is too long for other apps. Share the file instead.") }
+        share(Entry(path).title, Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text))
+    }
+    /** Hands the Markdown file to another app, which may read this single file and nothing else of the vault. */
+    fun shareFile(target: String = note.path) = transition {
+        val path = settled(target)
+        val file = io { it.vault.resolve(path) }
+        check(file.isFile) { tr("File not found.") }
+        val uri = FileProvider.getUriForFile(app, app.packageName + ".attachments", file)
+        val send = Intent(Intent.ACTION_SEND).setType("text/markdown").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri(file.name, uri)
+        share(Entry(path).title, send)
+    }
+    private fun share(title: String, send: Intent) {
+        send.putExtra(Intent.EXTRA_SUBJECT, title)
+        val opened = runCatching {
+            app.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        if (opened.isFailure) problem = tr("No app can open this file type.")
+        else if (panel == Panel.COMMANDS) closePanel()
     }
     var pdf by mutableStateOf<PdfFile?>(null)
     /** A note as PDF. The open note is taken with its unsaved text. */

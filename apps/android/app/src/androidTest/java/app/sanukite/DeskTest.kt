@@ -541,6 +541,35 @@ class DeskTest {
         }
     }
 
+    @Test fun aNoteThatCannotBeSavedDoesNotHoldThePerson() {
+        val path = "足止め-" + UUID.randomUUID() + ".md"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val name = onMain { desk.vaultName }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/$name/$path")
+            file.writeText("# 原本\n")
+            onMain { desk.go(path) }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 原本\n" } }
+            file.writeText("# ほかのアプリの内容\n")
+            onMain { editor.append("手元の行"); editor.snapshot(); desk.go() }
+            until("another note") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            assertTrue(onMain { desk.failure.action } != null)
+            assertEquals("# ほかのアプリの内容\n", file.readText())
+            val drafts = Bridge(instrumentation.targetContext, name).list("drafts").objects().filter { it.getString("path") == path }
+            assertEquals(listOf("# 原本\n手元の行"), drafts.map { it.getString("text") })
+            drafts.forEach { Bridge(instrumentation.targetContext, name).run("discard", "id" to it.getString("id")) }
+            onMain { desk.problem = ""; desk.trash(path) }
+            until("the deletion") { onMain { !desk.busy } && !file.exists() }
+        }
+    }
+
     @Test fun unsavedTextThatBecomesANoteLeavesNoDraft() {
         val path = "競合-" + UUID.randomUUID() + ".md"
         fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =

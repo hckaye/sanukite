@@ -311,6 +311,13 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val attachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) d.attach(uri) { editor.replace(it) }
     }
+    val rescue = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
+        if (it != null) d.rescue(it)
+    }
+    LaunchedEffect(d.rescuing) {
+        if (d.rescuing) rescue.launch(d.note.path.substringAfterLast('/'))
+        d.rescuing = false
+    }
     val width = LocalConfiguration.current.screenWidthDp
     val wide = width >= WIDE
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {

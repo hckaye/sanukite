@@ -66,7 +66,7 @@ pub fn target_key(value: &str) -> String {
 mod layout;
 pub mod metadata;
 mod references;
-pub(crate) use references::{excerpt, mention};
+pub(crate) use references::{excerpt, linked, mention};
 
 pub fn aliases(text: &str) -> Vec<String> {
     metadata::aliases(&metadata::properties(text))

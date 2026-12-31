@@ -508,8 +508,20 @@ struct Outline: View {
                     Button(link) { desk.resolve(link) }
                 }
             }
-            Section(tr("Backlinks · ") + String(desk.incoming.count)) {
-                ForEach(desk.incoming, id: \.self) { path in Button(path) { desk.go(path) } }
+            Section(tr("Backlinks ({0})", desk.incoming.notes)) {
+                ForEach(desk.incoming.byNote) { note in
+                    Button(note.path) { desk.go(note.path) }
+                    ForEach(note.sentences, id: \.matchStart) { sentence in
+                        Button { desk.go(sentence.path, matching: sentence.hit) } label: {
+                            (Text(verbatim: sentence.lead) + Text(verbatim: sentence.name).bold()
+                                + Text(verbatim: sentence.tail))
+                                .font(.callout).lineLimit(4).padding(.leading, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if desk.incoming.next != nil { Button(tr("Show more")) { desk.moreIncoming() } }
                 if !desk.note.version.isEmpty {
                     UnlinkedMentions(desk: desk).id(desk.textGeneration)
                 }

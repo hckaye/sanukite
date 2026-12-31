@@ -466,8 +466,7 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     }
     Header(tr("Links"))
     d.structure.links.forEach { link -> Item(link) { checked { d.resolve(link) } } }
-    Header(tr("Backlinks ({0})", d.backlinks.size))
-    d.backlinks.forEach { path -> Item(path) { checked { d.go(path) } } }
+    Backlinks(d, checked)
     UnlinkedMentions(d, checked)
     Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }
     Item(tr("Graph view")) { checked { d.showIndex(Panel.GRAPH) } }

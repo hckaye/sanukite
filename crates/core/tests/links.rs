@@ -206,3 +206,81 @@ fn unresolved_short_names_remain_intact_while_relative_links_are_exact() {
     .unwrap();
     assert_eq!(resolved, json!(["old.md"]));
 }
+
+#[test]
+fn linked_mentions_quote_each_link_and_continue_over_pages() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("vault");
+    fs::create_dir_all(root.join("旅")).unwrap();
+    fs::write(
+        root.join("宿.md"),
+        "---\naliases: [旅館]\n---\n[[宿]]に戻る",
+    )
+    .unwrap();
+    let plan = "朝は市場。\n夜は[[宿|海辺の宿]]に泊まる。朝食は[別の話](宿.md#朝食)。\n\n[[旅館]]";
+    fs::write(root.join("計画.md"), plan).unwrap();
+    fs::write(root.join("旅/記録.md"), "- [前の宿](../宿.md)🥞\n- [[旅]]").unwrap();
+    let call = |mut request: serde_json::Value| {
+        request["root"] = json!(root);
+        request["stateDir"] = json!(temp.path().join("private"));
+        execute(&request)
+    };
+    call(json!({"op":"index"})).unwrap();
+    let all = call(json!({"op":"linkedMentions","path":"宿.md"})).unwrap();
+    assert_eq!(all["notes"], 2);
+    assert_eq!(all["next"], json!(null));
+    let items = all["items"].as_array().unwrap();
+    let shown: Vec<_> = items
+        .iter()
+        .map(|hit| {
+            (
+                hit["path"].as_str().unwrap(),
+                hit["snippet"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("旅/記録.md", "前の宿🥞"),
+            ("計画.md", "夜は海辺の宿に泊まる。"),
+            ("計画.md", "朝食は別の話。"),
+            ("計画.md", "旅館"),
+        ]
+    );
+    assert_eq!(items[1]["lead"], "夜は");
+    assert_eq!(items[1]["name"], "海辺の宿");
+    assert_eq!(items[1]["tail"], "に泊まる。");
+    let range = |name: &str| items[1][name].as_u64().unwrap() as usize;
+    assert_eq!(
+        &plan[range("matchStart")..range("matchEnd")],
+        items[1]["matchText"].as_str().unwrap()
+    );
+
+    let mut paged = vec![];
+    let mut cursor = json!(null);
+    loop {
+        let page =
+            call(json!({"op":"linkedMentions","path":"宿.md","limit":1,"cursor":cursor})).unwrap();
+        paged.extend(page["items"].as_array().unwrap().clone());
+        cursor = page["next"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(paged, *items);
+    let other = json!({"op":"linkedMentions","path":"計画.md","cursor":"[\"宿.md\",\"\",null]"});
+    assert!(call(other).is_err());
+
+    // A second note with this name makes the short links ambiguous, as it does for backlinks.
+    fs::write(root.join("旅/宿.md"), "").unwrap();
+    call(json!({"op":"index"})).unwrap();
+    let left = call(json!({"op":"linkedMentions","path":"宿.md"})).unwrap();
+    let left: Vec<_> = left["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["snippet"].clone())
+        .collect();
+    assert_eq!(left, ["前の宿🥞", "朝食は別の話。", "旅館"]);
+}

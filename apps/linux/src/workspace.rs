@@ -35,7 +35,9 @@ pub(crate) struct Desktop {
     pub summary: gtk::Box,
     pub outline: gtk::Box,
     pub links: gtk::Box,
+    pub back_title: gtk::Label,
     pub back_refs: gtk::Box,
+    pub back_ticket: Cell<u64>,
     pub mentions: search::Mentions,
     pub stats: gtk::Label,
     pub export_status: gtk::Box,
@@ -466,14 +468,14 @@ pub(crate) fn start(app: &gtk::Application) {
     let outline = gtk::Box::new(Vertical, 2);
     let links = gtk::Box::new(Vertical, 2);
     let back_refs = gtk::Box::new(Vertical, 2);
+    let back_title = caption(t("Backlinks"));
     for (title, block) in [
-        (t("Outline"), &outline),
-        (t("Link"), &links),
-        (t("Backlinks"), &back_refs),
+        (&caption(t("Outline")), &outline),
+        (&caption(t("Link")), &links),
+        (&back_title, &back_refs),
     ] {
-        let l = caption(title);
-        l.add_css_class("section");
-        sections.append(&l);
+        title.add_css_class("section");
+        sections.append(title);
         sections.append(block);
     }
     let mentions = search::Mentions::new();
@@ -563,7 +565,9 @@ pub(crate) fn start(app: &gtk::Application) {
         summary,
         outline,
         links,
+        back_title,
         back_refs,
+        back_ticket: Default::default(),
         mentions,
         stats,
         export_status,

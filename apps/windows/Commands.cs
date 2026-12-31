@@ -96,9 +96,8 @@ public sealed partial class Workspace
         new("Export as PDF…", () => Guard(() => ExportPdf())),
         new("Export vault…", () => Guard(ExportVault)),
         new("Sync and conflicts", () => Guard(SyncPanel)),
-        new("Version history", () => Guard(sheetVisible ? SourceHistory : History)),
+        new("Drafts and history", () => Guard(sheetVisible ? SourceHistory : Versions)),
         new("Recover deleted notes", () => Guard(MissingNotes)),
-        new("Drafts", () => Guard(Drafts)),
         new("Review suggestions", () => Guard(Changes)),
         new("Approval history", () => Guard(UndoApproval)),
         new("JavaScript plugins", () => Guard(Plugins)),
@@ -263,7 +262,7 @@ public sealed partial class Workspace
             var rows = await owner.Call<CloudVersion[]>("officialHistory", new() { ["credentials"] = SyncKey(), ["path"] = path, ["before"] = before });
             if (!Relevant()) return null;
             var options = rows.Select(row =>
-                Tr("{0}  ·  Version {1}  ·  {2} B", (DateTimeOffset.FromUnixTimeMilliseconds(row.Created).LocalDateTime).ToString("yyyy/MM/dd HH:mm:ss"), row.Seq, (row.Size).ToString("N0"))).ToList();
+                Tr("{0}  ·  Version {1}  ·  {2} B", DateTimeOffset.FromUnixTimeMilliseconds(row.Created).LocalDateTime.ToString("G"), row.Seq, (row.Size).ToString("N0"))).ToList();
             if (rows.Length == 64) options.Add(Tr("Older versions"));
             var selected = await Pick(Tr("Sanukite Sync history"), options.ToArray());
             if (selected == null || !Relevant()) return null;
@@ -278,25 +277,6 @@ public sealed partial class Workspace
         return null;
     }
 
-    private async Task History()
-    {
-        if (current is null) return;
-        var owner = vault;
-        var path = current.Path;
-        var source = session.Provider == Official
-            ? await Ask(Tr("Version history"), Label(path), Tr("This device"), Official)
-            : ContentDialogResult.Primary;
-        string? text;
-        if (source == ContentDialogResult.Primary)
-        {
-            text = (await LocalHistory(owner, path, () => owner == vault && current?.Path == path))?.Text;
-        }
-        else if (source == ContentDialogResult.Secondary) text = await CloudHistory(owner, path);
-        else return;
-        if (text == null || owner != vault || current?.Path != path) return;
-        if (await Confirm(Tr("Restore as a copy"), Body(Tr("History"), text), Tr("Restore")) && owner == vault && current?.Path == path)
-            await Navigate(() => CopyRevision(text));
-    }
     private static string MissingTitle => Tr("Recover deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
@@ -327,11 +307,6 @@ public sealed partial class Workspace
         else if (choice == ContentDialogResult.Secondary) await CopyRevision(preview.Text);
     });
 
-    private static string Beginning(string text)
-    {
-        var line = text.ReplaceLineEndings(" ").Trim();
-        return line[..Math.Min(line.Length, 52)];
-    }
     // The core hands over 100 versions at a time, the latest first.
     private async Task<Revision?> LocalHistory(Vault owner, string path, Func<bool> relevant)
     {
@@ -340,8 +315,7 @@ public sealed partial class Workspace
         {
             var rows = await owner.Call<Revision[]>("history", new() { ["path"] = path, ["before"] = before });
             if (!relevant()) return null;
-            var options = rows.Select((r, i) => $"{seen + i + 1}  " + (r.Until is { } at
-                ? Tr("Until {0}", DateTimeOffset.FromUnixTimeSeconds(at).LocalDateTime.ToString("yyyy/MM/dd HH:mm")) + "    " : "") + Beginning(r.Text)).ToList();
+            var options = rows.Select((r, i) => $"{When(r)}    {Beginning(r.Text)}    ({seen + i + 1})").ToList();
             if (rows.Length == 100) options.Add(Tr("Older versions"));
             var selected = await Pick(Tr("Version history"), options.ToArray());
             if (selected == null || !relevant()) return null;
@@ -351,12 +325,6 @@ public sealed partial class Workspace
             before = rows[^1].Id;
         }
     }
-    private async Task<Revision?> RevisionChoice(string title, Revision[] revisions)
-    {
-        var options = revisions.Select((r, i) => $"{i + 1}  {r.Path}    {Beginning(r.Text)}").ToArray();
-        var selected = await Pick(title, options);
-        return selected is null ? null : revisions[Array.IndexOf(options, selected)];
-    }
     private async Task CopyRevision(string text)
     {
         var saved = await vault.SaveNew(Blank() with { Text = text });
@@ -365,41 +333,17 @@ public sealed partial class Workspace
         Guard(Refresh);
     }
 
-    private void DraftsClick(object sender, RoutedEventArgs e) => Guard(Drafts);
-    private async Task CheckDrafts()
+    private async Task CheckDrafts() => await CheckDrafts(false);
+    private async Task CheckDrafts(bool tell)
     {
         var owner = vault;
         var drafts = await owner.Call<Revision[]>("drafts");
-        if (owner == vault) Recovery.Visibility = Visible(drafts.Length > 0);
+        if (owner != vault) return;
+        Recovery.Visibility = Visible(drafts.Length > 0);
+        if (tell && drafts.Length > 0)
+            Message(Tr("There is text that was not saved."), InfoBarSeverity.Warning, Tr("Review drafts"), Versions);
     }
 
-    private async Task Drafts()
-    {
-        if (composing || navigating) return;
-        navigating = true;
-        Editor.IsReadOnly = true;
-        try
-        {
-            if (dirty)
-            {
-                var local = Source();
-                var decision = await Ask(Tr("Unsaved changes"), Body(Tr("Draft"), local), Tr("Save as another note"), Tr("Retry"));
-                if (decision == ContentDialogResult.Primary) await KeepText();
-                else if (decision == ContentDialogResult.Secondary) await Save();
-                return;
-            }
-            var records = await vault.Call<Revision[]>("drafts");
-            var item = await RevisionChoice(Tr("Recover draft"), records);
-            if (item == null) return;
-            var result = await Ask(Tr("Drafts"), Body(item.Path, item.Text), Tr("Save a copy"), Tr("Discard"));
-            if (result == ContentDialogResult.Primary) await CopyRevision(item.Text);
-            else if (result != ContentDialogResult.Secondary ||
-                !await Confirm(Tr("Discard draft"), Label(Tr("This cannot be undone.")), Tr("Discard"))) return;
-            await vault.Run("discard", new() { ["id"] = item.Id });
-            await CheckDrafts();
-        }
-        finally { navigating = false; Editor.IsReadOnly = false; }
-    }
     private static string TaskListLabel => Tr("Open tasks in selection");
     private void PluginsClick(object sender, RoutedEventArgs e) => Guard(Plugins);
     private async Task Plugins()

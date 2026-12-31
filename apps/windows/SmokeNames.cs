@@ -422,6 +422,7 @@ public sealed partial class Workspace
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
         await CheckLinks(check);
         await CheckUndo(check);
+        await CheckVersions(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(6, 8);
@@ -563,6 +564,39 @@ public sealed partial class Workspace
         WriteNew(folder, "退避.md", "二");
         check(File.ReadAllText(Path.Combine(folder, "退避.md")) == "一" && File.ReadAllText(Path.Combine(folder, "退避 2.md")) == "二",
             "Text saved to a folder replaces no file");
+    }
+
+    private async Task CheckVersions(Action<bool, string> check)
+    {
+        string old = "# 版\n\n" + string.Concat(Enumerable.Repeat("最初に書いた文章。", 12)), text = "# 版\n\n書き直した文章";
+        var note = await vault.Save(new("版.md", old, ""));
+        note = await vault.Save(note with { Text = text });
+        await Open(note.Path);
+        var browsing = Versions();
+        var dialog = await Opened("下書きと履歴");
+        var back = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "この版に戻す");
+        await Until(() => Task.FromResult(back.IsEnabled), "The first version is compared");
+        CheckNames("下書きと履歴", dialog, check, "下書きと履歴", "表示内容", "この版に戻す", "別のノートに保存");
+        var lines = Inside(dialog).OfType<TextBlock>().Select(line => line.Text).ToArray();
+        check(lines.Contains("− 書き直した文章") && lines.Any(line => line.StartsWith("+ 最初に書いた文章。")),
+            "The differences to an earlier version have marks beside their colours");
+        ((IInvokeProvider)new ButtonAutomationPeer(back)).Invoke();
+        await browsing;
+        check(Source() == old && (await vault.Read(note.Path)).Text == old && Notice.Message == "以前の版に戻しました", "Return to an earlier version in place");
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(() => Task.FromResult(!navigating && Source() == text), "Undo takes the newer text back");
+
+        var item = await vault.Call<Proposal>("command", new() {
+            ["path"] = (await vault.Save(new("提案.md", "・ 観察\n終わり", ""))).Path, ["version"] = (await vault.Read("提案.md")).Version,
+            ["start"] = 0, ["end"] = TextMap.ByteAt("・ 観察", 4), ["command"] = "markdownList" });
+        var choosing = ChooseChanges([item], false, false);
+        var review = await Opened("変更を確認");
+        await Until(() => Task.FromResult(Inside(review).OfType<TextBlock>().Any(line => line.Text == "+ - 観察")), "A proposal shows its lines");
+        check(Inside(review).OfType<TextBlock>().Any(line => line.Text == "− ・ 観察") && Inside(review).OfType<TextBlock>().Any(line => line.Text == "   終わり"),
+            "A proposal is compared line by line");
+        review.Hide();
+        await choosing;
+        await vault.Run("reject", new() { ["id"] = item.Id });
     }
 
     private async Task CheckLinks(Action<bool, string> check)

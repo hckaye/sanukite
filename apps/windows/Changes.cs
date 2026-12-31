@@ -194,6 +194,7 @@ public sealed partial class Workspace
             Content = text, Height = Math.Clamp((Shell.ActualHeight - 460) * .64, 88, 175),
             Padding = new(10, 6, 14, 6), Background = Themed("CanvasBrush"), CornerRadius = new(5)
         };
+        AutomationProperties.SetName(detail, Tr("Changes"));
         var status = Label("");
         status.FontSize = 12;
         var owner = vault;
@@ -203,21 +204,21 @@ public sealed partial class Workspace
         Decision? decision = null;
         Proposal? focusedItem = null;
         string actual = "";
+        Comparison? compared = null;
 
         void ShowPage()
         {
             if (focusedItem is not { } item) return;
-            text.Blocks.Clear();
-            var paragraph = new Paragraph();
-            if (page.SelectedIndex == 0)
+            detail.IsTabStop = page.SelectedIndex == 0;
+            if (page.SelectedIndex == 0 && compared != null) detail.Content = ChangedLines(compared);
+            else
             {
-                var block = ChangeBlock(item);
-                paragraph.Inlines.Add(new Run { Text = Tr("From line {0}", block.line), Foreground = Themed("MutedBrush") });
-                if (block.removed.Length > 0) paragraph.Inlines.Add(new Run { Text = "\n" + block.removed });
-                if (block.added.Length > 0) paragraph.Inlines.Add(new Run { Text = "\n" + block.added, Foreground = Themed("JadeBrush") });
+                var paragraph = new Paragraph();
+                paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 0 => Tr("Loading…"), 1 => item.Before, 2 => actual, _ => item.After } });
+                text.Blocks.Clear();
+                text.Blocks.Add(paragraph);
+                detail.Content = text;
             }
-            else paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 1 => item.Before, 2 => actual, _ => item.After } });
-            text.Blocks.Add(paragraph);
             detail.ChangeView(null, 0, null, true);
         }
         async Task PreviewItem()
@@ -226,8 +227,13 @@ public sealed partial class Workspace
             int stamp = ++ticket;
             if (index < 0 || index >= group.Length) return;
             var item = focusedItem = group[index];
+            compared = null;
             actual = status.Text = Tr("Checking version…");
             ShowPage();
+            var changes = await owner.Call<Comparison>("compare", new() { ["before"] = item.Before, ["after"] = item.After });
+            if (stamp != ticket || closed || owner != vault) return;
+            compared = changes;
+            if (page.SelectedIndex == 0) ShowPage();
             try
             {
                 var saved = await owner.Target(item.Path);
@@ -306,17 +312,5 @@ public sealed partial class Workspace
             Tr("Approve selected"), undo ? "" : Tr("Reject selected"), Tr("Close"), Configure);
         ++ticket;
         return decision;
-    }
-
-    // One replacement hunk, with full before/after documents available in adjacent views.
-    private static (int line, string removed, string added) ChangeBlock(Proposal proposal)
-    {
-        var before = proposal.Before.Split('\n');
-        var after = proposal.After.Split('\n');
-        int head = 0, tail = 0, min = Math.Min(before.Length, after.Length);
-        while (head < min && before[head] == after[head]) head++;
-        while (head + tail < min && before[^(tail + 1)] == after[^(tail + 1)]) tail++;
-        return (head + 1, string.Join("\n", before[head..^tail].Select(l => "− " + l)),
-            string.Join("\n", after[head..^tail].Select(l => "+ " + l)));
     }
 }

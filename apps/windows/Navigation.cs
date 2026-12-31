@@ -621,9 +621,8 @@ public sealed partial class Workspace
         Item(menu, Tr("Find in note    Ctrl+F"), () => ShowFind(false));
         Item(menu, Tr("Replace    Ctrl+H"), () => ShowFind(true));
         menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Version history"), () => Guard(History));
+        Item(menu, Tr("Drafts and history"), () => Guard(Versions));
         Item(menu, MissingTitle, () => Guard(MissingNotes));
-        Item(menu, Tr("Drafts"), () => Guard(Drafts));
         Item(menu, Tr("Delete…"), () => Guard(Delete));
         menu.Items.Add(new MenuFlyoutSeparator());
         Item(menu, Tr("Commands      Ctrl+P"), () => Guard(Palette));

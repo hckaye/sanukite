@@ -377,7 +377,7 @@ public sealed partial class Workspace : UserControl
                 prefs.Persist();
                 await Refresh();
             });
-            Guard(CheckDrafts);
+            Guard(() => CheckDrafts(tell: true));
             ScheduleSync();
         });
     }

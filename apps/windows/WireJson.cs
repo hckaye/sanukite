@@ -32,6 +32,7 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(SyncPreview))]
 [JsonSerializable(typeof(SyncDetails))]
 [JsonSerializable(typeof(Conflict[]))]
+[JsonSerializable(typeof(Comparison))]
 [JsonSerializable(typeof(KeptAll))]
 [JsonSerializable(typeof(AgentList))]
 [JsonSerializable(typeof(AgentOptions))]

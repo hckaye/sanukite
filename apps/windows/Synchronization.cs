@@ -52,7 +52,7 @@ public sealed partial class Workspace
             Message(Tr("Open a vault to sync notes."));
             return;
         }
-        if (blockedReason != null || waitingExternal != null) { await Drafts(); return; }
+        if (blockedReason != null || waitingExternal != null) { await Versions(); return; }
         if (syncing) { Message(Tr("Syncing…")); return; }
         if (session.Peer == null)
         {
@@ -569,7 +569,7 @@ public sealed partial class Workspace
     }
 
     /// <summary>The marks say which side a line is from, and the colours repeat it.</summary>
-    private static UIElement Differences(Comparison compare)
+    private StackPanel DifferenceRows(Comparison compare)
     {
         var lines = new StackPanel();
         foreach (var row in compare.Rows)
@@ -577,7 +577,7 @@ public sealed partial class Workspace
             var text = new TextBlock
             {
                 Text = row.Kind switch { "local" => "− ", "remote" => "+ ", "gap" => "⋯ ", _ => "   " } + row.Text,
-                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Padding = new Thickness(6, 1, 6, 1),
+                TextWrapping = TextWrapping.Wrap, Padding = new Thickness(6, 1, 6, 1),
                 Opacity = row.Kind == "gap" ? .7 : 1
             };
             lines.Children.Add(new Border
@@ -585,15 +585,33 @@ public sealed partial class Workspace
                 Child = text,
                 Background = row.Kind switch
                 {
-                    "local" => new SolidColorBrush(Windows.UI.Color.FromArgb(60, 214, 120, 30)),
-                    "remote" => new SolidColorBrush(Windows.UI.Color.FromArgb(60, 40, 140, 220)),
+                    "local" => Themed("RemovedLineBrush"),
+                    "remote" => Themed("AddedLineBrush"),
                     _ => null
                 }
             });
         }
-        var view = new ScrollViewer { Content = lines, MaxHeight = 260 };
+        return lines;
+    }
+    private UIElement Differences(Comparison compare)
+    {
+        var view = LineView(DifferenceRows(compare));
+        view.MaxHeight = 260;
+        return compare.Rows.Length == 0 ? view : Column(Label(compare.Legend ?? ""), view);
+    }
+    // The lines take no focus of their own, so the area around them scrolls with the keys.
+    private static ScrollViewer LineView(UIElement lines)
+    {
+        var view = new ScrollViewer { Content = lines, IsTabStop = true };
         AutomationProperties.SetName(view, Tr("Differences"));
-        return compare.Rows.Length == 0 ? view : Column(Label(compare.Legend), view);
+        return view;
+    }
+    // What a proposal or an earlier version changes, with the number of lines above.
+    private StackPanel ChangedLines(Comparison compare)
+    {
+        var lines = DifferenceRows(compare);
+        lines.Children.Insert(0, Subheading(compare.Summary));
+        return lines;
     }
 
     private async Task KeepAllConflicts(string title, Conflict[] entries)

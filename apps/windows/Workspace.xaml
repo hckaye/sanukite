@@ -20,6 +20,8 @@
                         <SolidColorBrush x:Key="CodeNameBrush" Color="#1D5A9E"/>
                         <SolidColorBrush x:Key="CodeAddedBrush" Color="#2B6A2B"/>
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#B3261E"/>
+                        <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
+                        <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Default">
                         <SolidColorBrush x:Key="CanvasBrush" Color="#1A1E21"/>
@@ -34,6 +36,8 @@
                         <SolidColorBrush x:Key="CodeNameBrush" Color="#92C1F5"/>
                         <SolidColorBrush x:Key="CodeAddedBrush" Color="#A3D39C"/>
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#FF9D94"/>
+                        <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
+                        <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="HighContrast">
                         <SolidColorBrush x:Key="CanvasBrush" Color="{ThemeResource SystemColorWindowColor}"/>
@@ -48,6 +52,8 @@
                         <SolidColorBrush x:Key="CodeNameBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="CodeAddedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="RemovedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                        <SolidColorBrush x:Key="AddedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
                 <Style x:Key="SidebarDivider" TargetType="ContentControl">

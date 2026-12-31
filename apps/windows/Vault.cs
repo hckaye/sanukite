@@ -121,7 +121,7 @@ internal record OutsideItem(string Path, string Note);
 internal record Outside(int Total, string Title, string Summary, string About, OutsideItem[] Items);
 internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices, Comparison? Compare = null);
 internal record ComparedLine(string Kind, string Text);
-internal record Comparison(string Summary, string Legend, ComparedLine[] Rows);
+internal record Comparison(string Summary, ComparedLine[] Rows, string? Legend = null);
 internal record KeptAll(int Kept, int Left, string? Note = null);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
 internal record AgentOptions(string[] Models, string[] Efforts);
@@ -316,7 +316,8 @@ internal sealed class Preferences
 
     private static readonly (string Old, string Now)[] RenamedCommands =
     [
-        ("Insert checklist", "Insert task"), ("Open folder", "Open folder…")
+        ("Insert checklist", "Insert task"), ("Open folder", "Open folder…"),
+        ("Version history", "Drafts and history"), ("Drafts", "Drafts and history")
     ];
 
     public static Preferences Load()

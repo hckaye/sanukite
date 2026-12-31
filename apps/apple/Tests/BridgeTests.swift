@@ -382,7 +382,7 @@ final class BridgeTests: XCTestCase {
         desk.note = Note(path: "記録.md", text: "", version: "")
         desk.ready = true
         let view = UITextView(usingTextLayoutManager: true)
-        let editor = Editor.Coordinator(desk)
+        let editor = Editor.Coordinator(desk, preview: false)
         editor.view = view
         editor.document = desk.document
         editor.buffer.observe(view.textStorage)
@@ -1661,7 +1661,7 @@ final class BridgeTests: XCTestCase {
         desk.mode = .read
         desk.note = Note(path: "a.md", text: "", version: "")
         let view = UITextView(usingTextLayoutManager: true)
-        let editor = Editor.Coordinator(desk)
+        let editor = Editor.Coordinator(desk, preview: false)
         editor.view = view
         editor.document = desk.document
         editor.buffer.observe(view.textStorage)

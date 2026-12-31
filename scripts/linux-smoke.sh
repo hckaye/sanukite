@@ -1189,7 +1189,7 @@ last_button() {
 client=$!
 await focused 'Sanukite'
 sleep 2
-palette 同期先
+palette 同期と競合
 await focused '^同期先$'
 xdotool type --delay 50 Server
 sleep 1
@@ -1242,7 +1242,7 @@ await cmp -s replica/later.md paired/later.md
 echo 'Holding a file that another program removed, then deleting it once the person confirms'
 rm paired/later.md
 sync_status() {
-    palette 同期先
+    palette 同期と競合
     await focused '^同期の状態$'
     sleep 1
 }
@@ -1379,7 +1379,7 @@ if [ -n "${SANUKITE_CAMERA:-}" ]; then
     client=$!
     await focused 'Sanukite'
     sleep 2
-    palette 同期先
+    palette 同期と競合
     await focused '^同期先$'
     xdotool type --delay 50 Server
     sleep 1

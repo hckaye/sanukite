@@ -26,7 +26,8 @@ final class FilePanelTests: XCTestCase {
         closePanel()
         let editor = app.textViews["Markdown 本文"]
         tap(editor, "the text of the note")
-        editor.typeText("12 typed in the chosen folder")
+        // The end of the first line gives the note its name and saves it.
+        editor.typeText("12 typed in the chosen folder\n")
         saved("12 typed in the chosen folder")
     }
 
@@ -64,6 +65,9 @@ final class FilePanelTests: XCTestCase {
         launch()
         expect(app.buttons["同期フォルダー"], "the label of a folder of the system")
         tap(app.buttons["保管庫"], "the vault switcher")
+        let list = app.collectionViews.containing(.button, identifier: "一時ノートを開く").firstMatch
+        expect(list, "the list of the vaults")
+        reveal(app.buttons["保管庫を書き出す…"], in: list)
         tap(app.buttons["保管庫を書き出す…"], "the button that exports the Vault")
         browse(to: "Sanukite Export")
         tap(element(exactly(["Open", "開く"]), "the button that chooses the folder"), "the button Open")
@@ -139,14 +143,19 @@ final class FilePanelTests: XCTestCase {
         let list = app.collectionViews.firstMatch
         expect(list, "the command list")
         let insert = list.buttons["ファイルを添付…"]
-        // The iPad sheet only creates cells in view. The bookmark row can push Insert Attachment below it.
-        if !insert.exists || !insert.isHittable {
+        reveal(insert, in: list)
+        tap(insert, "the button that inserts an attachment")
+        browse(to: folder)
+    }
+
+    /// Scrolls a list to one of its buttons. A sheet only creates the cells in view.
+    private func reveal(_ button: XCUIElement, in list: XCUIElement) {
+        for _ in 0..<6 {
+            if button.waitForExistence(timeout: 2) && button.isHittable { return }
             let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
             start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        tap(insert, "the button that inserts an attachment")
-        browse(to: folder)
     }
 
     /// Goes in the file panel to the place of the device, and into the folder there.

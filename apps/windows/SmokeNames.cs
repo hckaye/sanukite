@@ -204,6 +204,7 @@ public sealed partial class Workspace
             FileList.ScrollIntoView(listed);
             await Until(() => Task.FromResult(FileList.ContainerFromItem(listed) is FrameworkElement { ActualHeight: > 0 }), "A note in the list");
         }
+        else check(false, $"The note is in the list ({Query.Text}, {displayedQuery}, {visibleRows.Count}: {string.Join(", ", visibleRows.Take(12).Select(row => row.Path))})");
         CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",
             "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AI サービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);

@@ -415,7 +415,7 @@
   "Review Sync": "同期内容の確認",
   "Review file changes before saving.": "保存前に変更内容を確認。",
   "Review proposed HTML files before saving.": "HTML ファイルの保存前に変更内容を確認。",
-  "Revoke Access": "許可を取り消す",
+  "Revoke Access": "実行許可を取り消す",
   "Revoke device access on the server separately.": "端末のアクセス権はサーバーで別途取り消してください。",
   "Sanukite Sync History": "Sanukite Sync の履歴",
   "Sanukite Sync is not configured.": "Sanukite Sync は未設定です。",

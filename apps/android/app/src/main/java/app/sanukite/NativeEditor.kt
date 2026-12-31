@@ -1429,6 +1429,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                     if (complete(desk.matching[desk.matchingIndex])) return true
                 KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> {
                     desk.stepMatching(if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+                    // The keyboard stays in the text, and so does a screen reader.
+                    announceForAccessibility(desk.matching[desk.matchingIndex].label)
                     return true
                 }
                 KeyEvent.KEYCODE_ESCAPE -> { desk.dismissMatching(); return true }

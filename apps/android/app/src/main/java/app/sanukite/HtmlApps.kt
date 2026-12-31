@@ -141,8 +141,7 @@ fun HtmlApp(d: Desk) {
 /** HTML, CSS, JavaScript and JSON files of the Vault, or the files a link may mean. */
 @Composable
 fun Sources(d: Desk, item: @Composable (String, () -> Unit) -> Unit) {
-    Text(tr("HTML apps and source"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(vertical = 8.dp))
+    PanelTitle(tr("HTML apps and source"), d::closePanel)
     if (d.sources.isEmpty()) EmptyPlace(tr("No HTML, CSS, JavaScript or JSON files in this vault."))
     d.sources.forEach { path -> item(path) { d.openSource(path) } }
 }

@@ -127,7 +127,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var listed by mutableStateOf(false)
         private set
     val emptyVault get() = listed && files.isEmpty()
-    internal val notePaths get() = files.map { it.path }
+    internal val allNotes get() = files
+    internal val notePaths by derivedStateOf { files.map { it.path } }
     /** The notes before the open one, the last one first, then the other tabs. */
     internal val recentPaths get() = (stack.map { it.path }.asReversed() + tabs.asReversed()).distinct() - note.path
     /** Other names of notes, by their path. */
@@ -200,7 +201,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     /** The person asked the system for more contrast. */
     var strong by mutableStateOf(false)
-    var panel by mutableStateOf(Panel.CLOSED)
+    private var shownPanel by mutableStateOf(Panel.CLOSED)
+    /** The sheets that led to the open one. A step back returns to the last of them. */
+    internal var trail by mutableStateOf(emptyList<Panel>())
+        private set
+    var panel: Panel
+        get() = shownPanel
+        set(value) {
+            trail = trailTo(trail, shownPanel, value)
+            shownPanel = value
+        }
     var focusSearch by mutableStateOf(false)
     var focusCommands = false
     /** The setting that the settings show first. */
@@ -232,13 +242,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         mentionsAsked = true
     }
     /** Lets the person see what became of the folders. */
-    fun showFolders() {
-        if (wide && preferences.sidebar && !focused) closePanel() else showNotes(search = false)
-    }
+    fun showFolders() = showNotes(search = false)
+    /** The list of notes stands beside the text. */
+    var sidebarShown by mutableStateOf(false)
+    /** The list beside the text where it is shown, or else a sheet. */
     fun showNotes(search: Boolean, term: String? = null) {
         if (term != null) loadPage(term, SearchPage.first)
         focusSearch = search
-        panel = Panel.NOTES
+        if (sidebarShown) closePanel() else panel = Panel.NOTES
     }
     fun selectedQuery(): String? {
         val start = minOf(cursor, cursorEnd)
@@ -251,7 +262,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** A blank note is there to be written, whatever view the notes before it had. */
     private var writing by mutableStateOf(false)
     /** The window has room for lists or a second view beside the text. */
-    var wide by mutableStateOf(app.resources.configuration.screenWidthDp >= WIDE)
+    var wide by mutableStateOf(app.resources.configuration.run { isWide(screenWidthDp, screenHeightDp) })
     val modes get() = Mode.entries.filter { it != Mode.SPLIT || wide }
     /** Only the text and the bar above it. The lists that were open come back afterwards. */
     var focused by mutableStateOf(false)
@@ -324,6 +335,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     var nextPage by mutableStateOf<SearchPage?>(null)
         private set
+    /** The search that [hits] and [nextPage] belong to. While a new one runs, the rows of the last one stay. */
+    internal var found by mutableStateOf("" to SearchPage.first)
+        private set
+    private fun answer(rows: List<Hit>, next: SearchPage? = null) {
+        hits = rows
+        nextPage = next
+        found = query to searchPage
+    }
     var searchLoading by mutableStateOf(false)
         private set
     var searchError by mutableStateOf<String?>(null)
@@ -760,9 +779,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null) = transition(leaving = true) {
         if (path == note.path && origin == null && heading == null) { closePanel(); return@transition }
-        val from = current.copy(search = origin)
+        val from = current.copy(search = origin ?: searchBeside())
         val parent = if (preferences.sameFolder) note.path.substringBeforeLast('/', "") else ""
-        val hit = mention?.takeIf { it.path == path } ?: if (origin != null && origin.query.isNotBlank() && origin.query == query && origin.page === searchPage)
+        val hit = mention?.takeIf { it.path == path } ?: if (origin != null && origin.query.isNotBlank() && origin.query == found.first && origin.page === found.second)
             hits.firstOrNull { it.path == path } else null
         val destination = if (path == null) untitled(parent) else open(path) ?: return@transition
         val match = if (hit == null) null else withContext(Dispatchers.Default) { hit.selection(destination.text) }
@@ -770,8 +789,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             ?: tabPositions[destination.path]?.takeIf { heading == null && origin?.query.isNullOrBlank() }
         rememberVisit(from)
         show(destination, selected, heading)
+        leaveSearch()
         if (match != null) wanted = match.first
+        if (path == null) focusText(type = true)
     }
+    /** The search in the sidebar, which the way back brings again. */
+    private fun searchBeside() = if (!sidebarShown || query.isBlank()) null
+        else SearchPosition(query, searchPage, 0, 0, sheet = false, anchor = null)
+    /** The note that opened is there to be read, and the list shows where it is. */
+    private fun leaveSearch() { if (query.isNotBlank()) search("") }
     fun nextTab(step: Int) {
         if (tabs.isEmpty()) return
         val at = tabs.indexOf(note.path)
@@ -813,11 +839,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val pos = recentlyClosed.last()
             if (pos.path !in tabs && io { it.vault.resolve(pos.path).isFile }) {
                 val reopened = read(pos.path)
-                rememberVisit()
+                rememberVisit(current.copy(search = searchBeside()))
                 recentlyClosed.removeAt(recentlyClosed.lastIndex)
                 // Tabs with a fixed place stay together at the start.
                 tabs.add(pos.tab.coerceIn(tabs.count { it in pinned }, tabs.size), pos.path)
                 show(reopened, pos)
+                leaveSearch()
                 saveTabs()
                 return@transition
             }
@@ -843,6 +870,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         saveTabs()
         if (next == null) prefs.edit().remove("$vaultName.path").apply()
         show(next?.first ?: untitled(), next?.second)
+        if (next == null) focusText()
     }
     fun closePanel() {
         if (panel == Panel.APP && sourceDirty) {
@@ -864,8 +892,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         picture = null
         panel = Panel.CLOSED
     }
+    /** One step up: from a page to the one that led to it, and from the first one to the text. */
+    fun leavePanel() {
+        val up = trail.lastOrNull()
+        if (up == null || panel == Panel.APP) closePanel()
+        else { keepMerges(); panel = up }
+    }
     fun back() {
-        if (panel != Panel.CLOSED) closePanel()
+        if (panel != Panel.CLOSED) leavePanel()
         else if (canGoBack) revisit(stack, ahead)
     }
     fun forward() {
@@ -883,11 +917,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val position = from.last()
         val destination = if (position.blank) Note(position.path, "", "") else read(position.path)
         from.removeAt(from.lastIndex)
-        to.add(current)
+        to.add(current.copy(search = searchBeside()))
         show(destination, position)
-        position.search?.let {
-            loadPage(it.query, it.page, it)
-            if (it.sheet) panel = Panel.NOTES
+        // Without the sidebar, a search that only stood beside the note does not come forward.
+        val search = position.search?.takeIf { it.anchor != null || sidebarShown }
+        if (search == null) leaveSearch()
+        else {
+            val sheet = search.sheet && !sidebarShown
+            loadPage(search.query, search.page, search.copy(sheet = sheet))
+            if (sheet) panel = Panel.NOTES
         }
     }
     fun jump(offset: Int, remember: Boolean = true) {
@@ -1206,20 +1244,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         NoteGraph.parse(db.obj("graph", *args.toTypedArray()))
     }
     fun turnPage(target: SearchPage) {
-        if (query.isNotBlank() && (target === searchPage.previous || target === nextPage)) loadPage(query, target)
+        val (term, page) = found
+        if (query.isNotBlank() && query == term && (target === page.previous || target === nextPage)) loadPage(term, target)
     }
     private fun loadPage(term: String, page: SearchPage, restore: SearchPosition? = null) {
         val typed = query != term
         cancelSearch()
         searchError = null
-        if (typed || page !== searchPage || restore != null) {
-            hits = emptyList()
-            nextPage = null
-            restoreList = restore
-        }
+        if (typed || page !== searchPage || restore != null) restoreList = restore
         query = term
         searchPage = page
-        if (term.isBlank()) { hits = files; return }
+        if (term.isBlank()) { answer(files); return }
         val needle = term.trim()
         searchLoading = true
         searching = task {
@@ -1231,11 +1266,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 val result = io { it.searchPage(needle, pending.second, page.cursor) }
                 currentCoroutineContext().ensureActive()
                 if (activeSearch !== pending || query != term || page !== searchPage) return@task
-                nextPage = page.following(result)
-                hits = result.items
+                answer(result.items, page.following(result))
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (activeSearch === pending) searchError = error.forDisplay("Search failed.")
+                if (activeSearch === pending) {
+                    answer(emptyList())
+                    searchError = error.forDisplay("Search failed.")
+                }
             } finally {
                 if (activeSearch === pending) {
                     activeSearch = null
@@ -1475,9 +1512,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun collapseAll(collapse: Boolean) {
         this.collapse(if (collapse) folderPaths.toSet() else emptySet())
     }
+    /** Opens the folders above a note. A search goes on, and shows it when it answers. */
     private fun reveal(path: String) {
         collapse(collapsedFolders.filterNot { path.startsWith("$it/") }.toSet())
-        search("")
     }
     /** Why a new note or folder cannot have this path, or the one at [from] when it is renamed. Null when it can. */
     internal suspend fun nameProblem(path: String, from: String?): String? = io {
@@ -1493,6 +1530,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         io { it.run("createFolder", "path" to path) }
         done()
         reveal(path)
+        // No search finds a folder.
+        leaveSearch()
         refreshLibrary(index = false)
     }
     fun deleteFolder(path: String) = transition {
@@ -1542,18 +1581,26 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (generation != display || rev != revision || panel != Panel.TEMPLATES || mode == Mode.READ) return@transition
         if (rendered.isEmpty() || insert(rendered)) closePanel()
     }
-    /** Counts the notes that open for typing at once. The Activity then shows the keyboard. */
-    var typing by mutableIntStateOf(0)
+    /** Counts the requests to put the caret into the text. The Activity follows them once nothing covers it. */
+    var focusing by mutableIntStateOf(0)
         private set
+    /** Whether the last request asked for the keyboard on the screen as well: someone wants to write now. */
+    var typing = false
+        private set
+    fun focusText(type: Boolean = false) {
+        typing = type
+        focusing++
+    }
     /** A request from outside the app. The open note is saved first, as before any other note. */
     internal fun receive(request: Inbox.Request) = when (request) {
         Inbox.Blank -> transition(leaving = true) {
             if (note.version.isNotEmpty() || dirty) {
                 rememberVisit()
                 show(untitled())
+                leaveSearch()
             } else panel = Panel.CLOSED
             writing = true
-            typing++
+            focusText(type = true)
         }
         Inbox.Daily -> openDailyNote()
         is Inbox.Shared -> transition(leaving = true) {
@@ -1592,13 +1639,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val names = db.vault.resolve(path).parentFile?.list().orEmpty().map { it.lowercase() }.toSet()
             db.obj("duplicate", "path" to path, "version" to version, "to" to copyPath(path, names)).note()
         }
-        openCreated(copy, editBlank = false)
+        openCreated(copy, editBlank = false, keepSearch = true)
     }
-    private fun openCreated(saved: Note, editBlank: Boolean) {
-        if (saved.path != note.path) rememberVisit()
+    private fun openCreated(saved: Note, editBlank: Boolean, keepSearch: Boolean = false) {
+        if (saved.path != note.path) rememberVisit(current.copy(search = if (keepSearch) null else searchBeside()))
         show(saved, tabPositions[saved.path])
         if (editBlank) writing = true
+        if (editBlank && saved.text.isBlank()) focusText(type = true)
         reveal(saved.path)
+        if (!keepSearch) leaveSearch()
         refreshLibrary(index = false)
         if (linked) sync()
     }
@@ -1657,6 +1706,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (skipped > 0) problem = if (skipped == 1) tr("Links couldn’t be updated in 1 file.")
             else tr("Links couldn’t be updated in {0} files.", skipped)
     }
+    /** Says why the keys and the menus do nothing in a folder that other programs own as well. */
+    fun tellExternal() = inform(tr("Rename, move, delete and add folders in the original folder."))
     fun trash(target: String = note.path) = transition {
         val path = settled(target)
         check(!external) { tr("Delete the file in the original folder.") }
@@ -1696,6 +1747,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         prefs.edit().remove("$vaultName.path").apply()
         forgetDeleted(note.path)
         show(next?.first ?: untitled(), next?.second, keepPanel = keepPanel)
+        if (next == null && !keepPanel) focusText()
     }
     /** A file action from the keyboard or a menu whose dialog is open. */
     internal var asking by mutableStateOf<Pair<Entry, FileAction>?>(null)
@@ -2100,9 +2152,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         collapsedFolders = emptySet()
         asking = null
         query = ""
-        hits = emptyList()
         searchPage = SearchPage.first
-        nextPage = null
+        answer(emptyList())
         searchError = null
         ready = false
         note = Note("", "", "")

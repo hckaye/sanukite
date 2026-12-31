@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -27,13 +28,29 @@ internal fun Problems(d: Desk) {
     }
 }
 
-/** What leaves by itself lies over the lower edge of the page and does not move it. A screen reader tells both kinds. */
+/** Where a notice of some [height] begins in a page of [room]: at the lower edge, or above the [line] with the caret when it
+ *  would cover that. A page without room above the line keeps the usual place. */
+internal fun noticeTop(height: Int, room: Int, line: IntRange?): Int {
+    val usual = (room - height).coerceAtLeast(0)
+    if (line == null || line.last < usual || line.first > room) return usual
+    return (line.first - height).takeIf { it >= 0 } ?: usual
+}
+
+/** What leaves by itself lies over the lower edge of the page and does not move it, but not over the line that someone
+ *  writes in the [editor]. A screen reader tells both kinds. */
 @Composable
-internal fun BoxScope.PassingNotices(d: Desk) {
+internal fun BoxScope.PassingNotices(d: Desk, editor: NativeEditor? = null) {
     val news = d.news
     if (news == null && !d.attaching) return
     val color = MaterialTheme.colorScheme
-    Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 560.dp), shape = MaterialTheme.shapes.medium,
+    LaunchedEffect(news, d.attaching) { editor?.locateCaret() }
+    val place = if (editor == null) Modifier.align(Alignment.BottomCenter) else Modifier.layout { measurable, space ->
+        val notice = measurable.measure(space.copy(minWidth = 0, minHeight = 0))
+        layout(space.maxWidth, space.maxHeight) {
+            notice.place((space.maxWidth - notice.width) / 2, noticeTop(notice.height, space.maxHeight, editor.caretLine))
+        }
+    }
+    Surface(place.padding(12.dp).widthIn(max = 560.dp), shape = MaterialTheme.shapes.medium,
         color = color.surfaceContainerHighest, contentColor = color.onSurface, shadowElevation = 6.dp) {
         Column {
             if (d.attaching) {

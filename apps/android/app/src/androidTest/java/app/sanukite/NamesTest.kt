@@ -115,7 +115,7 @@ class NamesTest {
             onMain { desk.go("$name/一覧.md") }
             until("the note") { onMain { desk.note.path == "$name/一覧.md" && desk.structure.links.isNotEmpty() } }
 
-            val wide = instrumentation.targetContext.resources.configuration.screenWidthDp >= 800
+            val wide = instrumentation.targetContext.resources.configuration.run { isWide(screenWidthDp, screenHeightDp) }
             look("window", tr(if (wide) "Sidebar" else "Notes"), tr("Commands"), tr("Markdown body"),
                 tr("Back"), tr("Search"), tr("New note"), tr("Outline and links"), tr("Settings"))
             onMain { desk.refreshLibrary() }

@@ -1,6 +1,7 @@
 package app.sanukite
 
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -87,7 +88,9 @@ fun ColumnScope.MissingNotes(d: Desk) {
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Text(tr("Restore deleted notes"), style = MaterialTheme.typography.titleLarge)
+    val back = { path = null }
+    BackHandler(path != null, back)
+    PanelTitle(tr("Restore deleted notes"), d::closePanel, if (path == null) LocalStepBack.current else back)
     if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -126,7 +129,6 @@ fun ColumnScope.MissingNotes(d: Desk) {
                     }) { Text(tr("Erase"), color = MaterialTheme.colorScheme.error) } })
             }
         }
-        TextButton({ path = null }) { Text(tr("Back to list")) }
         if (note != null) LazyColumn(Modifier.weight(1f)) {
             item { SelectionContainer { Text(note.text.take(4096).ifEmpty { tr("(empty note)") }) } }
             if (note.text.length > 4096) item { Text(tr("Partial preview")) }
@@ -174,10 +176,13 @@ fun SyncHistory(d: Desk) {
         request = null
     }
 
-    Text(tr("Sanukite Sync history"), style = MaterialTheme.typography.titleLarge)
-    Text(noteName(path), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
     val version = preview
     val retry = failed
+    val inside = version != null || retry != null
+    val back = { preview = null; body = null; failed = null }
+    BackHandler(inside, back)
+    PanelTitle(tr("Sanukite Sync history"), d::closePanel, if (inside) back else LocalStepBack.current)
+    Text(noteName(path), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
     when {
         request != null -> {
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -185,10 +190,7 @@ fun SyncHistory(d: Desk) {
         }
         retry != null -> {
             Text(tr("Can’t load history. Check your connection and sign-in."))
-            Row {
-                Button({ request = retry }) { Text(tr("Retry")) }
-                TextButton({ failed = null }) { Text(tr("Back to list")) }
-            }
+            Button({ request = retry }) { Text(tr("Retry")) }
         }
         version != null -> {
             val text = body
@@ -197,7 +199,6 @@ fun SyncHistory(d: Desk) {
             else {
                 Button({ if (selected()) d.copyRecovery(text) }, enabled = !d.busy) { Text(tr("Restore as a new note")) }
             }
-            TextButton({ preview = null; body = null }) { Text(tr("Back to list")) }
             if (text != null) LazyColumn {
                 item { SelectionContainer { Text(text.take(4096).ifEmpty { tr("(empty note)") }) } }
                 if (text.length > 4096) item { Text(tr("Partial preview")) }

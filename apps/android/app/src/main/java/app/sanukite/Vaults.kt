@@ -61,7 +61,7 @@ internal fun Vault(d: Desk, store: PlayStore) {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.export(it) }
     var creating by remember { mutableStateOf(false) }
     var removed by remember { mutableStateOf(false) }
-    Header(tr("Vaults"))
+    PanelTitle(tr("Vaults"), d::closePanel)
     d.vaults.forEach { VaultRow(d, it) }
     if (d.vaults.any { !d.opensFolder(it) })
         Hint(tr("Vaults in this app are deleted together with it. Export a vault to keep a copy."))

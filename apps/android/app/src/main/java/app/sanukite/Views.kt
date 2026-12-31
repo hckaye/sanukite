@@ -17,6 +17,22 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
+/** From this width and height in dp on, the lists stay beside the text. A phone on its side is wide enough, but with
+ *  a keyboard no line of the text would remain. */
+internal fun isWide(width: Int, height: Int) = width >= 800 && height >= 480
+
+/** The sheets with pages of their own, or with ways to others. */
+private val PLACES = setOf(Panel.NOTES, Panel.OUTLINE, Panel.SETTINGS, Panel.VAULT, Panel.SYNC, Panel.ABOUT, Panel.RECOVERY, Panel.AGENT)
+
+/** The sheets behind [to] when it opens from [from]. A sheet that is among them already is a step back. */
+internal fun trailTo(trail: List<Panel>, from: Panel, to: Panel): List<Panel> = when {
+    from == to -> trail
+    from == Panel.CLOSED || to == Panel.CLOSED -> emptyList()
+    to in trail -> trail.take(trail.indexOf(to))
+    from in PLACES -> trail + from
+    else -> trail
+}
+
 /** States of the connection that only the person can end. */
 internal val NEEDS_PERSON = setOf("Needs attention", "Sign in again", "Reconnect folder", "Check connection", "Awaiting sync approval")
 

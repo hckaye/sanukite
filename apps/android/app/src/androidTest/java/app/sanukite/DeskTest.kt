@@ -886,6 +886,83 @@ class DeskTest {
         }
     }
 
+    @Test fun theReadingViewCanBeCopiedAndMovesWithTheKeys() {
+        val text = "# 題\n\n**太字**の文。[[先]]\n\n" + (1..200).joinToString("\n\n") { "段落 $it" } + "\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun press(key: Int) = onMain { editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)) }
+            try {
+                onMain { desk.mode = Mode.READ; editor.requestFocus() }
+                until("the hidden marks", 10) { onMain { editor.text.getSpans(0, 1, HiddenSpan::class.java).isNotEmpty() } }
+                val at = text.indexOf("**")
+                onMain {
+                    editor.setSelection(at, text.indexOf("文。") + 2)
+                    assertTrue(editor.onTextContextMenuItem(android.R.id.copy))
+                    val copied = editor.context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                    assertEquals("太字の文。", copied?.getItemAt(0)?.text.toString())
+                }
+                assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN))
+                until("the next page", 10) { onMain { editor.scrollY > 0 } }
+                assertTrue(press(KeyEvent.KEYCODE_MOVE_HOME))
+                until("the start", 10) { onMain { editor.scrollY == 0 } }
+                // Nothing that is typed or pasted reaches the note.
+                onMain { editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A)); editor.onTextContextMenuItem(android.R.id.paste) }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun aSearchGivesWayToTheNoteAndComesBackWithIt() {
+        val word = "合言葉" + UUID.randomUUID().toString().take(8)
+        withNote("前の本文\n") { desk, _, file ->
+            val folder = onMain { desk.note.path.substringBeforeLast('/', "") }
+            val other = File(file.parentFile, "$word.md")
+            other.writeText("本文\n")
+            val path = childPath(folder, other.name)
+            val first = onMain { desk.note.path }
+            try {
+                onMain { desk.refreshLibrary() }
+                until("the index") { onMain { !desk.indexing && path in desk.notePaths } }
+                onMain { desk.showNotes(search = false, term = word) }
+                until("the result") { onMain { desk.found.first == word && desk.hits.any { it.path == path } } }
+                onMain {
+                    desk.search(word + "無")
+                    assertTrue("The rows stay until the next answer", desk.hits.any { it.path == path })
+                }
+                until("the empty answer") { onMain { desk.found.first == word + "無" && desk.hits.isEmpty() } }
+                onMain { desk.search(word) }
+                until("the result again") { onMain { desk.found.first == word && !desk.searchLoading } }
+                val sheet = onMain { desk.panel == Panel.NOTES }
+                onMain { desk.go(path, SearchPosition(word, desk.found.second, 0, 0, sheet, path)) }
+                until("the note") { onMain { !desk.busy && desk.note.path == path } }
+                assertEquals("", onMain { desk.query })
+                onMain { desk.back() }
+                until("the search") { onMain { !desk.busy && desk.note.path == first && desk.query == word && desk.hits.any { it.path == path } } }
+                assertEquals(sheet, onMain { desk.panel == Panel.NOTES })
+            } finally {
+                onMain { desk.search(""); desk.closePanel() }
+                other.delete()
+            }
+        }
+    }
+
+    @Test fun aStepBackLeavesAPageForTheSheetThatLedToIt() {
+        started { desk ->
+            onMain {
+                desk.panel = Panel.SETTINGS
+                desk.panel = Panel.ABOUT
+                desk.panel = Panel.LICENCES
+            }
+            for (panel in listOf(Panel.ABOUT, Panel.SETTINGS, Panel.CLOSED)) {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(500)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                until(panel.name, 10) { onMain { desk.panel == panel } }
+            }
+        }
+    }
+
     @Test fun aChangeFromOutsideKeepsTheCaretAtItsWordsAndTheStepsToUndo() {
         withNote("一\n二番\n") { desk, editor, file ->
             onMain { editor.setSelection(editor.length()); editor.append("三"); editor.snapshot() }

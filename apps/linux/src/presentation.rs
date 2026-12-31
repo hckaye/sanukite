@@ -637,13 +637,24 @@ impl Ui {
             if modifiers.is_empty() && !ui.composing.get() {
                 let handled = match key {
                     gdk::Key::Up | gdk::Key::Down => ui.step_completion(key == gdk::Key::Down),
-                    gdk::Key::Tab | gdk::Key::Return | gdk::Key::KP_Enter => ui.complete(None),
+                    gdk::Key::Tab => ui.complete(None) || ui.format("indent"),
+                    gdk::Key::Return | gdk::Key::KP_Enter => {
+                        let continues = ui.preferences.borrow().continue_lists;
+                        ui.complete(None) || continues && ui.format("enter")
+                    }
                     gdk::Key::Escape => ui.hide_suggestions(),
                     _ => false,
                 };
                 if handled {
                     return glib::Propagation::Stop;
                 }
+            }
+            if key == gdk::Key::ISO_Left_Tab
+                && modifiers == gdk::ModifierType::SHIFT_MASK
+                && !ui.composing.get()
+            {
+                ui.format("outdent");
+                return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });

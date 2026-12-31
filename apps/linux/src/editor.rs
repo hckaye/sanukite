@@ -1031,52 +1031,43 @@ impl Ui {
         self.text.end_user_action();
         self.edit.grab_focus();
     }
-    pub fn toggle_format(&self, marker: &str) {
-        if !self.can_edit() {
+    /// Puts the brackets of a link around the selection, or takes them away.
+    pub fn wrap_link(&self) {
+        let (true, Some((start, end))) = (self.can_edit(), self.text.selection_bounds()) else {
             return;
-        }
-        let cursor = self.text.cursor_position();
-        let (start, end) = self
-            .text
-            .selection_bounds()
-            .map_or((cursor, cursor), |(a, b)| (a.offset(), b.offset()));
-        let at = |n: i32| self.text.iter_at_offset(n);
-        let range = |a, b| self.text.text(&at(a), &at(b), true);
-        let closing = if marker == "[[" { "]]" } else { marker };
-        let width = marker.len() as i32;
-        let surrounds = |n| {
-            start >= n
-                && end + n <= self.text.char_count()
-                && range(start - n, start).as_str() == "*".repeat(n as usize)
-                && range(end, end + n).as_str() == "*".repeat(n as usize)
         };
-        let outside = start >= width
-            && end + width <= self.text.char_count()
-            && range(start - width, start) == marker
-            && range(end, end + width) == closing
-            && (marker != "*" || !surrounds(2) || surrounds(3));
-        let inside = end - start >= 2 * width
-            && range(start, start + width) == marker
-            && range(end - width, end) == closing
-            && (marker != "*" || !(range(start, start + 2) == "**" && range(end - 2, end) == "**"));
-        self.text.begin_user_action();
-        let (a, b) = if outside || inside {
-            let (a, b) = if outside {
-                (start - width, end)
-            } else {
-                (start, end - width)
-            };
-            self.text.delete(&mut at(b), &mut at(b + width));
-            self.text.delete(&mut at(a), &mut at(a + width));
-            (a, b - width)
+        let name = self.text.text(&start, &end, true);
+        let (mut from, mut to) = (start, end);
+        let linked = from.backward_chars(2)
+            && to.forward_chars(2) | to.is_end()
+            && self.text.text(&from, &start, true) == "[["
+            && self.text.text(&end, &to, true) == "]]";
+        if linked {
+            self.text.select_range(&from, &to);
+            self.replace_selection(&name);
         } else {
-            self.text.insert(&mut at(end), closing);
-            self.text.insert(&mut at(start), marker);
-            (start + width, end + width)
+            self.replace_selection(&format!("[[{name}]]"));
+        }
+        // The caret is behind what was written.
+        let caret = self.text.cursor_position() - if linked { 0 } else { 2 };
+        let length = name.chars().count() as i32;
+        self.text.select_range(
+            &self.text.iter_at_offset(caret),
+            &self.text.iter_at_offset(caret - length),
+        );
+    }
+    /// Ctrl with 1 to 8 opens the tab of that number, and with 9 the last one.
+    pub fn go_to_tab(&self, number: usize) {
+        let path = {
+            let config = self.config.borrow();
+            match number {
+                9 => config.tabs.last().cloned(),
+                _ => config.tabs.get(number - 1).cloned(),
+            }
         };
-        self.text.select_range(&at(b), &at(a));
-        self.text.end_user_action();
-        self.edit.grab_focus();
+        if let Some(path) = path.filter(|path| *path != self.page.borrow().path) {
+            self.go(path, String::new());
+        }
     }
     fn schedule_edit(&self) {
         if let Some(old) = self.debounce.take() {

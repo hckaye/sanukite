@@ -425,17 +425,34 @@ pub(crate) fn start(app: &gtk::Application) {
     path_button.set_hexpand(true);
     row.append(&path_button);
     let link = icon_button(Icon::Link, t("Insert link   Ctrl+K"));
-    let task = icon_button(Icon::Task, t("Insert task"));
+    let task = icon_button(Icon::Task, t("Task list   Ctrl+Shift+9"));
     let attach = icon_button(Icon::Attach, t("Attach file"));
-    let formatting = gio::Menu::new();
-    for (label, action) in [
-        (t("Bold"), "win.bold"),
-        (t("Italic"), "win.italic"),
-        (t("Strikethrough"), "win.strike"),
-        (t("Inline code"), "win.inline-code"),
-    ] {
-        formatting.append(Some(label), Some(action));
-    }
+    let formatting = menu(&[
+        &[
+            (t("Bold"), "bold"),
+            (t("Italic"), "italic"),
+            (t("Strikethrough"), "strike"),
+            (t("Inline code"), "inline-code"),
+        ],
+        &[
+            (t("Heading 1"), "heading1"),
+            (t("Heading 2"), "heading2"),
+            (t("Heading 3"), "heading3"),
+            (t("Plain text"), "text"),
+        ],
+        &[
+            (t("Bulleted list"), "bullets"),
+            (t("Numbered list"), "numbers"),
+            (t("Task list"), "tasks"),
+            (t("Quote"), "quote"),
+        ],
+        &[
+            (t("Code block"), "codeblock"),
+            (t("Table"), "table"),
+            (t("Horizontal line"), "rule"),
+            (t("Web link"), "weblink"),
+        ],
+    ]);
     let format = icon_menu(Icon::Format, t("Formatting"), &formatting);
     row.append(&format);
     for b in [&task, &link, &attach] {
@@ -756,7 +773,7 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&forward, "forward");
     ui.wire(&link, "link");
     ui.wire(&attach, "attach");
-    ui.wire(&task, "task");
+    ui.wire(&task, "tasks");
     ui.wire(&ai, "agent");
     ui.wire(&ui.state, "sync");
     let view = ui.clone();

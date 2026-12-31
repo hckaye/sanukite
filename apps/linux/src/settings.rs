@@ -21,6 +21,7 @@ pub(crate) struct Preferences {
     line_numbers: bool,
     wrap: bool,
     readable: bool,
+    pub continue_lists: bool,
     pub sidebar_widths: [i32; 2],
     /// What the desktop said last, for the first frame of the next start.
     pub desktop: look::Desktop,
@@ -37,6 +38,7 @@ impl Default for Preferences {
             line_numbers: false,
             wrap: true,
             readable: false,
+            continue_lists: true,
             sidebar_widths: [246, 220],
             desktop: Default::default(),
         }
@@ -46,6 +48,13 @@ impl Default for Preferences {
 impl Preferences {
     pub fn size(&self) -> i32 {
         self.size.clamp(10, 48)
+    }
+    pub fn resize(&mut self, steps: i32) {
+        self.size = if steps == 0 {
+            Self::default().size
+        } else {
+            (self.size() + steps).clamp(10, 48)
+        };
     }
     pub fn set_language(&self) {
         let choice = std::env::var("SANUKITE_LANGUAGE").unwrap_or_else(|_| self.language.clone());
@@ -366,6 +375,10 @@ impl Ui {
         setting(&layout, t("Wrap long lines"), &wrap, move |w| {
             w.set_active(defaults.wrap)
         });
+        let lists = gtk::Switch::new();
+        setting(&layout, t("Continue lists on Enter"), &lists, move |w| {
+            w.set_active(defaults.continue_lists)
+        });
         setting(&layout, t("Readable line length"), &readable, move |w| {
             w.set_active(defaults.readable)
         });
@@ -498,6 +511,7 @@ impl Ui {
             lines.set_active(prefs.line_numbers);
             wrap.set_active(prefs.wrap);
             readable.set_active(prefs.readable);
+            lists.set_active(prefs.continue_lists);
             update()();
         };
         populate(&self.preferences.borrow());
@@ -568,6 +582,7 @@ impl Ui {
                 line_numbers: lines.is_active(),
                 wrap: wrap.is_active(),
                 readable: readable.is_active(),
+                continue_lists: lists.is_active(),
                 sidebar_widths: self.preferences.borrow().sidebar_widths,
             };
             Session::save_preferences(next.clone())?;

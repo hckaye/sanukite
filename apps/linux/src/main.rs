@@ -24,6 +24,7 @@ mod connections;
 mod editor;
 mod explorer;
 mod find;
+mod format;
 mod graph;
 mod icons;
 mod look;

@@ -525,6 +525,12 @@ sleep 2
 xdotool key Escape Tab
 xdotool type --delay 50 kept
 xdotool key Return
+echo 'Writing a list that goes on with Enter and ends with an empty item'
+xdotool key ctrl+shift+8
+xdotool type --delay 50 one
+xdotool key Return Tab
+xdotool type --delay 50 two
+xdotool key Return Return
 echo 'Opening an attachment with the program the desktop names for its type'
 xdotool type --delay 50 '![[pixel.png]]'
 xdotool key ctrl+s
@@ -533,6 +539,9 @@ sleep 1
 note=$(grep -Fl linknote links/*.md)
 grep -Fxq '[[destination]]' "$note"
 grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
+grep -Fxq -- '- one' "$note"
+grep -Fxq -- '    - two' "$note"
+grep -Fxq '![[pixel.png]]' "$note"
 test ! -e opened
 xdotool key Left ctrl+Return
 await test -s opened

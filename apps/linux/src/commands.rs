@@ -23,7 +23,22 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("bold", "Bold", "<Ctrl>b"),
     ("italic", "Italic", "<Ctrl>i"),
     ("strike", "Strikethrough", "<Ctrl><Shift>x"),
-    ("inline-code", "Inline code", ""),
+    ("inline-code", "Inline code", "<Ctrl><Shift>c"),
+    ("text", "Plain text", "<Ctrl><Alt>0"),
+    ("heading1", "Heading 1", "<Ctrl><Alt>1"),
+    ("heading2", "Heading 2", "<Ctrl><Alt>2"),
+    ("heading3", "Heading 3", "<Ctrl><Alt>3"),
+    ("numbers", "Numbered list", "<Ctrl><Shift>7"),
+    ("bullets", "Bulleted list", "<Ctrl><Shift>8"),
+    ("tasks", "Task list", "<Ctrl><Shift>9"),
+    ("quote", "Quote", ""),
+    ("codeblock", "Code block", ""),
+    ("table", "Table", ""),
+    ("rule", "Horizontal line", ""),
+    ("weblink", "Web link", "<Ctrl><Shift>k"),
+    ("larger", "Larger text", "<Ctrl>plus"),
+    ("smaller", "Smaller text", "<Ctrl>minus"),
+    ("default-size", "Default text size", "<Ctrl>0"),
     ("save", "Save", "<Ctrl>s"),
     ("close-tab", "Close tab", "<Ctrl>w"),
     ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
@@ -41,7 +56,6 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("attach", "Attach file", ""),
     ("apps", "Open HTML app or source", ""),
     ("link", "Insert link", "<Ctrl>k"),
-    ("task", "Insert task", ""),
     ("toggle-task", "Toggle task   Ctrl+Enter", ""),
     ("back", "Back", "<Alt>Left"),
     ("forward", "Forward", "<Alt>Right"),
@@ -78,6 +92,8 @@ fn key_label(keys: &str) -> String {
         "grave" => "`".to_owned(),
         "comma" => ",".to_owned(),
         "semicolon" => ";".to_owned(),
+        "plus" => "+".to_owned(),
+        "minus" => "−".to_owned(),
         "Left" => "←".to_owned(),
         "Right" => "→".to_owned(),
         key if key.chars().count() == 1 => key.to_uppercase(),
@@ -86,13 +102,28 @@ fn key_label(keys: &str) -> String {
     format!("{}{key}", modifiers.replace('<', "").replace('>', "+"))
 }
 
+// With Shift, a digit gives another character on every layout, and GTK does not find a shortcut
+// with the digit then. The key itself says which one it is.
+fn list_key(display: &gdk::Display, code: u32) -> Option<&'static str> {
+    display
+        .map_keycode(code)?
+        .into_iter()
+        .filter(|(place, _)| place.level() == 0)
+        .find_map(|(_, key)| match key {
+            gdk::Key::_7 => Some("numbers"),
+            gdk::Key::_8 => Some("bullets"),
+            gdk::Key::_9 => Some("tasks"),
+            _ => None,
+        })
+}
+
 impl Ui {
     pub fn install_commands(&self, app: &gtk::Application) {
         // GTK otherwise uses Ctrl+Tab to move focus between groups of controls.
         let tabs = gtk::EventControllerKey::new();
         tabs.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ui = self.clone();
-        tabs.connect_key_pressed(move |_, key, _, modifiers| {
+        tabs.connect_key_pressed(move |keys, key, code, modifiers| {
             let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
             if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab)
                 && modifiers - gdk::ModifierType::SHIFT_MASK == gdk::ModifierType::CONTROL_MASK
@@ -103,18 +134,38 @@ impl Ui {
                     "next-tab"
                 });
                 glib::Propagation::Stop
+            } else if modifiers == gdk::ModifierType::CONTROL_MASK
+                && let Some(number @ 1..=9) = key.to_unicode().and_then(|c| c.to_digit(10))
+            {
+                ui.go_to_tab(number as usize);
+                glib::Propagation::Stop
+            } else if modifiers == gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK
+                && let Some(list) = keys.widget().and_then(|w| list_key(&w.display(), code))
+            {
+                ui.dispatch(list);
+                glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
             }
         });
         self.win.add_controller(tabs);
+        self.wire_text_size();
         for &(name, _, keys) in COMMANDS {
             let action = gio::SimpleAction::new(name, None);
             let ui = self.clone();
             action.connect_activate(move |_, _| ui.dispatch(name));
             self.win.add_action(&action);
             if !keys.is_empty() {
-                app.set_accels_for_action(&format!("win.{name}"), &[keys]);
+                // The plus is on the key of the equals sign on many keyboards, and the block of
+                // digits has keys of its own.
+                let more: &[&str] = match name {
+                    "larger" => &["<Ctrl>equal", "<Ctrl>KP_Add"],
+                    "smaller" => &["<Ctrl>KP_Subtract"],
+                    "default-size" => &["<Ctrl>KP_0"],
+                    _ => &[],
+                };
+                let keys: Vec<_> = [keys].iter().chain(more).copied().collect();
+                app.set_accels_for_action(&format!("win.{name}"), &keys);
             }
         }
     }
@@ -164,15 +215,21 @@ impl Ui {
                 };
                 self.entry_action(action, path, false);
             }
-            "link" if self.text.has_selection() => self.toggle_format("[["),
+            "link" if self.text.has_selection() => self.wrap_link(),
             "link" => self.insert("[["),
             "find" | "replace" => self.show_find(name == "replace"),
             "find-next" | "find-previous" => self.find_next(name == "find-next"),
-            "bold" => self.toggle_format("**"),
-            "italic" => self.toggle_format("*"),
-            "strike" => self.toggle_format("~~"),
-            "inline-code" => self.toggle_format("`"),
-            "task" => self.insert("- [ ] "),
+            "bold" | "italic" | "strike" | "text" | "heading1" | "heading2" | "heading3"
+            | "numbers" | "bullets" | "tasks" | "quote" | "codeblock" | "table" | "rule"
+            | "weblink" => {
+                self.format(name);
+            }
+            "inline-code" => {
+                self.format("code");
+            }
+            "larger" => self.resize_text(1),
+            "smaller" => self.resize_text(-1),
+            "default-size" => self.resize_text(0),
             "toggle-task" => self.activate_line(false),
             "mode" | "source" | "live" | "split" | "read" if !self.busy.get() => {
                 let next = Mode::for_action(name).unwrap_or_else(|| {

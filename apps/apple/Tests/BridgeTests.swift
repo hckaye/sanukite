@@ -470,6 +470,26 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTheListOfShortcutsNamesEveryKeyOnce() throws {
+        XCTAssertEqual(Set(Shortcuts.rows.map(\.name)).count, Shortcuts.rows.count)
+        XCTAssertEqual(Set(Shortcuts.rows.map(\.keys)).count, Shortcuts.rows.count)
+        XCTAssertEqual(Shortcuts.keys(for: "Heading 1"), "⌥⌘1")
+        XCTAssertEqual(NoteStyle.strike.keyLabel, "⇧⌘X")
+        for row in Shortcuts.rows { XCTAssertNotNil(AppLanguage.japanese[row.name], row.name) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = EditorPreferences(defaults: defaults), desk = Desk(defaults: defaults)
+        preferences.resizeText(1, telling: desk)
+        XCTAssertEqual(preferences.typography.size, 18)
+        XCTAssertEqual(desk.news?.text, tr("Text Size: {0}", 18))
+        for _ in 0..<40 { preferences.resizeText(-1, telling: nil) }
+        XCTAssertEqual(preferences.typography.size, EditorPreferences.textSizes.lowerBound)
+        preferences.resizeText(0, telling: nil)
+        XCTAssertEqual(preferences.typography.size, 17)
+    }
+
+    @MainActor
     func testTranslationsAndEditorPreferences() throws {
         XCTAssertEqual(AppLanguage.japanese["Vault"], "保管庫")
         XCTAssertEqual(AppLanguage.japanese["New Note"], "新規ノート")
@@ -1897,5 +1917,8 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     func focus() {}
     func find(replace: Bool) {}
+    #if os(macOS)
+    func findNext() {}
+    #endif
     func line(at offset: Int) -> CGRect? { CGRect(x: offset * 10, y: 0, width: 1, height: 20) }
 }

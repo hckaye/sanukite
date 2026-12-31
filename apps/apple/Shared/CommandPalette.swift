@@ -110,6 +110,8 @@ struct CommandPalette: View {
         add("Daily Notes and Templates") { desk.present(.noteOptions) }
         add("Sync Settings") { desk.present(.sync) }
         add("HTML Apps and Sources") { desk.listSources() }
+        add("Keyboard Shortcuts") { desk.present(.shortcuts) }
+        add("Manual") { if let manual = Shortcuts.manual { desk.browse(manual) } }
         add("Live Preview") { desk.switchMode(.live); desk.closePanel() }
         add("Reading View") { desk.switchMode(.read); desk.closePanel() }
         add("Source Mode") { desk.switchMode(.source); desk.closePanel() }
@@ -176,6 +178,9 @@ struct CommandPalette: View {
                                 HStack {
                                     Text(verbatim: item.title)
                                     Spacer()
+                                    #if os(macOS)
+                                    if let keys = Shortcuts.keys(for: item.id) { Text(verbatim: keys).foregroundStyle(.secondary) }
+                                    #endif
                                     if item.id == selection {
                                         Image(systemName: "return").foregroundStyle(.tint).accessibilityHidden(true)
                                     }

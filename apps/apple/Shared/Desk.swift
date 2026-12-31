@@ -6,7 +6,7 @@ import UIKit
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties, pdf
+    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties, pdf, shortcuts
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -33,6 +33,7 @@ enum Panel: String, Identifiable {
         case .graph: return tr("Graph View")
         case .properties: return tr("Properties")
         case .pdf: return tr("Export as PDF…")
+        case .shortcuts: return tr("Keyboard Shortcuts")
         }
     }
 }
@@ -114,6 +115,9 @@ private struct VaultSnapshot {
     func redo()
     func focus()
     func find(replace: Bool)
+    #if os(macOS)
+    func findNext()
+    #endif
     /// The line at a UTF-16 offset of the text, in the visible part of the editor.
     func line(at offset: Int) -> CGRect?
 }
@@ -363,6 +367,12 @@ private struct VaultSnapshot {
         splitPreview = focusMode || !splitPreview
         focusMode = false
     }
+    #if os(macOS)
+    func findNext() {
+        guard ready, !busy, panel == nil else { return }
+        editor?.findNext()
+    }
+    #endif
     func find(replace: Bool = false) {
         editor?.capture()
         guard ready, !busy, !composing, panel == nil else { return }

@@ -110,6 +110,9 @@ struct WorkspaceCommands: Commands {
                     #if os(macOS)
                     .keyboardShortcut("f")
                     #endif
+                #if os(macOS)
+                Button(tr("Find Next")) { desk?.findNext() }.keyboardShortcut("g")
+                #endif
                 Button(tr("Replace")) { desk?.find(replace: true) }
                     #if os(macOS)
                     .keyboardShortcut("f", modifiers: [.command, .option])
@@ -121,6 +124,10 @@ struct WorkspaceCommands: Commands {
         #if os(macOS)
         CommandGroup(replacing: .textFormatting) {
             FormatItems(desk: desk, keys: true)
+        }
+        CommandGroup(replacing: .help) {
+            Button(tr("Keyboard Shortcuts")) { show(.shortcuts) }.keyboardShortcut("/").disabled(desk == nil)
+            if let manual = Shortcuts.manual { Link(tr("Manual"), destination: manual) }
         }
         #endif
         CommandMenu(tr("Note")) {
@@ -144,6 +151,11 @@ struct WorkspaceCommands: Commands {
                 Button(Panel.tags.title) { show(.tags) }
                 Button(Panel.graph.title) { show(.graph) }
                 Button(Panel.properties.title) { show(.properties) }
+                    #if os(macOS)
+                    .keyboardShortcut(";")
+                    #endif
+                Button(Panel.outline.title) { show(.outline) }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 Divider()
             }.disabled(desk == nil)
             Group {
@@ -670,6 +682,7 @@ struct Panels: View {
         case .properties: PropertyListView(desk: desk)
         case .pdf:
             if let pdf = desk.pdf { PdfReady(desk: desk, pdf: pdf) } else { ProgressView(tr("Exporting…")).padding(40) }
+        case .shortcuts: ShortcutList()
         case .noteOptions: NoteOptionsView(desk: desk).id(desk.panelSession)
         case .bookmarks, .templates: NotePicker(desk: desk, panel: panel)
         case .outline: Outline(desk: desk)

@@ -346,11 +346,12 @@ struct Editor: NSViewRepresentable {
             buffer.capture(desk, in: storage, marked: false)
             return true
         }
-        func find(replace: Bool) {
+        func find(replace: Bool) { search(replace ? .showReplaceInterface : .showFindInterface) }
+        func findNext() { search(.nextMatch) }
+        private func search(_ action: NSTextFinder.Action) {
             guard let view, !view.hasMarkedText() else { return }
             focus()
             let command = NSMenuItem()
-            let action: NSTextFinder.Action = replace ? .showReplaceInterface : .showFindInterface
             command.tag = Int(action.rawValue)
             NSApp.sendAction(NSSelectorFromString("performTextFinderAction:"), to: view, from: command)
         }

@@ -23,7 +23,7 @@ struct NoteOptionsView: View {
         Form {
             if loading {
                 ProgressView()
-            } else if let original {
+            } else if original != nil {
                 LabeledContent(tr("Vault"), value: desk.core.name)
                 Section(tr("Daily Notes")) {
                     choose(tr("Folder"), value: $options.dailyFolder, empty: tr("Vault Root"))
@@ -35,13 +35,14 @@ struct NoteOptionsView: View {
                 Section(tr("Templates")) {
                     choose(tr("Template Folder"), value: $options.templateFolder, empty: tr("Automatic"))
                 }
-                Button(tr("Save")) { save() }.disabled(original == options)
             } else {
                 Button(tr("Retry")) { desk.problem = ""; loading = true }
             }
         }
         .formStyle(.grouped)
         .disabled(desk.busy)
+        // Every choice applies at once.
+        .onChange(of: options) { _, next in if let original, original != next { save(next, instead: original) } }
         .task(id: loading) {
             guard loading else { return }
             do {
@@ -69,14 +70,16 @@ struct NoteOptionsView: View {
         }
     }
 
-    private func save() {
-        guard !desk.busy, desk.panel == .noteOptions else { return }
-        let target = desk.core, session = desk.panelSession, draft = options
-        desk.busy = true
+    private func save(_ next: NoteOptions, instead before: NoteOptions) {
+        let target = desk.core
+        original = next
         desk.perform {
-            defer { desk.busy = false }
-            try await draft.save(to: target)
-            if desk.panelSession == session { desk.closePanel() }
+            do { try await next.save(to: target) }
+            catch {
+                original = before
+                options = before
+                throw error
+            }
         }
     }
 }

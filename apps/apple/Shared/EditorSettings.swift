@@ -296,8 +296,9 @@ struct EditorSettings: View {
         #if os(macOS)
         let other = matches("AI Panel", "OpenAI-compatible API", "API Settings")
         #else
-        let other = matches("Vaults", "Manage Vaults", "Sync Settings", "Remove Ads or Restore Purchase")
+        let other = matches("Vaults", "Manage Vaults", "Daily Notes and Templates", "Sync Settings", "Remove Ads or Restore Purchase")
         #endif
+        let help = matches("Help", "Keyboard Shortcuts", "Manual", "Licences of the Parts", "Version")
         VStack(spacing: 0) {
             TextField(tr("Search Settings"), text: $search)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
@@ -311,6 +312,9 @@ struct EditorSettings: View {
                 if let desk, other {
                     Section(tr("Vaults")) {
                         if matches("Vaults", "Manage Vaults") { Button(tr("Manage Vaults")) { desk.present(.vault) } }
+                        if matches("Vaults", "Daily Notes and Templates") {
+                            Button(tr("Daily Notes and Templates")) { desk.present(.noteOptions) }
+                        }
                         if matches("Vaults", "Sync Settings") { Button(tr("Sync Settings")) { desk.present(.sync) } }
                         if matches("Remove Ads or Restore Purchase") {
                             Button(tr("Remove Ads or Restore Purchase")) { desk.present(.ads) }
@@ -318,7 +322,8 @@ struct EditorSettings: View {
                     }
                 }
                 #endif
-                if !general && !editor && !other { Text(tr("No results")).foregroundStyle(.secondary) }
+                if help { HelpSection() }
+                if !general && !editor && !other && !help { Text(tr("No results")).foregroundStyle(.secondary) }
             }.formStyle(.grouped)
         }
         .sheet(item: $fontRole) { role in

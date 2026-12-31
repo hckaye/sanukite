@@ -219,7 +219,7 @@ public sealed partial class Workspace
     }
     private async Task<string?> Pick(string title, string[] options)
     {
-        if (options.Length == 0) { Message(Tr("No items.")); return null; }
+        if (options.Length == 0) { Message(Tr("No results")); return null; }
         return await FilterList(title, Tr("Filter"), filter => options
             .Where(s => s.Contains(filter, StringComparison.CurrentCultureIgnoreCase)).ToArray());
     }
@@ -434,7 +434,7 @@ public sealed partial class Workspace
 
     private static ScrollViewer PluginList(JsonElement items)
     {
-        var body = Column(Label(items.GetArrayLength() == 0 ? Tr("No items.") :
+        var body = Column(Label(items.GetArrayLength() == 0 ? Tr("No results") :
             Tr("{0}  ·  Read only", items.GetArrayLength())));
         foreach (var item in items.EnumerateArray())
         {

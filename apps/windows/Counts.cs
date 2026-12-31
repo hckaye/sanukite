@@ -46,8 +46,8 @@ public sealed partial class Workspace
             if (ticket != countTicket) return;
             countsSelection = selected;
             Stats.Text = selected
-                ? Tr("Selected: {0} words · {1} characters", words.ToString("N0"), characters.ToString("N0"))
-                : Tr("{0} words · {1} characters", words.ToString("N0"), characters.ToString("N0"));
+                ? Tr("Selection · Words: {0} · Characters: {1}", words.ToString("N0"), characters.ToString("N0"))
+                : Tr("Words: {0} · Characters: {1}", words.ToString("N0"), characters.ToString("N0"));
         }
         // The words are a courtesy. Nothing else waits for them.
         catch (Exception error) when (error is COMException or ArgumentException) { Stats.Text = ""; }

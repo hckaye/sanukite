@@ -17,8 +17,8 @@ struct TextCounts: Equatable {
         return TextCounts(words: words, characters: characters, selected: selected)
     }
     var label: String {
-        selected ? tr("Selected: {0} words · {1} characters", words.formatted(), characters.formatted())
-            : tr("{0} words · {1} characters", words.formatted(), characters.formatted())
+        selected ? tr("Selection · Words: {0} · Characters: {1}", words.formatted(), characters.formatted())
+            : tr("Words: {0} · Characters: {1}", words.formatted(), characters.formatted())
     }
 }
 

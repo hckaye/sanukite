@@ -161,7 +161,7 @@ public sealed partial class Workspace
                 models = list;
                 string current = Model;
                 SetModels(model, list, current == "" && list.Length == 1 ? list[0] : current, false);
-                status.Text = Tr("{0} models", list.Length);
+                status.Text = Tr("Models: {0}", list.Length);
                 model.IsEnabled = true;
                 model.Focus(FocusState.Programmatic);
                 model.IsDropDownOpen = true;

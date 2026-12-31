@@ -208,7 +208,7 @@ private struct Comparison: View {
             if history {
                 message = note.text == item.after ? "" : tr("Changed since approval. Save the earlier version as a copy.")
             } else {
-                message = note.version == item.version ? "" : tr("The file has changed. Request a new proposal.")
+                message = note.version == item.version ? "" : tr("The file has changed. Ask for a new suggestion.")
             }
         }
     }

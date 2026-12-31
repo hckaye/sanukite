@@ -129,7 +129,7 @@ public sealed partial class Workspace
                 continue;
             }
             if (decision.Action == ReviewAction.Reject &&
-                !await Confirm(Tr("Reject changes"), Label(Tr("Reject {0} suggestions? The notes will not change.", decision.Items.Length)), Tr("Reject")))
+                !await Confirm(Tr("Reject changes"), Label(Tr("Reject the selected suggestions ({0})? The notes will not change.", decision.Items.Length)), Tr("Reject")))
                 continue;
 
             var outcomes = await ProcessChanges(decision.Items, decision.Action);

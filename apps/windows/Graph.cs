@@ -98,7 +98,7 @@ public sealed partial class Workspace
             });
             if (owner != vault || graphWindow != frame || revision != ticket) return;
             data = graph;
-            caption.Text = (path == null ? "" : path + "   ·   ") + Tr("{0} notes · {1} links", graph.Nodes.Length, graph.Edges.Length)
+            caption.Text = (path == null ? "" : path + "   ·   ") + Tr("Notes: {0} · Links: {1}", graph.Nodes.Length, graph.Edges.Length)
                 + (graph.Truncated ? Tr(" · Showing a subset") : "");
             Draw();
         }

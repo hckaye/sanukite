@@ -555,7 +555,7 @@ struct Panels: View {
                         Text(verbatim: list.source).font(.caption).textSelection(.enabled)
                     }
                     Section(tr("Results ({0})", list.items.count)) {
-                        if list.items.isEmpty { Text(tr("No matches in selection.")) }
+                        if list.items.isEmpty { Text(tr("No results in the selection")) }
                         ForEach(list.items.indices, id: \.self) { index in
                             let item = list.items[index]
                             VStack(alignment: .leading, spacing: 4) {

@@ -51,7 +51,7 @@ internal fun ClearSyncHistory(d: Desk, available: Boolean) {
                 Text(old.name, style = MaterialTheme.typography.titleMedium)
                 if (old.count > 0) {
                     Text(if (old.count == 1L) tr("1 version ({0} bytes)", number.format(old.bytes))
-                    else tr("{0} versions ({1} bytes)", number.format(old.count), number.format(old.bytes)))
+                    else tr("Versions: {0} ({1} bytes)", number.format(old.count), number.format(old.bytes)))
                     Text(tr("Only older versions stored on the sync server for this vault will be deleted. Current files and local history will remain. This can’t be undone."))
                 }
             }

@@ -104,7 +104,7 @@ public sealed partial class Workspace
         side.Children.Add(more);
 
         var place = Label("");
-        var page = new ComboBox { ItemsSource = new[] { Tr("What returning changes"), Tr("Full text") }, SelectedIndex = 0 };
+        var page = new ComboBox { ItemsSource = new[] { Tr("What restoring would change"), Tr("Full text") }, SelectedIndex = 0 };
         AutomationProperties.SetName(page, Tr("View"));
         var discard = new Button { Content = Tr("Discard draft"), Visibility = Visibility.Collapsed };
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };

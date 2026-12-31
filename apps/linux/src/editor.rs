@@ -1115,27 +1115,6 @@ impl Ui {
         b.connect_clicked(move |_| action(ui.clone()));
         panel.append(&b);
     }
-    pub async fn backlinks(&self) -> Result<()> {
-        let root = self.root();
-        self.refresh_mentions();
-        clear(&self.back_refs);
-        let path = self.page.borrow().path.clone();
-        if path.is_empty() {
-            return Ok(());
-        }
-        let links = self.call("backlinks", json!({"path":path})).await?;
-        if self.root() != root || self.page.borrow().path != path {
-            return Ok(());
-        }
-        clear(&self.back_refs);
-        for value in links.as_array().unwrap().iter().take(60) {
-            let dest = value.as_str().unwrap().to_string();
-            self.section(&self.back_refs, &dest.clone(), move |ui| {
-                ui.go(dest.clone(), String::new())
-            });
-        }
-        Ok(())
-    }
     pub async fn render(&self) -> Result<()> {
         if self.composing.get() {
             return Ok(());

@@ -32,8 +32,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,6 +108,26 @@ private fun <T : Any> ColumnScope.IndexResults(
             else -> LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
+}
+
+@Composable
+internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
+    val found = d.backlinks
+    Header(tr("Backlinks ({0})", found.notes))
+    found.byNote.forEach { (path, sentences) ->
+        Item(path) { checked { d.go(path) } }
+        sentences.forEach { sentence ->
+            Text(buildAnnotatedString {
+                append(sentence.lead)
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(sentence.name) }
+                append(sentence.tail)
+            }, Modifier.fillMaxWidth().clickable { checked { d.go(path, mention = sentence.hit) } }
+                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp).heightIn(min = 32.dp),
+                maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (found.next != null) TextButton(d::moreBacklinks) { Text(tr("Show more")) }
 }
 
 @Composable

@@ -147,7 +147,8 @@ public sealed partial class Workspace
     }
     private int backlinksTicket;
     private (Vault? Vault, string? Path) referencesFor;
-    private string[] displayedBacklinks = [];
+    private Mention[] displayedBacklinks = [];
+    private string? moreBacklinks;
     private async Task UpdateBacklinks()
     {
         var owner = vault;
@@ -157,18 +158,63 @@ public sealed partial class Workspace
         {
             referencesFor = (owner, path);
             displayedBacklinks = [];
+            moreBacklinks = null;
             References.Children.Clear();
+            ReferenceTitle.Text = Tr("Backlinks");
             ClearMentions();
         }
         if (path == null) return;
         if (Mentions.IsExpanded && Inspector.Visibility == Visibility.Visible) Guard(() => LoadMentions());
-        var refs = await owner.Call<string[]>("backlinks", new() { ["path"] = path });
+        // Pages that were already opened stay open when the index changes.
+        var page = await LinkedMentions(owner, path, "", Math.Max(BacklinkPage, displayedBacklinks.Length));
         if (ticket != backlinksTicket || vault != owner || current?.Path != path) return;
-        var links = refs.Take(100);
-        if (displayedBacklinks.SequenceEqual(links)) return;
-        if (displayedBacklinks.Length > 0) References.Children.Clear();
-        displayedBacklinks = links.ToArray();
-        foreach (var entry in displayedBacklinks) LinkButton(References, entry, () => Open(entry));
+        ReferenceTitle.Text = Tr("Backlinks ({0})", page.Notes);
+        if (displayedBacklinks.SequenceEqual(page.Items) && moreBacklinks == page.Next) return;
+        References.Children.Clear();
+        displayedBacklinks = [];
+        ShowBacklinks(page);
+    }
+
+    private const int BacklinkPage = 30;
+    private static Task<MentionPage> LinkedMentions(Vault owner, string path, string cursor, int limit) =>
+        owner.Call<MentionPage>("linkedMentions", new() { ["path"] = path, ["cursor"] = cursor, ["limit"] = limit });
+
+    // The sentences of one note follow its name.
+    private void ShowBacklinks(MentionPage page)
+    {
+        string? note = displayedBacklinks.LastOrDefault()?.Path;
+        foreach (var hit in page.Items)
+        {
+            if (hit.Path != note)
+            {
+                note = hit.Path;
+                LinkButton(References, hit.Path, () => Open(hit.Path));
+            }
+            var words = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 4,
+                TextTrimming = TextTrimming.CharacterEllipsis };
+            words.Inlines.Add(new Run { Text = hit.Lead });
+            words.Inlines.Add(new Run { Text = hit.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            words.Inlines.Add(new Run { Text = hit.Tail });
+            var row = ToolButton(words, hit.Snippet, () => Open(hit.Path, query: hit.MatchText, hit: hit));
+            row.HorizontalAlignment = HorizontalAlignment.Stretch;
+            row.HorizontalContentAlignment = HorizontalAlignment.Left;
+            row.Margin = new(10, 0, 0, 0);
+            References.Children.Add(row);
+        }
+        displayedBacklinks = [.. displayedBacklinks, .. page.Items];
+        moreBacklinks = page.Next;
+        if (page.Next == null) return;
+        Button more = null!;
+        more = ToolButton(Tr("Show more"), Tr("Show more"), async () =>
+        {
+            var (owner, path, ticket) = (vault, current?.Path, backlinksTicket);
+            if (path == null || moreBacklinks is not { } cursor) return;
+            var next = await LinkedMentions(owner, path, cursor, BacklinkPage);
+            if (ticket != backlinksTicket || owner != vault || current?.Path != path || cursor != moreBacklinks) return;
+            References.Children.Remove(more);
+            ShowBacklinks(next);
+        });
+        References.Children.Add(more);
     }
 
     private CancellationTokenSource? mentionToken;

@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         editor = NativeEditor(this, desk)
+        desk.settle = { editor.settle(); editor.snapshot() }
         QuickNoteWidget.refresh(applicationContext)
         // A rotation or a start from the recent apps brings the old intent once more.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) accept(intent)
@@ -151,7 +152,11 @@ class MainActivity : ComponentActivity() {
         desk.checkpoint(editor.composing)
         super.onPause()
     }
-    override fun onDestroy() { store.close(); super.onDestroy() }
+    override fun onDestroy() {
+        desk.settle = {}
+        store.close()
+        super.onDestroy()
+    }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.CLOSED) {
             if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers() &&
@@ -232,7 +237,7 @@ private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boole
         Shortcut.NEW_FOLDER -> if (!desk.external) desk.asking = Entry("", folder = true) to FileAction.FOLDER
         Shortcut.TAB_LEFT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) - 1)
         Shortcut.TAB_RIGHT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) + 1)
-        Shortcut.SAVE -> desk.checkpoint(false)
+        Shortcut.SAVE -> desk.saveNow()
         Shortcut.CLOSE_TAB -> desk.closeTab()
         Shortcut.REOPEN_TAB -> if (desk.canReopen) desk.reopenTab()
         Shortcut.NEXT_TAB -> desk.nextTab(1)
@@ -1122,9 +1127,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         val choices = record.getJSONArray("choices").let { items ->
             List(items.length()) { items.getString(it) }
         }
-        var merged by remember(id) { mutableStateOf(if (record.isNull("local")) version("remote") else version("local")) }
+        val merged = d.merges[id] ?: if (record.isNull("local")) version("remote") else version("local")
         var saving by remember(id) { mutableStateOf<String?>(null) }
-        if ("manual" in choices) OutlinedTextField(merged, { merged = it }, label = { Text(tr("Merge by hand")) })
+        if ("manual" in choices) OutlinedTextField(merged, { d.merges.put(id, record.getString("path"), it) }, label = { Text(tr("Merge by hand")) })
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             for (choice in choices) {
                 val title = when (choice) {

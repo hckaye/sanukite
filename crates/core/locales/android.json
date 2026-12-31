@@ -353,7 +353,6 @@
   "Not enough space for split view.": "分割表示にはウィンドウの幅が足りません。",
   "Not in the PDF: {0}": "PDF に入らなかった画像：{0}",
   "Not saved · {0}": "未保存 · {0}",
-  "Note deleted": "削除済み",
   "Note deleted. Choose an earlier version.": "削除済みです。以前の版を選んでください。",
   "Note name or alias": "ノート名または別名",
   "Note not found.": "ノートが見つかりません。",
@@ -662,5 +661,6 @@
   "{0} · {1}": "{0}件 · {1}",
   "{0}: {1}": "{0}　{1}",
   "{0}–{1}": "{0}–{1}件",
-  "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。"
+  "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
+  "“{0}” was deleted.": "「{0}」は削除されました。"
 }

@@ -23,7 +23,7 @@ class Notice(val text: String, val action: String? = null, val run: () -> Unit =
 internal fun Problems(d: Desk) {
     val color = MaterialTheme.colorScheme
     if (d.problem.isNotEmpty()) Surface(color = color.errorContainer, contentColor = color.onErrorContainer) {
-        NoticeLine(d.failure, LiveRegionMode.Assertive) { d.problem = "" }
+        NoticeLine(d.failure, d.busy, LiveRegionMode.Assertive) { d.problem = "" }
     }
 }
 
@@ -41,17 +41,18 @@ internal fun BoxScope.PassingNotices(d: Desk) {
                 Text(tr("Attaching…"), Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite })
             }
-            if (news != null) NoticeLine(news, LiveRegionMode.Polite) { d.news = null }
+            if (news != null) NoticeLine(news, d.busy, LiveRegionMode.Polite) { d.news = null }
         }
     }
 }
 
 @Composable
-private fun NoticeLine(notice: Notice, region: LiveRegionMode, close: () -> Unit) {
+private fun NoticeLine(notice: Notice, busy: Boolean, region: LiveRegionMode, close: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(notice.text, Modifier.weight(1f).padding(vertical = 6.dp).semantics { liveRegion = region },
             maxLines = 6, overflow = TextOverflow.Ellipsis)
-        if (notice.action != null) TextButton({ close(); notice.run() }) { Text(notice.action) }
+        // What the button does would be lost while something else is still being done.
+        if (notice.action != null) TextButton({ close(); notice.run() }, enabled = !busy) { Text(notice.action) }
         Action(tr("Close"), Icons.Default.Close, close)
     }
 }

@@ -886,6 +886,25 @@ class DeskTest {
         }
     }
 
+    @Test fun aChangeFromOutsideKeepsTheCaretAtItsWordsAndTheStepsToUndo() {
+        withNote("一\n二番\n") { desk, editor, file ->
+            onMain { editor.setSelection(editor.length()); editor.append("三"); editor.snapshot() }
+            until("the saved note") { onMain { !desk.dirty } && file.readText() == "一\n二番\n三" }
+            onMain { editor.setSelection(4); desk.recoveries() }
+            until("the versions") { onMain { desk.panel == Panel.RECOVERY } }
+            // Returning to a version takes the same way as a change that sync brings.
+            onMain { desk.returnTo(Version(desk.note.path, "零\n一\n二番\n三\n四")) }
+            until("the other text") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "零\n一\n二番\n三\n四" } }
+            assertEquals("Still behind the same word", 6, onMain { editor.selectionStart })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("一\n二番\n三", onMain { editor.text.toString() })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("The steps before it are still there", "一\n二番\n", onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun aLinkIsMarkedUntilItsNoteExists() {
         val target = "未作成-" + UUID.randomUUID()
         withNote("[[$target]]\n") { desk, _, file ->
@@ -939,11 +958,12 @@ class DeskTest {
         started { desk ->
             assertEquals("The last note opens again", path, onMain { desk.note.path })
             onMain { desk.trash() }
-            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            // A tab beside it takes its place, or a blank note.
+            until("the deletion") { onMain { !desk.busy && desk.note.path != path && path !in desk.tabs } }
         }
         started { desk ->
             assertEquals("", onMain { desk.problem })
-            assertEquals("", onMain { desk.note.version })
+            assertTrue(onMain { desk.note.path != path })
             val preview = runBlocking {
                 assertTrue(path in desk.missingNotes())
                 desk.missingNote(path)
@@ -954,6 +974,60 @@ class DeskTest {
             assertEquals(preview, onMain { desk.note })
             assertTrue(path !in runBlocking { desk.missingNotes() })
         }
+    }
+
+    @Test fun aNoteThatIsGoneSaysSoAndATabThatComesBackHasItsPlace() {
+        val folder = "消失-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(files, folder).mkdirs()
+            val paths = listOf("一", "二", "三").map { "$folder/$it.md" }
+            fun open(path: String) {
+                onMain { desk.go(path) }
+                until("the way to $path") { onMain { !desk.busy } }
+            }
+            for (path in paths) {
+                File(files, path).writeText("---\na: b\n---\n本文\n")
+                open(path)
+                assertEquals(path, onMain { desk.note.path })
+                assertEquals("The caret is below the properties", 13, onMain { desk.cursor })
+            }
+            onMain { desk.closeTab(paths[1]) }
+            until("the closed tab") { onMain { !desk.busy && paths[1] !in desk.tabs } }
+            onMain { desk.reopenTab() }
+            until("the tab again") { onMain { !desk.busy && desk.note.path == paths[1] } }
+            assertEquals(paths, onMain { desk.tabs.filter { it.startsWith(folder) } })
+            File(files, paths[2]).delete()
+            open(paths[2])
+            assertEquals(tr("“{0}” was deleted.", "三") to "", onMain { desk.news?.text to desk.problem })
+            assertEquals(paths[1], onMain { desk.note.path })
+            assertTrue(onMain { paths[2] !in desk.tabs })
+            for (path in paths.take(2)) {
+                onMain { desk.trash(path) }
+                until("the deletion of $path") { onMain { !desk.busy && path !in desk.tabs } }
+            }
+            File(files, folder).deleteRecursively()
+        }
+    }
+
+    @Test fun whatWasTypedToMergeStaysAfterARestart() {
+        val file = File(instrumentation.targetContext.noBackupFilesDir, "merges/試験-${UUID.randomUUID()}.json")
+        val open = listOf("a" to "海.md", "b" to "山.md")
+        with(Merges(file)) {
+            show(open, read())
+            assertFalse(changed)
+            put("a", "海.md", "合わせた\n文")
+            assertTrue(changed)
+            write(take())
+            assertFalse(changed)
+        }
+        with(Merges(file)) {
+            show(open, read())
+            assertEquals("合わせた\n文" to null, this["a"] to this["b"])
+            remove("a")
+            write(take())
+        }
+        assertFalse(file.exists())
     }
 
     @Test fun goingBackPassesOverADeletedNoteAndFindsARenamedOne() {
@@ -982,7 +1056,9 @@ class DeskTest {
             back()
             assertEquals(onMain { desk.problem }, "$folder/夜明け.md", onMain { desk.note.path })
             onMain { desk.trash() }
-            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            until("the tab beside it") { onMain { !desk.busy && desk.note.path == "$folder/夜.md" } }
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && "$folder/夜.md" !in desk.tabs } }
             File(files, folder).deleteRecursively()
         }
     }
@@ -1041,9 +1117,11 @@ class DeskTest {
             assertEquals("# 手元の内容\n", onMain { desk.note.text })
             assertEquals("# ほかのアプリの内容\n", file.readText())
             assertEquals(emptyList<String>(), drafts())
-            onMain { desk.trash() }
-            until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
-            file.delete()
+            val copy = onMain { desk.note.path }
+            for (name in listOf(copy, path)) {
+                onMain { desk.trash(name) }
+                until("the deletion of $name") { onMain { !desk.busy && name !in desk.tabs } }
+            }
         }
     }
 

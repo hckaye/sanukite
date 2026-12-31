@@ -62,6 +62,45 @@ class EditingTest {
         assertNull(texts.take("e.md"))
     }
 
+    @Test fun aPlaceStaysAtItsWordsWhenAnotherProgramChangesTheText() {
+        /** The bar is the place. */
+        fun check(before: String, after: String) {
+            val (one, two) = before.indexOf('|') to after.indexOf('|')
+            assertEquals(after, two, carried(before.replace("|", ""), after.replace("|", ""), listOf(one)).single())
+        }
+        check("一\n二|番\n三", "新\n一\n二|番\n三")
+        check("一\n二|番\n三", "二|番\n三")
+        check("一\n二\n三|\n四", "一\n別\n二\n三|\n四 続き")
+        check("一\n二 と 三|つ\n四", "零\n一\n二 か と 三|つ\n四\n五")
+        check("|一\n二", "|一\n二\n三")
+        check("一\n二|", "零\n一\n二|")
+        // A line that is gone leaves the place to the one after it.
+        check("一\n消え|る\n三", "零\n一\n|三")
+        check("一\n消え|る", "零\n一|")
+        // Two lines that changed are still these two.
+        check("一\n朝 の 海\n夜 の 山|道\n四", "一\n昼 の 海\n今夜 の 山|道\n四\n五")
+        assertEquals(listOf(0, 3), carried("abc", "abc", listOf(0, 3)))
+        assertEquals(listOf(0, 0), carried("abc", "", listOf(1, 3)))
+        val long = List(1000) { "行 $it" }
+        val place = long.take(800).sumOf { it.length + 1 }
+        val now = long.filterIndexed { at, _ -> at % 7 != 0 }.joinToString("\n")
+        assertTrue(now.startsWith("行 800\n", carried(long.joinToString("\n"), now, listOf(place)).single()))
+        assertEquals("Other texts of any size end soon", 2, carried("a\n".repeat(9000), "b\n".repeat(9000), listOf(4, 5)).size)
+    }
+
+    @Test fun aNoteBeginsBelowItsProperties() {
+        assertEquals("---\na: b\n---\n".length, afterProperties("---\na: b\n---\n\n本文"))
+        assertEquals("---\na: b\n...".length, afterProperties("---\na: b\n..."))
+        assertEquals(listOf(0, 0, 0, 0), listOf("", "本文\n---\n", "---\n一\n", "----\na\n---\n").map(::afterProperties))
+    }
+
+    @Test fun aMergedTextStaysUntilItsConflictIsResolved() {
+        val texts = mapOf("1" to Merged("海.md", "一"), "2" to Merged("山.md", "二"), "3" to Merged("川.md", "三"))
+        val open = listOf("1" to "海.md", "9" to "山.md", "8" to "空.md")
+        assertEquals("One that came anew for the file has it as well", mapOf("1" to texts["1"], "9" to texts["2"]), texts.forConflicts(open))
+        assertEquals(emptyMap<String, Merged>(), texts.forConflicts(emptyList()))
+    }
+
     @Test fun undoPasteAndDisjointReplacementsRetainBothUntouchedEnds() {
         val buffer = EditBuffer().apply { load("0123456789") }
         buffer.changed(3, 4, 0, 6)

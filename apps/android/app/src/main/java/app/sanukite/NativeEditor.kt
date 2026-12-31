@@ -654,8 +654,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             if (bufferRevision != desk.revision) {
                 val texts = desk.texts
                 // A new name of the note does not touch its text either.
-                if (texts.shown != desk.note.path || !text.contentEquals(desk.source)) {
-                    if (texts.shown != desk.note.path) keepText()
+                if (texts.shown == desk.note.path && !text.contentEquals(desk.source)) takeOver()
+                else if (texts.shown != desk.note.path) {
+                    keepText()
                     if (!bringBack(desk.note.path)) {
                         setText(desk.source)
                         owned.clear()
@@ -923,6 +924,15 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         paintedMuted = kept.muted
         paintedCode = kept.code
         return true
+    }
+    /** Takes the text that another program or device gave the open note. Only what differs is written, in one step that can
+     *  be undone, and the steps before it stay. */
+    private fun takeOver() {
+        clearMatch()
+        clearComposingText()
+        leaveSource()
+        val change = propertyEdit(text.toString(), desk.source)
+        text.replace(change.start, change.end, change.value)
     }
     /** Takes every drawing out of the text, so that its source shows. */
     private fun leaveSource() {

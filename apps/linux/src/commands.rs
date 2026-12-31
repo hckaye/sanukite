@@ -1008,6 +1008,46 @@ pub fn until(version: &Value) -> Option<String> {
     Some(tr!("Until {0}", time.format("%Y-%m-%d %H:%M").ok()?))
 }
 
+/// The rows of a conflict. The marks say which side a line is from, and the colours repeat it.
+pub(crate) fn differences(rows: &[Value]) -> gtk::ScrolledWindow {
+    let view = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .editable(false)
+        .build();
+    let buffer = view.buffer();
+    for (kind, colour) in [
+        ("local", "rgba(214, 120, 30, 0.24)"),
+        ("remote", "rgba(40, 140, 220, 0.24)"),
+    ] {
+        buffer.create_tag(Some(kind), &[("paragraph-background", &colour)]);
+    }
+    buffer.create_tag(
+        Some("gap"),
+        &[("scale", &0.85f64), ("style", &gtk::pango::Style::Italic)],
+    );
+    for (i, row) in rows.iter().enumerate() {
+        let kind = row["kind"].as_str().unwrap_or_default();
+        let mark = match kind {
+            "local" => "− ",
+            "remote" => "+ ",
+            "gap" => "⋯ ",
+            _ => "   ",
+        };
+        let end = if i + 1 == rows.len() { "" } else { "\n" };
+        let line = format!("{mark}{}{end}", row["text"].as_str().unwrap_or_default());
+        let mut at = buffer.end_iter();
+        if buffer.tag_table().lookup(kind).is_some() {
+            buffer.insert_with_tags_by_name(&mut at, &line, &[kind]);
+        } else {
+            buffer.insert(&mut at, &line);
+        }
+    }
+    speak_as(&view, t("Differences"));
+    let out = scroll(&view);
+    out.set_height_request(260);
+    out
+}
+
 pub(crate) fn viewer(name: &str, text: &str, edit: bool) -> gtk::ScrolledWindow {
     let v = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)

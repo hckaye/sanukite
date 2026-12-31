@@ -97,7 +97,10 @@ internal record SyncPreview(string Token, int LocalCount, long LocalBytes, int R
     int Overlap, string[] Samples, string Action);
 internal record SyncItem(string Path, string Operation, long Bytes, string Reason, string? Note = null);
 internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total, int Missing = 0);
-internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices);
+internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices, Comparison? Compare = null);
+internal record ComparedLine(string Kind, string Text);
+internal record Comparison(string Summary, string Legend, ComparedLine[] Rows);
+internal record KeptAll(int Kept, int Left, string? Note = null);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
 internal record AgentOptions(string[] Models, string[] Efforts);
 internal record Reading(string Text, bool Closed, bool Success, string Session, string[]? Files = null);

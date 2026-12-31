@@ -79,6 +79,7 @@
   "File too large.": "ファイルが大きすぎます",
   "File type mismatch.": "パスの種類が一致しません",
   "Files changed. Review sync again.": "ファイルが変わりました。同期対象を確認してください",
+  "Files that changed meanwhile or have a draft: {0}. Review them one by one.": "確認中に変わったか、下書きがあるファイルが{0}件残っています。1件ずつ確認してください。",
   "Folder not found.": "フォルダーが見つかりません",
   "HTML file not found.": "HTML ファイルがありません",
   "History changed. Review the versions again.": "履歴が変わりました。削除する版をもう一度確認してください。",
@@ -125,6 +126,7 @@
   "Invalid version order or size.": "版の順序またはサイズが不正です",
   "Invalid version.": "版が不正です",
   "Isolated process failed ({0}).": "隔離したプロセスが失敗しました（{0}）",
+  "Lines only on this device: {0} · Lines only at the sync destination: {1}": "この端末だけの行：{0} · 同期先だけの行：{1}",
   "Lists can contain up to 100 items.": "一覧の上限は 100 件です",
   "Many synced files are missing ({0}). Reconnect the folder, or review the missing files.": "同期済みのファイルが {0} 件見つかりません。フォルダーを再接続するか、見つからないファイルを確認してください",
   "Missing end position.": "終了位置がありません",
@@ -167,6 +169,7 @@
   "Review the files before syncing.": "同期対象を確認してください",
   "Review the version again.": "復元する版をもう一度確認してください",
   "Safe mode is on.": "セーフモード中です",
+  "Same lines: {0}": "同じ行（{0}）",
   "Sanukite Sync requires an HTTPS origin.": "Sanukite SyncにはHTTPSの接続先を指定してください",
   "Sanukite Sync supports files up to 50 MB.": "Sanukite Syncの上限は1ファイル50 MBです",
   "Save a copy to avoid overwriting the remote file.": "同期先を上書きできません。別名で保存してください",
@@ -233,9 +236,11 @@
   "The remote file changed. Refresh the comparison.": "同期先のファイルが変わりました。差分を再読み込みしてください",
   "The response contains no files.": "回答にファイルがありません",
   "The response was cut short.": "回答が途中で途切れました",
+  "The rest is not shown.": "以降は省略しています。",
   "The server has a newer version ({0}).": "サーバーに新しい版があります（{0}）",
   "The service has paused sync.": "サービス側で同期を一時停止しています",
   "The sync location changed. Check the connection.": "同期先が変わりました。接続を確認してください",
+  "The words are the same. Only line breaks or the encoding differ.": "文字は同じです。改行や文字コードの印だけが違います。",
   "This command is read-only.": "このコマンドは読み取り専用です",
   "This file cannot be overwritten or merged. Choose Keep both.": "上書きや統合はできません。「両方を保持」を選択してください",
   "This file is not part of the app.": "アプリの一覧にないファイルです",
@@ -265,5 +270,6 @@
   "Wait for the response to finish.": "応答を受信中です",
   "{0} (local {1}).{2}": "{0} (端末版 {1}).{2}",
   "{0} (other device {1}).{2}": "{0} (ほかの端末版 {1}).{2}",
-  "{0} CLI not found. Install it and sign in.": "{0} CLIが見つかりません。インストール後にログインしてください"
+  "{0} CLI not found. Install it and sign in.": "{0} CLIが見つかりません。インストール後にログインしてください",
+  "− This device   + Sync destination": "− この端末   + 同期先"
 }

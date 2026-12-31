@@ -562,7 +562,11 @@ impl Vault {
             );
             self.commit(path, "", Some(&bytes), true)?;
         }
-        Ok(json!({"path":path,"version":version,"text":text,"size":bytes.len()}))
+        let mut found = json!({"path":path,"version":version,"text":text});
+        if text.is_none() {
+            found["size"] = json!(bytes.len());
+        }
+        Ok(found)
     }
     pub fn draft(&self, path: &str, version: &str, text: &str) -> Result<()> {
         ensure!(

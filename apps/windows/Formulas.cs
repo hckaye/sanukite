@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Sanukite.Desktop;
 
-// Formulas and callouts of the reading view. The core draws a formula, this file places it.
+// Formulas and the areas behind the text of the reading view. The core draws a formula, this file places it.
 public sealed partial class Workspace
 {
     // Sizes in the units of the page.
@@ -21,7 +21,11 @@ public sealed partial class Workspace
 
     private readonly Dictionary<string, DrawnFormula?> formulas = [];
     private readonly List<FormulaSlot> previewFormulas = [];
-    private readonly List<(string Kind, Paragraph First, Paragraph Last)> previewCallouts = [];
+    // The lines of a callout or of a note inside the open one, which have a bar at their left.
+    private readonly record struct PreviewArea(string Kind, Paragraph First, Paragraph Last, double Left);
+    private readonly List<PreviewArea> previewAreas = [];
+    // Marked words, by the first and the last piece of their paragraph.
+    private readonly List<(Paragraph Line, int First, int Last)> previewMarked = [];
     private double formulaRoom;
 
     private double FormulaSize(Formula formula) =>
@@ -160,25 +164,32 @@ public sealed partial class Workspace
     };
 
     // The areas stand behind the text, so a selection can still cross them.
-    private void DrawCallouts()
+    private void DrawAreas()
     {
         PreviewAreas.Children.Clear();
-        if (previewCallouts.Count == 0 || Preview.ActualWidth <= 0) return;
+        if (previewAreas.Count + previewMarked.Count == 0 || Preview.ActualWidth <= 0) return;
         double left = Preview.TransformToVisual(PreviewAreas).TransformPoint(default).X;
-        foreach (var (kind, first, last) in previewCallouts.Take(300))
+        foreach (var (kind, first, last, inset) in previewAreas.Take(300))
         {
             var top = first.ContentStart.GetCharacterRect(LogicalDirection.Forward);
             var bottom = last.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
             double height = bottom.Bottom - top.Top;
-            if (ToneBrush(kind) is not { } key || !(height > 0)) continue;
-            double inset = Math.Max(0, first.Margin.Left - 14);
+            // A note inside the open one has only the bar.
+            bool embed = kind == "embed";
+            if ((embed ? "MutedBrush" : ToneBrush(kind)) is not { } key || !(height > 0)) continue;
             var tone = Themed(key);
-            var tint = tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
+            var tint = embed ? null : tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
             var area = new Grid { Width = Math.Max(20, Preview.ActualWidth - inset), Height = height + 10, CornerRadius = new(6), Background = tint };
-            area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone });
+            area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone, Opacity = embed ? 0.5 : 1 });
             Canvas.SetLeft(area, left + inset);
             Canvas.SetTop(area, top.Top - 5);
             PreviewAreas.Children.Add(area);
+        }
+        foreach (var (line, first, last) in previewMarked.Take(500))
+        {
+            if (last >= line.Inlines.Count) continue;
+            foreach (var row in RowsOf(Inner(line.Inlines[first]).ContentStart, Inner(line.Inlines[last]).ContentEnd))
+                PreviewAreas.Children.Add(MarkGround(new(row.X + left, row.Y, row.Width, row.Height)));
         }
     }
 }

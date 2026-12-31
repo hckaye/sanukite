@@ -518,6 +518,9 @@ public sealed partial class Workspace
         await CheckLinks(check);
         await CheckPlaces(check);
         await CheckBlocks(check);
+        await CheckLooks(check);
+        await CheckOutline(check);
+        await CheckSteps(check);
         await CheckNaming(check);
         await CheckUndo(check);
         await CheckPast(check);
@@ -698,24 +701,58 @@ public sealed partial class Workspace
     // The open note cannot be saved: another program changed its file.
     private async Task CheckUnsaved(string folder, Action<bool, string> check)
     {
-        async Task Answer(string choice, Task running)
-        {
-            var dialog = await Opened("ノートを保存できませんでした");
-            ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(b => b.Content as string == choice))).Invoke();
-            await running;
-        }
+        static void Press(object? button) => ((IInvokeProvider)new ButtonAutomationPeer((Button)button!)).Invoke();
+        async Task<bool> Kept(string at, string words) =>
+            (await vault.Call<Revision[]>("drafts")).Any(d => d.Path == at && d.Text == words);
         string text = Source(), path = current!.Path;
         await SaveOrTell(finished: false);
         check(Notice.Severity == InfoBarSeverity.Error && Notice.ActionButton is Button { Content: "別のノートに保存…" } && State.Text == "保存できません",
             "A failed save says why and offers another note");
         bool went = false;
-        await Answer("キャンセル", Navigate(() => { went = true; return Task.CompletedTask; }));
-        check(!went && dirty && Source() == text, "Nothing leaves the note when the person stays");
-        await Answer("下書きに残して続ける", Navigate(() => { went = true; return Task.CompletedTask; }));
-        check(went && dirty && Source() == text && (await vault.Call<Revision[]>("drafts")).Any(d => d.Path == path && d.Text == text),
+        await Navigate(() => { went = true; return Task.CompletedTask; });
+        check(went && !dialogOpen && dirty && Source() == text && await Kept(path, text) && Notice.ActionButton is Button { Content: "確認" } &&
+            Notice.Message.StartsWith("保存できませんでした：") && Notice.Message.EndsWith("「下書きと履歴」から戻せます。"),
             "A note that cannot be saved keeps its draft and holds nobody");
-        await Answer("別のノートに保存", SaveToLeave("閉じる"));
-        check(!dirty && current.Path != path && Source() == text && !(await vault.Call<Revision[]>("drafts")).Any(d => d.Path == path && d.Text == text),
+
+        var goal = await vault.Save(new("行き先.md", "# 行き先", ""));
+        int number = 0;
+        async Task Leave(string way, Func<Task> go)
+        {
+            string from = $"書きかけ {++number}.md";
+            var note = await vault.Save(new(from, "初め", ""));
+            await Open(goal.Path);
+            await Open(from);
+            await vault.Save(note with { Text = "外" });
+            Insert("続き");
+            await Task.Yield();
+            string words = Source();
+            Notice.IsOpen = false;
+            await go();
+            await Until(() => Task.FromResult(!navigating && Notice.IsOpen), $"The notice after leaving by {way}");
+            check(current?.Path != from && !dialogOpen && !dirty && await Kept(from, words) &&
+                Notice.Severity == InfoBarSeverity.Error && Notice.ActionButton is Button { Content: "確認" }, $"Unsaved text holds nobody: {way}");
+        }
+        await Leave("the list", () => { SelectRow(new Row(goal.Path, "行き先")); return Task.CompletedTask; });
+        await Leave("a tab", () => OpenTab(goal.Path));
+        await Leave("a link", () => Follow("行き先"));
+        await Leave("back", ReturnToPrevious);
+        await Leave("a new note", () => CreateNote(""));
+        await Leave("closing its tab", () => CloseTab(current!.Path));
+        Press(Notice.ActionButton);
+        var drafts = await Opened("下書きと履歴");
+        CheckNames("下書きと履歴", drafts, check, "下書きと履歴");
+        drafts.Hide();
+        await Until(() => Task.FromResult(!navigating && !dialogOpen), "The drafts close");
+
+        var again = await vault.Save(new("書き直し.md", "初め", ""));
+        await Open(again.Path);
+        await vault.Save(again with { Text = "外" });
+        Insert("続き");
+        await Task.Yield();
+        (text, path) = (Source(), again.Path);
+        await SaveOrTell(finished: false);
+        await SaveAsAnother();
+        check(!dirty && current.Path != path && Source() == text && !await Kept(path, text),
             "The text becomes a note of its own, and its draft leaves");
         WriteNew(folder, "退避.md", "一");
         WriteNew(folder, "退避.md", "二");

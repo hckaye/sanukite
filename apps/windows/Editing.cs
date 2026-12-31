@@ -92,7 +92,6 @@ public sealed partial class Workspace
         if (key == VirtualKey.Enter && pressed.Modifiers == VirtualKeyModifiers.None) return ContinueList();
         if (key == VirtualKey.Tab && pressed.Modifiers is VirtualKeyModifiers.None or VirtualKeyModifiers.Shift)
             return Format(pressed.Modifiers == VirtualKeyModifiers.None ? "indent" : "outdent");
-        if (key == VirtualKey.Escape && Finding) { HideFind(); return true; }
         if (WritesCharacter(pressed.Modifiers)) return false;
         // RichEdit would otherwise create a rich-text style outside Markdown.
         bool style = pressed.Modifiers == VirtualKeyModifiers.Control && key is VirtualKey.B or VirtualKey.I or VirtualKey.U;

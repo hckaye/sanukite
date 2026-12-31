@@ -188,8 +188,9 @@ public sealed partial class Workspace
             RefreshFiles.Visibility = Visible(!paged);
             SearchPages.Visibility = Visible(paged);
             TreeButtons.Visibility = Visibility.Collapsed;
-            PreviousPage.IsEnabled = first > 0;
-            NextPage.IsEnabled = nextStart != null;
+            void Back() => Query.Focus(FocusState.Programmatic);
+            Enable(PreviousPage, first > 0, Back);
+            Enable(NextPage, nextStart != null, Back);
             displayedQuery = q;
             if (newPage && Query.FocusState != FocusState.Unfocused) Announce(TreeTitle, TreeTitle.Text);
             var previous = returningTo?.Query.Trim() == q ? returningTo : null;
@@ -292,7 +293,12 @@ public sealed partial class Workspace
     {
         if (composingQuery) return;
         if (PageKey(e)) return;
-        if (e.Key == VirtualKey.Escape) { Query.Text = ""; FocusEditor(); e.Handled = true; }
+        if (e.Key == VirtualKey.Escape)
+        {
+            Query.Text = "";
+            if (!LeavePanel()) FocusText();
+            e.Handled = true;
+        }
         if (e.Key == VirtualKey.Enter)
         {
             e.Handled = true;
@@ -324,7 +330,6 @@ public sealed partial class Workspace
     private void ListKey(object sender, KeyRoutedEventArgs e)
     {
         if (PageKey(e)) return;
-        if (e.Key == VirtualKey.Escape) { Query.Focus(FocusState.Keyboard); e.Handled = true; }
         if (e.Key != VirtualKey.Delete) justDeleted = false;
         var row = RowAt(e.OriginalSource) ?? FileList.SelectedItem as Row;
         if (row == null || displayedQuery != Query.Text.Trim()) return;
@@ -472,6 +477,7 @@ public sealed partial class Workspace
             else Message(Tr("Heading not found."), InfoBarSeverity.Warning);
         }
         RevealNotes();
+        LeavePanel();
         if (!IsSmoke) prefs.Persist();
     });
     private void GoBack(object? sender = null, RoutedEventArgs? e = null) => Guard(ReturnToPrevious);
@@ -512,8 +518,8 @@ public sealed partial class Workspace
         string display = front ?? (current.Version == "" ? Tr("Untitled") : PlainPath(current.Path));
         window.Title = $"{display}   ·   {vault.Name}   /   Sanukite";
         Breadcrumb.Text = display.Replace("/", "  /  ");
-        BackButton.IsEnabled = back.Count > 0;
-        ForwardButton.IsEnabled = forward.Count > 0;
+        Enable(BackButton, back.Count > 0, FocusText);
+        Enable(ForwardButton, forward.Count > 0, FocusText);
         State.Text = dirty ? Tr("Editing") : (current.Version == "" && session.Peer == null ? "" : syncLabel);
         SelectCurrentFile();
         var state = (front ?? current.Path, current.Version == "" ? current.Path : null,

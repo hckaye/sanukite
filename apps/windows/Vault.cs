@@ -36,7 +36,8 @@ internal record MatchPage(Match[] Items, string? Next);
 internal record MentionPage(Match[] Items, string? Next, int Notes);
 internal record NoteEmbed(string Target, string Path, string Text, bool Truncated);
 internal record Span(string Kind, int Start, int End);
-internal record Heading(string Title, int Level, int Start);
+// Title is the source, for a link to the heading. Plain has no Markdown, for the outline.
+internal record Heading(string Title, int Level, int Start, string Plain = "");
 internal record Link(string Target, int Start, int End);
 // An address of the web or of mail, for the browser or the mail program of the system.
 internal record WebLink(string Address, int Start, int End);
@@ -55,7 +56,7 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
     [System.Text.Json.Serialization.JsonIgnore]
     public Span[] Layout { get; init; } = [];
     internal static bool Inline(Span span) => span.Kind is not
-        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") &&
+        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued" or "properties" or "property") &&
         !span.Kind.StartsWith("item") && !span.Kind.StartsWith("code-") && !span.Kind.StartsWith("callout-");
 
     // One stable conversion per parse, before the result reaches the dispatcher.
@@ -90,6 +91,9 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
             Web[i] = Web[i] with { Start = map.CharAt(Web[i].Start), End = map.CharAt(Web[i].End) };
         for (int i = 0; i < Math.Length; ++i)
             Math[i] = Math[i] with { Start = map.CharAt(Math[i].Start), End = map.CharAt(Math[i].End) };
+        // The properties at the top of a note are no code.
+        if (ordered.FirstOrDefault(s => s.Kind == "properties") is { } top)
+            ordered = [.. ordered.Where(s => s.Kind is not ("block" or "code") || s.Start != top.Start)];
         return this with { Spans = ordered.Where(Inline).ToArray(), Layout = ordered };
     }
 

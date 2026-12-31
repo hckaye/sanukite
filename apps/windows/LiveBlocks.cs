@@ -37,6 +37,8 @@ public sealed partial class Workspace
     // One line of words, and where the text of each run comes from.
     private sealed class DrawnWords(int start, string text, double top, RichTextBlock view) : DrawnLine(start, text, top)
     {
+        // A line with the same look is not made again.
+        public string Look { get; init; } = "";
         // The places inside the line.
         public readonly List<(Inline Item, int Start, int Length)> Parts = [];
         // How far the letters are moved down to stand where the source has them.
@@ -387,17 +389,32 @@ public sealed partial class Workspace
 
     // The ground of a callout or of code. It stands behind the text control, so the line with the
     // caret has it too.
-    private sealed class LiveFrame(int start, int end, Grid view)
+    private sealed class LiveFrame(string kind, int start, int end, Grid view)
     {
+        public readonly string Kind = kind;
         public int Start = start, End = end;
         public double Top;
         public readonly Grid View = view;
     }
     private readonly List<LiveFrame> liveFrames = [];
+    private string framesLook = "";
 
     private void DrawFrames(string text, Parsed near, LiveSheet page)
     {
         var found = near.Layout.Where(s => IsCallout(s) || s.Kind == "block").Take(100).ToArray();
+        if (LiveAreas != null && framesLook == pageLook && found.Length == liveFrames.Count && found.Zip(liveFrames).All(pair =>
+            pair.First.Kind == pair.Second.Kind && LineStart(text, pair.First.Start) == pair.Second.Start && pair.First.End == pair.Second.End))
+        {
+            LiveAreas.Clip = new() { Rect = InlineStyles.Clip.Rect };
+            foreach (var frame in liveFrames)
+            {
+                PlaceFrame(frame, page);
+                Canvas.SetLeft(frame.View, page.Origin.X + (double)frame.View.Tag);
+            }
+            return;
+        }
+        ClearFrames();
+        framesLook = pageLook;
         if (found.Length == 0) return;
         if (LiveAreas == null) FindName(nameof(LiveAreas));
         LiveAreas!.Clip = new() { Rect = InlineStyles.Clip.Rect };
@@ -406,10 +423,10 @@ public sealed partial class Workspace
             Span[] around = [.. found.Where(s => s != span && IsCallout(s) && s.Start <= span.Start && s.End >= span.End)];
             var (ground, bar) = Grounds([.. around, span])[^1];
             double inset = around.Length > 0 ? around.Length * GroundStep : -6;
-            var view = new Grid { Width = Math.Max(20, page.Width - inset + (inset < 0 ? 6 : 0)), CornerRadius = new(6), Background = ground };
+            var view = new Grid { Tag = inset, Width = Math.Max(20, page.Width - inset + (inset < 0 ? 6 : 0)), CornerRadius = new(6), Background = ground };
             if (bar != null) view.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = bar });
             Canvas.SetLeft(view, page.Origin.X + inset);
-            var frame = new LiveFrame(LineStart(text, span.Start), span.End, view);
+            var frame = new LiveFrame(span.Kind, LineStart(text, span.Start), span.End, view);
             PlaceFrame(frame, page);
             LiveAreas.Children.Add(view);
             liveFrames.Add(frame);
@@ -439,6 +456,10 @@ public sealed partial class Workspace
     {
         ForgetActive();
         InlineStyles.Children.Clear();
+        ClearFrames();
+    }
+    private void ClearFrames()
+    {
         LiveAreas?.Children.Clear();
         liveFrames.Clear();
     }

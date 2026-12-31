@@ -600,4 +600,37 @@ class DeskTest {
             file.delete()
         }
     }
+
+    @Test fun aNoteReturnsToAnEarlierVersionAndBack() {
+        val path = "版-" + UUID.randomUUID() + ".md"
+        started { desk ->
+            val name = onMain { desk.vaultName }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/$name/$path")
+            val db = Bridge(instrumentation.targetContext, name)
+            var note = db.obj("save", "path" to path, "text" to "# 一\n", "version" to "").note()
+            note = db.obj("save", "path" to path, "text" to "# 二\n", "version" to note.version).note()
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && desk.note.path == path } }
+            onMain { desk.recoveries() }
+            until("the versions") { onMain { desk.panel == Panel.RECOVERY } }
+            val first = onMain { desk.versions }.first { it.path == path && it.text == "# 一\n" }
+            assertEquals(listOf("local" to "# 二", "remote" to "# 一"),
+                runBlocking { desk.compare(note.text, first.text) }.rows)
+            onMain { desk.returnTo(first) }
+            until("the return") { onMain { !desk.busy && desk.note.text == "# 一\n" } }
+            assertEquals("# 一\n", file.readText())
+            assertEquals(Panel.CLOSED, onMain { desk.panel })
+            val undo = onMain { desk.news }!!
+            assertEquals(tr("Undo"), undo.action)
+            onMain { undo.run() }
+            until("the way back") { onMain { !desk.busy && desk.note.text == "# 二\n" } }
+            assertEquals("# 二\n", file.readText())
+            // A second press finds other text than the one that it may replace.
+            onMain { undo.run() }
+            until("the refusal") { onMain { !desk.busy && desk.problem.isNotEmpty() } }
+            assertEquals("# 二\n", file.readText())
+            onMain { desk.problem = ""; desk.trash(path) }
+            until("the deletion") { onMain { !desk.busy } && !file.exists() }
+        }
+    }
 }

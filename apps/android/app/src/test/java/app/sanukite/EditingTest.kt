@@ -114,14 +114,14 @@ class EditingTest {
         assertEquals("image/png" to null, contentType("image/png"))
     }
 
-    @Test fun proposalDiffShowsOnlyTheReplacedLines() {
-        val before = "# 題\n[[旧名]] を参照\n末尾\n"
-        val after = "# 題\n[[新名]] を参照\n末尾\n"
-        assertEquals("Changes from line 2\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(before, after))
-        assertEquals("Changes from line 1\n\n+ 追加\n", replacement("同じ", "追加\n同じ"))
-        assertEquals("Changes from line 2\n\n− 削除\n", replacement("同じ\n削除\n", "同じ\n"))
-        val long = replacement("a\n".repeat(5_000), "b\n".repeat(5_000), limit = 200)
-        assertTrue(long.endsWith("… (truncated)") && long.length < 260)
+    @Test fun aVersionIsNamedByItsStateAndItsFirstWords() {
+        val dates = java.text.SimpleDateFormat("yyyy", java.util.Locale.ROOT)
+        assertEquals("Until 2026", Version("旅.md", "", until = 1_780_000_000).title(dates))
+        assertEquals("Earlier version", Version("旅.md", "").title(dates))
+        assertEquals("Not saved · 旅", Version("記録/旅.md", "", draft = "id").title(dates))
+        assertEquals("# 旅", Version("旅.md", "---\ntags: [a]\n---\n\n# 旅\n本文").start)
+        assertEquals("---", Version("旅.md", "---\n続き").start)
+        assertEquals("", Version("旅.md", "\n \n").start)
     }
 
     @Test fun aCommandGetsTheWholeLinesOfTheSelection() {

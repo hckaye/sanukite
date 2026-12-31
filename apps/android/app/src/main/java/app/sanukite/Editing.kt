@@ -216,22 +216,3 @@ fun pageAddress(host: String, path: String) = "https://$host/" + path.split('/')
 /** Media type and charset of a core reply, as the two fields a WebView response takes. */
 fun contentType(type: String): Pair<String, String?> =
     type.substringBefore(';').trim() to type.substringAfter("charset=", "").trim().ifEmpty { null }
-
-/** The replaced block of a proposal without its unchanged leading and trailing lines. */
-fun replacement(before: String, after: String, limit: Int = 12_000): String {
-    val old = before.split('\n')
-    val new = after.split('\n')
-    var start = 0
-    while (start < old.size && start < new.size && old[start] == new[start]) start++
-    var tail = 0
-    while (tail < old.size - start && tail < new.size - start &&
-        old[old.size - 1 - tail] == new[new.size - 1 - tail]) tail++
-    val result = StringBuilder(tr("Changes from line {0}", start + 1)).append("\n\n")
-    for ((mark, lines) in listOf("− " to old.subList(start, old.size - tail), "+ " to new.subList(start, new.size - tail))) {
-        for (line in lines) {
-            if (result.length > limit) return result.append(tr("… (truncated)")).toString()
-            result.append(mark).append(line).append('\n')
-        }
-    }
-    return result.toString()
-}

@@ -689,6 +689,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         reviewSelected = emptySet()
         reviewStatus = emptyMap()
         reviewDone = emptySet()
+        versions = emptyList()
         attachment = null
         picture = null
         panel = Panel.CLOSED
@@ -1496,17 +1497,56 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (external) changed.forEach(::reconcile)
         }
     }
+    /** Drafts of the vault, then the versions of the open note from the last to the first. */
+    var versions by mutableStateOf<List<Version>>(emptyList())
+        private set
     /** The last version of a full page of history. An older page can follow it. */
     var olderThan by mutableStateOf<String?>(null)
         private set
     fun recoveries(before: String? = null) = task {
         val path = note.path
-        records = io { db ->
-            val history = db.list("history", "path" to path, "before" to (before ?: JSONObject.NULL)).objects()
-            olderThan = history.lastOrNull()?.getString("id")?.takeIf { history.size == 100 }
-            if (before == null) db.list("drafts").objects() + history else history
+        val (drafts, history) = io { db ->
+            (if (before == null) db.list("drafts").objects() else emptyList()) to
+                db.list("history", "path" to path, "before" to (before ?: JSONObject.NULL)).objects()
         }
+        olderThan = history.lastOrNull()?.getString("id")?.takeIf { history.size == 100 }
+        versions = (if (before == null) emptyList() else versions) + (drafts + history).map { Version(path, it) }
         panel = Panel.RECOVERY
+    }
+    internal suspend fun compare(before: String, after: String) =
+        io { Comparison(it.obj("compare", "before" to before, "after" to after)) }
+    /** The note as it is saved now, or null when it is gone. */
+    internal suspend fun existing(path: String): Note? = try { read(path) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
+    /** Writes an earlier text into its note. What the note says now becomes a version itself. */
+    fun returnTo(version: Version) {
+        if (busy) return
+        // The draft that is chosen holds the text on the screen. Nothing else has to be kept of it.
+        val held = dirty && version.draft != null && version.path == note.path && version.text == source
+        if (held) dirty = false
+        transition(leaving = true) {
+            val (now, saved) = try { read(version.path).let { it to write(it, version.text) } }
+                catch (error: Exception) { if (held) dirty = true; throw error }
+            if (held) forgetUnsaved()
+            if (version.draft != null) io { it.run("discard", "id" to version.draft) }
+            inform(tr("Returned to the earlier version."), tr("Undo")) {
+                transition(leaving = true) {
+                    // Text written since then is not replaced.
+                    val latest = read(saved.path)
+                    check(latest.version == saved.version) { tr("The note changed since then.") }
+                    write(latest, now.text)
+                }
+            }
+        }
+    }
+    private suspend fun write(base: Note, text: String): Note {
+        val saved = io { it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note() }
+        if (saved.path == note.path) show(saved, current) else closePanel()
+        refreshLibrary(index = false)
+        if (linked) sync()
+        if (external) reconcile(saved.path)
+        return saved
     }
     suspend fun missingNotes() = io { it.list("missingNotes").strings() }
     suspend fun missingNote(path: String) = io { it.obj("missingNote", "path" to path).note() }

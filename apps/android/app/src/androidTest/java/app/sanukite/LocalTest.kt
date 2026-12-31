@@ -282,8 +282,8 @@ class LocalTest {
         assertEquals("[[旧名]] を参照\n", text("参照A.md"))
         assertEquals(suggested.map { it.id }.toSet(), db.proposals(false).map { it.id }.toSet())
         val first = suggested.first { it.path == "参照A.md" }
-        assertEquals(tr("Changes from line {0}", 1) + "\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n",
-            replacement(first.before, first.after))
+        assertEquals(listOf("local" to "[[旧名]] を参照", "remote" to "[[新名]] を参照"),
+            Comparison(db.obj("compare", "before" to first.before, "after" to first.after)).rows)
         assertEquals("[[新名]] を参照\n", db.obj("approve", "id" to first.id).note().text)
         db.run("reject", "id" to suggested.first { it.path == "参照B.md" }.id)
         assertTrue(db.proposals(false).isEmpty())

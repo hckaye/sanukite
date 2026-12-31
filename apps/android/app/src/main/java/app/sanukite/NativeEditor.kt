@@ -2,6 +2,7 @@ package app.sanukite
 
 import android.content.Context
 import android.graphics.Typeface
+import android.os.Bundle
 import android.text.*
 import android.text.style.*
 import android.util.TypedValue
@@ -22,6 +23,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.widget.doOnTextChanged
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -87,32 +90,60 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             if (vertical !in 0 until lines.height) return false
             val line = lines.getLineForVertical(vertical)
             val x = event.x - totalPaddingLeft + scrollX
+            val start = lines.getLineStart(line)
+            val end = lines.getLineEnd(line)
+            val task = parsed.taskIn(text, start, end)
+            if (task != null && boxAt(lines, task.first, x)) {
+                tick(task)
+                return true
+            }
             if (x !in lines.getLineLeft(line)..lines.getLineRight(line)) return false
             val offset = getOffsetForPosition(event.x, event.y)
-            when (mode) {
-                Mode.READ -> {
-                    val start = lines.getLineStart(line)
-                    val end = lines.getLineEnd(line)
-                    val card = cards.firstOrNull { it.note.link.start in start until end }
-                    val picture = pictures.firstOrNull { it.picture.link.start in start until end }
-                    val row = rows.firstOrNull { text.getSpanStart(it) in start until end }
-                    if (card != null) {
-                        val heading = card.note.link.target.substringAfter('#', "").ifBlank { null }
-                        desk.go(card.note.path, heading = heading)
-                    } else if (picture != null) desk.resolve(picture.picture.link.target)
-                    else if (row != null) desk.resolve(row.targetAt((x - lines.getLineLeft(line)).toInt()) ?: return false)
-                    else desk.resolve(parsed.destinations.at(offset)?.target ?: return false)
-                }
-                Mode.LIVE -> {
-                    val (at, value) = parsed.taskAt(text, offset) ?: return false
-                    text.replace(at, at + 1, value)
-                    snapshot(immediate = false)
-                }
-                else -> return false
-            }
+            if (mode != Mode.READ)
+                return event.metaState and KeyEvent.META_CTRL_ON != 0 && follow(parsed, offset)
+            val card = cards.firstOrNull { it.note.link.start in start until end }
+            val picture = pictures.firstOrNull { it.picture.link.start in start until end }
+            val row = rows.firstOrNull { text.getSpanStart(it) in start until end }
+            if (card != null) {
+                val heading = card.note.link.target.substringAfter('#', "").ifBlank { null }
+                desk.go(card.note.path, heading = heading)
+            } else if (picture != null) desk.resolve(picture.picture.link.target)
+            else if (row != null) {
+                val cell = row.cellAt((x - lines.getLineLeft(line)).toInt()) ?: return false
+                if (cell.target != null) desk.resolve(cell.target) else desk.openWeb(cell.web ?: return false)
+            } else return follow(parsed, offset)
             return true
         }
     })
+    /** A finger needs more room than the three characters of a box have. */
+    private fun boxAt(lines: Layout, mark: Int, x: Float): Boolean {
+        val one = lines.getPrimaryHorizontal(mark - 1)
+        val other = lines.getPrimaryHorizontal(mark + 2)
+        val room = ((dp(48) - abs(other - one)) / 2).coerceAtLeast(0f)
+        return x in min(one, other) - room..max(one, other) + room
+    }
+    private fun tick(task: Pair<Int, String>) {
+        text.replace(task.first, task.first + 1, task.second)
+        snapshot(immediate = false)
+    }
+    /** Opens what a place of the text leads to: a note, a file or the browser. */
+    private fun follow(parsed: Structure, offset: Int): Boolean {
+        val link = parsed.destinations.at(offset)
+        if (link != null) desk.resolve(link.target)
+        else desk.openWeb((parsed.addresses.at(offset) ?: return false).target)
+        return true
+    }
+    /** Follows the link at the caret, or ticks the task in its line. */
+    fun activate(): Boolean {
+        settle()
+        val parsed = structure ?: return false
+        val caret = selectionStart
+        if (caret < 0 || !isEnabled || !desk.annotationsReady || parsed !== desk.structure) return false
+        if (follow(parsed, caret) || caret > 0 && follow(parsed, caret - 1)) return true
+        val (start, line) = touchedLines(text, caret, caret)
+        tick(parsed.taskIn(text, start, start + line.all.length) ?: return false)
+        return true
+    }
     private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         private var size = 0f
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -160,7 +191,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         val pad = (20 * resources.displayMetrics.density).toInt()
         setPadding(pad, pad, pad, pad * 4)
         textSize = 17f
-        speakAs("Markdown body")
+        speakAs("Markdown body", ::activate)
         doOnTextChanged { value, start, before, count ->
             if (!loading && value != null) {
                 clearMatch()
@@ -584,8 +615,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
 }
 
-/** Names a field for a screen reader. A content description can get in the way of the text in it, a hint does not. */
-internal fun EditText.speakAs(label: String) {
+/** Names a field for a screen reader. A content description can get in the way of the text in it, a hint does not.
+ *  With [activate], its menu also does what a tap on a link or on the box of a task does. */
+internal fun EditText.speakAs(label: String, activate: (() -> Boolean)? = null) {
     accessibilityDelegate = object : View.AccessibilityDelegate() {
         override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
             super.onInitializeAccessibilityNodeInfo(host, info)
@@ -595,6 +627,11 @@ internal fun EditText.speakAs(label: String) {
                 info.text = name
                 info.isShowingHintText = true
             }
+            if (activate != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.activate_line,
+                tr("Toggle a task or follow a link")))
         }
+        override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean =
+            if (action == R.id.activate_line && activate != null) activate()
+            else super.performAccessibilityAction(host, action, args)
     }
 }

@@ -74,10 +74,18 @@ data class NoteLink(val target: String, override val start: Int, override val en
 internal data class NoteEmbed(val link: NoteLink, val path: String, val text: String, val truncated: Boolean)
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
-                     val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList()) {
+                     val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
+                     val web: List<NoteLink> = emptyList()) {
     val styles = MarkIndex(spans)
     val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
+    val addresses = MarkIndex(web)
+    /** The box of the task in a line, as [taskAt] gives it. */
+    fun taskIn(text: CharSequence, start: Int, end: Int): Pair<Int, String>? {
+        var box = -1
+        styles.forEach(start, end) { if (box < 0 && it.kind == "task") box = it.end - 2 }
+        return if (box < 0) null else taskAt(text, box)
+    }
     fun taskAt(text: CharSequence, offset: Int): Pair<Int, String>? {
         val task = styles.at(offset) { it.kind == "task" } ?: return null
         val start = task.end - 3
@@ -90,6 +98,9 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
         }
     }
 }
+
+/** What may leave the note for the browser or the mail program. The core offers nothing else either. */
+fun webAddress(address: String) = address.substringBefore(':', "").lowercase() in setOf("http", "https", "mailto")
 
 fun JSONObject.note() = Note(getString("path"), getString("text"), getString("version"))
 fun JSONArray.objects() = List(length()) { getJSONObject(it) }
@@ -237,6 +248,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val links = parsed.getJSONArray("links").objects().map {
             NoteLink(it.getString("target"), offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
+        val pages = parsed.getJSONArray("web").objects()
+        val web = pages.map { NoteLink(it.getString("address"), offsets[it.getInt("start")], offsets[it.getInt("end")]) }
         val headings = parsed.getJSONArray("headings").objects().map {
             it.getString("title") to offsets[it.getInt("start")]
         }
@@ -247,8 +260,10 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             val rows = table.getJSONArray("rows")
             NoteTable(offsets[table.getInt("start")], offsets[table.getInt("end")], table.getJSONArray("align").strings(),
                 List(rows.length()) { row ->
-                    rows.getJSONArray(row).objects().map {
-                        TableCell(it.getString("text"), if (it.isNull("target")) null else it.getString("target"))
+                    rows.getJSONArray(row).objects().map { cell ->
+                        val place = cell.getInt("start") until cell.getInt("end")
+                        TableCell(cell.getString("text"), if (cell.isNull("target")) null else cell.getString("target"),
+                            pages.firstOrNull { it.getInt("start") in place }?.getString("address"))
                     }
                 })
         }
@@ -257,7 +272,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
                 it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
         }
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links, tables), tables, math)
+            readingMarks(text, spans, hidden, links + web, tables), tables, math, web)
     }
 }
 

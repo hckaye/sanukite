@@ -1,6 +1,7 @@
 package app.sanukite
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -137,7 +138,19 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (!textReady || start < 0 || end > source.length || end - start !in 1..512) return null
         return source.substring(start, end).trim().takeIf { it.isNotEmpty() && '\n' !in it && '\r' !in it }
     }
-    var mode by mutableStateOf(preferences.view)
+    private var chosen by mutableStateOf(preferences.view)
+    private var editing by mutableStateOf(if (preferences.view == Mode.READ) Mode.LIVE else preferences.view)
+    /** A blank note is there to be written, whatever view the notes before it had. */
+    private var writing by mutableStateOf(false)
+    /** The view stays the same from note to note. */
+    var mode: Mode
+        get() = if (writing && chosen == Mode.READ) editing else chosen
+        set(value) {
+            chosen = value
+            if (value != Mode.READ) editing = value
+            writing = false
+        }
+    fun toggleReading() { mode = if (mode == Mode.READ) editing else Mode.READ }
     /** Makes the text of notes larger or smaller by some steps, or takes the default for 0. */
     fun resizeText(steps: Int) = preferences.textSize(if (steps == 0) DEFAULT_SIZE else preferences.size + steps)
     var status by mutableStateOf("Loading")
@@ -314,7 +327,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         captureJob?.cancel()
         if (value.path != note.path) {
             findOpen = false
-            mode = if (value.version.isEmpty() && preferences.view == Mode.READ) Mode.LIVE else preferences.view
+            writing = value.version.isEmpty()
         }
         edit.load(value.text)
         note = value
@@ -849,6 +862,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val heading = structure.outline.firstOrNull { it.first.equals(title, true) }
         if (heading != null && annotationsReady) jump(heading.second, remember) else problem = tr("Heading not found.")
     }
+    /** Hands an address to the browser or the mail program. Nothing of it was loaded before. */
+    fun openWeb(address: String) {
+        if (!webAddress(address)) return
+        val action = if (address.startsWith("mailto:", ignoreCase = true)) Intent.ACTION_SENDTO else Intent.ACTION_VIEW
+        val opened = runCatching {
+            app.startActivity(Intent(action, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        if (opened.isFailure) problem = tr("No app can open this link.")
+    }
     fun chooseLink(path: String) = go(path, heading = choiceHeading)
     fun settleMissingLink(create: Boolean) {
         val path = missingLink ?: return
@@ -1131,7 +1153,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 rememberVisit()
                 show(untitled())
             } else panel = Panel.CLOSED
-            if (mode == Mode.READ) mode = Mode.LIVE
+            writing = true
             typing++
         }
         Inbox.Daily -> openDailyNote()
@@ -1171,7 +1193,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun openCreated(saved: Note, editBlank: Boolean) {
         if (saved.path != note.path) rememberVisit()
         show(saved, tabPositions[saved.path])
-        if (editBlank && mode == Mode.READ) mode = Mode.LIVE
+        if (editBlank) writing = true
         reveal(saved.path)
         refreshLibrary(index = false)
         if (linked) sync()

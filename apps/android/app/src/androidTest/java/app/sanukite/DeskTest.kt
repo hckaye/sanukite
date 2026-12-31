@@ -344,6 +344,48 @@ class DeskTest {
         }
     }
 
+    @Test fun theReadingViewTicksTasksAndStaysWhileLinksAreFollowed() {
+        val first = "閲覧-" + UUID.randomUUID()
+        val second = "$first-2"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(files, "$first.md").writeText("- [ ] 共有\n\n[[$second]]\n")
+            File(files, "$second.md").writeText("着いた\n")
+            Bridge(instrumentation.targetContext, onMain { desk.vaultName }).run("index")
+            onMain { desk.go("$first.md") }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            onMain { desk.mode = Mode.READ }
+            until("the reading view") { onMain { !desk.busy && editor.isEnabled && desk.note.path == "$first.md" &&
+                desk.annotationsReady && desk.structure.links.isNotEmpty() && !editor.isCursorVisible } }
+            onMain { editor.setSelection(0) }
+            until("the ticked task") { onMain { "[x]" in editor.text || editor.activate() } && onMain { "[x]" in editor.text } }
+            until("the saved task") { File(files, "$first.md").readText() == "- [x] 共有\n\n[[$second]]\n" }
+            until("the link") { onMain {
+                editor.setSelection(editor.text.indexOf("[[") + 3)
+                desk.annotationsReady && editor.activate()
+            } }
+            until("the other note") { onMain { !desk.busy && desk.note.path == "$second.md" } }
+            assertEquals(Mode.READ, onMain { desk.mode })
+            onMain { desk.go() }
+            until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            assertEquals(Mode.LIVE, onMain { desk.mode })
+            onMain { desk.back() }
+            until("the way back") { onMain { !desk.busy && desk.note.path == "$second.md" } }
+            assertEquals(Mode.READ, onMain { desk.mode })
+            onMain { desk.trash("$first.md") }
+            until("the first deletion") { onMain { !desk.busy && "$first.md" !in desk.tabs } }
+            onMain { desk.trash("$second.md") }
+            until("the second deletion") { onMain { !desk.busy && "$second.md" !in desk.tabs } }
+        }
+    }
+
     @Test fun followingAMissingLinkAsksFirstAndNeverOverwritesANewFile() {
         started { desk ->
             val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })

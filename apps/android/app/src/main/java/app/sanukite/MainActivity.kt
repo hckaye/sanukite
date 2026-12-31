@@ -204,7 +204,8 @@ class MainActivity : ComponentActivity() {
             Shortcut.PREVIOUS_TAB, Shortcut.PREVIOUS_PAGE -> desk.nextTab(-1)
             Shortcut.BACK -> desk.back()
             Shortcut.FORWARD -> desk.forward()
-            Shortcut.READING -> desk.mode = if (desk.mode == Mode.READ) Mode.LIVE else Mode.READ
+            Shortcut.READING -> desk.toggleReading()
+            Shortcut.ACTIVATE -> if (!editor.hasFocus()) return false else editor.activate()
             Shortcut.SIDEBAR -> if (resources.configuration.screenWidthDp >= WIDE) {
                 desk.preferences.showSidebar(!desk.preferences.sidebar)
             } else desk.showNotes(search = false)
@@ -484,6 +485,7 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     }
     Header(tr("Links"))
     d.structure.links.forEach { link -> Item(link) { checked { d.resolve(link) } } }
+    d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
     Backlinks(d, checked)
     UnlinkedMentions(d, checked)
     Item(tr("Tags")) { checked { d.showIndex(Panel.TAGS) } }

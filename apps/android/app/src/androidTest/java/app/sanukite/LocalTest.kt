@@ -35,6 +35,15 @@ class LocalTest {
         assertEquals(EditLines("- [ ] ", "朝\n- [ ] 昼", ""), editLines("tasks", EditLines("", "朝\n昼", "")))
     }
 
+    @Test fun theAddressesOfANoteAreFoundInTextAndTables() {
+        val text = "🌸 [朝](https://example.com/a) と https://example.com/b\n\n| 名 |\n|--|\n| [夜](https://example.com/c) |\n"
+        val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "web-" + UUID.randomUUID()).parse(text, "旅.md")
+        assertEquals(listOf("https://example.com/a", "https://example.com/b", "https://example.com/c"), parsed.web.map { it.target })
+        assertEquals("https://example.com/b", text.substring(parsed.web[1].start, parsed.web[1].end))
+        assertEquals("https://example.com/c", parsed.tables.single().rows[1].single().web)
+        assertEquals(null, parsed.destinations.at(text.indexOf("朝")))
+    }
+
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "daily-" + UUID.randomUUID())

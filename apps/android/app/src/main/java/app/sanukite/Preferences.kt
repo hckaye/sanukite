@@ -322,7 +322,10 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
         Stepper(it, prefs.spacing, 10..22, "%.1f".format(Messages.locale, prefs.spacing / 10f), prefs::lineHeight)
     }
     add("Editor", "Default view", prefs.view != Mode.LIVE, { prefs.defaultView(Mode.LIVE) }) { label ->
-        Choice(label, prefs.view.name, Mode.entries.associate { it.name to it.title }) { prefs.defaultView(Mode.valueOf(it)) }
+        Choice(label, prefs.view.name, Mode.entries.associate { it.name to it.title }) {
+            prefs.defaultView(Mode.valueOf(it))
+            d.mode = Mode.valueOf(it)
+        }
     }
     add("Editor", "Auto-save delay", prefs.saveDelay != delays.first(), { prefs.autoSave(delays.first()) }) { label ->
         Choice(label, prefs.saveDelay.toString(), delays.associate {

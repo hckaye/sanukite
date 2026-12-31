@@ -38,6 +38,7 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
     NUMBERS("Numbered list", KeyEvent.KEYCODE_7, shift = true),
     BULLETS("Bulleted list", KeyEvent.KEYCODE_8, shift = true),
     TASKS("Insert task", KeyEvent.KEYCODE_9, shift = true),
+    ACTIVATE("Toggle a task or follow a link", KeyEvent.KEYCODE_ENTER),
     LARGER("Larger text", KeyEvent.KEYCODE_EQUALS),
     SMALLER("Smaller text", KeyEvent.KEYCODE_MINUS),
     DEFAULT_SIZE("Default text size", KeyEvent.KEYCODE_0),
@@ -71,6 +72,7 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
     companion object {
         private val names = mapOf(KeyEvent.KEYCODE_COMMA to ",", KeyEvent.KEYCODE_SEMICOLON to ";",
             KeyEvent.KEYCODE_EQUALS to "+", KeyEvent.KEYCODE_MINUS to "−", KeyEvent.KEYCODE_TAB to "Tab",
+            KeyEvent.KEYCODE_ENTER to "Enter",
             KeyEvent.KEYCODE_PAGE_UP to "Page Up", KeyEvent.KEYCODE_PAGE_DOWN to "Page Down",
             KeyEvent.KEYCODE_DPAD_LEFT to "←", KeyEvent.KEYCODE_DPAD_RIGHT to "→")
 

@@ -249,6 +249,7 @@ fn a_comment_is_left_out_of_what_is_read() {
     ] {
         assert_eq!(without(whole), whole);
     }
+    assert_eq!(parse("# 題 %%b%%\n")["headings"][0]["plain"], "題");
     let table = parse("| a %%b%% c | %%d |\n|--|--|\n");
     assert_eq!(table["tables"][0]["rows"][0][0]["text"], "a  c");
     assert_eq!(table["tables"][0]["rows"][0][1]["text"], "%%d");

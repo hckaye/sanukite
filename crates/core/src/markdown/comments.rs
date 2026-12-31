@@ -90,6 +90,10 @@ pub(super) fn apart(text: &str, doc: &mut Document) {
             cell.pieces.iter_mut().for_each(|p| without(&mut p.text));
         }
     }
+    for heading in &mut doc.headings {
+        without(&mut heading.plain);
+        heading.plain.truncate(heading.plain.trim_end().len());
+    }
     for range in &found {
         let at = doc.spans.partition_point(|s| s.start < range.start);
         doc.spans.insert(

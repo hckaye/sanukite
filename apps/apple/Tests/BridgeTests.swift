@@ -444,6 +444,46 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testReadingViewDrawsFormulasAndCallouts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = "式 $x^2$ と $\\no$\n\n> [!warning] 注意\n> 本文\n\n$$\n\\frac{1}{2}\n$$\n"
+        let core = Core(root: root, external: false)
+        var markdown = try await core.get(Markdown.self, "parse", ["text": source, "path": "a.md"])
+        markdown.toUTF16(in: source)
+        let storage = NSTextStorage(string: source), text = source as NSString
+        let all = NSRange(location: 0, length: storage.length)
+        let book = FormulaBook()
+        func paint() {
+            _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: true, width: 600) {
+                book.picture($0, size: $1, room: $2, core: core)
+            }
+        }
+        let ready = expectation(description: "formulas")
+        book.changed = { ready.fulfill() }
+        paint()
+        await fulfillment(of: [ready], timeout: 20)
+        paint()
+        XCTAssertEqual(storage.string, source)
+        let inline = try XCTUnwrap(storage.attribute(.formula, at: text.range(of: "$x").location, effectiveRange: nil) as? PlacedFormula)
+        XCTAssertGreaterThan(inline.picture.size.height, 8)
+        XCTAssertNil(storage.attribute(.formula, at: text.range(of: "$\\no").location, effectiveRange: nil))
+        XCTAssertNotNil(storage.attribute(.formula, at: text.range(of: "$$").location, effectiveRange: nil))
+        let shown = try XCTUnwrap(GlyphParagraphs().textContentStorage(content(storage), textParagraphWith: text.paragraphRange(for: NSRange(location: 0, length: 0))))
+        XCTAssertNotNil(shown.attributedString.attribute(.attachment, at: text.range(of: "$x").location, effectiveRange: nil))
+        let title = text.range(of: "注意").location
+        XCTAssertEqual((storage.attribute(.callout, at: title, effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-orange"])
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: title, effectiveRange: nil) as? UIColor, CodeColors.all["code-number"])
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, .label)
+    }
+
+    private func content(_ storage: NSTextStorage) -> NSTextContentStorage {
+        let result = NSTextContentStorage()
+        result.textStorage = storage
+        return result
+    }
+
+    @MainActor
     func testReadingViewLinesUpTablesAndKeepsTheSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

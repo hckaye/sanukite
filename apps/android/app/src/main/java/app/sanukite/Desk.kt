@@ -751,6 +751,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 picture?.let { NotePicture(link, it) }
             }
     }
+    /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */
+    internal val formulas = HashMap<FormulaLook, FormulaPicture?>()
+    private var formulaJob: Job? = null
+    /** Calls [shown] after every part of the pictures. A new request takes the place of the last one. */
+    internal fun drawFormulas(looks: List<Pair<FormulaLook, Int>>, shown: () -> Unit) {
+        formulaJob?.cancel()
+        if (looks.isEmpty()) return
+        formulaJob = viewModelScope.launch {
+            for ((room, group) in looks.distinct().groupBy({ it.second }, { it.first })) for (part in group.chunked(40)) {
+                val drawn = try { io { it.formulas(part, room) } }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { return@launch }
+                if (formulas.size > 500) formulas.clear()
+                part.zip(drawn).forEach { (look, picture) -> formulas[look] = picture }
+                shown()
+            }
+        }
+    }
     fun search(term: String) = loadPage(term, if (term == query) searchPage else SearchPage.first)
     internal fun showIndex(view: Panel) = transition { panel = view }
     internal suspend fun properties(text: String) = io { db ->

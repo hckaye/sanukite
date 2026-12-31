@@ -31,6 +31,8 @@ pub(crate) struct Desktop {
     pub live_marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
     pub external_check: RefCell<Option<glib::SourceId>>,
     pub preview_ticket: Cell<u64>,
+    pub widest_formula: Cell<i32>,
+    pub shown_room: Cell<i32>,
     pub redraw_scheduled: Cell<bool>,
     pub summary: gtk::Box,
     pub outline: gtk::Box,
@@ -431,16 +433,15 @@ pub(crate) fn start(app: &gtk::Application) {
     edit.set_highlight_current_line(true);
     edit.add_css_class("manuscript");
     speak_as(&edit, t("Markdown editor"));
-    let reader = gtk::TextView::builder()
-        .editable(false)
-        .cursor_visible(false)
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .left_margin(32)
-        .right_margin(28)
-        .top_margin(16)
-        .bottom_margin(80)
-        .pixels_below_lines(6)
-        .build();
+    let reader = crate::reader::Reader::view();
+    reader.set_editable(false);
+    reader.set_cursor_visible(false);
+    reader.set_wrap_mode(gtk::WrapMode::WordChar);
+    reader.set_left_margin(32);
+    reader.set_right_margin(28);
+    reader.set_top_margin(16);
+    reader.set_bottom_margin(80);
+    reader.set_pixels_below_lines(6);
     reader.add_css_class("manuscript");
     speak_as(&reader, t("Read"));
     reader.buffer().set_enable_undo(false);
@@ -576,6 +577,8 @@ pub(crate) fn start(app: &gtk::Application) {
         live_marks: Default::default(),
         external_check: Default::default(),
         preview_ticket: Default::default(),
+        widest_formula: Default::default(),
+        shown_room: Default::default(),
         redraw_scheduled: Default::default(),
         summary,
         outline,

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -280,7 +281,7 @@ public sealed partial class Workspace
         bool valid = DropTarget(row, ReferenceEquals(sender, TreeHeader), e.GetPosition(FileList), out var folder, out var zone);
         HighlightDrop(zone);
         e.AcceptedOperation = valid ? DataPackageOperation.Move : DataPackageOperation.None;
-        if (valid) e.DragUIOverride.Caption = Tr("Move to {0}", folder == "" ? vault.Name : folder);
+        if (valid) e.DragUIOverride.Caption = Tr("Move to {0}", folder == "" ? Tr("Vault root") : folder);
         e.Handled = true;
     }
     private void DropEntry(object sender, DragEventArgs e)
@@ -429,24 +430,59 @@ public sealed partial class Workspace
             FileList.ScrollIntoView(row);
         }
     });
-    private async Task<string?> AskName(string title, string path, bool folder, string action, string[]? links = null)
+    // What is wrong with a name stands below it while it is written, and the dialog stays until the
+    // name can be used. from is the present path of an entry that gets another name.
+    private async Task<string?> AskName(string title, string path, bool folder, string action, string? from = null, string[]? links = null)
     {
+        var owner = vault;
         var parent = ParentPath(path);
         var input = new TextBox { Header = folder ? Tr("Folder name") : Tr("File name"),
             Text = folder ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path), IsSpellCheckEnabled = false };
-        var box = Column(input);
-        if (links is { Length: >0 }) box.Children.Add(Label(Tr("Linking notes ({0})\n", links.Length) + string.Join("\n", links.Take(10))));
+        var problem = Label("");
+        problem.Foreground = Themed("WarningBrush");
+        problem.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(problem, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        string Place()
+        {
+            string name = input.Text.Trim();
+            return JoinPath(parent, folder || name.Length == 0 || name.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? name : name + ".md");
+        }
+        int asked = 0;
+        // Whether the name can be used. A late answer about an earlier name changes nothing.
+        async Task<bool> Fits(ContentDialog dialog)
+        {
+            int ticket = ++asked;
+            bool empty = input.Text.Trim().Length == 0;
+            string? reason = null;
+            // The folder is changed by moving, so a slash is part of no name.
+            if (input.Text.Contains('/')) reason = Tr("A name cannot contain “{0}”.", "/");
+            else if (!empty)
+            {
+                try { reason = (await owner.Call<JsonElement>("checkName", new() { ["path"] = Place(), ["from"] = from })).GetString(); }
+                catch (IOException error) { reason = error.Message; }
+            }
+            if (ticket != asked) return false;
+            problem.Text = reason ?? "";
+            problem.Visibility = Visible(reason != null);
+            return dialog.IsPrimaryButtonEnabled = !empty && reason == null;
+        }
+        var box = Column(input, problem);
+        if (links is { Length: >0 }) box.Children.Add(Label(Tr("Linking notes ({0})\n", links.Length) + string.Join("\n", links.Take(10).Select(PlainPath))));
         var result = await Ask(title, box, action, init: dialog =>
         {
             dialog.DefaultButton = ContentDialogButton.Primary;
             dialog.Opened += (_, _) => { input.Focus(FocusState.Keyboard); input.SelectAll(); };
-            input.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = IsValidName(input.Text.Trim());
+            dialog.IsPrimaryButtonEnabled = input.Text.Trim().Length > 0;
+            input.TextChanged += (_, _) => Guard(() => Fits(dialog));
+            dialog.PrimaryButtonClick += async (_, args) =>
+            {
+                // Enter can come before the answer about the last letter.
+                var deferral = args.GetDeferral();
+                try { args.Cancel = !await Fits(dialog); }
+                finally { deferral.Complete(); }
+            };
         });
-        if (result != ContentDialogResult.Primary) return null;
-        var name = input.Text.Trim();
-        if (!IsValidName(name)) return null;
-        if (!folder && !name.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) name += ".md";
-        return JoinPath(parent, name);
+        return result == ContentDialogResult.Primary ? Place() : null;
     }
     private Task Duplicate(string path) => Navigate(async () =>
     {
@@ -466,7 +502,7 @@ public sealed partial class Workspace
         row = Settled(row);
         var note = row.IsFolder ? null : await EntryNote(row.Path);
         var links = note is { Version.Length: > 0 } ? await vault.Call<string[]>("backlinks", new() { ["path"] = row.Path }) : null;
-        var to = await AskName(Tr("Rename"), row.Path, row.IsFolder, Tr("Save"), links);
+        var to = await AskName(Tr("Rename"), row.Path, row.IsFolder, Tr("Save"), row.Path, links);
         if (to == null || to == row.Path) return;
         if (note != null) await RenameNote(note, to);
         else await MoveFolder(row.Path, to);
@@ -476,7 +512,8 @@ public sealed partial class Workspace
         row = Settled(row);
         var parents = await vault.Call<string[]>("folders");
         var options = parents.Prepend("").Where(folder => CanMoveInto(row, folder)).Select(folder => "/" + folder).ToArray();
-        if (await Pick(Tr("Move to…"), options) is string target) await MoveInto(row, target[1..]);
+        if (await Pick(Tr("Move to…"), options, folder => (folder == "/" ? Tr("Vault root") : folder[1..], "")) is string target)
+            await MoveInto(row, target[1..]);
     });
     private async Task MoveInto(Row row, string parent)
     {
@@ -540,8 +577,11 @@ public sealed partial class Workspace
         string parent = ParentPath(path), done = parent == ParentPath(from) ? Tr("Renamed to {0}.", NoteTitle(path))
             : parent == "" ? Tr("Moved to the top of the vault.") : Tr("Moved to {0}.", parent);
         if (changes.Skipped.Length == 0) OfferUndo(done, back);
-        else OfferUndo(done + "\n" + Tr("Could not update links in: ") + string.Join(", ", changes.Skipped), back, InfoBarSeverity.Warning);
+        else OfferUndo(done + "\n" + Tr("Could not update links in: ") + string.Join(", ", changes.Skipped.Select(PlainPath)), back, InfoBarSeverity.Warning);
     }
+    // The path of a note as a person reads it. The top folder is the vault itself.
+    private static string PlainPath(string path) => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? path[..^3] : path;
+    private static (string Name, string Place) NoteRow(string path) => (NoteTitle(path), ParentPath(path));
     private static string NoteTitle(string path) =>
         path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path);
     private void RemapPaths(string from, string to)
@@ -597,8 +637,12 @@ public sealed partial class Workspace
         {
             var note = await EntryNote(row.Path);
             if (note.Version.Length == 0) return;
-            string question = session.Peer == null ? Tr("Delete “{0}”?", row.Path)
-                : Tr("Delete “{0}”? This also deletes it on synced devices.", row.Path);
+            string name = NoteTitle(row.Path);
+            string question = session.Peer == null ? Tr("Delete “{0}”?", name)
+                : Tr("Delete “{0}”? This also deletes it on synced devices.", name);
+            int linking = (await vault.Call<string[]>("backlinks", new() { ["path"] = row.Path })).Length;
+            if (linking > 0) question += "\n" + (linking == 1 ? Tr("1 note links to it.") : Tr("{0} notes link to it.", linking.ToString("N0")));
+            question += "\n\n" + Tr("“Restore deleted notes” brings it back.");
             if (!await Confirm(Tr("Delete note"), Label(question), Tr("Delete"))) return;
             await vault.Run("delete", new() { ["path"] = row.Path, ["version"] = note.Version });
             session.Tabs.Remove(row.Path);

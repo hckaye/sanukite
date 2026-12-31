@@ -31,7 +31,7 @@ public sealed partial class Workspace
             if (entry == null) return;
             if (step == VersionStep.Discard)
             {
-                if (!await Confirm(Tr("Discard draft"), Label(Tr("This cannot be undone.")), Tr("Discard"))) continue;
+                if (!await Confirm(Tr("Discard draft"), Label(Tr("This cannot be undone.")), Tr("Discard"), final: true)) continue;
                 await DropDraft(entry);
                 first.Remove(entry);
                 continue;
@@ -169,7 +169,7 @@ public sealed partial class Workspace
             var changes = note == null ? null : await owner.Call<Comparison>("compare", new() { ["before"] = note.Text, ["after"] = entry.Text });
             if (stamp != ticket || closed || owner != vault || shown == null) return;
             (chosen, now, compared) = (entry, note, changes);
-            place.Text = entry.Path;
+            place.Text = PlainPath(entry.Path);
             if (page.IsEnabled != (changes != null))
             {
                 page.IsEnabled = changes != null;

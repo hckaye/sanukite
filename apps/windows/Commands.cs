@@ -183,6 +183,7 @@ public sealed partial class Workspace
         };
         // What was typed into a form is not thrown away by a click beside it.
         bool typed = false;
+        PlainText(content);
         content.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => typed = true), true);
         dialog.Opened += (_, _) =>
         {
@@ -194,6 +195,9 @@ public sealed partial class Workspace
                 backdrop.Tapped += (_, e) => { e.Handled = true; if (!typed || dialog.Tag is FilterTag) dialog.Hide(); };
                 break;
             }
+            // Text that is only read is no place to start with. Enter does what the dialog is about.
+            if (FocusManager.GetFocusedElement(dialog.XamlRoot) is TextBlock or RichTextBlock or TextBox { IsReadOnly: true })
+                Part(dialog, dialog.DefaultButton == ContentDialogButton.Primary ? "PrimaryButton" : "CloseButton")?.Focus(FocusState.Programmatic);
         };
         dialogOpen = true;
         openDialog = dialog;
@@ -209,36 +213,77 @@ public sealed partial class Workspace
     }
     private ContentDialog? openDialog;
     private const string FilterTag = "filter";
-    private async Task<bool> Confirm(string title, UIElement content, string action) =>
-        await Ask(title, content, action) == ContentDialogResult.Primary;
+    // Enter does what the question is about. For something that cannot come back it cancels.
+    private async Task<bool> Confirm(string title, UIElement content, string action, bool final = false) =>
+        await Ask(title, content, action, init: dialog =>
+            dialog.DefaultButton = final ? ContentDialogButton.Close : ContentDialogButton.Primary) == ContentDialogResult.Primary;
+    // The text of a dialog has no caret and is no stop for the keyboard.
+    private static void PlainText(UIElement content)
+    {
+        if (content is TextBlock text) text.IsTextSelectionEnabled = false;
+        else if (content is Panel panel) foreach (var child in panel.Children) PlainText(child);
+        else if (content is ScrollViewer { Content: UIElement inside }) PlainText(inside);
+    }
+    private static Button? Part(DependencyObject node, string name)
+    {
+        for (int i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(node); i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(node, i);
+            if (child is Button button && button.Name == name) return button;
+            if (Part(child, name) is { } part) return part;
+        }
+        return null;
+    }
     private static StackPanel Column(params UIElement[] children)
     {
         var box = new StackPanel { Spacing = 10 };
         foreach (var child in children) box.Children.Add(child);
         return box;
     }
-    private async Task<string?> Pick(string title, string[] options)
+    // describe gives the name of an option and what stands smaller behind it, as the folder of a note.
+    private async Task<string?> Pick(string title, string[] options, Func<string, (string Name, string Place)>? describe = null)
     {
         if (options.Length == 0) { Message(Tr("No results")); return null; }
-        return await FilterList(title, Tr("Filter"), filter => options
-            .Where(s => s.Contains(filter, StringComparison.CurrentCultureIgnoreCase)).ToArray());
+        bool Fits(string text, string filter) => text.Contains(filter, StringComparison.CurrentCultureIgnoreCase);
+        return await FilterList(title, Tr("Filter"), filter => options.Where(option => describe == null ? Fits(option, filter)
+            : describe(option) is var (name, place) && (Fits(name, filter) || Fits(place, filter) || Fits(JoinPath(place, name), filter))).ToArray(), describe);
     }
 
-    private async Task<string?> FilterList(string title, string hint, Func<string,string[]> load)
+    private async Task<string?> FilterList(string title, string hint, Func<string,string[]> load, Func<string, (string Name, string Place)>? describe = null)
     {
         var field = new TextBox { PlaceholderText = hint, IsSpellCheckEnabled = false };
         var choices = new ListView { MaxHeight = 320, MinHeight = 80, IsItemClickEnabled = true };
+        var muted = Themed("MutedBrush");
+        var none = new TextBlock { Text = Tr("No results"), Foreground = muted, Visibility = Visibility.Collapsed,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var area = new Grid();
+        area.Children.Add(choices);
+        area.Children.Add(none);
+        if (describe != null)
+        {
+            choices.ItemTemplate = (DataTemplate)Shell.Resources["ChoiceRow"];
+            choices.ContainerContentChanging += (_, e) =>
+            {
+                if (e.InRecycleQueue || e.Item is not string option || e.ItemContainer.ContentTemplateRoot is not TextBlock row) return;
+                var (name, place) = describe(option);
+                row.Inlines.Clear();
+                row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = name });
+                if (place != "") row.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "   " + place, FontSize = 12, Foreground = muted });
+                AutomationProperties.SetName(e.ItemContainer, place == "" ? name : name + "  " + place);
+            };
+        }
         AutomationProperties.SetName(field, hint);
         AutomationProperties.SetName(choices, title);
         string? chosen = null;
         bool typing = false;
-        var result = await Ask(title, Column(field, choices), Tr("Select"), init: dialog =>
+        var result = await Ask(title, Column(field, area), Tr("Select"), init: dialog =>
         {
             void Update()
             {
                 if (typing) return;
                 choices.ItemsSource = load(field.Text.Trim());
                 choices.SelectedIndex = choices.Items.Count > 0 ? 0 : -1;
+                none.Visibility = Visible(choices.Items.Count == 0);
                 dialog.IsPrimaryButtonEnabled = choices.SelectedIndex >= 0;
                 if (choices.SelectedItem != null) choices.ScrollIntoView(choices.SelectedItem);
             }
@@ -319,18 +364,18 @@ public sealed partial class Workspace
     {
         var missing = await vault.Call<string[]>("missingNotes");
         if (missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return; }
-        var path = await Pick(MissingTitle, missing);
+        var path = await Pick(MissingTitle, missing, NoteRow);
         if (path == null) return;
         var preview = await vault.Call<Note>("missingNote", new() { ["path"] = path });
         bool erasing = false;
         var erase = new Button { Content = Tr("Erase for good…"), HorizontalAlignment = HorizontalAlignment.Right };
-        var choice = await Ask(MissingTitle, Column(Label(path), Body(Tr("Local copy"), preview.Text),
+        var choice = await Ask(MissingTitle, Column(Label(PlainPath(path)), Body(Tr("Local copy"), preview.Text),
             Label(Tr("Restored notes will sync. The moved file stays in place.")), erase), Tr("Restore to original location"), Tr("Save as new note"),
             init: dialog => erase.Click += (_, _) => { erasing = true; dialog.Hide(); });
         if (erasing)
         {
             var notice = await vault.Call<EraseNotice>("eraseWarning", new() { ["path"] = path });
-            if (!await Confirm(Tr("Erase for good?"), Label(notice.Warning), Tr("Erase"))) return;
+            if (!await Confirm(Tr("Erase for good?"), Label(notice.Warning), Tr("Erase"), final: true)) return;
             var result = await vault.Call<Erased>("eraseMissing", new() { ["path"] = path, ["version"] = preview.Version });
             Message(result.Note ?? Tr("Erased from this device."));
             return;
@@ -395,7 +440,7 @@ public sealed partial class Workspace
             var plugin = await vault.Call<Plugin>("install", new() { ["directory"] = directory });
             var info = Label(Tr("{0}\n\nPermissions for this vault\n{1}\n\nCommands\n{2}", directory,
                 string.Join("\n", plugin.Permissions), string.Join("\n", plugin.Commands.Select(c => c.Title))));
-            if (!await Confirm(plugin.Id, info, Tr("Allow"))) return;
+            if (!await Confirm(plugin.Id, info, Tr("Allow"), final: true)) return;
             await vault.Run("grant", new() { ["directory"] = directory, ["hash"] = plugin.Hash });
             session.Plugins[plugin.Id] = plugin;
             prefs.Persist();
@@ -434,8 +479,9 @@ public sealed partial class Workspace
 
     private static ScrollViewer PluginList(JsonElement items)
     {
-        var body = Column(Label(items.GetArrayLength() == 0 ? Tr("No results") :
-            Tr("{0}  ·  Read only", items.GetArrayLength())));
+        var count = Label(items.GetArrayLength() == 0 ? Tr("No results") : Tr("{0}  ·  Read only", items.GetArrayLength()));
+        if (items.GetArrayLength() == 0) count.HorizontalAlignment = HorizontalAlignment.Center;
+        var body = Column(count);
         foreach (var item in items.EnumerateArray())
         {
             body.Children.Add(Subheading(item.GetProperty("title").GetString()!));

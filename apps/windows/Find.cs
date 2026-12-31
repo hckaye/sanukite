@@ -147,7 +147,7 @@ public sealed partial class Workspace
         if (select)
         {
             selection.SetRange(found.At, found.At + found.Length);
-            selection.ScrollIntoView(PointOptions.Start);
+            ShowPlace(found.At, Aim.Show, 0.25);
         }
         FindCount.Text = $"{index} / {hits}";
     }

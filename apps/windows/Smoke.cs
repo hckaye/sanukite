@@ -132,7 +132,7 @@ public sealed partial class Workspace
             RequestSearch();
             await CommitSearch();
             Check(displayedQuery == "・ 目標" && FileList.SelectedItem is Row hit && hit.Path == note.Path &&
-                hit.Detail.IndexOf("・ 目標", StringComparison.Ordinal) is >= 0 and < 10,
+                hit.Detail.IndexOf("・ 目標", StringComparison.Ordinal) is >= 0 and < 10 && hit.Found == "・ 目標" && TreeTitle.Text == "検索結果（1件）",
                 "Search commit selects the right note and keeps the matching phrase in view");
             ToggleReading();
             await Render();
@@ -165,7 +165,7 @@ public sealed partial class Workspace
             await Refresh();
             Query.Text = "採";
             await Search();
-            Check(FileList.Items.Count == PageSize && NextPage.IsEnabled && !PreviousPage.IsEnabled,
+            Check(FileList.Items.Count == PageSize && NextPage.IsEnabled && !PreviousPage.IsEnabled && TreeTitle.Text == $"検索結果（{PageSize}+件）",
                 "Short Japanese search shows first page");
             await MovePage(true);
             var later = (Row)FileList.Items[1];
@@ -358,6 +358,14 @@ public sealed partial class Workspace
                 Check(Source().EndsWith($"参照 [[{suggested[0].Insert}]]") && !CompletionBox!.IsOpen, "A chosen candidate completes the link");
                 while (document.CanUndo() && Source() != beforeLink) document.Undo();
                 Check(Source() == beforeLink, "Completing a link can be undone");
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n[[まだ書いていない話");
+                await Render();
+                for (int n = 0; n < 50 && CompletionBox is not { IsOpen: true }; ++n) await Task.Delay(40);
+                Check(candidates is [{ Kind: "new", Insert: "まだ書いていない話", Label: "新しいノートへのリンク：まだ書いていない話" }],
+                    "A name without a note can be linked");
+                CloseCompletions();
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
             }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");

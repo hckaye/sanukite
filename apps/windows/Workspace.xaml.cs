@@ -103,6 +103,7 @@ public sealed partial class Workspace : UserControl
         Editor.TextCompositionEnded += (_, _) =>
         {
             composing = false;
+            Keep(false, new(0, Aim.Caret));
             if (dirty) AfterEditing();
             else ScheduleCheck();
         };
@@ -121,6 +122,7 @@ public sealed partial class Workspace : UserControl
                 Editor.TextDocument.Selection.StartPosition != candidatesAt.Caret) CloseCompletions();
             if (!injecting && !composing && ready && !dirty)
                 Schedule(syntax, 150);
+            FollowCaret();
         };
         Editor.PreviewKeyDown += EditorKeys;
         // No rich text: neither by the keys nor by the buttons of the menu in the text.
@@ -485,6 +487,7 @@ public sealed partial class Workspace : UserControl
         ConfigureSearch();
         ConfigureExplorer();
         ConfigureTextSize();
+        ConfigureScroll();
         ConfigureTabs();
         ConfigureContrast();
         ConfigureFocus();
@@ -638,7 +641,12 @@ public sealed partial class Workspace : UserControl
             pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
             int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
             doc.Selection.SetRange(cursor, cursor);
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            ReleaseHolds();
+            LeaveRoom(UsualRoom);
+            // The place on the page, whatever the width of the window and the size of the text are now.
+            var place = pos.Place ?? (pos.Scroll > 0 ? null : new Spot(0, 0));
+            if (place != null) ShowPlace(previous == null ? place.At : Moved(previous.Text, note.Text, place.At), Aim.Below, place.Below);
+            else DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
                 if (tick == serial) Scroller(Editor)?.ChangeView(null, pos.Scroll, null, true);
             });
@@ -663,7 +671,8 @@ public sealed partial class Workspace : UserControl
             if (Scroller(VisualTreeHelper.GetChild(node, i)) is { } nested) return nested;
         return null;
     }
-    private Position Here => new(Editor.TextDocument.Selection.StartPosition, Scroller(Editor)?.VerticalOffset ?? 0);
+    private Position Here => new(Editor.TextDocument.Selection.StartPosition, Scroller(Editor)?.VerticalOffset ?? 0,
+        PlaceNow(prefs.Mode == "read"));
     private Visit CurrentVisit(string? result = null)
     {
         var query = Query?.Text ?? "";
@@ -822,7 +831,7 @@ public sealed partial class Workspace : UserControl
         {
             session.Tabs.Remove(note.Path);
             LoadNote(Blank(), reveal: false);
-            Message(Tr("“{0}” was deleted.", note.Path));
+            Message(Tr("“{0}” was deleted.", NoteTitle(note.Path)));
         }
         else
         {
@@ -859,6 +868,7 @@ public sealed partial class Workspace : UserControl
         if (Query.Text.Trim().Length == 0) RefreshTree();
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
+        Guard(CheckLinks);
         if (Query.Text.Trim().Length > 0) await Search();
         await UpdateBacklinks();
     }

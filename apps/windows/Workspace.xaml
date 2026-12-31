@@ -103,6 +103,10 @@
                     <Setter Property="MinWidth" Value="32"/>
                     <Setter Property="MinHeight" Value="32"/>
                 </Style>
+                <!-- A row of a list to choose from. Its words are written in code: the name, and the folder smaller behind it. -->
+                <DataTemplate x:Key="ChoiceRow">
+                    <TextBlock TextTrimming="CharacterEllipsis"/>
+                </DataTemplate>
                 <Style x:Key="Group" TargetType="TextBlock">
                     <Setter Property="FontSize" Value="12"/>
                     <Setter Property="FontWeight" Value="SemiBold"/>
@@ -196,15 +200,15 @@
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                             <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" Foreground="{ThemeResource SidebarDetailBrush}"/>
                             <StackPanel Grid.Column="1" Spacing="4">
-                                <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Path}"/>
-                                <TextBlock Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SidebarDetailBrush}" FontSize="12" Visibility="{x:Bind Details}"/>
+                                <TextBlock TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Hint}"><Run Text="{x:Bind Title}"/><Run Text="{x:Bind Place}" FontSize="12" Foreground="{ThemeResource SidebarDetailBrush}"/></TextBlock>
+                                <TextBlock TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SidebarDetailBrush}" FontSize="12" Visibility="{x:Bind Details}"><Run Text="{x:Bind Lead}"/><Run Text="{x:Bind Found}" FontWeight="Bold"/><Run Text="{x:Bind Tail}"/></TextBlock>
                             </StackPanel>
                         </Grid>
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
-            <StackPanel x:Name="EmptyList" Grid.Row="4" Visibility="Collapsed" VerticalAlignment="Top" Spacing="8" Padding="8,6,8,0">
-                <TextBlock x:Name="EmptyText" TextWrapping="Wrap" Foreground="{ThemeResource SidebarMutedBrush}" FontSize="13"/>
+            <StackPanel x:Name="EmptyList" Grid.Row="4" Visibility="Collapsed" VerticalAlignment="Center" Spacing="12" Padding="8,6,8,6">
+                <TextBlock x:Name="EmptyText" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource SidebarMutedBrush}" FontSize="13"/>
                 <StackPanel x:Name="FirstSteps" Spacing="4">
                     <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewNote" Content="{x:Bind local:UiText.Get('New note')}"/>
                     <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OpenFolderClick" Content="{x:Bind local:UiText.Get('Open folder…')}"/>
@@ -314,6 +318,9 @@
                     </StackPanel>
                     <Grid x:Name="Panes" Grid.Row="1" ColumnSpacing="14">
                         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SourceColumn" Width="*"/><ColumnDefinition x:Name="PreviewColumn" Width="0"/></Grid.ColumnDefinitions>
+                        <!-- What live preview draws below the letters of the line with the caret. The editor is clear. -->
+                        <Canvas x:Load="False" x:Name="ActiveStyles" IsHitTestVisible="False"
+                            AutomationProperties.AccessibilityView="Raw"/>
                         <!-- Give RichEdit one family and let DirectWrite handle fallback.
                              A comma-separated family list makes mixed Japanese runs slow to load. -->
                         <RichEditBox x:Name="Editor" FontSize="17" FontFamily="Yu Gothic UI" AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" Padding="8,8,10,12"

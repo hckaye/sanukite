@@ -26,7 +26,7 @@ fn now() -> u128 {
 }
 
 /// The first line that can name the note, and whether the person has gone on to another line.
-fn title(text: &str) -> (Option<String>, bool) {
+pub(crate) fn title(text: &str) -> (Option<String>, bool) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.split_inclusive('\n');
     let mut front = 0;

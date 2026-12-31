@@ -1,3 +1,4 @@
+import PDFKit
 import XCTest
 import UIKit
 @testable import Sanukite
@@ -443,6 +444,22 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(colour("let"), .label)
     }
 
+    @MainActor
+    func testNoteBecomesPdf() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = Core(root: root, external: false)
+        let made = try PdfFile.make(core, path: "", text: "# 旅の記録\n\n本文 $x^2$ 漢字\n\n![[ない.png]]\n", typography: NoteTypography())
+        XCTAssertEqual(made.name, "旅の記録.pdf")
+        XCTAssertEqual(made.pages, 1)
+        XCTAssertEqual(made.missing, ["ない.png"])
+        XCTAssertEqual(made.unknown, "")
+        let document = try XCTUnwrap(PDFDocument(url: made.url))
+        XCTAssertTrue(document.string?.contains("旅の記録") == true && document.string?.contains("漢字") == true)
+        let pixel = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        XCTAssertNotNil(PdfFile.png(pixel))
+        XCTAssertNil(PdfFile.png(Data("x".utf8)))
+    }
     @MainActor
     func testReadingViewDrawsFormulasAndCallouts() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

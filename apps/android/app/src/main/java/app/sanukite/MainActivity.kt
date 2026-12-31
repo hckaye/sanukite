@@ -268,6 +268,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val prefs = d.preferences
     val embeds = readingEmbeds(d)
     val pictures = readingPictures(d)
+    PdfReady(d)
     var renaming by remember(d.vaultName) { mutableStateOf<String?>(null) }
     fun checked(run: () -> Unit) {
         editor.snapshot()
@@ -495,6 +496,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Rename"), !d.external) { action = FileAction.RENAME }
     if (d.note.version.isNotEmpty()) command(tr("Move to"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
+    command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
     if (d.mode != Mode.READ) command(tr("Insert attachment")) { d.closePanel(); attach() }
     if (d.mode != Mode.READ) command(tr("Insert template")) { d.showTemplates() }
     command(tr("Open today’s note")) { d.openDailyNote() }

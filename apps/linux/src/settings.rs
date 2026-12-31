@@ -41,6 +41,9 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn families(&self) -> (String, String) {
+        (self.body.clone(), self.code.clone())
+    }
     pub fn set_language(&self) {
         let choice = std::env::var("SANUKITE_LANGUAGE").unwrap_or_else(|_| self.language.clone());
         if matches!(choice.as_str(), "ja" | "en") {

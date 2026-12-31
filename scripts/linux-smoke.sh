@@ -896,6 +896,16 @@ sleep 1
 xdotool key --delay 200 ctrl+shift+e ctrl+e
 sleep 1
 cmp -s before-view.md editor/view.md
+echo 'Exporting the note with its embeds and its table as a PDF'
+palette 'as pdf' Commands
+await focused '^Export as PDF'
+sleep 1
+xdotool type --delay 40 "$work/view"
+xdotool key Return
+await grep -aq '^%%EOF' view.pdf
+test "$(head -c 5 view.pdf)" = '%PDF-'
+await focused '^view\.md .*Sanukite'
+cmp -s before-view.md editor/view.md
 kill "$client"
 wait "$client" 2>/dev/null || :
 client=

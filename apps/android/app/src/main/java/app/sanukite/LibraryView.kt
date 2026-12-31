@@ -149,6 +149,7 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
             DropdownMenuItem(text = { Text(d.bookmarkAction(entry.path)) },
                 onClick = { close(); d.toggleBookmark(entry.path) })
             action(FileAction.DUPLICATE)
+            DropdownMenuItem(text = { Text(tr("Export as PDF…")) }, onClick = { close(); d.exportPdf(entry.path) })
             DropdownMenuItem(text = { Text(tr("Copy link")) },
                 onClick = { copy("[[./" + entry.path.dropLast(3) + "]]") })
         }

@@ -233,11 +233,16 @@ fn changes_to_different_lines_are_joined() {
     let base = "一\n二\n三\n四\n五\n";
     let first = d.call(json!({"op":"save","path":"波.md","version":"","text":base}));
     fs::write(d.root.join("波.md"), "一！\n二\n三\n四\n五\n").unwrap();
+    let late = json!({"op":"save","root":d.root,"stateDir":d.state,"path":"波.md",
+        "version":first["version"],"text":"一\n二\n三\n四\n五\n六\n"});
+    assert!(execute(&late).is_err());
+    assert_eq!(d.call(json!({"op":"drafts"})).as_array().unwrap().len(), 1);
     let saved = d.call(
         json!({"op":"saveMerged","path":"波.md","version":first["version"],
         "base":base,"text":"一\n二\n三\n四\n五\n六\n"}),
     );
     assert_eq!(saved["text"], "一！\n二\n三\n四\n五\n六\n");
+    assert_eq!(d.call(json!({"op":"drafts"})), json!([]));
     let held = || fs::read_to_string(d.root.join("波.md")).unwrap();
     assert_eq!(held(), "一！\n二\n三\n四\n五\n六\n");
     fs::write(d.root.join("波.md"), "一？\n二\n三\n四\n五\n六\n").unwrap();

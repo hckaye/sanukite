@@ -13,6 +13,7 @@ mod auth;
 mod dropbox;
 mod folders;
 mod github;
+mod google;
 #[cfg(test)]
 mod tests;
 use auth::{Credentials, Provider};
@@ -228,6 +229,7 @@ pub struct Client {
     net: Network,
     auth: Credentials,
     listing: std::cell::RefCell<Listing>,
+    displaced: std::cell::RefCell<Vec<Vec<u8>>>,
 }
 
 impl Client {
@@ -243,6 +245,7 @@ impl Client {
             net: Network::new()?,
             auth,
             listing: Default::default(),
+            displaced: Default::default(),
         })
     }
     pub fn credentials(&self) -> String {
@@ -314,6 +317,11 @@ impl Client {
             return Err(Error::TooLarge);
         }
         Ok(bytes)
+    }
+    /// Versions of the last written file that another device saved in the same moment and that
+    /// the write replaced. Store them before the next write.
+    pub fn take_displaced(&self) -> Vec<Vec<u8>> {
+        self.displaced.take()
     }
     pub fn write(
         &self,

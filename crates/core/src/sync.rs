@@ -481,7 +481,14 @@ impl Vault {
                 persist(&remote)?;
                 continue;
             }
-            let saved = match client.write(&path, remote.get(&path), body.as_deref()) {
+            let result = client.write(&path, remote.get(&path), body.as_deref());
+            // Text that another device saved in the same moment gets a file of its own, which
+            // the next sync sends to every device.
+            for bytes in client.take_displaced() {
+                let _lock = self.lock()?;
+                self.commit(&held::other_copy(&path, &id()), "", Some(&bytes), true)?;
+            }
+            let saved = match result {
                 Err(providers::Error::Manual) if remote.contains_key(&path) => {
                     let other = client.read(&remote[&path])?;
                     run.check()?;

@@ -321,8 +321,13 @@ impl Client {
         base: Option<&Entry>,
         data: Option<&[u8]>,
     ) -> Result<Option<Entry>> {
-        if self.provider() == Provider::Google && base.is_some() {
-            return Err(Error::Manual);
+        if self.provider() == Provider::Google
+            && let Some(base) = base
+        {
+            return match data {
+                Some(bytes) => self.google_update(base, bytes).map(Some),
+                None => self.google_trash(base).map(|()| None),
+            };
         }
         let Some(bytes) = data else {
             let base = base.ok_or(Error::Invalid)?;
@@ -430,21 +435,12 @@ impl Client {
         } else {
             "application/octet-stream"
         };
-        let session=self.send(self.http().post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,version")
+        let session=self.send(self.http().post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,version,size")
             .header("X-Upload-Content-Type",mime).header("X-Upload-Content-Length",bytes.len())
             .json(&json!({"name":name,"parents":[parent],"mimeType":mime})))?.checked()?;
-        let location = session
-            .headers
-            .get("location")
-            .and_then(|h| h.to_str().ok())
-            .ok_or(Error::Incomplete)?;
-        let url = signed_url(location)?;
-        if url.origin().ascii_serialization() != "https://www.googleapis.com" {
-            return Err(Error::Invalid);
-        }
         self.json(
             self.http()
-                .put(url)
+                .put(google::google_session(&session)?)
                 .header("Content-Type", mime)
                 .body(bytes.to_vec()),
         )

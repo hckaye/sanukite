@@ -2,13 +2,21 @@
 
 [操作と画面](README.md) ｜ [実装計画](PLAN.md) ｜ [試験結果と測定条件](docs/verification.md) ｜ [合格条件](docs/clients.md) ｜ [CI](docs/ci.md)
 
+## 2027-01-01　検証版 preview.4
+
+[v0.1.0-preview.4](https://github.com/hckaye/sanukite/releases/tag/v0.1.0-preview.4)（`b0a73be`）で Windows、macOS、Linux、iOS／iPadOS、Android の Release と Debug を公開した。配布物 14 点と `SHA256SUMS` の計 15 点について、GitHub 上のサイズと SHA-256 を手元のファイルと照合した。
+
+実機用 IPA は未署名。macOS 版はアドホック署名のみ。Android は Release と Debug でそれぞれ preview.3 の署名鍵を引き継いだ。
+
+iPhone と iPad でフォントの行をタップしても一覧が開かない場合がある。`main` に反映したフォント行と添付試験の修正（`4b6aa75`）は配布物に含まれない。[配布版の試験結果](docs/verification.md#preview4)を参照。
+
 ## 2026-12-29　preview.3 以降の変更
 
 [検索と編集](docs/clients.md#他のエディターを参考にした操作)に、タグやタスク、プロパティによる絞り込み、グラフ、リンクのない言及、ノートの埋め込みを追加した。デイリーノートの保存先・書式・ひな形は保管庫ごとに設定できる。Windows は Ctrl+O でノート名・別名から開き、Ctrl+Shift+F で保管庫全体を検索する。[ショートカット、タブ、書き出し](docs/windows.md)も更新した。
 
 [モバイルのバックグラウンド同期](docs/sync.md)は初回確認後に各保管庫で有効にする。端末内の保管庫が対象。公式同期で過去の版を削除するには、[履歴整理に対応した Worker](docs/official-sync-run.md#保管庫の履歴を整理する) が必要。
 
-[ローカルの試験記録](docs/verification.md#2026-12-29-の追加実装)を参照。Apple 版は今回の変更を Xcode でビルドしていない。以下の公開済みファイルには今回の変更は入っていない。
+[12 月 29 日のローカル試験](docs/verification.md#2026-12-29-の追加実装)の後、これらの変更を preview.4 に収録した。
 
 ## 2026-12-27　検証版 preview.3
 

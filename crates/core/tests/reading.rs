@@ -207,3 +207,37 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
         }
     }
 }
+
+#[test]
+fn addresses_of_the_web_are_found_with_and_without_marks() {
+    let text = "[潮汐](https://example.com/tide?a=1#b) と <https://example.org>、\
+        https://ja.example.com/wiki/海_(自然)_x。次（https://example.net/a）は [[ノート]]。\n\
+        `https://code.example` file:///etc/passwd javascript:alert(1)\n\
+        [x](javascript:alert) [m](mailto:a@example.com) https://\n\n\
+        ```\nhttps://block.example\n```\n";
+    let doc = sanukite::markdown::layout_at(text, Some("日記.md"));
+    let found: Vec<_> = doc
+        .web
+        .iter()
+        .map(|web| (web.address.as_str(), &text[web.start..web.end]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "https://example.com/tide?a=1#b",
+                "[潮汐](https://example.com/tide?a=1#b)"
+            ),
+            ("https://example.org", "<https://example.org>"),
+            (
+                "https://ja.example.com/wiki/海_(自然)_x",
+                "https://ja.example.com/wiki/海_(自然)_x"
+            ),
+            ("https://example.net/a", "https://example.net/a"),
+            ("mailto:a@example.com", "[m](mailto:a@example.com)"),
+        ]
+    );
+    // Links to notes stay apart from them, and a part of an address is no tag.
+    assert_eq!(doc.links.len(), 1);
+    assert!(!doc.spans.iter().any(|s| s.kind == "tag"));
+}

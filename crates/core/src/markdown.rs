@@ -10,14 +10,13 @@ pub struct Document {
     pub spans: Vec<Span>,
     pub headings: Vec<Heading>,
     pub links: Vec<Link>,
+    /// Addresses that the browser or the mail program opens, in document order.
+    pub web: Vec<Web>,
     /// Delimiters and indentation that a reading view leaves out, in document order.
     pub hidden: Vec<Range<usize>>,
     pub tables: Vec<Table>,
     /// Formulas outside of tables, in document order.
     pub math: Vec<Formula>,
-    /// Links to the web: where each one starts, and its address.
-    #[serde(skip)]
-    pub web: Vec<(usize, String)>,
 }
 #[derive(Serialize)]
 pub struct Formula {
@@ -30,6 +29,12 @@ pub struct Formula {
     /// The level of the heading around it, or 0.
     pub heading: u8,
     pub tex: String,
+}
+#[derive(Serialize)]
+pub struct Web {
+    pub address: String,
+    pub start: usize,
+    pub end: usize,
 }
 #[derive(Serialize)]
 pub struct Table {
@@ -203,6 +208,8 @@ pub fn layout_at(text: &str, origin: Option<&str>) -> Document {
 fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>>) -> Document {
     let mut doc = Document::default();
     let mut literal = false;
+    // The end of the last link. An address inside one is not a second link.
+    let mut linked = 0;
     let mut options = options();
     // The index keeps every link and tag. Only a reading view turns a formula into a picture.
     options.set(Options::ENABLE_MATH, layout.is_some());
@@ -250,9 +257,13 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
             ) => {
                 let wiki = matches!(link_type, LinkType::WikiLink { .. });
                 let url = dest_url.as_ref();
-                let web = ["https://", "http://", "mailto:"];
-                if !wiki && web.iter().any(|scheme| url.starts_with(scheme)) {
-                    doc.web.push((start, url.to_owned()));
+                linked = end;
+                if !wiki && let Some(address) = web_address(url) {
+                    doc.web.push(Web {
+                        address,
+                        start,
+                        end,
+                    });
                 }
                 if !url.contains(':') && !url.starts_with('/') && !url.is_empty() {
                     let target = match origin {
@@ -295,7 +306,32 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
             Event::Start(Tag::BlockQuote(_)) => "quote",
             Event::Code(_) => "code",
             Event::TaskListMarker(_) => "task",
-            Event::Text(_) if !literal && raw.contains('#') => {
+            Event::Text(_) if !literal && (raw.contains('#') || raw.contains("://")) => {
+                // The same splits an address, so that is read from the source too.
+                for (offset, _) in raw.match_indices("http") {
+                    let at = start + offset;
+                    let inside = text[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || "/_-.".contains(c));
+                    if at < linked || inside {
+                        continue;
+                    }
+                    let Some(address) = web_address(bare_address(&text[at..])) else {
+                        continue;
+                    };
+                    linked = at + address.len();
+                    doc.spans.push(Span {
+                        kind: "link".to_owned(),
+                        start: at,
+                        end: linked,
+                    });
+                    doc.web.push(Web {
+                        address,
+                        start: at,
+                        end: linked,
+                    });
+                }
                 // Markdown can split underscores into adjacent text events. Recognize
                 // the opening hash in prose, then read the whole tag from the source.
                 for (offset, _) in raw.match_indices('#') {
@@ -330,6 +366,43 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
         layout.finish(&mut doc);
     }
     doc
+}
+
+/// What the browser or the mail program may get. No other scheme leaves the note.
+pub fn web_address(value: &str) -> Option<String> {
+    let rest = ["https://", "http://", "mailto:"]
+        .iter()
+        .find_map(|scheme| {
+            let head = value.get(..scheme.len())?;
+            head.eq_ignore_ascii_case(scheme)
+                .then(|| &value[scheme.len()..])
+        })?;
+    (value.len() <= 2048
+        && rest.starts_with(|c: char| c.is_alphanumeric() || c == '[')
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace()))
+    .then(|| value.to_owned())
+}
+
+/// The address at the start of a text that has no other mark of a link. The punctuation of the
+/// sentence around it stays outside.
+fn bare_address(text: &str) -> &str {
+    let end = text
+        .find(|c: char| c.is_whitespace() || "<>\"`|「」『』（）【】、。，！？".contains(c))
+        .unwrap_or(text.len());
+    let mut address = &text[..end];
+    loop {
+        let open = |a: char, b: char| {
+            address.matches(b).count() > address.matches(a).count() && address.ends_with(b)
+        };
+        let shorter = address.trim_end_matches(|c| ".,;:!?'*_~".contains(c));
+        if shorter.len() < address.len() {
+            address = shorter;
+        } else if open('(', ')') || open('[', ']') {
+            address = &address[..address.len() - 1];
+        } else {
+            return address;
+        }
+    }
 }
 
 fn heading_title(raw: &str) -> &str {

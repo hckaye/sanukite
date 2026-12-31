@@ -300,6 +300,12 @@ impl Presentation {
                 };
                 return self.reading.push(Style { tag, start, end });
             }
+            s if s.starts_with("code-") => {
+                if let Some((tag, ..)) = CODE.iter().find(|(tag, ..)| *tag == s) {
+                    self.reading.push(Style { tag, start, end });
+                }
+                return;
+            }
             _ => {
                 let depth = kind.strip_prefix("item").and_then(|n| n.parse().ok());
                 if let Some(tag) = depth.and_then(|n: usize| ITEMS.get(n - 1)) {
@@ -332,6 +338,23 @@ const TAGS: &[&str] = &[
     "item5",
     "item6",
     "continued",
+    "code-keyword",
+    "code-string",
+    "code-comment",
+    "code-number",
+    "code-name",
+    "code-added",
+    "code-removed",
+];
+/// The colours of code on a light and on a dark page. Every client uses the same ones.
+pub const CODE: [(&str, &str, &str); 7] = [
+    ("code-keyword", "#8a2fa8", "#d6a5ef"),
+    ("code-string", "#2b6a2b", "#a3d39c"),
+    ("code-comment", "#5c6763", "#9aa7a1"),
+    ("code-number", "#8f4300", "#f0b37e"),
+    ("code-name", "#1d5a9e", "#92c1f5"),
+    ("code-added", "#2b6a2b", "#a3d39c"),
+    ("code-removed", "#b3261e", "#ff9d94"),
 ];
 const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
 
@@ -477,6 +500,9 @@ impl Ui {
                 ("indent", &0i32),
             ],
         );
+        for (name, ..) in CODE {
+            buffer.create_tag(Some(name), &[]);
+        }
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
         preview.set_enable_undo(false);
         self.reader.set_buffer(Some(&preview));

@@ -1,6 +1,6 @@
 //! What a reading view needs beyond the styles of the text: the delimiters it leaves out,
 //! the markers of lists, rules, footnotes and the cells of tables.
-use super::{Cell, Document, Span, Table};
+use super::{Cell, Document, Span, Table, code::Block};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 use std::ops::Range;
 
@@ -22,6 +22,8 @@ pub(super) struct Layout<'a> {
     quotes: usize,
     // The last line whose indentation was looked at.
     line: Option<usize>,
+    code: Option<Block>,
+    coloured: usize,
 }
 
 impl<'a> Layout<'a> {
@@ -35,6 +37,8 @@ impl<'a> Layout<'a> {
             numbered: vec![],
             quotes: 0,
             line: None,
+            code: None,
+            coloured: 0,
         }
     }
 
@@ -138,8 +142,9 @@ impl<'a> Layout<'a> {
             }
             Tag::CodeBlock(kind) => {
                 self.span("block", range.start, self.trimmed_end(range));
-                if matches!(kind, CodeBlockKind::Fenced(_)) {
+                if let CodeBlockKind::Fenced(info) = kind {
                     self.fences(range);
+                    self.code = Some(Block::new(info));
                 }
             }
             Tag::MetadataBlock(_) => {
@@ -256,6 +261,11 @@ impl<'a> Layout<'a> {
                     self.numbered.pop();
                 }
                 TagEnd::BlockQuote(_) => self.quotes = self.quotes.saturating_sub(1),
+                TagEnd::CodeBlock => {
+                    if let Some(code) = self.code.take() {
+                        code.spans(self.text, &mut self.spans, &mut self.coloured);
+                    }
+                }
                 TagEnd::Heading(_)
                 | TagEnd::Strong
                 | TagEnd::Emphasis
@@ -266,6 +276,9 @@ impl<'a> Layout<'a> {
             },
             Event::Text(value) | Event::InlineHtml(value) => {
                 self.reach(range);
+                if let Some(code) = &mut self.code {
+                    code.add(range);
+                }
                 if self.inside_table(range) {
                     self.write(value);
                 }

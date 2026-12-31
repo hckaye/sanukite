@@ -100,6 +100,8 @@ struct NoteTypography: Equatable, Codable {
             case "hidden" where reading: markers.append(range)
             case _ where reading && ReadingLayout.kinds.contains(kind):
                 ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
+            case _ where reading && CodeColors.all[kind] != nil:
+                if let color = CodeColors.all[kind] { storage.addAttribute(.foregroundColor, value: color, range: range) }
             case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
             case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
             case "link", "tag", "quote", "task": storage.addAttribute(.foregroundColor, value: accent, range: range)

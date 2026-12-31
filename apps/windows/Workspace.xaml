@@ -13,6 +13,13 @@
                         <SolidColorBrush x:Key="RuleBrush" Color="#ECE9E4"/>
                         <SolidColorBrush x:Key="PanelBrush" Color="#F7F6F2"/>
                         <SolidColorBrush x:Key="JadeBrush" Color="#057253"/>
+                        <SolidColorBrush x:Key="CodeKeywordBrush" Color="#8A2FA8"/>
+                        <SolidColorBrush x:Key="CodeStringBrush" Color="#2B6A2B"/>
+                        <SolidColorBrush x:Key="CodeCommentBrush" Color="#5C6763"/>
+                        <SolidColorBrush x:Key="CodeNumberBrush" Color="#8F4300"/>
+                        <SolidColorBrush x:Key="CodeNameBrush" Color="#1D5A9E"/>
+                        <SolidColorBrush x:Key="CodeAddedBrush" Color="#2B6A2B"/>
+                        <SolidColorBrush x:Key="CodeRemovedBrush" Color="#B3261E"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Default">
                         <SolidColorBrush x:Key="CanvasBrush" Color="#1A1E21"/>
@@ -20,6 +27,13 @@
                         <SolidColorBrush x:Key="RuleBrush" Color="#333B3F"/>
                         <SolidColorBrush x:Key="PanelBrush" Color="#20262A"/>
                         <SolidColorBrush x:Key="JadeBrush" Color="#7AE0BA"/>
+                        <SolidColorBrush x:Key="CodeKeywordBrush" Color="#D6A5EF"/>
+                        <SolidColorBrush x:Key="CodeStringBrush" Color="#A3D39C"/>
+                        <SolidColorBrush x:Key="CodeCommentBrush" Color="#9AA7A1"/>
+                        <SolidColorBrush x:Key="CodeNumberBrush" Color="#F0B37E"/>
+                        <SolidColorBrush x:Key="CodeNameBrush" Color="#92C1F5"/>
+                        <SolidColorBrush x:Key="CodeAddedBrush" Color="#A3D39C"/>
+                        <SolidColorBrush x:Key="CodeRemovedBrush" Color="#FF9D94"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="HighContrast">
                         <SolidColorBrush x:Key="CanvasBrush" Color="{ThemeResource SystemColorWindowColor}"/>
@@ -27,6 +41,13 @@
                         <SolidColorBrush x:Key="RuleBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="PanelBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="JadeBrush" Color="{ThemeResource SystemColorHotlightColor}"/>
+                        <SolidColorBrush x:Key="CodeKeywordBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeStringBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeCommentBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeNumberBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeNameBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeAddedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeRemovedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
                 <Style x:Key="SidebarDivider" TargetType="ContentControl">

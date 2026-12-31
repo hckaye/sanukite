@@ -302,6 +302,13 @@ public sealed partial class Workspace
                 slots[0].Child is Microsoft.UI.Xaml.Controls.ScrollViewer { Content: Microsoft.UI.Xaml.Controls.Grid { Children.Count: 4 } } &&
                 words.Contains("• 一") && words.Contains("• 二") && !words.Contains("**") && !words.Contains('|') && !words.Contains("[^"),
                 "The reading view shows a table, a list, a rule and a footnote without their Markdown");
+            const string listing = "```js\nlet x = 'a' // 注\n```\n";
+            previewState = default;
+            await DrawPreview(listing, await vault.Parse(listing, current!.Path));
+            var tones = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines)
+                .OfType<Microsoft.UI.Xaml.Documents.Run>().ToLookup(r => r.Text.Trim(), r => r.Foreground);
+            Check(tones["let"].Single() == Themed("CodeKeywordBrush") && tones["'a'"].Single() == Themed("CodeStringBrush") &&
+                tones["// 注"].Single() == Themed("CodeCommentBrush"), "The reading view colours a code block");
             var report = await LocateAttachment("報告.pdf#page=2");
             Check(report.Path == "資料/報告.pdf" && report.Type == "pdf" && report.Size == 9 &&
                 File.ReadAllBytes(report.File).AsSpan().SequenceEqual("%PDF-1.7\n"u8),

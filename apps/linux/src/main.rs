@@ -35,6 +35,7 @@ mod managed;
 mod measure;
 mod notice;
 mod oauth;
+mod open;
 mod presentation;
 mod properties;
 mod reader;

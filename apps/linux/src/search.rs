@@ -133,7 +133,8 @@ impl Pager {
 impl Ui {
     pub fn show_search(&self, initial: Option<&str>) {
         self.rail.set_visible(true);
-        if let Some(text) = initial {
+        // The same words again keep the page of the results.
+        if let Some(text) = initial.filter(|text| *text != self.query.text()) {
             self.query.set_text(text);
         }
         self.query.grab_focus();

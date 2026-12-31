@@ -11,10 +11,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("properties", "Properties", "<Ctrl>semicolon"),
     ("tab-left", "Move tab left", "<Ctrl><Shift>Page_Up"),
     ("tab-right", "Move tab right", "<Ctrl><Shift>Page_Down"),
+    ("new-tab", "New tab", "<Ctrl>t"),
     ("next-tab", "Next tab", "<Ctrl>Tab"),
     ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
-    ("search", "Search", "<Ctrl>o"),
-    ("search-selection", "Search notes", "<Ctrl><Shift>f"),
+    ("open", "Open note", "<Ctrl>o"),
+    ("search", "Search notes", "<Ctrl><Shift>f"),
     ("tags", "Tags", ""),
     ("graph", "Graph", ""),
     ("mentions", "Unlinked mentions", ""),
@@ -243,8 +244,8 @@ impl Ui {
                 }
                 Ok(())
             }),
-            "search" => self.show_search(None),
-            "search-selection" => self.search_selection(),
+            "open" if !self.busy.get() => self.spawn(|ui| async move { ui.open_note().await }),
+            "search" => self.search_selection(),
             "tags" => self.spawn(|ui| async move { ui.browse_tags().await }),
             "mentions" if self.page.borrow().version.is_empty() => {
                 self.inform(t("Save the note first."))
@@ -606,14 +607,7 @@ impl Ui {
         for entry in &options {
             // What follows a gap, like the keys of a command or a count, stands at the other edge.
             let (name, detail) = entry.split_once("    ").unwrap_or((entry, ""));
-            let line = gtk::Box::new(Horizontal, 16);
-            let label = caption(name);
-            label.set_hexpand(true);
-            let detail = caption(detail.trim());
-            detail.add_css_class("detail");
-            line.append(&label);
-            line.append(&detail);
-            line.set_tooltip_text(Some(entry));
+            let line = open::line(name, detail.trim(), entry);
             menu.append(&line);
             // The keyboard is on the row around the text.
             if let Some(row) = line.parent() {
@@ -636,8 +630,10 @@ impl Ui {
         query.connect_search_changed(move |_| {
             if let Some(list) = search.upgrade() {
                 list.invalidate_filter();
+                open::choose_first(&list);
             }
         });
+        open::steer(&query, &menu);
         let answer = Rc::new(Cell::new(None));
         let value = answer.clone();
         let target = dialog.downgrade();
@@ -648,24 +644,10 @@ impl Ui {
             }
         });
         dismiss_filter(&dialog, &query);
-        let list = menu.downgrade();
-        query.connect_activate(move |_| {
-            if let Some(list) = list.upgrade()
-                && let Some(row) = list.first_child().and_downcast::<gtk::ListBoxRow>()
-            {
-                let mut next = Some(row);
-                while let Some(r) = next {
-                    if r.is_child_visible() {
-                        r.activate();
-                        break;
-                    };
-                    next = r.next_sibling().and_downcast();
-                }
-            }
-        });
         let choices = scroll(&menu);
         choices.add_css_class("boxed");
         body.append(&choices);
+        open::choose_first(&menu);
         dialog.run_future().await;
         dialog.close();
         answer.get()
@@ -853,7 +835,7 @@ impl Ui {
         let path = self.page.borrow().path.clone();
         match name {
             "graph" => self.show_graph().await?,
-            "new" => {
+            "new" | "new-tab" => {
                 self.set_mode(self.edit_mode.get());
                 self.load(Page::blank(), 0);
             }

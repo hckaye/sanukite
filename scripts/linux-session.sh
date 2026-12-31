@@ -1063,7 +1063,7 @@ elif [ "$mode" = names ]; then
         xdotool key Escape
         await focused '·  Sanukite'
     done
-    xdotool key ctrl+o
+    xdotool key ctrl+shift+f
     xdotool type --delay 50 second
     sleep 2
     xdotool key Return

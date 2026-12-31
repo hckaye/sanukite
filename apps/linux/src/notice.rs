@@ -89,7 +89,7 @@ impl Notice {
 
 // GTK can hand a message to the screen reader from 4.14 on. The program also runs with older
 // releases, so it asks for the function at run time.
-fn announce(widget: &gtk::Label, message: &str, urgent: bool) {
+pub(crate) fn announce(widget: &gtk::Label, message: &str, urgent: bool) {
     use glib::translate::ToGlibPtr;
     type Announce = unsafe extern "C" fn(
         *mut gtk::ffi::GtkAccessible,

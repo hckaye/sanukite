@@ -133,14 +133,14 @@ wait_for grep -qr keyboardtest notes
 wait_for xdotool search --onlyvisible --name '\.md .*Sanukite'
 sleep 1
 echo 'Selecting an indexed note in GTK'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 uniquefind
 sleep 2
 xdotool key Return
 wait_for xdotool search --onlyvisible --name 'target.md'
 sleep 1
 echo 'Restoring previous cursor, query and selected result'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool key ctrl+a
 xdotool type --delay 50 noresults
 xdotool key alt+Left
@@ -148,7 +148,7 @@ sleep 2
 xdotool type --delay 50 returnmarker
 xdotool key ctrl+s
 wait_for grep -qr keyboardtestreturnmarker notes
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool key Return
 wait_for xdotool search --onlyvisible --name 'target.md'
 sleep 1
@@ -252,7 +252,7 @@ printf '{"op":"index","root":"%s/pages"}' "$work" | "$bin/sanukite" call | grep 
 start_client pages
 # Let the emulated GTK process finish its initial index refresh before paging.
 sleep 3
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 x
 sleep 2
 for page in 2 3 4 5; do
@@ -262,22 +262,22 @@ done
 xdotool key --delay 100 ctrl+g Return
 wait_for xdotool search --onlyvisible --name 'body-hit.md'
 sleep 2
-xdotool key ctrl+o ctrl+a
+xdotool key ctrl+shift+f ctrl+a
 xdotool type --delay 50 noresults
 xdotool key alt+Left
 wait_for xdotool search --onlyvisible --name '無題'
 sleep 2
 echo 'Returning to the last body match on page 5'
-xdotool key ctrl+o Return
+xdotool key ctrl+shift+f Return
 wait_for xdotool search --onlyvisible --name 'body-hit.md'
 sleep 2
 echo 'Moving to the preceding results, then resetting to a two-character query'
-xdotool key ctrl+o ctrl+Page_Up
+xdotool key ctrl+shift+f ctrl+Page_Up
 sleep 2
 xdotool key Return
 wait_for xdotool search --onlyvisible --name 'xy1151.md'
 sleep 2
-xdotool key ctrl+o ctrl+a
+xdotool key ctrl+shift+f ctrl+a
 xdotool type --delay 50 xy
 sleep 2
 xdotool key ctrl+Page_Down
@@ -547,7 +547,7 @@ xdotool key Left ctrl+Return
 await test -s opened
 test "$(cat opened)" = "$work/links/pixel.png"
 echo 'Renaming the linked note and approving the link updates of three notes together'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 destination
 sleep 2
 xdotool key Return
@@ -624,7 +624,7 @@ xdotool key Escape
 echo 'Loading what another program wrote to the open note'
 sleep 1
 await focused 'again.md'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 again
 sleep 2
 xdotool key Return
@@ -681,7 +681,7 @@ sleep 3
 printf '[jump](#Far%%20heading)\nFar heading\n# Far heading\n' > links/later/late.md
 sleep 3
 for name in early middle late; do
-    xdotool key ctrl+o
+    xdotool key ctrl+shift+f
     xdotool type --delay 50 "$name"
     sleep 2
     xdotool key Return
@@ -705,7 +705,7 @@ sleep 2
 xdotool key alt+Left
 await focused 'early.md'
 sleep 1
-xdotool key ctrl+o ctrl+a
+xdotool key ctrl+shift+f ctrl+a
 xdotool type --delay 50 late
 sleep 2
 xdotool key Return
@@ -816,6 +816,34 @@ xdotool type --delay 70 first
 sleep 1
 xdotool key Escape
 await focused '^second\.md .*Sanukite'
+echo 'Opening a note by its name, and making the one that nobody has written yet'
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+xdotool type --delay 70 FIR
+sleep 1
+xdotool key Return
+await focused '^books/first\.md .*Sanukite'
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+# With nothing typed, the note before this one comes first.
+xdotool key Return
+await focused '^second\.md .*Sanukite'
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+xdotool type --delay 70 books/third
+sleep 1
+xdotool key Return
+await focused '^books/third\.md .*Sanukite'
+await test -f editor/books/third.md
+xdotool key ctrl+w
+await focused 'Sanukite$'
+sleep 1
+xdotool key ctrl+w
+await focused '^second\.md .*Sanukite'
+rm editor/books/third.md
 echo 'Editing note properties and undoing the change'
 doc=$(grep -Flx 'second' editor/*.md)
 cp "$doc" before-property.md
@@ -846,7 +874,7 @@ xdotool key Return
 await focused '^tagged\.md .*Sanukite'
 xdotool key alt+Left
 await focused '^second\.md .*Sanukite'
-xdotool key --delay 100 ctrl+o Escape
+xdotool key --delay 100 ctrl+shift+f Escape
 sleep 1
 echo 'Following an unresolved internal link only creates a file after confirmation'
 xdotool key --delay 100 ctrl+End Return
@@ -892,7 +920,7 @@ printf '\n- **one**\n  1. two\n- [ ] three\n\n| name | note |\n|:--|--:|\n| a | 
 cp editor/view.md before-view.md
 xdotool key F5
 sleep 2
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 60 'file:minutes.md'
 xdotool key Return
 await focused '^minutes\.md .*Sanukite'
@@ -902,7 +930,7 @@ xdotool key --delay 120 Tab Return
 await focused '^context\.md .*Sanukite'
 xdotool type --delay 60 meeting
 await grep -Fxq 'Start meeting end' editor/context.md
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 60 'file:view.md'
 xdotool key Return
 await focused '^view\.md .*Sanukite'

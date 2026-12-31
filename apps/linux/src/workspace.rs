@@ -45,6 +45,7 @@ pub(crate) struct Desktop {
     pub state: gtk::Button,
     pub banner: gtk::Label,
     pub suggestions: gtk::Box,
+    pub candidates: gtk::Popover,
     pub completion: RefCell<Option<Completion>>,
     pub assistant: agents::Controls,
     pub prompt: gtk::TextView,
@@ -460,8 +461,22 @@ pub(crate) fn start(app: &gtk::Application) {
         .vexpand(true)
         .build();
     page.append(&document);
-    let suggestions = gtk::Box::new(Vertical, 3);
-    page.append(&suggestions);
+    // The candidates for a link stand below the caret and never take the keyboard from it.
+    let suggestions = gtk::Box::new(Vertical, 0);
+    let candidates = gtk::Popover::builder()
+        .child(&suggestions)
+        .autohide(false)
+        .has_arrow(false)
+        .position(gtk::PositionType::Bottom)
+        .halign(gtk::Align::Start)
+        .can_focus(false)
+        .build();
+    candidates.add_css_class("candidates");
+    speak_as(&candidates, t("Link suggestions"));
+    candidates.set_parent(&edit);
+    // A text view does not lay out the popovers that are attached to it.
+    let owner = candidates.clone();
+    edit.connect_destroy(move |_| owner.unparent());
     let summary = gtk::Box::new(Vertical, 0);
     summary.add_css_class("inspector");
     let sections = gtk::Box::new(Vertical, 4);
@@ -575,6 +590,7 @@ pub(crate) fn start(app: &gtk::Application) {
         state,
         banner,
         suggestions,
+        candidates,
         completion: Default::default(),
         assistant,
         prompt,

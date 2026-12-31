@@ -1093,6 +1093,20 @@ impl Ui {
             }
         });
         self.wire_search();
+        // The candidates belong to one place of the caret in the editor.
+        let ui = self.clone();
+        self.text.connect_cursor_position_notify(move |_| {
+            let moved = ui.completion.borrow().as_ref().map(|c| !c.current(&ui));
+            if moved == Some(true) {
+                ui.hide_suggestions();
+            }
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let ui = self.clone();
+        focus.connect_leave(move |_| {
+            ui.hide_suggestions();
+        });
+        self.edit.add_controller(focus);
         let ui = self.clone();
         self.win.connect_close_request(move |_| {
             if ui.close.get() {
@@ -1138,6 +1152,7 @@ impl Ui {
         self.suggest(generation).await
     }
     pub fn hide_suggestions(&self) -> bool {
+        self.candidates.popdown();
         clear(&self.suggestions);
         self.completion.take().is_some()
     }
@@ -1187,13 +1202,24 @@ impl Ui {
             else {
                 continue;
             };
-            let title = match item["detail"].as_str() {
-                Some(detail) if !detail.is_empty() => format!("{label}    ·    {detail}"),
-                _ => label.to_owned(),
-            };
             let index = choices.entries.len();
-            let b = button(&format!("{title:.60}"), insert);
-            b.set_halign(gtk::Align::Start);
+            let b = button("", insert);
+            speak_as(&b, insert);
+            b.set_focusable(false);
+            let row = gtk::Box::new(Horizontal, 14);
+            let name = caption(label);
+            name.set_hexpand(true);
+            name.set_max_width_chars(34);
+            row.append(&name);
+            // The folder or the note tells candidates of the same name apart.
+            if let Some(detail) = item["detail"].as_str().filter(|s| !s.is_empty()) {
+                let place = caption(detail);
+                place.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                place.set_max_width_chars(24);
+                place.add_css_class("dim-label");
+                row.append(&place);
+            }
+            b.set_child(Some(&row));
             let ui = self.clone();
             b.connect_clicked(move |_| {
                 ui.complete(Some(index));
@@ -1204,8 +1230,40 @@ impl Ui {
         if let Some((first, _)) = choices.entries.first() {
             first.add_css_class("completion-active");
             self.completion.replace(Some(choices));
+            self.place_suggestions();
         }
         Ok(())
+    }
+
+    // Below the brackets, so that the list stays in place while the name is typed.
+    pub fn place_suggestions(&self) {
+        let Some(at) = self
+            .completion
+            .borrow()
+            .as_ref()
+            .map(|choices| choices.caret - choices.typed)
+        else {
+            return;
+        };
+        let line = |offset| self.edit.iter_location(&self.text.iter_at_offset(offset));
+        let (start, caret) = (line(at), line(self.text.cursor_position()));
+        // A name that wrapped continues at the start of the next line.
+        let x = if start.y() == caret.y() {
+            start.x()
+        } else {
+            caret.x()
+        };
+        let (x, y) = self
+            .edit
+            .buffer_to_window_coords(gtk::TextWindowType::Widget, x, caret.y());
+        if y + caret.height() < 0 || y > self.edit.height() {
+            self.candidates.popdown();
+            return;
+        }
+        self.candidates
+            .set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, caret.height())));
+        self.candidates.popup();
+        self.candidates.present();
     }
 
     pub fn step_completion(&self, down: bool) -> bool {
@@ -1228,6 +1286,7 @@ impl Ui {
         let Some(choice) = self.completion.take() else {
             return false;
         };
+        self.candidates.popdown();
         clear(&self.suggestions);
         if !choice.current(self) {
             return false;

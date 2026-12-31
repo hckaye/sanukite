@@ -297,9 +297,25 @@ public sealed partial class Workspace
             string unsaved = "# 下書きの見出し\n[[#下書";
             var ownNote = await LinkCandidates(vault, unsaved, LinkQueryStart(unsaved, unsaved.Length), unsaved.Length);
             Check(LinkQueryStart(typing, typing.Length) == 5 && LinkQueryStart("[[a]] b", 7) == -1 &&
-                suggested.Contains("次回") && otherNote is ["次回#次回"] && ownNote is ["#下書きの見出し"],
+                suggested.Any(c => c.Insert == "次回") && otherNote is [{ Insert: "次回#次回" }] && ownNote is [{ Insert: "#下書きの見出し" }],
                 "Link candidates include notes and headings of another note and of unsaved text");
             SelectMode("source");
+            FocusEditor();
+            if (Editor.FocusState != FocusState.Unfocused)
+            {
+                var beforeLink = Source();
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n参照 [[次");
+                await Render();
+                for (int n = 0; n < 50 && CompletionBox is not { IsOpen: true }; ++n) await Task.Delay(40);
+                Check(CompletionBox is { IsOpen: true, HorizontalOffset: > 0 } box && box.VerticalOffset > 0 &&
+                    box.VerticalOffset < Panes.ActualHeight && Completions.Items.Count == candidates.Length,
+                    "Link candidates open inside the editor, next to the caret");
+                Complete(candidates[0].Insert);
+                Check(Source().EndsWith($"参照 [[{suggested[0].Insert}]]") && !CompletionBox!.IsOpen, "A chosen candidate completes the link");
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
+                Check(Source() == beforeLink, "Completing a link can be undone");
+            }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");
             var linking = await LinkedMentions(vault, "次回.md", "", 10);

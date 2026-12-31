@@ -363,24 +363,6 @@ struct Workspace: View {
             #else
             noteBody
             #endif
-            if !desk.matching.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 14) {
-                        ForEach(desk.matching, id: \.self) { item in
-                            Button { desk.complete(item) } label: {
-                                HStack(spacing: 5) {
-                                    Text(verbatim: item.label)
-                                    // The folder or the note tells same-named candidates apart.
-                                    if !item.detail.isEmpty {
-                                        Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .help(item == desk.matching.first ? item.insert + tr(" · Tab") : item.insert)
-                        }
-                    }.padding(.horizontal)
-                }
-            }
             if !desk.problem.isEmpty && desk.panel == nil { Notice(desk: desk) }
             Divider()
             HStack {
@@ -467,6 +449,7 @@ struct Workspace: View {
             .allowsHitTesting(reading == nil)
             .overlay {
                 if let reading { Editor(desk: desk, reading: reading) }
+                else { LinkSuggestions(desk: desk) }
             }
     }
 

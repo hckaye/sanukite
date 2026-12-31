@@ -16,12 +16,16 @@ struct SearchHitLabel: View {
 
 struct UnlinkedMentions: View {
     @ObservedObject var desk: Desk
-    @State private var expanded = false
+    @State private var expanded: Bool
     @State private var cursors: [String] = []
     @State private var page: SearchPage?
     @State private var problem = ""
     @State private var retry = 0
 
+    init(desk: Desk, expanded: Bool = false) {
+        self.desk = desk
+        _expanded = State(initialValue: expanded)
+    }
     private var request: [String] {
         guard expanded else { return [] }
         return [desk.syncID.uuidString, desk.note.path, desk.note.version, cursors.last ?? "",

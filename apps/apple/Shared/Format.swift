@@ -59,9 +59,10 @@ extension NoteEdit {
 
 /// The formats of the menus. The core decides what each one does to the text.
 enum NoteStyle: String, CaseIterable, Identifiable {
+    // In the order of the list of commands, which is the same on every client.
     case bold, italic, strike, code
-    case heading1, heading2, heading3, text
-    case bullets, numbers, tasks, quote
+    case text, heading1, heading2, heading3
+    case numbers, bullets, tasks, quote
     case codeblock, table, rule, weblink
 
     static let groups: [[NoteStyle]] = [[.bold, .italic, .strike, .code], [.heading1, .heading2, .heading3, .text],
@@ -79,7 +80,7 @@ enum NoteStyle: String, CaseIterable, Identifiable {
         case .text: return "Plain Text"
         case .bullets: return "Bulleted List"
         case .numbers: return "Numbered List"
-        case .tasks: return "Task List"
+        case .tasks: return "Insert Task"
         case .quote: return "Quote"
         case .codeblock: return "Code Block"
         case .table: return "Table"

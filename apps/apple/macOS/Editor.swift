@@ -412,7 +412,7 @@ struct Editor: NSViewRepresentable {
             return true
         }
         func find(replace: Bool) { search(replace ? .showReplaceInterface : .showFindInterface) }
-        func findNext() { search(.nextMatch) }
+        func findMatch(_ step: Int) { search(step > 0 ? .nextMatch : .previousMatch) }
         private func search(_ action: NSTextFinder.Action) {
             guard let view, !view.hasMarkedText() else { return }
             focus()

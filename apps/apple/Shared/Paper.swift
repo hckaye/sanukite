@@ -4,13 +4,32 @@ import SwiftUI
 struct WindowState: ViewModifier {
     @ObservedObject var desk: Desk
     let wide: Bool
+    /// Nil in a window that has no room for one.
+    let sidebar: Binding<NavigationSplitViewVisibility>?
     @EnvironmentObject private var preferences: EditorPreferences
     @SceneStorage("workspace.splitPreview") private var splitPreview = false
     #if os(macOS)
     @Environment(\.controlActiveState) private var activity
     #endif
+    private var sidebarHidden: Bool {
+        guard !desk.focusMode, let sidebar else { return true }
+        #if os(iOS)
+        // Without a choice of the person, an iPad has it beside the text in a wide window only.
+        if sidebar.wrappedValue == .automatic, let window = (desk.editor as? Editor.Coordinator)?.view?.window {
+            return window.bounds.height > window.bounds.width
+        }
+        #endif
+        return sidebar.wrappedValue == .detailOnly
+    }
+    private func turnSidebar() {
+        guard let sidebar else { return }
+        let hidden = sidebarHidden
+        desk.focusMode = false
+        sidebar.wrappedValue = hidden ? .all : .detailOnly
+    }
     func body(content: Content) -> some View {
         content
+            .onChange(of: desk.sidebarTurns) { _, _ in turnSidebar() }
             .onAppear {
                 desk.splitPreview = splitPreview
                 #if os(macOS)

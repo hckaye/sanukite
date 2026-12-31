@@ -534,7 +534,7 @@ convert() {
     ui focus AXTextArea 'Markdown 本文'
     keys all
     keys menu 'コマンド'
-    await ui press AXButton '中黒の箇条書きを Markdown に変換'
+    await ui press AXButton '中黒を箇条書きに変換'
     await ui press AXButton '全選択'
 }
 
@@ -546,7 +546,7 @@ keys menu '保存'
 await saved '- [ ] 9 listed by the command' "$vault"
 keys all
 keys menu 'コマンド'
-await ui press AXButton '選択範囲の未完了タスクを表示'
+await ui press AXButton '選択範囲の未完了タスク'
 await ui has AXStaticText '9 listed by the command'
 await ui press AXButton '閉じる' last
 await closed
@@ -566,7 +566,7 @@ await saved '- 香川' "$vault"
 await ui press AXButton '閉じる' last
 await closed
 keys menu 'コマンド'
-await ui press AXButton '直前の承認を取り消す'
+await ui press AXButton '直前の変更を取り消す'
 await bullets
 await closed
 STAGE
@@ -608,8 +608,9 @@ await closed
 old="$(grep -rlF -- '・香川' "$vault" | head -n 1)"
 test -f "$old"
 keys menu 'コマンド'
-await ui has AXTextField 'ファイル名'
-ui focus AXTextField 'ファイル名'
+await ui press AXButton '名前を変更…'
+await ui has AXTextField '名前'
+ui focus AXTextField '名前'
 keys all
 keys type 'Renamed in the panel'
 await ui press AXButton '名前を変更'
@@ -617,7 +618,7 @@ await test -f "$vault/Renamed in the panel.md"
 test ! -e "$old"
 await closed
 keys menu 'コマンド'
-await ui press AXButton 'ノートを削除'
+await ui press AXButton '削除…'
 await ui has AXButton '削除'
 confirm '削除'
 await test ! -e "$vault/Renamed in the panel.md"
@@ -708,6 +709,7 @@ keys menu '保存'
 await saved '- [ ] 14 listed by the extension' "$vault"
 keys all
 keys menu 'コマンド'
+await ui press AXButton 'プラグイン'
 await ui press AXButton 'プラグインフォルダーを選択'
 choose "$PWD/plugins/task-list"
 await ui press AXButton 'この版を許可'
@@ -718,6 +720,7 @@ ui dump
 await ui press AXButton '閉じる' last
 await closed
 keys menu 'コマンド'
+await ui press AXButton 'プラグイン'
 await ui press AXButton '実行許可を取り消す'
 allowed() { ui has AXButton '選択範囲の未完了タスク' > /dev/null 2>&1; }
 revoked() { ! allowed; }

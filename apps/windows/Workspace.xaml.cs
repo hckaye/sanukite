@@ -97,8 +97,9 @@ public sealed partial class Workspace : UserControl
         };
         Editor.Paste += (_, e) =>
         {
+            // Pasting from inside this event raises it again, and WinUI ends the app for that.
             e.Handled = true;
-            Editor.TextDocument.Selection.Paste(13); // CF_UNICODETEXT only, never embedded OLE or RTF.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => Guard(PastePlainText));
         };
         Editor.SelectionChanged += (_, _) =>
         {

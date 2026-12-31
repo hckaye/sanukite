@@ -335,11 +335,20 @@ public sealed partial class Workspace
                 check(box.ActualTheme == Shell.ActualTheme, "The theme changes in both windows");
                 Named<ComboBox>("Theme").SelectedIndex = 0;
             }
+            string saved = prefs.ApiEndpoint;
+            if (english)
+            {
+                Named<TextBox>("Endpoint URL").Text = "http://localhost:9/v1";
+                await Until(() => Task.FromResult(Named<ComboBox>("AI provider").SelectedIndex == 3), "An address chooses the API");
+                Named<PasswordBox>("API key (optional)").Password = "half";
+            }
             language.SelectedIndex = english ? 2 : 1;
             await Until(() => Task.FromResult(settingsWindow?.Content is Grid { ActualWidth: > 0 } next && next != box), "Settings in the new language");
             box = (Grid)settingsWindow!.Content;
             check(settingsWindow.Title.StartsWith(english ? "Settings" : "設定") && Named<NumberBox>("Font size").Value == (english ? 22 : 17),
                 "The open settings change their language and keep the values");
+            check(!english || Named<TextBox>("Endpoint URL").Text == "http://localhost:9/v1" && Named<PasswordBox>("API key (optional)").Password == "half" &&
+                Named<ComboBox>("AI provider").SelectedIndex == 3 && prefs.ApiEndpoint == saved, "Another language keeps a connection that is not saved yet");
             settingsWindow.Close();
             await opening;
             var label = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(Query);

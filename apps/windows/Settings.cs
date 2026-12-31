@@ -97,10 +97,10 @@ public sealed partial class Workspace
         var frame = new Window();
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Action leave = () => { };
-        void Fill(NoteOptions? shown, bool again)
+        void Fill(NoteOptions? shown, bool again, ConnectionSettings.Form? form = null)
         {
             leave();
-            leave = FillSettings(frame, fonts, shown, section, again, changed => Fill(changed, true));
+            leave = FillSettings(frame, fonts, shown, section, again, form, (changed, kept) => Fill(changed, true, kept));
         }
         frame.Closed += (_, _) =>
         {
@@ -117,9 +117,11 @@ public sealed partial class Workspace
 
     // Every choice applies at once. Another language builds the window again. Returns what to do
     // when the page goes away.
-    private Action FillSettings(Window frame, string[] fonts, NoteOptions? options, string start, bool again, Action<NoteOptions?> rebuild)
+    private Action FillSettings(Window frame, string[] fonts, NoteOptions? options, string start, bool again,
+        ConnectionSettings.Form? form, Action<NoteOptions?, ConnectionSettings.Form?> rebuild)
     {
         var owner = vault;
+        var connection = new ConnectionSettings(this, form);
         NoteOptions? wanted = options;
         var paints = new List<Action>();
         // The colours come from the main window, so they are taken again when its theme changes.
@@ -280,7 +282,7 @@ public sealed partial class Workspace
                 Keep();
                 if (!ChangeLanguage()) return;
                 // The box that changed is part of what is built again.
-                frame.DispatcherQueue.TryEnqueue(() => { if (settingsWindow == frame) rebuild(wanted); });
+                frame.DispatcherQueue.TryEnqueue(() => { if (settingsWindow == frame) rebuild(wanted, connection.Unfinished); });
             });
         Choice(Tr("Theme"), [Tr("System"), Tr("Light"), Tr("Dark")], (int)prefs.Theme, 0, index =>
         {
@@ -439,7 +441,6 @@ public sealed partial class Workspace
         Setting(Tr("Sync and conflicts"), connect);
 
         Section("AI", "\uE8BD");
-        var connection = new ConnectionSettings(this);
         // Half of an address is no connection, so this one part waits for its button.
         var save = new Button { Content = Tr("Save"), MinWidth = 100, IsEnabled = connection.CanSave,
             Style = (Style)Application.Current.Resources["AccentButtonStyle"] };

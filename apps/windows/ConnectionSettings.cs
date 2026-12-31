@@ -37,7 +37,12 @@ public sealed partial class Workspace
         private bool Edited => Endpoint != owner.prefs.ApiEndpoint || Protocol != owner.prefs.ApiProtocol ||
             initialToken != Token || savedKey != SaveKey || initialModel != Model;
 
-        public ConnectionSettings(Workspace owner)
+        // What someone filled in so far, for the same form in another language.
+        internal sealed record Form(int Service, string Address, int Protocol, string Key, bool Remember, string Model, string[] Models);
+        public Form? Unfinished => CanSave && !Edited && Provider == initialProvider ? null
+            : new(Service.SelectedIndex, address.Text, protocol.SelectedIndex, key.Password, remember.IsChecked == true, Model, models);
+
+        public ConnectionSettings(Workspace owner, Form? form = null)
         {
             this.owner = owner;
             initialProvider = owner.Provider;
@@ -51,6 +56,16 @@ public sealed partial class Workspace
             initialToken = key.Password = owner.apiKey.Length == 0 ? stored ?? "" : owner.apiKey;
             savedKey = stored != null;
             remember.IsChecked = savedKey;
+            if (form != null)
+            {
+                Service.SelectedIndex = form.Service;
+                address.Text = form.Address;
+                lastAddress = Endpoint;
+                protocol.SelectedIndex = form.Protocol;
+                key.Password = form.Key;
+                remember.IsChecked = form.Remember;
+                SetModels(model, models = form.Models, form.Model, false);
+            }
             ToolTipService.SetToolTip(remember, Tr("Encrypted for your Windows account"));
             var row = new Grid { ColumnSpacing = 12 };
             row.ColumnDefinitions.Add(new ColumnDefinition());

@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [main, keep-running-after-paste, stack]
+        ref: [main, keep-running-after-paste]
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -44,9 +44,7 @@ jobs:
       - name: Probe
         shell: pwsh
         timeout-minutes: 15
-        run: |
-          if ('${{ matrix.ref }}' -eq 'main') { ./scripts/probe.ps1 -Desktop app/dist/screens -Out probe }
-          else { ./app/scripts/type-windows.ps1 -Desktop app/dist/screens }
+        run: ./scripts/type-windows.ps1 -Desktop app/dist/screens
       - name: Keep
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -54,5 +52,5 @@ jobs:
           name: probe-${{ matrix.ref }}
           path: |
             probe
-            app/.tools/keys
+            .tools/keys
           retention-days: 5

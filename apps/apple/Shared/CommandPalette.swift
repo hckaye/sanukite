@@ -43,14 +43,14 @@ struct CommandPalette: View {
 
     private var items: [CommandItem] {
         #if os(macOS)
-        var list = CommandList(desk: desk, preferences: preferences, choose: choose) {
+        var list = PaletteCommands(desk: desk, preferences: preferences, choose: choose) {
             desk.closePanel()
             openSettings()
         }
         list.addPlugins(plugins)
         return list.items
         #else
-        return CommandList(desk: desk, preferences: preferences, choose: choose) { desk.present(.settings) }.items
+        return PaletteCommands(desk: desk, preferences: preferences, choose: choose) { desk.present(.settings) }.items
         #endif
     }
 

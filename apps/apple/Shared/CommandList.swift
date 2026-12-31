@@ -26,7 +26,7 @@ struct CommandItem: Identifiable {
 
 /// The commands with the names and in the order that every client has. One that cannot act now is
 /// grey, or missing where the window or the vault has nothing that it could be about.
-@MainActor struct CommandList {
+@MainActor struct PaletteCommands {
     private let desk: Desk
     private let preferences: EditorPreferences
     private(set) var items: [CommandItem] = []

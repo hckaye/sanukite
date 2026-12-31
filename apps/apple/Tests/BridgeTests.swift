@@ -179,7 +179,7 @@ final class BridgeTests: XCTestCase {
         desk.core = Core(root: root, external: false)
         var chosen: [FileChoice] = []
         func list() -> [CommandItem] {
-            CommandList(desk: desk, preferences: preferences, choose: { chosen.append($0) }, openSettings: {}).items
+            PaletteCommands(desk: desk, preferences: preferences, choose: { chosen.append($0) }, openSettings: {}).items
                 .filter { $0.id != "Take a Photo…" }
         }
         // A note without a file has no name, no place and no link yet.

@@ -1591,7 +1591,7 @@ public sealed partial class Workspace
             RevealFolder(ParentPath(path));
             LoadNote(note);
             StartWriting();
-            await Refresh();
+            ListNote(note.Path);
             ScheduleSync();
         });
     }

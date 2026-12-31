@@ -57,12 +57,25 @@ public sealed partial class Workspace
     private async Task FromTree(Func<Task> action)
     {
         inTree = true;
+        var open = current;
         try { await action(); }
         finally
         {
             inTree = false;
-            if (!closed && !dialogOpen) FocusTree();
+            if (!closed && !dialogOpen)
+            {
+                // Where the last note went, the new one waits for its first words.
+                if (current != open && current is { Version: "", Text: "" }) FocusText();
+                else FocusTree();
+            }
         }
+    }
+    // A note that was just made stands in the list before the vault is read again.
+    private void ListNote(string path)
+    {
+        if (!files.Contains(path)) files = [.. files, path];
+        if (panelsReady) RefreshTree(path, reveal: true);
+        Guard(Refresh);
     }
     private void FocusTree()
     {
@@ -168,6 +181,7 @@ public sealed partial class Workspace
             HighlightDrop(null);
             e.Handled = true;
             bool files = CanEdit && dragged == null && Brings(e.DataView);
+            if (!files && CanEdit && dragged == null && e.DataView.Contains(StandardDataFormats.Text)) { OverText(e); return; }
             e.AcceptedOperation = files ? DataPackageOperation.Copy
                 : CanEdit && dragged is { IsFolder: false } ? DataPackageOperation.Link : DataPackageOperation.None;
             if (e.AcceptedOperation != DataPackageOperation.None) e.DragUIOverride.Caption = files ? Tr("Attach") : Tr("Insert link");
@@ -176,6 +190,7 @@ public sealed partial class Workspace
         {
             e.Handled = true;
             if (CanEdit && dragged == null && Brings(e.DataView)) { DropFiles(e); return; }
+            if (CanEdit && dragged == null && e.DataView.Contains(StandardDataFormats.Text)) { DropText(e); return; }
             if (!CanEdit || dragged is not { IsFolder: false } row) return;
             e.AcceptedOperation = DataPackageOperation.Link;
             DropLink(row, e.GetPosition(Editor));
@@ -496,7 +511,7 @@ public sealed partial class Workspace
         RememberBack();
         RevealFolder(ParentPath(to), refresh: false);
         LoadNote(copy);
-        await Refresh();
+        ListNote(copy.Path);
         ScheduleSync();
     });
     private Task<Note> EntryNote(string path) => current?.Path == path ? Task.FromResult(current) : vault.Read(path);
@@ -608,9 +623,9 @@ public sealed partial class Workspace
         session.Tabs = session.Tabs.Select(Map).Distinct().ToList();
         session.Collapsed = session.Collapsed.Select(Map).ToHashSet();
         session.Pinned = session.Pinned.Select(Map).ToHashSet();
-        var closed = recentlyClosed.Reverse().Select(Map).ToArray();
+        var closed = recentlyClosed.Reverse().Select(tab => (Map(tab.Path), tab.Index)).ToArray();
         recentlyClosed.Clear();
-        foreach (var name in closed) recentlyClosed.Push(name);
+        foreach (var tab in closed) recentlyClosed.Push(tab);
         session.AttachmentFolder = Map(session.AttachmentFolder);
         foreach (var history in new[] { back, forward })
         {
@@ -630,10 +645,11 @@ public sealed partial class Workspace
             if (!await Confirm(Tr("Delete empty folder"), Label(Tr("Delete “{0}”?", row.Path)), Tr("Delete"))) return;
             await vault.Run("deleteFolder", new() { ["path"] = row.Path });
             session.Collapsed.Remove(row.Path);
+            folders = [.. folders.Where(path => path != row.Path)];
             back = async () =>
             {
                 await vault.Run("createFolder", new() { ["path"] = row.Path });
-                await Refresh();
+                Guard(Refresh);
             };
         }
         else
@@ -648,6 +664,8 @@ public sealed partial class Workspace
             question += "\n\n" + Tr("“Restore deleted notes” brings it back.");
             if (!await Confirm(Tr("Delete note"), Label(question), Tr("Delete"))) return;
             await vault.Run("delete", new() { ["path"] = row.Path, ["version"] = note.Version });
+            var beside = current?.Path == row.Path ? await Neighbour(row.Path) : null;
+            files = [.. files.Where(path => path != row.Path)];
             session.Tabs.Remove(row.Path);
             bool pinned = session.Pinned.Remove(row.Path);
             session.Positions.Remove(row.Path, out var place);
@@ -658,19 +676,17 @@ public sealed partial class Workspace
                 RevealFolder(ParentPath(saved.Path), refresh: false);
                 LoadNote(saved, place);
                 if (pinned) PinTab(saved.Path);
-                await Refresh();
+                ListNote(saved.Path);
                 ScheduleSync();
             };
-            if (current?.Path == row.Path)
-            {
-                var next = session.Tabs.LastOrDefault(p => !IsSource(p) && files.Contains(p));
-                LoadNote(next == null ? Blank() : await vault.Read(next), reveal: false);
-            }
+            if (beside != null) LoadNote(beside, reveal: false);
             else UpdateTitle();
             ScheduleSync();
         }
         justDeleted = inTree;
-        await Refresh();
+        // The row goes at once, and the vault is read again behind it.
+        RefreshTree();
+        Guard(Refresh);
         OfferUndo(Tr("Deleted {0}.", NoteTitle(row.Path)), back);
     });
 }

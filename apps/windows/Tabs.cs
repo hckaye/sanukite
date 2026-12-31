@@ -7,7 +7,8 @@ namespace Sanukite.Desktop;
 
 public sealed partial class Workspace
 {
-    private readonly Stack<string> recentlyClosed = [];
+    // With the places that they had in the strip.
+    private readonly Stack<(string Path, int Index)> recentlyClosed = [];
     private const string TabFormat = "app.sanukite.tab";
     private (Vault Owner, string Path)? draggingTab;
     private string? ActiveTab => sheetVisible ? sheet?.Path : current?.Path;
@@ -136,19 +137,33 @@ public sealed partial class Workspace
 
     private async Task ReopenTab()
     {
-        while (recentlyClosed.TryPop(out var path))
+        while (recentlyClosed.TryPop(out var tab))
         {
-            if (session.Tabs.Contains(path) || await vault.Lacks(path)) continue;
-            await OpenTab(path);
+            if (session.Tabs.Contains(tab.Path) || await vault.Lacks(tab.Path)) continue;
+            await OpenTab(tab.Path);
+            if (ActiveTab == tab.Path) ReorderTab(tab.Path, tab.Index);
             return;
         }
     }
+    // What opens in the place of a tab that goes: the one after it, or else the nearest before it,
+    // whose note is still there. Without any it is a new note.
+    private async Task<Note> Neighbour(string path)
+    {
+        var tabs = session.Tabs.ToArray();
+        int index = Array.IndexOf(tabs, path);
+        if (index < 0) index = tabs.Length;
+        foreach (string tab in tabs.Skip(index + 1).Concat(tabs.Take(index).Reverse()))
+            if (!IsSource(tab) && !(current is { Version.Length: 0 } && current.Path == tab) && !await vault.Lacks(tab)) return await vault.Read(tab);
+        return Blank();
+    }
     private void RemoveTab(string path)
     {
-        if (!session.Tabs.Remove(path)) return;
+        int index = session.Tabs.IndexOf(path);
+        if (index < 0) return;
+        session.Tabs.RemoveAt(index);
         session.Pinned.Remove(path);
         pasts.RemoveAll(past => past.Path == path);
-        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push(path);
+        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push((path, index));
     }
 
     private void PinTab(string path)

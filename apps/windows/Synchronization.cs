@@ -643,6 +643,8 @@ public sealed partial class Workspace
     private async Task ResolveConflicts()
     {
         var entries = await vault.Call<Conflict[]>("conflicts");
+        // What was merged by hand stays until its conflict is solved.
+        foreach (var solved in session.Merges.Keys.Except(entries.Select(c => c.Id)).ToArray()) session.Merges.Remove(solved);
         var all = Tr("Keep both for all ({0})", entries.Length);
         var paths = entries.Select(r => r.Path);
         var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray(),
@@ -656,7 +658,9 @@ public sealed partial class Workspace
         {
             "both" => Tr("Keep both"), "local" => Tr("Use this device's"), "remote" => Tr("Use the synced one"), _ => Tr("Merge by hand")
         }).ToArray();
-        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = Tr("Keep") };
+        string first = item.Local ?? item.Remote ?? "";
+        var kept = session.Merges.GetValueOrDefault(item.Id);
+        var choices = new ComboBox { ItemsSource = labels, SelectedIndex = kept == null ? 0 : Math.Max(0, Array.IndexOf(item.Choices, "manual")), Header = Tr("Keep") };
         var content = item.Compare is { } compare
             ? Column(Subheading(compare.Summary), Differences(compare),
                 new Expander { Header = Tr("Full text"), Content = Column(left, right), HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -664,16 +668,34 @@ public sealed partial class Workspace
             : Column(left, right, choices);
         if (!await Confirm(NoteTitle(path), content, Tr("Next"))) return;
         string choice = item.Choices[choices.SelectedIndex];
-        var manual = Body(Tr("Merged text"), item.Local ?? item.Remote ?? "", true);
-        if (choice == "manual" && !await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
+        var manual = Body(Tr("Merged text"), kept ?? first, true);
+        if (choice == "manual")
+        {
+            bool done = await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"));
+            // Escape and a failed answer throw nothing away. The next look at the conflict shows it again.
+            string merged = manual.Text.ReplaceLineEndings("\n");
+            if (kept != null || merged != first.ReplaceLineEndings("\n"))
+            {
+                session.Merges[item.Id] = merged;
+                if (!IsSmoke) prefs.Persist();
+            }
+            if (!done) return;
+        }
         if (choice is "local" or "remote" && !await Confirm(Tr("Use this version?"), Label(Tr("This replaces the other version.")), Tr("Use this version"))) return;
-        await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") });
+        try { await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") }); }
+        catch (IOException error) when (choice == "manual")
+        {
+            Message(error.Message, InfoBarSeverity.Error, Tr("Merge by hand"), () => Navigate(ResolveConflicts));
+            return;
+        }
+        if (session.Merges.Remove(item.Id) && !IsSmoke) prefs.Persist();
         if (current?.Path == path)
         {
             if ((choice == "local" && item.Local == null) || (choice == "remote" && item.Remote == null))
             {
+                var beside = await Neighbour(path);
                 session.Tabs.Remove(path);
-                LoadNote(Blank());
+                LoadNote(beside);
             }
             else LoadNote(await vault.Read(path), Here);
         }

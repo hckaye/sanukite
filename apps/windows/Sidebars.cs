@@ -78,7 +78,7 @@ public sealed partial class Workspace
     private int asked;
     private void ConfigureFocus() => Shell.GotFocus += (_, e) =>
     {
-        if (e.OriginalSource is Control control &&
+        if (e.OriginalSource is Control control && control != EarlyKeys &&
             control is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { FocusState: FocusState.Pointer }) lastFocus = control;
     };
     // After a dialog or a panel, back to where the keyboard was before.

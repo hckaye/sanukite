@@ -797,7 +797,7 @@ struct Conflict: View {
 
 /// The marks say which side a line is from, and the colours repeat it.
 private struct Differences: View {
-    let compare: Comparison
+    let compare: ConflictComparison
     var body: some View {
         Text(compare.summary).font(.headline)
         if !compare.rows.isEmpty {

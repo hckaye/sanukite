@@ -170,6 +170,9 @@ pub fn db(path: &Path, schema: &str) -> Result<Connection> {
 pub fn writing(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
     Transaction::new_unchecked(db, TransactionBehavior::Immediate)
 }
+/// The photo of a phone has up to about 15 MiB. A larger file opens in the viewer of the OS.
+const MAX_PICTURE: usize = 24 * 1024 * 1024;
+
 impl Vault {
     pub fn open(r: &Value) -> Result<Self> {
         let path = Path::new(field(r, "root")?);
@@ -827,7 +830,7 @@ impl Vault {
                     crate::t("Unsupported image format.")
                 );
                 let bytes = self
-                    .bounded_read(&path, 5 * 1024 * 1024 - 1)?
+                    .bounded_read(&path, MAX_PICTURE)?
                     .context(crate::t("Image not found."))?;
                 ensure!(
                     image_content(&kind, &bytes),

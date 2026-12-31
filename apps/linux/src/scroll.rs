@@ -161,7 +161,9 @@ impl Ui {
         let ui = self.clone();
         let (view, _) = self.page_view(reading);
         view.add_tick_callback(move |_, _| {
-            let next = ui.scrolling.held[index].get().and_then(|h| ui.steady(reading, h));
+            let next = ui.scrolling.held[index]
+                .get()
+                .and_then(|h| ui.steady(reading, h));
             ui.scrolling.held[index].set(next);
             ui.scrolling.runs[index].set(next.is_some());
             next.map_or(glib::ControlFlow::Break, |_| glib::ControlFlow::Continue)

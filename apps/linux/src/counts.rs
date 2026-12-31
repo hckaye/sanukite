@@ -77,7 +77,11 @@ impl Ui {
                 };
                 if ui.count_ticket.get() == ticket {
                     ui.stats.set_label(&if selected.is_some() {
-                        tr!("Selection · Words: {0} · Characters: {1}", words, characters)
+                        tr!(
+                            "Selection · Words: {0} · Characters: {1}",
+                            words,
+                            characters
+                        )
                     } else {
                         tr!("Words: {0} · Characters: {1}", words, characters)
                     });

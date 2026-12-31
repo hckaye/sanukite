@@ -111,11 +111,14 @@ pub(crate) struct Controls {
     options_revision: Cell<u64>,
     loading: Cell<bool>,
     ready: Cell<bool>,
+    checked: Cell<bool>,
     save: RefCell<Option<glib::SourceId>>,
     provider: gtk::ComboBoxText,
     connection: gtk::Button,
     status: gtk::Label,
     row: gtk::Box,
+    /// Says what the panel needs while no AI can answer.
+    setup: gtk::Box,
     model: gtk::Entry,
     select_model: gtk::Button,
     fetch: gtk::Button,
@@ -177,6 +180,16 @@ impl Controls {
         let (effort, select_effort) = field(&effort_row, t("Reasoning effort"), 6);
         row.append(&effort_row);
         chat.append(&row);
+        let setup = gtk::Box::new(Vertical, 8);
+        setup.set_visible(false);
+        setup.set_margin_top(8);
+        let needs = crate::commands::message(t(
+            "The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.",
+        ));
+        needs.set_selectable(false);
+        needs.add_css_class("dim-label");
+        setup.append(&needs);
+        chat.append(&setup);
         let controls = Self {
             settings: RefCell::new(settings),
             key: RefCell::default(),
@@ -186,11 +199,13 @@ impl Controls {
             options_revision: Cell::default(),
             loading: Cell::default(),
             ready: Cell::default(),
+            checked: Cell::default(),
             save: RefCell::default(),
             provider,
             connection,
             status,
             row,
+            setup,
             model,
             select_model,
             fetch,
@@ -420,10 +435,21 @@ impl Ui {
         self.prompt.set_editable(idle);
         self.send
             .set_sensitive(idle && c.ready.get() && c.options_ready.get());
+        let settings = c.settings.borrow();
+        let address = settings.provider != API || !settings.endpoint.is_empty();
+        c.setup
+            .set_visible(c.checked.get() && !(c.ready.get() && address));
     }
 
     pub(super) async fn check_agents(&self) -> Result<()> {
         let c = &self.assistant;
+        if c.setup.first_child() == c.setup.last_child() {
+            let open = button(t("AI settings"), t("AI settings"));
+            open.set_halign(gtk::Align::Start);
+            open.add_css_class("suggested-action");
+            self.wire(&open, "ai-settings");
+            c.setup.append(&open);
+        }
         self.refresh_agent_options(false);
         if c.settings.borrow().provider != API {
             let available = self.call("agentAvailability", json!({})).await?;
@@ -438,6 +464,7 @@ impl Ui {
                 });
             }
         }
+        c.checked.set(true);
         self.update_agent_controls();
         Ok(())
     }

@@ -1195,7 +1195,9 @@ impl Ui {
         let found = if targets.is_empty() {
             Default::default()
         } else {
-            let answer = self.call("missingLinks", json!({"targets":targets})).await?;
+            let answer = self
+                .call("missingLinks", json!({"targets":targets}))
+                .await?;
             serde_json::from_value(answer)?
         };
         if self.display.borrow().generation == generation && *self.missing.borrow() != found {

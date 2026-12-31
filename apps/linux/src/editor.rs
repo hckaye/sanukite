@@ -331,7 +331,12 @@ impl Ui {
         }
         self.set_editable(self.mode.get() != Mode::Read);
         self.focus_document();
-        let place = self.config.borrow().positions.get(&path).and_then(|p| p.place);
+        let place = self
+            .config
+            .borrow()
+            .positions
+            .get(&path)
+            .and_then(|p| p.place);
         self.restore_scroll(place, offset);
         if let Some(measurement) = measure::Measurement::begin(self) {
             self.spawn(|ui| measurement.finish(ui));
@@ -1450,7 +1455,14 @@ impl Ui {
             entries: Vec::new(),
             selected: 0,
         };
-        for item in found.as_array().into_iter().flatten() {
+        let mut found: Vec<Value> = serde_json::from_value(found)?;
+        let typed = value.trim();
+        if found.is_empty() && !typed.is_empty() && !typed.contains('#') {
+            // A link can come before its note. A click on it makes the note.
+            let label = tr!("Link to a new note: {0}", typed);
+            found.push(json!({"insert":typed, "label":label}));
+        }
+        for item in &found {
             let (Some(insert), Some(label)) = (item["insert"].as_str(), item["label"].as_str())
             else {
                 continue;

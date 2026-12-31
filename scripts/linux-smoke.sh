@@ -530,7 +530,8 @@ xdotool key ctrl+shift+8
 xdotool type --delay 50 one
 xdotool key Return Tab
 xdotool type --delay 50 two
-xdotool key Return Return
+# The empty item goes one level up first, then the list ends.
+xdotool key Return Return Return
 echo 'Opening an attachment with the program the desktop names for its type'
 xdotool type --delay 50 '![[pixel.png]]'
 xdotool key ctrl+s

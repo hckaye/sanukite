@@ -286,6 +286,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The provisional path of the last note that got its name, and that name. */
+    private var named = "" to ""
+    /** A menu or a dialog may still hold the provisional path of a note that was saved meanwhile. */
+    private fun settled(path: String) = if (path == named.first) named.second else path
     private fun untitled(parent: String = ""): Note {
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss-SSS"))
         return Note(childPath(parent, "$stamp.md"), "", "")
@@ -403,7 +407,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             // Once Rust has started a commit we must observe the returned version.
             // Later keystrokes can replace the timer but must never cancel that commit.
             idle = null
-            saveCaptured(rev)
+            saveCaptured(rev, finished = false)
+            if (note.version.isNotEmpty() || !dirty) return@task
+            idle = task {
+                delay(30_000)
+                idle = null
+                saveCaptured(rev)
+            }
         }
     }
     fun checkpoint(composing: Boolean) {
@@ -414,24 +424,36 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val rev = revision
         task { saveCaptured(rev, composing) }
     }
-    private suspend fun saveCaptured(rev: Long, draft: Boolean = false) = serial.withLock {
+    private suspend fun saveCaptured(rev: Long, draft: Boolean = false, finished: Boolean = true) = serial.withLock {
         // A delayed writer may have waited for another commit while new keys arrived.
         if (!dirty || !edit.captured(rev)) return@withLock
         if (draft || edit.composing) {
             val base = note
             val body = source
             io { it.run("draft", "path" to base.path, "version" to base.version, "text" to body) }
-        } else save()
+        } else save(finished)
     }
-    private suspend fun save() {
+    /** Leaving a new note finishes it. While it is written it stays a draft until its first line names it. */
+    private suspend fun save(finished: Boolean = true) {
         if (!dirty || edit.pending || edit.composing) return
         val base = note
         val text = source
         val rev = revision
         status = "Saving"
         try {
-            val saved = io { it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note() }
+            val saved = io {
+                if (base.version.isEmpty()) it.saveNew(base.path, text, finished)
+                else it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note()
+            }
             if (base.path != note.path) return
+            if (saved.version.isEmpty()) {
+                if (edit.captured(rev)) {
+                    dirty = text.isNotBlank()
+                    status = if (dirty) "Draft saved" else "New note"
+                }
+                return
+            }
+            if (base.version.isEmpty()) named = base.path to saved.path
             note = saved
             persist()
             if (edit.captured(rev)) {
@@ -529,7 +551,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         tabs.filter { it != path && it !in pinned }.forEach(::rememberClosed)
         saveTabs()
     }
-    fun closeTab(path: String = note.path) = transition {
+    fun closeTab(tab: String = note.path) = transition {
+        val path = settled(tab)
         val at = tabs.indexOf(path)
         if (path != note.path) { rememberClosed(path); saveTabs(); return@transition }
         val candidates = tabs.drop(at + 1) + tabs.take(at.coerceAtLeast(0)).asReversed()
@@ -1104,8 +1127,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     attached += path
                 }
                 val parts = listOf(request.text) + attached.map { "![[$it]]" }
-                db.obj("save", "path" to target.path, "version" to "",
-                    "text" to parts.filter { it.isNotEmpty() }.joinToString("\n\n", postfix = "\n")).note()
+                db.saveNew(target.path, parts.filter { it.isNotEmpty() }.joinToString("\n\n", postfix = "\n"))
             }
             withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
             openCreated(saved, editBlank = true)
@@ -1134,7 +1156,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         refreshLibrary(index = false)
         if (linked) sync()
     }
-    fun rename(path: String, from: String = note.path, folder: Boolean = false) = transition {
+    fun rename(path: String, origin: String = note.path, folder: Boolean = false) = transition {
+        val from = if (folder) origin else settled(origin)
         check(!external) { tr("Rename the file in the original folder, then import it again.") }
         val to = if (folder) path else notePath(path)
         if (to == from) return@transition
@@ -1182,7 +1205,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         if (skipped > 0) problem = tr("Links couldn’t be updated in {0} files.", skipped)
     }
-    fun trash(path: String = note.path) = transition {
+    fun trash(target: String = note.path) = transition {
+        val path = settled(target)
         check(!external) { tr("Delete the file in the original folder.") }
         val base = if (note.path == path) note else read(path)
         if (base.version.isNotEmpty()) io { it.run("delete", "path" to base.path, "version" to base.version) }
@@ -1406,7 +1430,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val body = source
             if (unsaved) io { it.run("draft", "path" to current.path, "text" to body, "version" to current.version) }
             val copy = untitled()
-            val saved = io { it.obj("save", "path" to copy.path, "text" to text, "version" to "").note() }
+            val saved = io { it.saveNew(copy.path, text) }
             // The text is a note now. A draft of it would hold back the sync of the note it was made for.
             if (draft != null) io { it.run("discard", "id" to draft) }
             if (unsaved && body == text) io { db ->

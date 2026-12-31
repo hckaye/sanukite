@@ -771,21 +771,21 @@ xdotool key ctrl+n
 await focused '^Untitled .*Sanukite'
 xdotool type --delay 80 second
 xdotool key ctrl+s
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 await grep -Fxq second editor/*.md
 xdotool key ctrl+Tab
 await focused '^books/first\.md .*Sanukite'
 xdotool key ctrl+w
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 echo 'Reopening a tab and returning by history'
 xdotool key ctrl+shift+t
 await focused '^books/first\.md .*Sanukite'
 xdotool key alt+Left
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 xdotool key alt+Right
 await focused '^books/first\.md .*Sanukite'
 xdotool key ctrl+w
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 echo 'Filtering settings and opening graph view'
 xdotool key ctrl+comma
 await focused '^Settings$'
@@ -793,14 +793,14 @@ sleep 1
 xdotool type --delay 70 'attachment'
 sleep 1
 xdotool key Escape
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 palette graph Commands
 await focused '^Graph view$'
 sleep 2
 xdotool type --delay 70 first
 sleep 1
 xdotool key Escape
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 echo 'Editing note properties and undoing the change'
 doc=$(grep -Flx 'second' editor/*.md)
 cp "$doc" before-property.md
@@ -812,7 +812,7 @@ xdotool key --delay 100 Tab Tab
 xdotool type --delay 70 draft
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 await grep -q 'status.*draft' "$doc"
 sleep 1
 xdotool key ctrl+z
@@ -825,12 +825,12 @@ palette tags Commands
 await focused '^Tags$'
 sleep 1
 xdotool key Return
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 sleep 1
 xdotool key Return
 await focused '^tagged\.md .*Sanukite'
 xdotool key alt+Left
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 xdotool key --delay 100 ctrl+o Escape
 sleep 1
 echo 'Following an unresolved internal link only creates a file after confirmation'
@@ -839,7 +839,7 @@ xdotool type --delay 70 '[[later]]'
 xdotool key --delay 100 Left ctrl+Return
 await focused '^Create note?$'
 xdotool key Escape
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 test ! -e editor/later.md
 xdotool key ctrl+Return
 await focused '^Create note?$'
@@ -850,12 +850,12 @@ await focused '^later\.md .*Sanukite'
 await test -f editor/later.md
 test ! -s editor/later.md
 xdotool key alt+Left
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 echo 'Bookmarking this note and inserting a template into the daily note'
 mkdir editor/Templates
 printf '{{title}} {{date}} {{time}}\n' > editor/Templates/entry.md
 palette 'add bookmark' Commands
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 today=$(date '+%Y-%m-%d')
 palette daily Commands
 await focused "^$today.md .*Sanukite"
@@ -868,7 +868,7 @@ palette bookmarks Commands
 await focused '^Bookmarks$'
 sleep 1
 xdotool key Return
-await focused '^Note .*\.md .*Sanukite'
+await focused '^second\.md .*Sanukite'
 echo 'Finding an unlinked alias, then reading embeds without changing Markdown'
 printf '%s\n' '---' 'aliases: [Dispatch]' '---' '# Agenda' 'Minutes body' > editor/minutes.md
 printf 'Start Dispatch end\n' > editor/context.md

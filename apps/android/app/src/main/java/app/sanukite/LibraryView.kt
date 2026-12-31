@@ -44,7 +44,7 @@ internal enum class FileAction(val label: String) {
 
 @Composable
 internal fun PathPicker(title: String, paths: List<String>, default: String, close: () -> Unit,
-                        notes: Boolean = false, choose: (String) -> Unit) {
+                        notes: Boolean = false, create: Boolean = false, choose: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     val choices = remember(paths, default, query) {
         paths.filter { it.ifEmpty { default }.contains(query.trim(), ignoreCase = true) }
@@ -54,6 +54,10 @@ internal fun PathPicker(title: String, paths: List<String>, default: String, clo
             SearchBox(if (notes) tr("Search notes") else tr("Search folders"), query) { query = it }
             if (choices.isEmpty()) Text(if (notes || paths.size > 1) tr("No matches") else tr("No folders"), Modifier.padding(vertical = 16.dp))
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                val typed = query.trim().trim('/')
+                if (create && folderName(typed) && typed !in paths) item {
+                    Item(typed, tr("New folder")) { choose(typed); close() }
+                }
                 items(choices, key = { it }) { path ->
                     Item(path.ifEmpty { default }) { choose(path); close() }
                 }

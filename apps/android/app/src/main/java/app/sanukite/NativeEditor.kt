@@ -49,6 +49,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var paintMode: Mode? = null
     private var accent = 0
     private var paintedAccent = 0
+    private var codeFace = Typeface.MONOSPACE
+    private var paintedCode = codeFace
+    private var spelling = false
     private var paintedSize = 0
     private var paintedSpacing = 0
     internal var linkSpot by mutableStateOf<LinkSpot?>(null)
@@ -184,6 +187,12 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         taps.onTouchEvent(event)
         return super.onTouchEvent(event)
     }
+    /** Android underlines words only while this is true. What the keyboard offers does not depend on it. */
+    override fun isSuggestionsEnabled() = spelling && super.isSuggestionsEnabled()
+    private fun checkSpelling(on: Boolean) {
+        spelling = on
+        if (!on) text.getSpans(0, length(), SuggestionSpan::class.java).forEach { text.removeSpan(it) }
+    }
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         val turn = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
         if (event.actionMasked != MotionEvent.ACTION_SCROLL || event.metaState and KeyEvent.META_CTRL_ON == 0 || turn == 0f)
@@ -299,7 +308,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             }
         }
     }
-    internal fun update(foreground: Int, primary: Int, face: Typeface, embeds: List<NoteEmbed>,
+    internal fun update(foreground: Int, primary: Int, face: Typeface, code: Typeface, embeds: List<NoteEmbed>,
                         images: List<NotePicture>) {
         val preferences = desk.preferences
         val repaint = currentTextColor != foreground || accent != primary || typeface != face ||
@@ -316,6 +325,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             }
         }
         if (typeface != face) typeface = face
+        codeFace = code
+        if (spelling != preferences.spelling) checkSpelling(preferences.spelling)
         if (paintedSize != preferences.size) {
             paintedSize = preferences.size
             setTextSize(TypedValue.COMPLEX_UNIT_SP, paintedSize.toFloat())
@@ -356,7 +367,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 scheduleRestyle()
             }
         }
-        val changed = structure !== desk.structure || paintMode != desk.mode || accent != paintedAccent
+        val changed = structure !== desk.structure || paintMode != desk.mode || accent != paintedAccent || codeFace !== paintedCode
         if (changed) {
             structure = desk.structure
             if (paintMode != desk.mode) {
@@ -493,7 +504,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         beginBatchEdit()
         for ((old, styles) in owned) {
             val actual = Span(old.kind, buffer.getSpanStart(styles.first()), buffer.getSpanEnd(styles.first()))
-            if (paintedAccent == accent && wanted.remove(actual)) retained[actual] = styles
+            if (paintedAccent == accent && (old.kind != "code" || paintedCode === codeFace) && wanted.remove(actual)) retained[actual] = styles
             else styles.forEach { buffer.removeSpan(it) }
         }
         for (span in wanted) {
@@ -504,7 +515,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 "strong" -> listOf(StyleSpan(Typeface.BOLD))
                 "italic" -> listOf(StyleSpan(Typeface.ITALIC))
                 "strike" -> listOf(StrikethroughSpan())
-                "code" -> listOf(TypefaceSpan("monospace"), BackgroundColorSpan(0x2283A595))
+                "code" -> listOf(TypefaceSpan(codeFace), BackgroundColorSpan(0x2283A595))
                 "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
                 "underline" -> listOf(UnderlineSpan())
                 else -> readingSpans(kind, accent, dark, resources.displayMetrics.density) { room } ?: continue
@@ -515,6 +526,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         endBatchEdit()
         owned = retained
         paintedAccent = accent
+        paintedCode = codeFace
     }
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
     fun complete(candidate: Candidate): Boolean {
@@ -574,7 +586,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         settle()
         if (desk.mode == Mode.READ || !isEnabled || selectionStart < 0) return false
         val (first, lines) = touchedLines(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd))
-        val next = editLines(action, lines) ?: return false
+        val next = editLines(action, lines, desk.preferences.indent) ?: return false
         requestFocus()
         // One replacement is one step to undo, and only what differs is written.
         val change = propertyEdit(lines.all, next.all)

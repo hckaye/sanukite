@@ -311,6 +311,7 @@ private fun EditorToolbar(editor: NativeEditor, pickers: Pickers) {
 private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val color = MaterialTheme.colorScheme
     val face = editorTypeface(d.preferences.font)
+    val code = editorTypeface(d.preferences.codeFont, code = true)
     val list = rememberLazyListState()
     val sidebarList = rememberLazyListState()
     val prefs = d.preferences
@@ -397,7 +398,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     Box(Modifier.weight(1f).align(Alignment.CenterHorizontally)
                         .then(if (prefs.limitWidth) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxWidth()) {
                         AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize()) {
-                            it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds, pictures)
+                            it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures)
                         }
                         // A hardware keyboard keeps the on-screen keyboard hidden.
                         val keys = LocalConfiguration.current.let {
@@ -478,7 +479,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     when (d.panel) {
                         Panel.OUTLINE -> Outline(d, ::checked, d::closePanel)
                         Panel.VAULT -> Vault(d, store)
-                        Panel.SETTINGS -> Settings(d, store, face)
+                        Panel.SETTINGS -> Settings(d, store, face, code)
                         Panel.SYNC -> Sync(d, store)
                         Panel.AD -> Ads(store)
                         Panel.ABOUT -> About(d)

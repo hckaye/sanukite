@@ -22,4 +22,9 @@ class LibraryTest {
         assertEquals("A.md", movedPath("A.md", "A", "B", true))
         assertEquals("A/朝.MD", notePath(childPath("A", "朝.MD")))
     }
+
+    @Test fun aTypedFolderStaysInTheVaultAndHasANameForEverySystem() {
+        for (path in listOf("添付", "資料/2026", "a b")) assertEquals(path, true, folderName(path))
+        for (path in listOf("", "/", "a//b", "..", "a/../b", ".git", "a:b", "a|b", "a\nb")) assertEquals(path, false, folderName(path))
+    }
 }

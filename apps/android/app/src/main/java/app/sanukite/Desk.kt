@@ -86,6 +86,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** The order of the list of notes. Every vault has its own. */
     internal var order by mutableStateOf(SortOrder.NAME)
         private set
+    private var chosenFolder by mutableStateOf<String?>(null)
+    /** Where new attachments go. Every vault has its own place. Empty is the root. */
+    val attachmentFolder get() = chosenFolder ?: tr("Attachments")
+    /** Null takes the usual place again. */
+    internal fun attachTo(folder: String?) {
+        chosenFolder = folder?.takeIf { it != tr("Attachments") }
+        prefs.edit().putString("$vaultName.attachments", chosenFolder).apply()
+    }
     var collapsedFolders by mutableStateOf<Set<String>>(emptySet())
         private set
     var findOpen by mutableStateOf(false)
@@ -334,6 +342,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         // One direction once held for every vault.
         order = SortOrder.entries.firstOrNull { it.id == prefs.getString("$name.sort", null) }
             ?: if (prefs.getBoolean("reverse", false)) SortOrder.NAME_DESCENDING else SortOrder.NAME
+        chosenFolder = prefs.getString("$name.attachments", null)
         val path = prefs.getString("$name.path", first).orEmpty()
         val cursor = prefs.getInt("$name.cursor", 0)
         val previous = Position(path, cursor, prefs.getInt("$name.scroll", 0), prefs.getInt("$name.end", cursor))
@@ -1287,9 +1296,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         is Inbox.Shared -> transition(leaving = true) {
             val target = untitled()
             val attached = mutableListOf<String>()
+            val folder = attachmentFolder
             val saved = io { db ->
                 for (file in request.files) {
-                    val path = tr("Attachments") + "/" + file.name
+                    val path = childPath(folder, file.name)
                     file.inputStream().use {
                         db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
                     }
@@ -1442,6 +1452,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         picked = picked.drop(1)
         attaching = true
         val target = vault
+        val folder = attachmentFolder
         val generation = display
         task {
             try {
@@ -1454,7 +1465,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                         try {
                             val offer = file()
                             name = offer.name
-                            kept += target.attach(offer)
+                            kept += target.attach(offer, folder)
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (e: Exception) {
                             val reason = e.forDisplay("Couldn’t read the file.")
@@ -1919,7 +1930,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         problem = ""
         val text = source.takeIf { path == note.path }
         val font = preferences.font
-        pdf = io { db -> db.exportPdf(path, text, font, app.cacheDir) { preview(db.attachment(it), 2400) } }
+        val code = preferences.codeFont
+        pdf = io { db -> db.exportPdf(path, text, font, code, app.cacheDir) { preview(db.attachment(it), 2400) } }
     }
     fun savePdf(made: PdfFile, uri: Uri) = task {
         withContext(Dispatchers.IO) {

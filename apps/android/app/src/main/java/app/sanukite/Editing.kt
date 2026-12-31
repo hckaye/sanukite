@@ -20,9 +20,10 @@ internal fun touchedLines(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
 }
 
 /** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
-internal fun editLines(action: String, lines: EditLines): EditLines? {
+internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLines? {
     val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
-    val answer = JSONObject(call(JSONObject().put("op", "edit").put("action", action).put("lines", parts).toString()))
+    val answer = JSONObject(call(JSONObject().put("op", "edit").put("action", action)
+        .put("lines", parts).put("tab", tab).toString()))
     val next = answer.optJSONObject("data") ?: return null
     return EditLines(next.getString("before"), next.getString("selected"), next.getString("after"))
 }

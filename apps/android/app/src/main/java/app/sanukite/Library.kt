@@ -2,6 +2,10 @@ package app.sanukite
 
 internal fun childPath(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
 internal fun notePath(name: String) = if (name.endsWith(".md", ignoreCase = true)) name else "$name.md"
+/** Whether a typed text can be the path of a folder inside the vault. */
+internal fun folderName(path: String) = path.split('/').all { part ->
+    part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
+}
 internal fun movedPath(path: String, from: String, to: String, folder: Boolean) = when {
     path == from -> to
     folder && path.startsWith("$from/") -> to + path.removePrefix(from)

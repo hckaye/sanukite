@@ -48,6 +48,7 @@ fun HtmlApp(d: Desk) {
     val page = d.page
     val source = d.sourceShown || entry == null
     var editor by remember { mutableStateOf<EditText?>(null) }
+    val code = editorTypeface(d.preferences.codeFont, code = true)
     fun typed() = editor?.text?.toString() ?: file.text
     Surface(Modifier.fillMaxSize(), color = color.surface) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -99,6 +100,7 @@ fun HtmlApp(d: Desk) {
                                 sourceEditor(context, d, file.text).also { editor = it }
                             },
                             update = {
+                                if (it.typeface != code) it.typeface = code
                                 it.setTextColor(color.onSurface.toArgb())
                                 it.highlightColor = color.primary.copy(alpha = .3f).toArgb()
                             },

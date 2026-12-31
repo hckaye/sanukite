@@ -80,7 +80,7 @@ class DeskTest {
                 assertEquals("monospace", loaded.font)
                 assertEquals(23, loaded.size)
                 assertEquals(18, loaded.spacing)
-                onMain { prefs.resetType() }
+                onMain { prefs.textFont(""); prefs.textSize(DEFAULT_SIZE) }
                 assertEquals("", prefs.font)
                 assertEquals(17, prefs.size)
             } finally {
@@ -92,6 +92,27 @@ class DeskTest {
                 }
             }
         }
+    }
+
+    @Test fun choicesOfEarlierVersionsStayAndOthersTakeTheUsualValue() {
+        val store = instrumentation.targetContext.getSharedPreferences("choices-" + UUID.randomUUID(), 0)
+        with(EditorPreferences(store)) {
+            assertEquals(listOf(300, 4), listOf(saveDelay, indent))
+            assertTrue(!spelling && !limitWidth && smartLists && toolbar && codeFont.isEmpty())
+            indentBy(3)
+            autoSave(250)
+            assertEquals(listOf(300, 4), listOf(saveDelay, indent))
+            indentBy(2)
+            checkSpelling(true)
+        }
+        store.edit().putInt("saveDelay", 5000).commit()
+        with(EditorPreferences(store)) {
+            assertEquals(listOf(5000, 2), listOf(saveDelay, indent))
+            assertTrue(spelling)
+        }
+        store.edit().putInt("saveDelay", 7).commit()
+        assertEquals(300, EditorPreferences(store).saveDelay)
+        store.edit().clear().commit()
     }
 
     @Test fun aPanelOpensAtItsTopAfterAScrolledOne() {

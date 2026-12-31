@@ -13,6 +13,7 @@ on:
       - 'scripts/linux-session.sh'
       - 'scripts/build-windows.ps1'
       - 'scripts/publish-windows.ps1'
+      - 'scripts/type-windows.ps1'
       - 'scripts/notices.ps1'
       - 'scripts/measure-windows.ps1'
       - 'scripts/measure-windows-pages.ps1'
@@ -116,6 +117,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/publish-windows.ps1
+      - name: Type and paste into both Windows builds
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          foreach ($build in 'windows-x64-r2r', 'windows-x64') { ./scripts/type-windows.ps1 -Desktop "dist/$build/desktop" }
       - name: Compare alternating launches, process memory and long note refresh on the same Vault
         if: runner.os == 'Windows'
         shell: pwsh

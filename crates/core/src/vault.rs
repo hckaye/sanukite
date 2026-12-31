@@ -138,17 +138,21 @@ pub fn state_home() -> Result<PathBuf> {
         .data_local_dir()
         .to_owned())
 }
-pub fn db(path: &Path, schema: &str) -> Result<Connection> {
+/// Opens a database, and brings it to the version first. `prepare` gets the version that it
+/// finds, zero for a new file.
+pub(crate) fn db(
+    path: &Path,
+    version: i32,
+    prepare: impl Fn(&Connection, i32) -> rusqlite::Result<()>,
+) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    let new = |db: &Connection| {
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
-            .map(|version| version == 0)
-    };
-    if new(&db)? {
+    let current = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0));
+    if current(&db)? < version {
         // Turning on the write-ahead log reports a busy database at once, without the wait
-        // set above, when another connection opens the same new file. One connection at a
-        // time prepares the file, and the others find it prepared.
+        // set above, when another connection opens the same new file. On a slow disk, the wait
+        // also ends too early for connections that all prepare the file one after another.
+        // One connection at a time does so here, and the others find it prepared.
         let gate = File::options()
             .create(true)
             .truncate(false)
@@ -156,11 +160,15 @@ pub fn db(path: &Path, schema: &str) -> Result<Connection> {
             .write(true)
             .open(path.with_extension("lock"))?;
         gate.lock()?;
-        if new(&db)? {
-            db.execute_batch("PRAGMA journal_mode=WAL;")?;
-            db.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {schema} PRAGMA user_version=1; COMMIT;"
-            ))?;
+        let found = current(&db)?;
+        if found < version {
+            if found == 0 {
+                db.execute_batch("PRAGMA journal_mode=WAL;")?;
+            }
+            let tx = writing(&db)?;
+            prepare(&tx, found)?;
+            tx.pragma_update(None, "user_version", version)?;
+            tx.commit()?;
         }
     }
     Ok(db)
@@ -200,8 +208,7 @@ impl Vault {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
         }
-        let db = db(&state.join("state.sqlite"), include_str!("state.sql"))?;
-        Self::upgrade_state(&db)?;
+        let db = db(&state.join("state.sqlite"), 4, Self::upgrade_state)?;
         let v = Self {
             root,
             state,

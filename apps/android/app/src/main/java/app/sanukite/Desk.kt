@@ -1294,6 +1294,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         refreshLibrary(index = false)
         if (linked) sync()
     }
+    suspend fun eraseWarning(path: String): String = io { it.obj("eraseWarning", "path" to path).getString("warning") }
+    /** Returns what the person should know when traces may remain. */
+    suspend fun eraseMissing(preview: Note): String? = io {
+        val result = it.obj("eraseMissing", "path" to preview.path, "version" to preview.version)
+        if (result.isNull("note")) null else result.getString("note")
+    }
     val hasSyncHistory get() = canTransfer && provider == "official" && note.path.endsWith(".md", true)
 
     private suspend fun <T> authenticated(work: (Bridge, String) -> T): T {

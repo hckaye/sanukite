@@ -134,6 +134,13 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
+    /// The full-text index keeps the words of a removed note until its parts are merged.
+    pub(crate) fn scrub_index(&self, path: &str) -> Result<()> {
+        self.update_index(path, None)?;
+        let db = self.index_db()?;
+        db.execute("INSERT INTO docs(docs) VALUES('optimize')", [])?;
+        vault::erase::scrub(&db)
+    }
     fn index_all(&self) -> Result<Value> {
         let files = self.listing(true)?.files;
         let db = self.index_db()?;

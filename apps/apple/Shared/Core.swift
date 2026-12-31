@@ -50,6 +50,11 @@ struct KeptAll: Decodable {
     let kept, left: Int
     let note: String?
 }
+struct EraseNotice: Decodable { let warning: String }
+struct Erased: Decodable {
+    let complete: Bool
+    let note: String?
+}
 struct Proposal: Decodable, Identifiable {
     let id: String
     let before, after, path, source, version: String
@@ -439,7 +444,7 @@ struct Core {
             "index", "history", "backlinks", "noteOptions",
             "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
             "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
-            "appClose", "missingNotes", "missingNote"]
+            "appClose", "missingNotes", "missingNote", "eraseWarning"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
             // to save.

@@ -263,8 +263,19 @@ public sealed partial class Workspace
         var path = await Pick(MissingTitle, await vault.Call<string[]>("missingNotes"));
         if (path == null) return;
         var preview = await vault.Call<Note>("missingNote", new() { ["path"] = path });
+        bool erasing = false;
+        var erase = new Button { Content = Tr("Erase for good…"), HorizontalAlignment = HorizontalAlignment.Right };
         var choice = await Ask(MissingTitle, Column(Label(path), Body(Tr("Local copy"), preview.Text),
-            Label(Tr("Restored notes will sync. The moved file stays in place."))), Tr("Restore to original location"), Tr("Save as new note"));
+            Label(Tr("Restored notes will sync. The moved file stays in place.")), erase), Tr("Restore to original location"), Tr("Save as new note"),
+            init: dialog => erase.Click += (_, _) => { erasing = true; dialog.Hide(); });
+        if (erasing)
+        {
+            var notice = await vault.Call<EraseNotice>("eraseWarning", new() { ["path"] = path });
+            if (!await Confirm(Tr("Erase for good?"), Label(notice.Warning), Tr("Erase"))) return;
+            var result = await vault.Call<Erased>("eraseMissing", new() { ["path"] = path, ["version"] = preview.Version });
+            Message(result.Note ?? Tr("Erased from this device."));
+            return;
+        }
         if (choice == ContentDialogResult.Primary)
         {
             LoadNote(await vault.Call<Note>("restoreMissing", new() { ["path"] = path, ["version"] = preview.Version }));

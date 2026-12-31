@@ -73,6 +73,9 @@ fun ColumnScope.MissingNotes(d: Desk) {
     var path by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<Note?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var warning by remember(path) { mutableStateOf<String?>(null) }
+    var erased by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(path) {
         loading = true
         preview = null
@@ -86,6 +89,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
     }
     Text(tr("Deleted and moved notes"), style = MaterialTheme.typography.titleLarge)
     if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+    if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (path == null) {
@@ -100,6 +104,28 @@ fun ColumnScope.MissingNotes(d: Desk) {
             Text(note.path, style = MaterialTheme.typography.titleMedium)
             if (!d.external) Button({ d.restoreMissing(note) }) { Text(tr("Restore to original location")) }
             TextButton({ d.copyRecovery(note.text) }) { Text(tr("Restore as a new note")) }
+            fun work(action: suspend () -> Unit) {
+                loading = true
+                d.problem = ""
+                scope.launch {
+                    try { action() }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (e: Exception) { d.problem = e.forDisplay() }
+                    finally { loading = false }
+                }
+            }
+            TextButton({ work { warning = d.eraseWarning(note.path) } }) {
+                Text(tr("Erase for good…"), color = MaterialTheme.colorScheme.error)
+            }
+            warning?.let { text ->
+                AlertDialog(onDismissRequest = { warning = null }, title = { Text(tr("Erase for good?")) },
+                    text = { Text(text) },
+                    dismissButton = { TextButton({ warning = null }) { Text(tr("Cancel")) } },
+                    confirmButton = { TextButton({
+                        warning = null
+                        work { erased = d.eraseMissing(note) ?: tr("Erased from this device."); path = null }
+                    }) { Text(tr("Erase"), color = MaterialTheme.colorScheme.error) } })
+            }
         }
         TextButton({ path = null }) { Text(tr("Back to list")) }
         if (note != null) LazyColumn(Modifier.weight(1f)) {

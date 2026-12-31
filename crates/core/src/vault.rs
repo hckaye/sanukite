@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 use walkdir::WalkDir;
+pub(crate) mod erase;
 mod export;
 mod folders;
 mod place;
@@ -732,6 +733,8 @@ impl Vault {
             "missingNotes" => self.missing_notes(),
             "missingNote" => self.missing_note(p()?, None),
             "restoreMissing" => self.missing_note(p()?, Some(version()?)),
+            "eraseWarning" => self.erase_warning(p()?),
+            "eraseMissing" => self.erase_missing(p()?, version()?),
             "save" => self.save(p()?, version()?, field(r, "text")?),
             "draft" => {
                 let _lock = self.lock()?;

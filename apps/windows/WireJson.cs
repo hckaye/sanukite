@@ -32,6 +32,8 @@ namespace Sanukite.Desktop;
 [JsonSerializable(typeof(AgentList))]
 [JsonSerializable(typeof(AgentOptions))]
 [JsonSerializable(typeof(Reading))]
+[JsonSerializable(typeof(EraseNotice))]
+[JsonSerializable(typeof(Erased))]
 [JsonSerializable(typeof(ResourceId))]
 [JsonSerializable(typeof(Attached))]
 [JsonSerializable(typeof(Candidate[]))]

@@ -405,7 +405,11 @@ final class BridgeTests: XCTestCase {
         }
         XCTAssertNil(desk.embedRequest)
         desk.switchMode(.read)
-        await desk.loadEmbeds()
+        // The index can still be at work, and then the app asks again as well.
+        for _ in 0..<300 where desk.reading == nil {
+            await desk.loadEmbeds()
+            if desk.reading == nil { try await Task.sleep(for: .milliseconds(10)) }
+        }
         let reading = try XCTUnwrap(desk.reading)
         XCTAssertEqual(reading.blocks.count, 1)
         XCTAssertTrue(reading.text.contains("本文📝\n![[日記]]"))

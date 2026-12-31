@@ -255,10 +255,11 @@ struct NoteTypography: Equatable, Codable {
     }
     static let textSizes = 10...40
     /// Makes the text of the notes larger or smaller, or gives it the default size for 0.
-    func resizeText(_ steps: Int) {
+    func resizeText(_ steps: Int, telling desk: Desk?) {
         let wanted = steps == 0 ? NoteTypography().size : typography.size + steps
         let size = min(max(wanted, Self.textSizes.lowerBound), Self.textSizes.upperBound)
         if size != typography.size { typography.size = size }
+        desk?.inform(tr("Text Size: {0}", size))
     }
     var locale: Locale {
         language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)

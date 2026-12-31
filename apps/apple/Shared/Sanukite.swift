@@ -94,9 +94,9 @@ struct WorkspaceCommands: Commands {
             // The editor of the iPad has the keys of these itself: its system may use them in a menu.
             #if os(macOS)
             Group {
-                Button(tr("Larger Text")) { preferences.resizeText(1) }.keyboardShortcut("+")
-                Button(tr("Smaller Text")) { preferences.resizeText(-1) }.keyboardShortcut("-")
-                Button(tr("Default Text Size")) { preferences.resizeText(0) }.keyboardShortcut("0")
+                Button(tr("Larger Text")) { preferences.resizeText(1, telling: desk) }.keyboardShortcut("+")
+                Button(tr("Smaller Text")) { preferences.resizeText(-1, telling: desk) }.keyboardShortcut("-")
+                Button(tr("Default Text Size")) { preferences.resizeText(0, telling: desk) }.keyboardShortcut("0")
                 Divider()
             }
             #endif
@@ -385,7 +385,7 @@ struct Workspace: View {
             #else
             noteBody
             #endif
-            if !desk.problem.isEmpty && desk.panel == nil { Notice(desk: desk) }
+            if desk.panel == nil { Notices(desk: desk) }
             Divider()
             HStack {
                 icon("chevron.left", tr("Back")) { desk.back() }
@@ -479,19 +479,6 @@ struct Workspace: View {
     }
 }
 
-struct Notice: View {
-    @ObservedObject var desk: Desk
-    var body: some View {
-        HStack {
-            Text(desk.problem).font(.callout)
-            Spacer()
-            if desk.core.selectedFolder && desk.dirty {
-                Button(tr("Save a Local Copy")) { desk.saveLocally() }
-            }
-            Button(tr("Close")) { desk.problem = "" }
-        }.padding().background(Color.orange.opacity(0.12))
-    }
-}
 struct Outline: View {
     @ObservedObject var desk: Desk
     var body: some View {
@@ -596,7 +583,7 @@ struct Panels: View {
                     content(panel).navigationTitle(panel.title)
                 }
                 if desk.busy { ProgressView() }
-                if !desk.problem.isEmpty { Notice(desk: desk) }
+                Notices(desk: desk)
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button(tr("Close")) { desk.closePanel() }.disabled(desk.busy) }

@@ -66,7 +66,7 @@ struct Editor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let editor = NoteTextView(usingTextLayoutManager: true)
         if reading == nil { editor.desk = desk }
-        editor.resize = { [weak preferences = self.preferences] in preferences?.resizeText($0) }
+        editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
         editor.addGestureRecognizer(UIPinchGestureRecognizer(target: editor, action: #selector(NoteTextView.pinched(_:))))
         editor.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))

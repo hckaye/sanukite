@@ -903,6 +903,59 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletionsAndMovesCanBeTakenBack() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        for (name, text) in [("朝.md", "本文"), ("夜.md", "[[朝]]\n")] {
+            try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("index")
+        desk.ready = true
+        func undo() async throws {
+            let news = try XCTUnwrap(desk.news)
+            desk.news = nil
+            try XCTUnwrap(news.undo)()
+            try await waitForDesk(desk, inventory: true)
+            XCTAssertEqual(desk.problem, "")
+        }
+        desk.go("朝.md")
+        try await waitForDesk(desk)
+        try await confirmDeletion(desk)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(desk.core.lacks("朝.md"))
+        try await undo()
+        XCTAssertEqual(desk.note.path, "朝.md")
+        XCTAssertEqual(desk.note.text, "本文")
+
+        desk.rename("夜明け")
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.news?.text, tr("Renamed to {0}.", "夜明け"))
+        try await undo()
+        XCTAssertEqual(desk.note.path, "朝.md")
+        // The links to the new name are no longer proposed.
+        let proposals = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(proposals.map(\.after), [])
+
+        desk.apply(.newFolder(""), to: "旅")
+        try await waitForDesk(desk, inventory: true)
+        try await confirmDeletion(desk, VaultEntry(path: "旅", kind: .folder))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertFalse(desk.tree.folders.contains("旅"))
+        try await undo()
+        XCTAssertEqual(desk.tree.folders, ["旅"])
+        desk.inform("済み")
+        XCTAssertNil(desk.news?.undo)
+    }
+
+    @MainActor
     func testADeletedNoteIsNotLookedForAtTheNextStart() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

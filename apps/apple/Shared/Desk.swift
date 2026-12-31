@@ -130,7 +130,12 @@ private struct VaultSnapshot {
     @Published var connection = "On Device"
     /// Why the last sync did not finish.
     @Published private(set) var syncFailure: String?
-    @Published var problem = ""
+    @Published var problem = "" {
+        didSet { if !problem.isEmpty && problem != oldValue { announce(problem) } }
+    }
+    @Published var news: News?
+    /// The pointer rests on the news, perhaps on the way to its button.
+    var newsHeld = false
     @Published private(set) var syncPhase = SyncPhase.checking
     @Published private(set) var syncID = UUID()
     @Published private(set) var provider = ""
@@ -454,6 +459,7 @@ private struct VaultSnapshot {
         connection = core.external ? "Synced Folder" : "On Device"
         syncFailure = nil
         problem = ""
+        news = nil
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
         if previous == nil && !automatic && next.selectedFolder { panel = .library }
         refreshLibrary()
@@ -490,7 +496,7 @@ private struct VaultSnapshot {
             self.defaults.set(try JSONEncoder().encode(Position(path: copy.path, index: 0, scroll: 0)),
                               forKey: "position." + target.root.path)
             try await self.open(target)
-            self.problem = tr("Saved a copy in the scratchpad.")
+            self.inform(tr("Saved a copy in the scratchpad."))
         }
     }
     func local(_ name: String) {
@@ -530,7 +536,7 @@ private struct VaultSnapshot {
     func export(_ url: URL) {
         transition {
             try await self.core.export(to: url)
-            self.problem = tr("Folder exported.")
+            self.inform(tr("Folder exported."))
         }
     }
     /// The provisional path of the last note that got its name, and that name.
@@ -1151,35 +1157,52 @@ private struct VaultSnapshot {
                 }
                 self.openInTab(next)
             case .move(let entry), .rename(let entry):
-                if entry.kind == .folder {
-                    let moved = try await self.core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])
-                    self.relocate(entry.path, to: name)
-                    if self.note.path.hasPrefix(entry.path + "/") {
-                        let path = name + String(self.note.path.dropFirst(entry.path.count))
-                        self.show(Note(path: path, text: self.note.text, version: self.note.version), at: self.position)
-                    }
-                    self.reviewLinks(moved.proposals, skipped: moved.skipped)
-                } else {
-                    let old = try await self.read(entry.path)
-                    if old.version.isEmpty {
-                        let created = try await self.core.get(Note.self, "save",
-                            ["path": name, "text": old.text, "version": ""])
-                        self.show(created, at: self.position)
-                    } else {
-                        let moved = try await self.core.get(Renamed.self, "rename",
-                            ["path": old.path, "version": old.version, "to": name, "suggestLinks": true])
-                        self.relocate(old.path, to: moved.path)
-                        if old.path == self.note.path {
-                            self.show(Note(path: moved.path, text: moved.text, version: moved.version), at: self.position)
-                        }
-                        self.reviewLinks(moved.proposals, skipped: moved.skipped)
-                    }
+                guard let links = try await self.move(entry, to: name) else { break }
+                let moved = VaultEntry(path: name, kind: entry.kind), old = self.settled(entry.path)
+                let message = moved.parent == entry.parent ? tr("Renamed to {0}.", moved.title)
+                    : moved.parent.isEmpty ? tr("Moved to the top of the vault.") : tr("Moved to {0}.", moved.parent)
+                self.offerUndo(message) {
+                    // The links to the new name were only proposed. One that was approved stays.
+                    for item in links { try? await self.core.run("reject", ["id": item.id]) }
+                    _ = try await self.move(moved, to: old)
+                    self.relist(old)
                 }
             }
-            self.reveal(name)
-            self.refreshLibrary(index: false)
-            if self.linked { self.sync() }
+            self.relist(name)
         }
+    }
+    /// The list shows an entry that got its place.
+    private func relist(_ path: String) {
+        reveal(path)
+        refreshLibrary(index: false)
+        if linked { sync() }
+    }
+    /// The changes to links in other notes that wait for approval, or nil for a note that had no file yet.
+    private func move(_ entry: VaultEntry, to name: String) async throws -> [Proposal]? {
+        if entry.kind == .folder {
+            let moved = try await core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])
+            relocate(entry.path, to: name)
+            if note.path.hasPrefix(entry.path + "/") {
+                let path = name + String(note.path.dropFirst(entry.path.count))
+                show(Note(path: path, text: note.text, version: note.version), at: position)
+            }
+            reviewLinks(moved.proposals, skipped: moved.skipped)
+            return moved.proposals
+        }
+        let old = try await read(entry.path)
+        guard !old.version.isEmpty else {
+            let created = try await core.get(Note.self, "save", ["path": name, "text": old.text, "version": ""])
+            show(created, at: position)
+            return nil
+        }
+        let moved = try await core.get(Renamed.self, "rename",
+            ["path": old.path, "version": old.version, "to": name, "suggestLinks": true])
+        relocate(old.path, to: moved.path)
+        if old.path == note.path {
+            show(Note(path: moved.path, text: moved.text, version: moved.version), at: position)
+        }
+        reviewLinks(moved.proposals, skipped: moved.skipped)
+        return moved.proposals
     }
     func requestDeletion(_ target: VaultEntry? = nil) {
         let entry = target ?? VaultEntry(path: note.path, kind: .note)
@@ -1205,6 +1228,10 @@ private struct VaultSnapshot {
             if entry.kind == .folder {
                 try await self.core.run("deleteFolder", ["path": entry.path])
                 self.collapsed.remove(entry.path)
+                self.offerUndo(tr("Deleted {0}.", entry.name)) {
+                    try await self.core.run("createFolder", ["path": entry.path])
+                    self.relist(entry.path)
+                }
             } else {
                 if !request.version.isEmpty {
                     try await self.core.run("delete", ["path": entry.path, "version": request.version])
@@ -1215,6 +1242,14 @@ private struct VaultSnapshot {
                 else {
                     self.forget(entry.path)
                     self.stack.removeAll { $0.position.path == entry.path }
+                }
+                if !request.version.isEmpty {
+                    self.offerUndo(tr("Deleted {0}.", entry.title)) {
+                        let back = try await self.core.get(Note.self, "restoreMissing",
+                            ["path": entry.path, "version": request.version])
+                        self.openInTab(back)
+                        self.relist(entry.path)
+                    }
                 }
             }
             self.refreshLibrary(index: false)

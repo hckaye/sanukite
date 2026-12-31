@@ -60,7 +60,7 @@ struct Editor: NSViewRepresentable {
         editor.activate = { [weak coordinator = context.coordinator] index, command in
             coordinator?.activate(at: index, command: command) ?? false
         }
-        editor.resize = { [weak preferences = self.preferences] in preferences?.resizeText($0) }
+        editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
         editor.isRichText = false
         editor.isEditable = !preview && reading == nil
         editor.allowsUndo = !preview && reading == nil

@@ -62,7 +62,8 @@ struct NoteTypography: Equatable, Codable {
 
     // Both native editors and the reading pane share the same TextKit attributes.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
-                          reading: Bool, embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
+                          reading: Bool, live: LiveReveal? = nil,
+                          embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
                           formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil },
                           picture: (NoteLink, CGFloat) -> NotePicture.State? = { _, _ in nil }) -> [NSAttributedString.Key: Any] {
         let body = font
@@ -82,10 +83,12 @@ struct NoteTypography: Equatable, Codable {
         var fonts: [String: NoteFont] = [:]
         var markers: [NSRange] = []
         var rules: [NSRange] = []
+        var marks = reading ? nil : live.map { LiveMarks($0) }
         markdown?.styles(in: window, reading: reading) { kind, range in
             if reading {
                 Self.markers(kind: kind, range: range, text: storage.mutableString) { markers.append($0) }
             }
+            marks?.add(kind, range)
             switch kind {
             case "heading1", "heading2", "heading3", "heading4", "heading5", "heading6", "strong", "italic", "code":
                 if fonts[kind] == nil {
@@ -108,11 +111,30 @@ struct NoteTypography: Equatable, Codable {
                 ReadingLayout.callout(kind, at: range, to: storage, foreground: foreground)
             case _ where reading && CodeColors.all[kind] != nil:
                 if let color = CodeColors.all[kind] { storage.addAttribute(.foregroundColor, value: color, range: range) }
+            // A quote and a block of code look the same on every line, also on the one with the caret.
+            case "quote" where marks != nil, "block" where marks != nil:
+                ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
             case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
             case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
             case "link", "tag", "quote", "task": storage.addAttribute(.foregroundColor, value: accent, range: range)
             default: break
             }
+        }
+        if let markdown, !markdown.missing.isEmpty {
+            for link in markdown.links where markdown.missing.contains(link.target) && link.end <= storage.length {
+                let place = NSIntersectionRange(window, NSRange(location: link.start, length: link.end - link.start))
+                if place.length > 0 { storage.addAttributes([.foregroundColor: Look.muted, .underlineStyle: 1], range: place) }
+            }
+        }
+        marks?.finish(in: storage.mutableString)
+        if let marks {
+            markers = marks.hidden
+            rules = marks.rules
+            for range in marks.clear {
+                storage.addAttribute(.foregroundColor, value: foreground.withAlphaComponent(0), range: range)
+            }
+            for range in marks.bullets { ReadingLayout.apply("bullet", at: range, to: storage, base: paragraph, accent: accent) }
+            for range in marks.boxes { ReadingLayout.apply("task", at: range, to: storage, base: paragraph, accent: accent) }
         }
         // Keep the exact source offsets for selection, search, and link hit tests.
         // A switch back to editing restores the normal attributes in one pass.
@@ -146,6 +168,8 @@ struct NoteTypography: Equatable, Codable {
                                        name: [.font: body, .foregroundColor: accent, .underlineStyle: 1])
                 }
             }
+        }
+        if !rules.isEmpty {
             let breadth = max(width, 120)
             for rule in rules {
                 // A thin line of the background, as wide as the text.

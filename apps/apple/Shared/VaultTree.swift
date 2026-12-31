@@ -8,6 +8,16 @@ struct VaultEntry: Identifiable, Equatable {
     var name: String { (path as NSString).lastPathComponent }
     var parent: String { (path as NSString).deletingLastPathComponent }
     var title: String { kind == .note ? String(name.dropLast(3)) : name }
+    /// The path without the ending of a note.
+    var shown: String { kind == .note && path.lowercased().hasSuffix(".md") ? String(path.dropLast(3)) : path }
+    /// Where it is, for the pointer that rests on its name. At the top of the vault the name says it all.
+    var hint: String { parent.isEmpty && title.count < 30 ? "" : shown }
+    /// An entry of a path, whatever it is.
+    init(file path: String) { self.init(path: path, kind: path.lowercased().hasSuffix(".md") ? .note : .attachment) }
+    init(path: String, kind: Kind) {
+        self.path = path
+        self.kind = kind
+    }
     var depth: Int { path.lazy.filter { $0 == "/" }.count }
     var link: String? {
         guard path.rangeOfCharacter(from: CharacterSet(charactersIn: "#|[]\r\n")) == nil else { return nil }
@@ -114,9 +124,21 @@ struct PendingDeletion: Identifiable {
     let id = UUID()
     let entry: VaultEntry
     let version: String
+    /// How many other notes link to it.
+    var links = 0
     let vault: UUID
     let session: UUID
     let document: Int
+
+    /// What goes with the note, and how it comes back.
+    func consequences(synced: Bool) -> String {
+        var lines: [String] = []
+        if links == 1 { lines.append(tr("1 note links to it.")) }
+        if links > 1 { lines.append(tr("{0} notes link to it.", links)) }
+        if synced { lines.append(tr("This note will also be deleted on synced devices.")) }
+        lines.append(tr("“Restore Deleted Notes” brings it back."))
+        return lines.joined(separator: "\n")
+    }
 }
 
 enum FileAction: Identifiable {
@@ -154,6 +176,19 @@ enum FileAction: Identifiable {
     var isFolder: Bool {
         if case .newFolder = self { return true }
         return entry?.kind == .folder
+    }
+    /// The present path of what gets a new one. A copy has none.
+    var origin: String {
+        switch self {
+        case .rename(let item), .move(let item): return item.path
+        default: return ""
+        }
+    }
+    /// What keeps a name from being a path at all. An empty name needs no words: its field is empty.
+    func objection(to name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let sign = trimmed.first(where: { $0 == "/" || $0 == "\\" }) { return tr("A name cannot contain “{0}”.", String(sign)) }
+        return trimmed.hasPrefix(".") ? tr("A name cannot begin or end with a period.") : ""
     }
     func destination(folder: String, name: String) -> String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)

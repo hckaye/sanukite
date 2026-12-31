@@ -60,6 +60,8 @@ struct Position: Codable {
     var index: Int
     var scroll: Double
     var length: Int? = nil
+    /// The line that the page shows, which stays right where styles or another width change the height of lines.
+    var spot: PageSpot? = nil
 }
 struct SearchPosition: Equatable {
     struct Page: Equatable {
@@ -127,6 +129,11 @@ private struct VaultSnapshot {
     func findMatch(_ step: Int)
     /// The line at a UTF-16 offset of the text, in the visible part of the editor.
     func line(at offset: Int) -> CGRect?
+    /// The line to come back to, or nil while the view does not show the open note yet.
+    var spot: PageSpot? { get }
+}
+extension EditorLink {
+    var spot: PageSpot? { nil }
 }
 
 @MainActor final class Desk: ObservableObject {
@@ -283,6 +290,8 @@ private struct VaultSnapshot {
     @Published var scanner = false
     var selection = NSRange(location: 0, length: 0)
     var scroll = 0.0
+    /// Where the page stands, or is to stand once the text view shows the note.
+    var spot: PageSpot?
     var source = ""
     var composing = false
     #if os(iOS)
@@ -313,6 +322,7 @@ private struct VaultSnapshot {
     private var analysis: Task<Void, Never>?
     private var searchJob: Task<Void, Never>?
     private var refreshJob: Task<Void, Never>?
+    private var linkJob: Task<Void, Never>?
     private var listing: Task<Void, Never>?
     private(set) var tree = VaultTree()
     @Published private(set) var treeRows: [VaultEntry] = []
@@ -336,7 +346,8 @@ private struct VaultSnapshot {
         self.restore = restore
     }
     private var position: Position {
-        Position(path: note.path, index: selection.location, scroll: scroll, length: selection.length)
+        if let now = editor?.spot { spot = now }
+        return Position(path: note.path, index: selection.location, scroll: scroll, length: selection.length, spot: spot)
     }
 
     func start() async {
@@ -443,6 +454,7 @@ private struct VaultSnapshot {
     }
     func togglePreview() {
         guard wide else { return }
+        editor?.capture()
         splitPreview = focusMode || !splitPreview
         focusMode = false
     }
@@ -745,6 +757,7 @@ private struct VaultSnapshot {
         let start = min(max(pos?.index ?? 0, 0), count)
         selection = NSRange(location: start, length: min(max(pos?.length ?? 0, 0), count - start))
         scroll = pos?.scroll ?? 0
+        spot = pos?.spot
         ready = true
         if !keepPanel || panel == .commandList { panel = nil }
         composing = false
@@ -900,7 +913,9 @@ private struct VaultSnapshot {
             leave(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
         }
         selection = NSRange(location: min(offset, source.utf16.count), length: 0)
+        // The page goes to the caret from here, unless it can be seen already.
         scroll = 0
+        spot = nil
         document += 1
         panel = nil
     }
@@ -1084,17 +1099,22 @@ private struct VaultSnapshot {
                         var request: [String: Any] = ["query": query, "path": path, "limit": 8]
                         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
                         if text.utf16.count <= 200_000 { request["text"] = text }
-                        options = (try? current.decoded([LinkCandidate].self, "linkCandidates", request)) ?? []
+                        let found = try? current.decoded([LinkCandidate].self, "linkCandidates", request)
+                        options = found ?? []
+                        if found?.isEmpty == true, let new = LinkCandidate(newNote: query) { options = [new] }
                     }
                     return (parsed, options, typed)
                 }
-                let (parsed, options, typed) = try await withTaskCancellationHandler {
+                let (result, options, typed) = try await withTaskCancellationHandler {
                     try await parse.value
                 } onCancel: { parse.cancel() }
                 guard !Task.isCancelled, revision == rev, !needsSnapshot, !composing else { return }
                 parsedRevision = rev
+                var parsed = result
+                parsed.missing = structure.missing
                 structure = parsed
                 paint += 1
+                checkLinks()
                 recount()
                 if let heading { followHeading(heading, remember: false); return }
                 if selection.location == caret {
@@ -1106,6 +1126,21 @@ private struct VaultSnapshot {
                     locateMatching()
                 } else { dismissMatching() }
             } catch { }
+        }
+    }
+    /// Finds out which links lead nowhere yet. They look different until their note is there.
+    private func checkLinks() {
+        linkJob?.cancel()
+        guard annotationsReady else { return }
+        let targets = Set(structure.links.map(\.target)).sorted(), current = core, rev = revision
+        guard !targets.isEmpty else { return }
+        linkJob = Task {
+            guard let found = try? await current.get([String].self, "missingLinks", ["targets": targets]),
+                  !Task.isCancelled, revision == rev, current.root == core.root else { return }
+            let missing = Set(found)
+            guard structure.missing != missing else { return }
+            structure.missing = missing
+            paint += 1
         }
     }
     var canComplete: Bool { !matching.isEmpty && mode != .read && panel == nil && !busy }
@@ -1238,6 +1273,7 @@ private struct VaultSnapshot {
                     if generation == inventoryRevision { break }
                 }
                 pictures.retry()
+                checkLinks()
                 refresh()
                 if !draftsSought {
                     draftsSought = true
@@ -1411,7 +1447,7 @@ private struct VaultSnapshot {
     }
     private func reviewLinks(_ proposals: [Proposal], skipped: [String]) {
         if !proposals.isEmpty { panel = .changes }
-        if !skipped.isEmpty { problem = tr("Links could not be updated in {0} notes.", skipped.count) }
+        if !skipped.isEmpty { problem = tr("Notes whose links could not be updated: {0}", skipped.count) }
     }
     /// Makes a copy beside the note and opens it. It gets a number where the name is taken.
     func duplicate(_ entry: VaultEntry) {
@@ -1513,8 +1549,13 @@ private struct VaultSnapshot {
             case .attachment: version = try await self.attachment(entry.path).version
             case .note: version = try await self.read(entry.path).version
             }
+            var links = 0
+            if entry.kind == .note, !version.isEmpty {
+                // Without the count, the question is asked all the same.
+                links = (try? await self.core.get([String].self, "backlinks", ["path": entry.path]))?.count ?? 0
+            }
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
-            self.deletion = PendingDeletion(entry: entry, version: version, vault: vault,
+            self.deletion = PendingDeletion(entry: entry, version: version, links: links, vault: vault,
                                             session: session, document: generation)
         }
     }
@@ -1692,7 +1733,7 @@ private struct VaultSnapshot {
                     case .copy:
                         let copy = try await current.get(Note.self, "saveNew",
                             ["path": self.untitled().path, "text": item.before, "finished": true])
-                        message = tr("Saved as {0}", copy.path)
+                        message = tr("Saved as {0}", VaultEntry(path: copy.path, kind: .note).title)
                         refresh = true
                     case .approve, .undo:
                         guard protected != item.path, self.note.path != item.path || !self.hasUnfinishedEdits else {

@@ -69,7 +69,7 @@ class EditorPreferences(private val prefs: SharedPreferences) {
     /** Spaces for one level of a list. */
     var indent by mutableIntStateOf(prefs.getInt("indent", DEFAULT_INDENT).takeIf { it in indents } ?: DEFAULT_INDENT)
         private set
-    var spelling by mutableStateOf(prefs.getBoolean("spelling", false))
+    var spelling by mutableStateOf(prefs.getBoolean("spelling", true))
         private set
     var sidebar by mutableStateOf(prefs.getBoolean("sidebar", true))
         private set
@@ -344,7 +344,7 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
     add("Editor", "Indent size", prefs.indent != DEFAULT_INDENT, { prefs.indentBy(DEFAULT_INDENT) }) { label ->
         Choice(label, prefs.indent.toString(), indents.associate { it.toString() to it.toString() }) { prefs.indentBy(it.toInt()) }
     }
-    toggle("Editor", "Spell check", prefs.spelling, false, prefs::checkSpelling)
+    toggle("Editor", "Spell check", prefs.spelling, true, prefs::checkSpelling)
     add("Editor", "Auto-save delay", prefs.saveDelay != delays.first(), { prefs.autoSave(delays.first()) }) { label ->
         Choice(label, prefs.saveDelay.toString(), (delays + prefs.saveDelay).distinct().sorted().associate {
             it.toString() to if (it < 1000) tr("{0} ms", it) else tr("{0} s", it / 1000)

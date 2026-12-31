@@ -57,7 +57,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var paintedAccent = 0
     private var codeFace = Typeface.MONOSPACE
     private var paintedCode = codeFace
-    private var spelling = false
+    private var spelling = true
     private var paintedSize = 0
     private var paintedSpacing = 0
     internal var linkSpot by mutableStateOf<LinkSpot?>(null)

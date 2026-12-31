@@ -216,7 +216,7 @@ struct Editor: UIViewRepresentable {
         func arrange(_ view: UITextView, _ preferences: EditorPreferences) -> Bool {
             if spelling != preferences.writing.spelling {
                 spelling = preferences.writing.spelling
-                view.spellCheckingType = preferences.writing.spelling ? .yes : .no
+                view.spellCheckingType = preferences.writing.spelling ? .default : .no
                 if view.isFirstResponder { view.reloadInputViews() }
             }
             guard let view = view as? NoteTextView else { return false }

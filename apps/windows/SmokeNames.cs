@@ -198,6 +198,12 @@ public sealed partial class Workspace
         finally { Environment.SetEnvironmentVariable("PATH", search); }
         if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
             await CaptureFixture("ai", AgentPane);
+        // The panel leaves room for a part of the list, which need not begin at the first note.
+        if (visibleRows.FirstOrDefault(row => row.Path == "調べもの 000.md") is { } listed)
+        {
+            FileList.ScrollIntoView(listed);
+            await Until(() => Task.FromResult(FileList.ContainerFromItem(listed) is FrameworkElement { ActualHeight: > 0 }), "A note in the list");
+        }
         CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",
             "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AI サービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);

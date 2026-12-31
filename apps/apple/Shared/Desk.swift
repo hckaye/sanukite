@@ -826,7 +826,7 @@ private struct VaultSnapshot {
         transition(leaving: true) {
             let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: nil, anchor: nil, reopen: false)
-            func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
+            @MainActor func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
             // Another app or device may have deleted a note since.
             while let entry = forward ? self.ahead.last : self.stack.last, !entry.blank {
                 let core = self.core, path = entry.position.path

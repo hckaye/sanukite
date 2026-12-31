@@ -32,7 +32,12 @@ struct WritingChoices: Equatable {
     var wraps = true
     /// The spaces of one level of a list.
     var indent = 4
+    #if os(iOS)
+    /// Phones and tablets have always followed the choice of the system here.
+    var spelling = true
+    #else
     var spelling = false
+    #endif
     /// Milliseconds from the last change to the save.
     var delay = 300
     var showsCounts = true
@@ -45,7 +50,7 @@ struct WritingChoices: Equatable {
         limitsWidth = flag("limitWidth", false)
         continuesLists = flag("continueLists", true)
         wraps = flag("wrapLines", true)
-        spelling = flag("spellCheck", false)
+        spelling = flag("spellCheck", spelling)
         showsCounts = flag("showCounts", true)
         showsTools = flag("showTools", true)
         let indent = defaults.integer(forKey: "indentSize"), delay = defaults.integer(forKey: "saveDelay")

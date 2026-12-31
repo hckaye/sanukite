@@ -175,7 +175,7 @@ xdotool type --delay 50 taskList
 sleep 1
 xdotool key Return
 # The marker inside the code fence is not a second task.
-wait_for xdotool search --onlyvisible --name '未完了タスクの一覧.*1 件'
+wait_for xdotool search --onlyvisible --name '未完了タスクの一覧.*1件'
 dialog=$(xdotool search --onlyvisible --name '未完了タスクの一覧' | head -1)
 xdotool windowfocus --sync "$dialog"
 xdotool getwindowname "$dialog"

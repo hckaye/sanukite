@@ -100,17 +100,17 @@ class DeskTest {
         val store = instrumentation.targetContext.getSharedPreferences("choices-" + UUID.randomUUID(), 0)
         with(EditorPreferences(store)) {
             assertEquals(listOf(300, 4), listOf(saveDelay, indent))
-            assertTrue(!spelling && !limitWidth && smartLists && toolbar && codeFont.isEmpty())
+            assertTrue(spelling && !limitWidth && smartLists && toolbar && codeFont.isEmpty())
             indentBy(3)
             autoSave(250)
             assertEquals(listOf(300, 4), listOf(saveDelay, indent))
             indentBy(2)
-            checkSpelling(true)
+            checkSpelling(false)
         }
         store.edit().putInt("saveDelay", 5000).commit()
         with(EditorPreferences(store)) {
             assertEquals(listOf(5000, 2), listOf(saveDelay, indent))
-            assertTrue(spelling)
+            assertFalse(spelling)
         }
         store.edit().putInt("saveDelay", 7).commit()
         assertEquals(300, EditorPreferences(store).saveDelay)

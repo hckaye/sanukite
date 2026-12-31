@@ -2,7 +2,7 @@ package app.sanukite
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Parcelable
 import androidx.compose.runtime.*
@@ -894,7 +894,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun present(target: String, generation: Int) {
         val (found, image) = io { db ->
             val item = db.attachment(target)
-            item to if (item.type in PREVIEW_IMAGES) preview(item) else null
+            item to if (item.type in PREVIEW_IMAGES) runCatching { preview(item) }.getOrNull() else null
         }
         if (generation != display) return
         attachment = found
@@ -902,14 +902,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         panel = Panel.ATTACHMENT
     }
     private fun preview(item: Attachment, limit: Int = 2048): Bitmap? {
-        if (item.size > 20L * 1024 * 1024) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(item.file.path, bounds)
-        val (width, height) = bounds.outWidth to bounds.outHeight
-        if (width !in 1..8192 || height !in 1..8192 || width.toLong() * height > 16_000_000) return null
-        var sample = 1
-        while (width / sample > limit || height / sample > limit) sample *= 2
-        return BitmapFactory.decodeFile(item.file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (item.size > 50L * 1024 * 1024) return null
+        // Turns a photo the way it was taken, and reads a small version of a large one.
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(item.file)) { decoder, info, _ ->
+            val (width, height) = info.size.width to info.size.height
+            check(width.toLong() * height <= 200_000_000)
+            var sample = 1
+            while (width / sample > limit || height / sample > limit) sample *= 2
+            decoder.setTargetSampleSize(sample)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
     }
     fun listSources() = task {
         sources = io { it.sources() }

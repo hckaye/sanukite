@@ -1025,7 +1025,10 @@ public sealed partial class Workspace
         // The core matched the leading bytes with the extension. Windows picks the codec.
         var decoder = await BitmapDecoder.CreateAsync(random);
         uint width = decoder.PixelWidth, height = decoder.PixelHeight;
-        if (width is 0 or > 8192 || height is 0 or > 8192 || (long)width * height > 16_000_000)
+        // The photos of phones have up to 200 million pixels. The JPEG decoder reads a small
+        // version of them. Other decoders hold every pixel at once.
+        long most = decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId ? 200_000_000 : 50_000_000;
+        if (width == 0 || height == 0 || (long)width * height > most)
             throw new InvalidDataException();
         double factor = Math.Min(1, 960d / Math.Max(width, height));
         var scale = new BitmapTransform
@@ -1034,7 +1037,7 @@ public sealed partial class Workspace
             ScaledHeight = Math.Max(1, (uint)(height * factor))
         };
         return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, scale,
-            ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
     }
 
     private async Task Follow(string target)

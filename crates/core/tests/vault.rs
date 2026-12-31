@@ -546,7 +546,7 @@ fn preview_only_small_matching_local_images() {
     fs::write(d.root.join(path), b"not a png").unwrap();
     assert!(read(path).is_err());
     let big = fs::File::create(d.root.join("large.jpg")).unwrap();
-    big.set_len(5 * 1024 * 1024).unwrap();
+    big.set_len(24 * 1024 * 1024 + 1).unwrap();
     assert!(read("large.jpg").is_err());
 }
 

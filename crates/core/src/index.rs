@@ -723,16 +723,3 @@ fn headings_of(
         out.push(json!({"insert":format!("{prefix}#{title}"),"label":title,"detail":detail,"kind":"heading"}));
     }
 }
-
-fn snippet(text: &str, pos: usize) -> &str {
-    let start = text[..pos]
-        .char_indices()
-        .rev()
-        .nth(31)
-        .map_or(0, |(n, _)| n);
-    let end = text[start..]
-        .char_indices()
-        .nth(120)
-        .map_or(text.len(), |(n, _)| start + n);
-    text[start..end].trim()
-}

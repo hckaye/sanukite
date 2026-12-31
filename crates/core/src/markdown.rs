@@ -89,7 +89,7 @@ mod code;
 mod layout;
 pub mod metadata;
 mod references;
-pub(crate) use references::{excerpt, linked, mention};
+pub(crate) use references::{excerpt, found, linked, mention};
 
 pub fn aliases(text: &str) -> Vec<String> {
     metadata::aliases(&metadata::properties(text))

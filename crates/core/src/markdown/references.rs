@@ -80,6 +80,110 @@ pub(crate) fn excerpt<'a>(text: &'a str, fragment: &str) -> Option<&'a str> {
     section.map(|(start, _)| text[start..].trim())
 }
 
+/// What a search found, as a reader sees it: the words before it, the words themselves and those
+/// after it. Without a place in the text it is the beginning of the note.
+pub(crate) fn found(text: &str, place: Option<Range<usize>>) -> [String; 3] {
+    const LEAD: usize = 24;
+    const TAIL: usize = 110;
+    let place = place.filter(|p| text.is_char_boundary(p.start) && text.is_char_boundary(p.end));
+    let whole = place.is_none();
+    let place = place.unwrap_or_else(|| {
+        let start =
+            excerpt(text, "").map_or(0, |body| body.as_ptr() as usize - text.as_ptr() as usize);
+        start..start
+    });
+    let back = |at: usize, count| {
+        text[..at]
+            .char_indices()
+            .rev()
+            .nth(count)
+            .map_or(0, |(n, _)| n)
+    };
+    let on = |at: usize, count| {
+        let next = text[at..].char_indices().nth(count);
+        next.map_or(text.len(), |(n, _)| at + n)
+    };
+    // Markdown is read from the start of a line, unless that is far away.
+    let line = text[..place.start].rfind('\n').map_or(0, |n| n + 1);
+    let from = line.max(back(place.start, 400));
+    let window = &text[from..on(place.end, 400)];
+    let mut parts = [String::new(), String::new(), String::new()];
+    let mut say = |value: &str, span: Range<usize>| {
+        let (a, b) = (from + span.start, from + span.end);
+        if value.len() != b - a {
+            // An escaped character is written in another way than it is read.
+            parts[usize::from(a >= place.end) * 2].push_str(value);
+            return;
+        }
+        for (part, start, end) in [
+            (0, a, b.min(place.start)),
+            (1, a.max(place.start), b.min(place.end)),
+            (2, a.max(place.end), b),
+        ] {
+            if start < end {
+                parts[part].push_str(&value[start - a..end - a]);
+            }
+        }
+    };
+    for (event, span) in parser(window).into_offset_iter() {
+        match event {
+            Event::Text(value) => say(&value, span),
+            Event::Code(value) => {
+                let ticks = window[span.clone()]
+                    .bytes()
+                    .take_while(|b| *b == b'`')
+                    .count();
+                let inner = span.start + ticks..span.end - ticks;
+                say(&value, inner);
+            }
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::TableCell) => {
+                say(" ", span.end - 1..span.end)
+            }
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
+            ) if from + span.end <= place.start => say(" ", span.end - 1..span.end),
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock,
+            ) => say(" ", span.end..span.end + 1),
+            Event::Start(Tag::List(_)) => say(" ", span.start..span.start + 1),
+            _ => {}
+        }
+    }
+    // A row in the middle of a table keeps its bars.
+    let bars = |word: &&str| !word.contains('|') || word.contains(|c| !"|-:".contains(c));
+    let tidy = |s: &str| {
+        s.split_whitespace()
+            .filter(bars)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let [before, name, after] = parts;
+    let (mut lead, name, mut tail) = (tidy(&before), tidy(&name), tidy(&after));
+    let joins = |s: &str, end: bool| {
+        let space = if end {
+            s.ends_with(' ')
+        } else {
+            s.starts_with(' ')
+        };
+        if space { " " } else { "" }
+    };
+    if let Some((at, _)) = lead.char_indices().rev().nth(LEAD) {
+        lead = format!("…{}", lead[at..].trim_start());
+    } else if from > 0 && from != line {
+        lead = format!("…{lead}");
+    }
+    if let Some((at, _)) = tail.char_indices().nth(TAIL) {
+        tail = format!("{}…", tail[..at].trim_end());
+    }
+    if !lead.is_empty() && !whole {
+        lead += joins(&before, true);
+    }
+    if !tail.is_empty() && !name.is_empty() {
+        tail = joins(&after, false).to_owned() + &tail;
+    }
+    [lead, name, tail]
+}
+
 /// A link in the running text of a note, inside the sentence that holds it.
 pub(crate) struct Mention {
     pub link: Range<usize>,
@@ -253,6 +357,40 @@ fn quote(text: &str, link: Range<usize>, words: Range<usize>) -> Mention {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_reads_like_the_note_and_marks_what_was_found() {
+        let shown = |text: &str, word: &str| {
+            let at = text.find(word).map(|n| n..n + word.len());
+            let [lead, name, tail] = found(text, at.filter(|p| !p.is_empty()));
+            format!("{lead}<{name}>{tail}")
+        };
+        for (text, word, result) in [
+            (
+                "# 企画\n\n[[海辺|浜]]の続きを、**大潮**に行う。\n\n- 集合\n- [ ] 持ち物",
+                "大潮",
+                "浜の続きを、<大潮>に行う。 集合 持ち物",
+            ),
+            ("**潮だまり** 岩のくぼみ", "潮", "<潮>だまり 岩のくぼみ"),
+            ("a `code x` b", "code", "a <code> x b"),
+            ("See the big tide here", "big", "See the <big> tide here"),
+            ("---\ntags: [海]\n---\n# 題\n\n本文", "", "<>題 本文"),
+            (
+                "[潮汐表](https://example.com/tide)を見る",
+                "example",
+                "潮汐表<>を見る",
+            ),
+            (
+                "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ潮",
+                "潮",
+                "…かきくけこさしすせそたちつてとなにぬねのはひふへほ<潮>",
+            ),
+            ("| 名 | 数 |\n|--|--|\n| カニ | 3 |", "カニ", "<カニ> 3"),
+            ("", "", "<>"),
+        ] {
+            assert_eq!(shown(text, word), result, "{text}");
+        }
+    }
 
     fn quotes(text: &str) -> Vec<String> {
         linked(text, "出典.md", |target| target_key(target) == "宿")

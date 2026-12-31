@@ -302,6 +302,16 @@ impl Ui {
             .get(self.selection()?.selected() as usize)
             .cloned()
     }
+    /// Says why the list is empty. A vault without notes also shows where to begin.
+    pub fn say_empty(&self, reason: Option<&str>, start: bool) {
+        self.empty.set_visible(reason.is_some());
+        self.empty_text.set_text(reason.unwrap_or_default());
+        let mut next = self.empty_text.next_sibling();
+        while let Some(button) = next {
+            button.set_visible(start);
+            next = button.next_sibling();
+        }
+    }
     pub fn select_path(&self, path: &str) {
         if let Some(i) = self.paths.borrow().iter().position(|p| p == path)
             && let Some(sel) = self.selection()
@@ -511,6 +521,7 @@ impl Ui {
                 item["snippet"].as_str().unwrap_or("").replace('\n', " ")
             ));
         }
+        self.say_empty(paths.is_empty().then_some(t("No note matches.")), false);
         let selected = self
             .selected_path()
             .or_else(|| self.return_result.borrow().clone());

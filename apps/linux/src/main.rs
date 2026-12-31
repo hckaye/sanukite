@@ -38,6 +38,7 @@ mod review;
 mod search;
 mod settings;
 mod sync_review;
+mod vaults;
 mod webkit;
 mod workspace;
 use editor::*;

@@ -114,3 +114,16 @@ expander-widget > box > title { border-radius:6px; }
 .dialog-action-area { padding:10px 12px; }
 .dialog-action-box button { margin-left:6px; }
 label:focus-visible, label:focus { outline:none; }
+.vaults { padding:4px; min-width:260px; }
+.vaults button { font-weight:normal; }
+.vaults .detail { color:@muted; font-size:12px; }
+.vaults separator { margin:4px 0; }
+.rail popover button { color:@ink; }
+.rail popover button:hover { background:@tint; }
+.rail popover .icon { color:@muted; }
+.rail popover button:focus-visible { outline-color:@jade; }
+.empty { padding:4px 8px; }
+.empty label { color:#a4b9b4; }
+.rail .empty button { background:#22332f; }
+.rail .empty button:hover { background:#31524a; }
+.rail .empty button label { color:#dbe9e5; }

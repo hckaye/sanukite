@@ -905,6 +905,20 @@ sleep 1
 xdotool key --delay 200 ctrl+shift+e ctrl+e
 sleep 1
 cmp -s before-view.md editor/view.md
+echo 'Making a vault, and opening an earlier one from the list'
+palette newvault Commands
+await focused '^New vault$'
+sleep 1
+xdotool type --delay 80 shelf
+sleep 1
+xdotool key Return
+await test -d shelf
+await focused '^Untitled .*Sanukite'
+sleep 1
+xdotool key ctrl+shift+o
+sleep 1
+xdotool key Return
+await focused '\.md .*Sanukite'
 kill "$client"
 wait "$client" 2>/dev/null || :
 client=

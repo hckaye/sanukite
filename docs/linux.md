@@ -20,7 +20,7 @@ install -m 755 target/release/sanukite-plugin apps/linux/target/release/
 apps/linux/target/release/sanukite-desktop
 ```
 
-初回はホームディレクトリの `Sanukite` フォルダーを保管庫として開く。起動時の引数で別のフォルダーを指定できる。起動後はサイドバー上部の保管庫名から切り替える。開いていたタブ、カーソルとスクロールの位置、ツリーの折りたたみ、接続先の表示名、許可した拡張の一覧は保管庫ごとに保存する。接続用の秘密情報は `secret-tool` を使って Secret Service に保管する。
+初回はホームディレクトリの `Sanukite` フォルダーを保管庫として開く。起動時の引数で別のフォルダーを指定できる。起動後は、サイドバー上部の保管庫名を押すと、この端末で開いた保管庫の一覧から切り替えられる。一覧の下の「フォルダーを開く…」で別のフォルダーを、「新しい保管庫…」で新しいフォルダーを作って開く。「×」で一覧から外しても、ファイルは残る。開いていたタブ、カーソルとスクロールの位置、ツリーの折りたたみ、接続先の表示名、許可した拡張の一覧は保管庫ごとに保存する。接続用の秘密情報は `secret-tool` を使って Secret Service に保管する。
 
 ## Debian と Ubuntu のパッケージ
 
@@ -99,7 +99,7 @@ sed "s#@DIR@#$PWD/{target,apps/linux/target}/release#" apps/linux/sanukite.appar
 | 次のタブ／前のタブ | `Ctrl+Tab` ／ `Ctrl+Shift+Tab` |
 | タブを閉じる | `Ctrl+W` またはタブを中クリック |
 | 閉じたタブを再度開く | `Ctrl+Shift+T` |
-| 保管庫を開く | `Ctrl+Shift+O` |
+| 保管庫を切り替え | `Ctrl+Shift+O` |
 | 保管庫を検索／コマンドを検索 | `Ctrl+O` ／ `Ctrl+P` |
 | 選択した文字列を保管庫で検索 | `Ctrl+Shift+F` |
 | ノート内を検索／検索と置換 | `Ctrl+F` ／ `Ctrl+H` |

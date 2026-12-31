@@ -42,7 +42,9 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("save", "Save", "<Ctrl>s"),
     ("close-tab", "Close tab", "<Ctrl>w"),
     ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
-    ("vault", "Open folder", "<Ctrl><Shift>o"),
+    ("vault", "Switch vault…", "<Ctrl><Shift>o"),
+    ("open-folder", "Open folder…", ""),
+    ("new-vault", "New vault…", ""),
     ("export-vault", "Export vault…", ""),
     ("rename", "Rename or move a note", "F2"),
     ("move", "Move to…", ""),
@@ -200,6 +202,10 @@ impl Ui {
                 self.mentions.expander.grab_focus();
             }
             "properties" => self.properties(),
+            "vault" => {
+                self.rail.set_visible(true);
+                self.show_vaults();
+            }
             "collapse" | "expand" => self.entry_action(name, String::new(), true),
             // The tree has these for every note. Here they are for the open one.
             "move" | "duplicate" | "copy-link" | "copy-path" | "reveal" => {
@@ -594,7 +600,7 @@ impl Ui {
         dialog.close();
         answer.get()
     }
-    async fn choose(&self, folder: bool) -> Option<PathBuf> {
+    pub async fn choose(&self, folder: bool) -> Option<PathBuf> {
         self.choose_path(folder, t("Open"), t("Open")).await
     }
     async fn choose_path(&self, folder: bool, title: &str, accept: &str) -> Option<PathBuf> {
@@ -753,7 +759,8 @@ impl Ui {
                 self.win.close();
             }
             "export-vault" => self.export_vault().await?,
-            "vault" | "synced-folder" => {
+            "new-vault" => self.new_vault().await?,
+            "open-folder" | "synced-folder" => {
                 if let Some(path) = self.choose(true).await {
                     self.open_root(path, name == "synced-folder").await?;
                 }

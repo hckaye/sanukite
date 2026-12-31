@@ -87,6 +87,13 @@ impl Ui {
                 }
             })
             .collect();
+        let nothing = paths.is_empty() && self.listed.get();
+        self.say_empty(
+            nothing.then_some(t(
+                "Write on the right to make the first note of this vault.",
+            )),
+            true,
+        );
         self.count
             .set_label(&tr!("Notes ({0})", self.filenames.borrow().len()));
         self.results.splice(0, self.results.n_items(), &labels);
@@ -202,7 +209,20 @@ impl Ui {
             let margin = if tree { 3 } else { 7 };
             row.set_margin_top(margin);
             row.set_margin_bottom(margin);
-            label.set_text(&value);
+            if tree {
+                label.set_text(&value);
+            } else {
+                // The name of the note, its folder, and below them the text around the match.
+                let (_, found) = value.split_once('\n').unwrap_or((&value, ""));
+                let (folder, name) = split(path);
+                let part = |text: &str| glib::markup_escape_text(text);
+                label.set_markup(&format!(
+                    "<b>{}</b>  <span size=\"small\">{}</span>\n{}",
+                    part(note_title(name)),
+                    part(folder),
+                    part(found)
+                ));
+            }
             row.set_tooltip_text(Some(path));
             if folder {
                 if ui.config.borrow().collapsed.contains(path) {

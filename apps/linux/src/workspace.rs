@@ -15,6 +15,10 @@ pub(crate) struct Desktop {
     pub vault_name: gtk::Label,
     pub count: gtk::Label,
     pub badge: gtk::Label,
+    pub empty: gtk::Box,
+    /// The files of the vault were read, so an empty list means that there are none.
+    pub listed: Cell<bool>,
+    pub empty_text: gtk::Label,
     pub rail: gtk::Box,
     pub query: gtk::SearchEntry,
     pub results: gtk::StringList,
@@ -294,7 +298,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let vault_line = gtk::Box::new(Horizontal, 4);
     vault_line.append(&vault_name);
     vault_line.append(&icon(Icon::Unfold));
-    let vault_button = button("", t("Open folder   Ctrl+Shift+O"));
+    let vault_button = button("", t("Switch vault   Ctrl+Shift+O"));
     vault_button.set_child(Some(&vault_line));
     vault_button.set_hexpand(true);
     vault_button.add_css_class("vault");
@@ -345,6 +349,17 @@ pub(crate) fn start(app: &gtk::Application) {
     let factory = gtk::SignalListItemFactory::new();
     let list = gtk::ListView::new(Some(selection), Some(factory.clone()));
     speak_as(&list, t("Vault notes"));
+    // What stands in the place of the list when there is nothing to list.
+    let empty = gtk::Box::new(Vertical, 6);
+    empty.add_css_class("empty");
+    empty.set_visible(false);
+    let empty_text = gtk::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .margin_bottom(4)
+        .build();
+    empty.append(&empty_text);
+    rail.append(&empty);
     let pager = search::Pager::new(&rail, &list);
     let palette = button("", t("Commands   Ctrl+P"));
     palette.set_child(Some(&beside(Icon::Commands, t("Commands"))));
@@ -596,6 +611,9 @@ pub(crate) fn start(app: &gtk::Application) {
         vault_name,
         count,
         badge,
+        empty,
+        listed: Default::default(),
+        empty_text,
         rail,
         query,
         results,
@@ -776,6 +794,16 @@ pub(crate) fn start(app: &gtk::Application) {
     ui.wire(&task, "tasks");
     ui.wire(&ai, "agent");
     ui.wire(&ui.state, "sync");
+    for (label, name) in [
+        (t("New note"), "new"),
+        (t("Open folder…"), "open-folder"),
+        (t("Set up sync"), "sync"),
+    ] {
+        let start = button(label, label);
+        start.set_has_tooltip(false);
+        ui.wire(&start, name);
+        ui.empty.append(&start);
+    }
     let view = ui.clone();
     actions.set_create_popup_func(move |button| {
         button.set_menu_model(Some(&view.note_actions()));

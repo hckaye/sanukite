@@ -17,6 +17,8 @@ pub(crate) struct Session {
     pub peer: Option<String>,
     pub peer_target: String,
     pub extensions: Vec<Value>,
+    /// Taken off the list of vaults. The rest stays for the next time it is opened.
+    pub hidden: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -132,6 +134,27 @@ impl Session {
         saved.preferences = preferences;
         saved.persist()
     }
+    /// The vaults that were opened on this device, by name.
+    pub fn known() -> Vec<PathBuf> {
+        let mut roots: Vec<_> = Self::sessions()
+            .by_path
+            .into_iter()
+            .filter(|(root, session)| !session.hidden && !root.as_os_str().is_empty())
+            .map(|(root, _)| root)
+            .collect();
+        roots.sort_by_cached_key(|root| {
+            let name = root.file_name().unwrap_or_default();
+            name.to_string_lossy().to_lowercase()
+        });
+        roots
+    }
+    pub fn hide(root: &Path) -> Result<()> {
+        let mut saved = Self::sessions();
+        if let Some(session) = saved.by_path.get_mut(root) {
+            session.hidden = true;
+        }
+        saved.persist()
+    }
     fn select(root: PathBuf) -> Self {
         Self::sessions()
             .by_path
@@ -230,6 +253,7 @@ impl Ui {
         self.chat.set_visible(false);
         self.config.replace(Session {
             os_folder: os_folder || next.os_folder,
+            hidden: false,
             ..next
         });
         let name = root.file_name().unwrap_or_default().to_string_lossy();
@@ -240,6 +264,7 @@ impl Ui {
         self.closed.borrow_mut().clear();
         self.query.set_text("");
         self.reset_results(search::Position::default());
+        self.listed.set(false);
         self.filenames.borrow_mut().clear();
         *self.status.borrow_mut() = if self.config.borrow().os_folder {
             t("Saved · OS sync folder")
@@ -986,6 +1011,7 @@ impl Ui {
         self.directories
             .replace(serde_json::from_value(directories)?);
         self.sources.replace(serde_json::from_value(sources)?);
+        self.listed.set(true);
         self.show_filenames();
         self.update_tabs();
         self.call("index", json!({})).await?;

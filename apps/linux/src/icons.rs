@@ -30,6 +30,7 @@ pub(crate) enum Icon {
     Link,
     Attach,
     Close,
+    Check,
     Spark,
     Info,
     Warning,
@@ -40,7 +41,7 @@ pub(crate) enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    const ALL: [Icon; 29] = [
+    const ALL: [Icon; 30] = [
         Icon::Sidebar,
         Icon::Outline,
         Icon::Back,
@@ -64,6 +65,7 @@ impl Icon {
         Icon::Link,
         Icon::Attach,
         Icon::Close,
+        Icon::Check,
         Icon::Spark,
         Icon::Info,
         Icon::Warning,
@@ -134,6 +136,7 @@ impl Icon {
                  L 9.8 16.2 C 9.2 16.8 8.3 16.8 7.7 16.2 C 7.1 15.6 7.1 14.7 7.7 14.1 L 14 7.8"
             }
             Icon::Close => "M 7 7 L 17 17 M 17 7 L 7 17",
+            Icon::Check => "M 5.5 12.5 L 10 17 L 18.5 7.5",
             Icon::Spark => {
                 "M 12 3.8 C 12.6 8.5 15.5 11.4 20.2 12 C 15.5 12.6 12.6 15.5 12 20.2 \
                  C 11.4 15.5 8.5 12.6 3.8 12 C 8.5 11.4 11.4 8.5 12 3.8 Z"

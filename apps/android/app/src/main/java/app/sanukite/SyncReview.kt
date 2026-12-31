@@ -68,6 +68,15 @@ class SyncDetails(data: JSONObject) {
     val missing = data.optInt("missing")
     val total = data.getInt("total")
     val items = data.getJSONArray("items").objects().map { Item(it) }
+    val outside = data.optJSONObject("outside")?.takeIf { it.getInt("total") > 0 }?.let { Outside(it) }
+    /** Files that never sync. The core words all of it. */
+    class Outside(data: JSONObject) {
+        val total = data.getInt("total")
+        val title = data.getString("title")
+        val summary = data.getString("summary")
+        val about = data.getString("about")
+        val items = data.getJSONArray("items").objects().map { it.getString("path") to it.getString("note") }
+    }
     class Item(data: JSONObject) {
         val path = data.getString("path")
         val bytes = data.getLong("bytes")
@@ -159,6 +168,7 @@ class SyncDetails(data: JSONObject) {
     var disconnect by remember { mutableStateOf(false) }
     var deletion by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
+    var left by remember { mutableStateOf(false) }
     LaunchedEffect(d.vaultName, d.syncRevision, refresh) {
         failed = false
         try { details = d.syncDetails() }
@@ -201,6 +211,23 @@ class SyncDetails(data: JSONObject) {
                             Text(item.path, style = MaterialTheme.typography.bodyMedium)
                             Text(item.summary + "　" + Formatter.formatShortFileSize(context, item.bytes),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+        state.outside?.let { outside ->
+            TextButton({ left = !left }) { Text(outside.title) }
+            if (left) {
+                Text(outside.about, style = MaterialTheme.typography.bodySmall)
+                Text(outside.summary)
+                if (outside.total > outside.items.size) Text(tr("Showing the first {0}", outside.items.size))
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                    items(outside.items) { (path, note) ->
+                        Column(Modifier.padding(vertical = 8.dp)) {
+                            Text(path, style = MaterialTheme.typography.bodyMedium)
+                            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         HorizontalDivider()
                     }

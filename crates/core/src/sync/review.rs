@@ -44,6 +44,9 @@ impl Vault {
                 items.push(item);
             }
         }
+        if result["linked"] == true {
+            result["outside"] = self.outside()?;
+        }
         result["total"] = json!(total);
         result["items"] = json!(items);
         tx.commit()?;

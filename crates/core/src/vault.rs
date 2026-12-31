@@ -345,7 +345,7 @@ impl Vault {
         list.unreadable.sort();
         Ok(list)
     }
-    fn shown_path(&self, path: &Path) -> String {
+    pub(crate) fn shown_path(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .unwrap_or(path)
             .to_string_lossy()

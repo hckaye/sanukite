@@ -146,6 +146,11 @@ class EditingTest {
         assertEquals("Ctrl+Alt+1", Shortcut.HEADING1.keys)
         assertEquals("Ctrl+Shift+Tab", Shortcut.PREVIOUS_TAB.keys)
         assertEquals("Alt+←", Shortcut.BACK.keys)
+        assertEquals("Shift+F3", Shortcut.PREVIOUS_MATCH.keys)
+        assertTrue(Shortcut.entries.none { "null" in it.keys })
+        val help = shortcutLines()
+        assertTrue("New note" to "Ctrl+N / Ctrl+T" in help)
+        assertEquals(help.size, help.map { it.first }.toSet().size)
         val e = android.view.KeyEvent.KEYCODE_E
         assertEquals(Shortcut.READING, Shortcut.of(e, ctrl = true, shift = false, alt = false))
         assertNull(Shortcut.of(e, ctrl = false, shift = false, alt = false))

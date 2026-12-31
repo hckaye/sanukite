@@ -11,6 +11,8 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
     SEARCH("Search notes", KeyEvent.KEYCODE_F, shift = true),
     COMMANDS("Commands", KeyEvent.KEYCODE_P),
     SETTINGS("Settings", KeyEvent.KEYCODE_COMMA),
+    SHORTCUTS("Keyboard shortcuts", KeyEvent.KEYCODE_SLASH),
+    MANUAL("Manual", KeyEvent.KEYCODE_F1, ctrl = false),
     FIND("Find", KeyEvent.KEYCODE_F),
     NEXT_MATCH("Next match", KeyEvent.KEYCODE_F3, ctrl = false),
     PREVIOUS_MATCH("Previous match", KeyEvent.KEYCODE_F3, shift = true, ctrl = false),
@@ -75,8 +77,12 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
         else -> names[code]
     }
 
+    /** The flags of the held keys, as Android counts them. */
+    val modifiers get() = (if (ctrl) KeyEvent.META_CTRL_ON else 0) or (if (alt) KeyEvent.META_ALT_ON else 0) or
+        (if (shift) KeyEvent.META_SHIFT_ON else 0)
+
     companion object {
-        private val names = mapOf(KeyEvent.KEYCODE_COMMA to ",", KeyEvent.KEYCODE_SEMICOLON to ";",
+        private val names = mapOf(KeyEvent.KEYCODE_COMMA to ",", KeyEvent.KEYCODE_SLASH to "/", KeyEvent.KEYCODE_SEMICOLON to ";",
             KeyEvent.KEYCODE_EQUALS to "+", KeyEvent.KEYCODE_MINUS to "−", KeyEvent.KEYCODE_TAB to "Tab",
             KeyEvent.KEYCODE_ENTER to "Enter",
             KeyEvent.KEYCODE_PAGE_UP to "Page Up", KeyEvent.KEYCODE_PAGE_DOWN to "Page Down",
@@ -92,3 +98,14 @@ internal enum class Shortcut(val label: String, val code: Int, val shift: Boolea
         }
     }
 }
+
+/** Names and keys for the help. The last ones belong to the text or to a list and are not in [Shortcut]. */
+internal fun shortcutLines(): List<Pair<String, String>> =
+    Shortcut.entries.groupBy { it.label }.map { (label, keys) -> tr(label) to keys.joinToString(" / ") { it.keys } } + listOf(
+        tr("Tab by its number") to "Ctrl+1–8",
+        tr("Last tab") to "Ctrl+9",
+        tr("Indent") to "Tab",
+        tr("Outdent") to "Shift+Tab",
+        tr("Leave the text with the next Tab") to "Esc",
+        tr("Menu of a note or a tab") to "Shift+F10"
+    )

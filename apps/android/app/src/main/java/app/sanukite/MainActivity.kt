@@ -7,6 +7,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.text.format.Formatter
 import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
+import android.view.Menu
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -170,6 +173,12 @@ class MainActivity : ComponentActivity() {
         }
         return super.dispatchKeyEvent(event)
     }
+    /** Android shows these beside its own when the person holds the Meta key and presses the slash. */
+    override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
+        data.add(KeyboardShortcutGroup("Sanukite",
+            Shortcut.entries.map { KeyboardShortcutInfo(tr(it.label), it.code, it.modifiers) }))
+    }
     /** False for keys that belong to the text or to Android. */
     private fun press(event: KeyEvent): Boolean {
         val ctrl = event.isCtrlPressed || event.isMetaPressed
@@ -192,6 +201,8 @@ class MainActivity : ComponentActivity() {
             Shortcut.SEARCH -> desk.showNotes(search = true, term = if (editor.hasFocus()) desk.selectedQuery() else null)
             Shortcut.COMMANDS -> desk.showCommands(focus = true)
             Shortcut.SETTINGS -> desk.panel = Panel.SETTINGS
+            Shortcut.SHORTCUTS -> desk.panel = Panel.SHORTCUTS
+            Shortcut.MANUAL -> desk.openManual()
             Shortcut.FIND, Shortcut.REPLACE -> {
                 desk.findOpen = true
                 desk.replaceOpen = shortcut == Shortcut.REPLACE && desk.mode != Mode.READ
@@ -455,6 +466,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 else if (d.panel == Panel.COMMAND_LIST) CommandListPanel(d)
                 else if (d.panel == Panel.REVIEW) ProposalReview(d)
                 else if (d.panel == Panel.RECOVERY) History(d)
+                else if (d.panel == Panel.SHORTCUTS) Shortcuts(d)
+                else if (d.panel == Panel.LICENCES) Licences(d)
                 // Each panel has a position of its own and starts at its top.
                 else Column(Modifier.verticalScroll(key(d.panel) { rememberScrollState() }).padding(bottom = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -464,6 +477,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                         Panel.SETTINGS -> Settings(d, store, face)
                         Panel.SYNC -> Sync(d, store)
                         Panel.AD -> Ads(store)
+                        Panel.ABOUT -> About(d)
                         Panel.PREVIEW -> {
                             Header(BundledCommand.MARKDOWN_LIST.title)
                             val p = d.proposal
@@ -597,6 +611,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     command(tr("Vaults")) { d.panel = Panel.VAULT }
     command(tr("Sync")) { d.panel = Panel.SYNC }
     command(tr("Settings")) { d.panel = Panel.SETTINGS }
+    command(tr("Keyboard shortcuts")) { d.panel = Panel.SHORTCUTS }
+    command(tr("Manual")) { d.openManual() }
+    command(tr("About Sanukite")) { d.panel = Panel.ABOUT }
     if (d.note.version.isNotEmpty()) command(tr("Delete"), !d.external) { action = FileAction.DELETE }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }

@@ -103,7 +103,7 @@ private fun KeyRecorder(stop: () -> Unit, take: (Chord?) -> Unit) {
 internal fun About(d: Desk) {
     PanelTitle(tr("About Sanukite"), d::closePanel)
     Text(tr("Version {0}", BuildConfig.VERSION_NAME))
-    Text(tr("Notes stay on your devices as Markdown files. Sync is used only when you set it up."))
+    Text(tr("Notes stay on your devices as Markdown files. Sync and AI are used only when you set them up."))
     Text(tr("The shared core is licensed under the Apache License 2.0. The code of the Android app has terms of its own."))
     Item(tr("Terms of the source code")) { d.openWeb(PAGES + "LICENSE") }
     Item(tr("Licences of the parts")) { d.panel = Panel.LICENCES }

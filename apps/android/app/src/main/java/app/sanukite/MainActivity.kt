@@ -227,6 +227,10 @@ class MainActivity : ComponentActivity() {
             Shortcut.SMALLER -> desk.resizeText(-1)
             Shortcut.DEFAULT_SIZE -> desk.resizeText(0)
             Shortcut.PROPERTIES -> desk.panel = Panel.PROPERTIES
+            Shortcut.AGENT -> if (desk.agent.shown && desk.wide && !desk.focused) {
+                desk.agent.shown = false
+                editor.requestFocus()
+            } else desk.showAgent()
             Shortcut.GRAPH -> desk.showIndex(Panel.GRAPH)
             else -> shortcut.format?.let(editor::format)
         }
@@ -432,6 +436,15 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             }
                         }
                     }
+                    if (wide && d.agent.shown && !focused) {
+                        HorizontalDivider(color = color.outlineVariant)
+                        // Its share of the height is that of the other clients. The larger one leaves a few lines of the text.
+                        Surface(Modifier.weight(if (d.agent.expanded) 5f else .72f), color = color.surfaceContainer) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                                AgentPanel(d, docked = true) { d.agent.shown = false; editor.requestFocus() }
+                            }
+                        }
+                    }
                 }
                 if (outline) {
                     Column(Modifier.width(252.dp).fillMaxHeight().background(color.surfaceContainer).padding(12.dp)
@@ -448,7 +461,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         if (!focused || WindowInsets.isImeVisible) Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                if (WindowInsets.isImeVisible && !d.findOpen && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
+                if (WindowInsets.isImeVisible && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
                     if (prefs.toolbar) EditorToolbar(editor, pickers)
                 } else if (!WindowInsets.isImeVisible) {
                     Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack) {
@@ -465,6 +478,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     Action(tr("Outline and links"), Icons.AutoMirrored.Filled.List) {
                         if (wide) prefs.showOutline(!prefs.outline) else panel(Panel.OUTLINE)
                     }
+                    if (wide) TextButton({ if (d.agent.shown) d.agent.shown = false else d.showAgent() },
+                        Modifier.semantics { contentDescription = tr("AI panel") }) { Text(tr("AI"), fontWeight = FontWeight.SemiBold) }
                     Action(tr("Settings"), Icons.Default.Settings) { panel(Panel.SETTINGS) }
                 }
             }
@@ -483,7 +498,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         ModalBottomSheet(onDismissRequest = d::closePanel,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = color.surface) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).padding(horizontal = 20.dp)) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
                 Notices(d)
                 if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
                 else if (d.panel == Panel.OPEN) OpenNote(d)
@@ -492,6 +507,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 else if (d.panel == Panel.PROPERTIES) PropertiesPanel(d, editor)
                 else if (d.panel == Panel.COMMANDS) Commands(d, editor, pickers)
                 else if (d.panel == Panel.BOOKMARKS || d.panel == Panel.TEMPLATES) NotePicker(d, editor)
+                else if (d.panel == Panel.AGENT) AgentPanel(d, docked = false, d::closePanel)
                 else if (d.panel == Panel.SYNC_HISTORY) SyncHistory(d)
                 else if (d.panel == Panel.MISSING) MissingNotes(d)
                 else if (d.panel == Panel.SYNC_REVIEW) SyncReview(d)
@@ -508,6 +524,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                         Panel.VAULT -> Vault(d, store)
                         Panel.SETTINGS -> Settings(d, store, face, code)
                         Panel.SYNC -> Sync(d, store)
+                        Panel.AI -> AiSettings(d)
                         Panel.AD -> Ads(store)
                         Panel.ABOUT -> About(d)
                         Panel.PREVIEW -> {
@@ -667,6 +684,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
     if (d.lastApproved != null) command(tr("Undo last change")) { d.undoCommand() }
     if (waiting == 0) changes()
+    command(tr("AI panel")) { d.showAgent() }
     command(tr("Approval history")) { d.openReview(true) }
     command(tr("Drafts and history")) { d.recoveries() }
     command(tr("Restore deleted notes")) { d.panel = Panel.MISSING }
@@ -883,7 +901,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 @Composable private fun ColumnScope.ProposalReview(d: Desk) {
     val history = d.reviewHistory
     val proposals = d.reviewItems
-    var open by remember(proposals) { mutableStateOf<String?>(null) }
+    var open by remember(proposals) { mutableStateOf(proposals.singleOrNull()?.id) }
     Header(if (history) tr("Approval history") else tr("Suggested changes"))
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {

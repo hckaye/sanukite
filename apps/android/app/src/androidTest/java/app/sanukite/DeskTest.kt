@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.app.Application
 import android.content.ClipData
 import android.content.pm.ActivityInfo
 import android.net.Uri
@@ -25,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.runBlocking
 
 @RunWith(AndroidJUnit4::class)
@@ -113,6 +115,37 @@ class DeskTest {
         store.edit().putInt("saveDelay", 7).commit()
         assertEquals(300, EditorPreferences(store).saveDelay)
         store.edit().clear().commit()
+    }
+
+    @Test fun theAiPanelKeepsItsKeyAndTellsWhyARequestFailed() {
+        started { desk ->
+            val chat = desk.agent
+            val here = Connection("http://127.0.0.1:9/v1", Connection.CHAT, "model")
+            try {
+                onMain { runBlocking { chat.connect(here, "secret", save = true, known = listOf("model")) } }
+                val context = instrumentation.targetContext
+                val vault = Bridge(context, onMain { desk.vaultName })
+                val later = AgentChat(context.applicationContext as Application, context.getSharedPreferences("desk", 0),
+                    MainScope(), { vault }) { throw it }
+                onMain { runBlocking { later.load() } }
+                assertEquals(here to "secret", later.connection to later.currentKey())
+                assertTrue("secret" !in context.getSharedPreferences("pairs", 0).all.toString())
+                onMain { chat.prompt = "こんにちは"; chat.send() }
+                assertTrue("The first message asks", onMain { chat.asking && !chat.busy && chat.turns.isEmpty() })
+                onMain { chat.send(confirmed = true) }
+                until("the failure") { onMain { chat.finished != null && !chat.busy } }
+                onMain {
+                    assertEquals(tr("Request failed"), chat.activity)
+                    assertEquals("こんにちは", chat.turns.first().text)
+                    assertTrue(chat.turns.last().text.length > 1 && !chat.compares && chat.files == 0)
+                    chat.newChat()
+                    assertTrue(chat.turns.isEmpty() && chat.finished == null)
+                }
+            } finally {
+                onMain { runBlocking { chat.connect(Connection(), "", save = false, known = emptyList()) } }
+            }
+            assertTrue(!chat.savedKey)
+        }
     }
 
     @Test fun aPanelOpensAtItsTopAfterAScrolledOne() {

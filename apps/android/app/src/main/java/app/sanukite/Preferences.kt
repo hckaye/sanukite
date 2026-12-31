@@ -375,6 +375,9 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
         path(NoteLocation.TEMPLATES)
     }
     add("Sync", "Sync destination") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
+    add("AI", "AI settings", aliases = listOf("OpenAI-compatible API", "Endpoint URL", "API type", "API key (optional)", "Model ID")) {
+        Item(it, d.agent.connection.endpoint.ifEmpty { tr("No endpoint configured") }) { d.panel = Panel.AI }
+    }
     add("Keyboard shortcuts", "Keyboard shortcuts") { Item(it) { d.panel = Panel.SHORTCUTS } }
     add("Help", "Manual") { Item(it) { d.openManual() } }
     add("Help", "About Sanukite", aliases = listOf("Licences of the parts")) {

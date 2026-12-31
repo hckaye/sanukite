@@ -100,7 +100,8 @@ internal enum class Shortcut(val label: String, vararg usual: Chord) {
     SMALLER("Smaller text", ctrl(KeyEvent.KEYCODE_MINUS)),
     DEFAULT_SIZE("Default text size", ctrl(KeyEvent.KEYCODE_0)),
     PROPERTIES("Properties", ctrl(KeyEvent.KEYCODE_SEMICOLON)),
-    GRAPH("Graph", ctrl(KeyEvent.KEYCODE_G), ctrl(KeyEvent.KEYCODE_G, shift = true));
+    GRAPH("Graph", ctrl(KeyEvent.KEYCODE_G), ctrl(KeyEvent.KEYCODE_G, shift = true)),
+    AGENT("AI panel", ctrl(KeyEvent.KEYCODE_GRAVE));
 
     val usual: List<Chord> = usual.toList()
     /** Commands for windows with room beside the text. */

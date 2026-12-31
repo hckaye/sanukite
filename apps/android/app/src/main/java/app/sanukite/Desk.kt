@@ -23,7 +23,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class Panel { CLOSED, NOTES, OPEN, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
+enum class Panel { CLOSED, NOTES, OPEN, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, AGENT, AI, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
 enum class Mode(private val label: String) {
     LIVE("Live preview"), RAW("Source"), SPLIT("Split view"), READ("Reading view");
     val title get() = tr(label)
@@ -68,6 +68,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private val prefs = app.getSharedPreferences("desk", 0)
     val preferences = EditorPreferences(prefs)
+    /** The conversation of the AI panel. */
+    internal val agent = AgentChat(app, prefs, viewModelScope, { vault }) { problem = it.forDisplay() }
     private val folders = Folders(app)
     private val serial = Mutex()
     private val parser = Mutex()
@@ -191,6 +193,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun showCommands(focus: Boolean = false) {
         focusCommands = focus
         panel = Panel.COMMANDS
+    }
+    /** Below the text where a window has room, or else in a sheet. */
+    fun showAgent() {
+        if (wide) {
+            closePanel()
+            focused = false
+            agent.shown = true
+        } else panel = Panel.AGENT
     }
     fun showNotes(search: Boolean, term: String? = null) {
         if (term != null) loadPage(term, SearchPage.first)
@@ -363,6 +373,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         start()
     }
     override fun onCleared() {
+        agent.leave()
         BackgroundSync.unregister(this)
         super.onCleared()
     }
@@ -1423,14 +1434,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         // Links in other notes change only after each proposal is approved.
         val suggested = renamed.optJSONArray("proposals")?.objects()?.map(::Proposal).orEmpty()
         val skipped = renamed.optJSONArray("skipped")?.length() ?: 0
-        if (suggested.isNotEmpty()) {
-            reviewHistory = false
-            reviewItems = suggested
-            reviewSelected = emptySet()
-            reviewStatus = emptyMap()
-            reviewDone = emptySet()
-            panel = Panel.REVIEW
-        }
+        if (suggested.isNotEmpty()) offer(suggested)
         if (undoable && base?.version?.isEmpty() != true) inform(when (val parent = Entry(to).parent) {
             Entry(from).parent -> tr("Renamed to {0}.", Entry(to, folder).title)
             "" -> tr("Moved to the top of the vault.")
@@ -1572,6 +1576,35 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val id = checkNotNull(lastApproved)
         show(io { it.obj("undo", "id" to id).note() })
         lastApproved = null
+    }
+    /** Puts new changes before the person. Nothing is written until they are approved. */
+    private fun offer(changes: List<Proposal>) {
+        reviewHistory = false
+        reviewItems = changes
+        reviewSelected = emptySet()
+        reviewStatus = emptyMap()
+        reviewDone = emptySet()
+        countChanges()
+        panel = Panel.REVIEW
+    }
+    /** Shows what the last answer of the AI panel would make of the text that is selected. */
+    fun compareAnswer() = transition {
+        val id = checkNotNull(agent.finished) { tr("Only the latest response is available.") }
+        val base = note
+        val start = minOf(cursor, cursorEnd)
+        val end = maxOf(cursor, cursorEnd)
+        check(base.version.isNotEmpty() && start in 0 until end && end <= base.text.length) { tr("Select the text to replace.") }
+        val change = Proposal(io {
+            it.obj("agentPropose", "id" to id, "path" to base.path, "version" to base.version,
+                "start" to utf8Index(base.text, start), "end" to utf8Index(base.text, end))
+        })
+        offer(listOf(change))
+        reviewSelected = setOf(change.id)
+    }
+    /** Shows the files of the last answer as changes. */
+    fun reviewAnswerFiles() = transition {
+        val id = checkNotNull(agent.finished) { tr("Only the latest response is available.") }
+        offer(io { it.list("agentPropose", "id" to id, "files" to true).objects().map(::Proposal) })
     }
     fun openReview(history: Boolean) = transition {
         val items = io { it.proposals(history) }
@@ -1805,6 +1838,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun switch(next: Bridge, first: String? = null) {
         check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         if (ready) { persist(); saveTabs() }
+        agent.leave()
         news = null
         syncing?.cancel()
         syncAgain = false

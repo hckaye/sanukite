@@ -23,6 +23,10 @@ struct WindowState: ViewModifier {
     }
     private func turnSidebar() {
         guard let sidebar else { return }
+        if desk.cover == .sidebar {
+            desk.cover = nil
+            return
+        }
         let hidden = sidebarHidden
         desk.focusMode = false
         sidebar.wrappedValue = hidden ? .all : .detailOnly
@@ -212,9 +216,12 @@ struct PaperStage: View {
             HSplitView {
                 text.frame(minWidth: 190)
                 if split { preview.frame(minWidth: 190) }
-            }.frame(minHeight: 180)
+            }
+            .frame(minHeight: 180)
+            .overlay(alignment: .bottom) { news }
             if assistant.isOpen {
                 Assistant(desk: desk, panel: assistant)
+                    .modifier(EscapeToText(desk: desk))
                     .frame(height: desk.focusMode ? 0 : nil)
                     .clipped().accessibilityHidden(desk.focusMode)
                     .allowsHitTesting(!desk.focusMode)
@@ -230,13 +237,16 @@ struct PaperStage: View {
                     preview
                 }
             }
+            .overlay(alignment: .bottom) { news }
             if assistant.isOpen && !compact && !desk.focusMode {
                 Divider()
-                Assistant(desk: desk, panel: assistant).frame(maxHeight: 340)
+                Assistant(desk: desk, panel: assistant).modifier(EscapeToText(desk: desk)).frame(maxHeight: 340)
             }
         }
         #endif
     }
+    // An open panel shows it itself.
+    @ViewBuilder private var news: some View { if desk.panel == nil { PassingNews(desk: desk) } }
     private var preview: some View {
         Editor(desk: desk, preview: true, reading: desk.reading).modifier(FitTables(desk: desk))
     }

@@ -23,6 +23,11 @@ private final class NoteTextView: NSTextView {
     /// Without wrapping, a long line goes on to the right, and the view scrolls there.
     var wraps = true { didSet { if wraps != oldValue { fitLines() } } }
 
+    /// Escape goes back one step. A text that is only read hears of the key here.
+    var escape: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) {
+        escape?()
+    }
     override func becomeFirstResponder() -> Bool {
         let taken = super.becomeFirstResponder()
         if taken { focusMoved?() }
@@ -179,6 +184,7 @@ struct Editor: NSViewRepresentable {
             editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
         }
         editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
+        editor.escape = { [weak coordinator = context.coordinator] in coordinator?.stepBack() }
         editor.showMatch = { [weak coordinator = context.coordinator] in coordinator?.hold.hold($0, .show) }
         editor.isRichText = false
         editor.isEditable = !preview && reading == nil
@@ -210,7 +216,8 @@ struct Editor: NSViewRepresentable {
         context.coordinator.hold.page = editor
         (editor.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = context.coordinator.glyphs
         editor.textLayoutManager?.delegate = context.coordinator.glyphs
-        if !preview {
+        if preview { desk.scrolling.preview = context.coordinator }
+        else {
             desk.editor?.capture()
             if reading != nil { desk.reader = context.coordinator }
             else {
@@ -223,6 +230,7 @@ struct Editor: NSViewRepresentable {
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
         coordinator.capture()
         coordinator.scrollTask?.cancel()
+        coordinator.moveTask?.cancel()
         coordinator.hold.release()
         coordinator.view?.delegate = nil
         NotificationCenter.default.removeObserver(coordinator)
@@ -283,6 +291,8 @@ struct Editor: NSViewRepresentable {
         c.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
         if view.isEditable != editable { view.isEditable = editable }
+        // Looks that are on their way with the last key come without a page of plain text before them.
+        if !fresh && !arranged && c.mode == .live && desk.mode == .live && !desk.looksReady && c.typography == preferences.typography { return }
         if fresh || arranged || c.lastPaint != desk.paint || desk.mode != c.mode || c.typography != preferences.typography {
             c.typography = preferences.typography
             c.lastPaint = desk.paint
@@ -308,6 +318,7 @@ struct Editor: NSViewRepresentable {
         let glyphs = GlyphParagraphs()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
+        var moveTask: Task<Void, Never>?
         let hold = PageHold()
         private var revealed = LiveReveal.nothing
         private var revealTask: Task<Void, Never>?
@@ -352,6 +363,11 @@ struct Editor: NSViewRepresentable {
         }
         // The keys of the open link candidates. Otherwise the text view handles them itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSStandardKeyBindingResponding.cancelOperation(_:)), !textView.hasMarkedText(),
+               !desk.canChoose(at: textView.selectedRange()) {
+                stepBack()
+                return true
+            }
             guard !applying, document == desk.document, desk.editor === self, desk.editable,
                   !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
             let caret = textView.selectedRange()
@@ -389,6 +405,7 @@ struct Editor: NSViewRepresentable {
             if below >= 0, below < before { Task { [weak self] in self?.hold.followCaret() } }
         }
         @objc func scrolled(_ notification: Notification) {
+            pageMoved()
             guard let view, !applying else { return }
             if !preview && desk.editor === self {
                 desk.scroll = view.visibleRect.minY
@@ -539,6 +556,17 @@ struct Editor: NSViewRepresentable {
             buffer.capture(desk, in: storage, marked: false)
             return true
         }
+        /// The search bar closes first, also when the keyboard is in the text.
+        func stepBack() {
+            guard let view, view.enclosingScrollView?.isFindBarVisible == true else {
+                desk.stepBack()
+                return
+            }
+            let command = NSMenuItem()
+            command.tag = Int(NSTextFinder.Action.hideFindInterface.rawValue)
+            NSApp.sendAction(NSSelectorFromString("performTextFinderAction:"), to: view, from: command)
+            focus()
+        }
         func find(replace: Bool) { search(replace ? .showReplaceInterface : .showFindInterface) }
         func findMatch(_ step: Int) { search(step > 0 ? .nextMatch : .previousMatch) }
         private func search(_ action: NSTextFinder.Action) {
@@ -587,7 +615,7 @@ struct Editor: NSViewRepresentable {
         }
         private func showMarks() {
             guard let view, let storage = view.textStorage, !applying, !view.hasMarkedText(), !desk.composing,
-                  document == desk.document, desk.annotationsReady, let next = reveal(), next != revealed else { return }
+                  document == desk.document, desk.looksReady, let next = reveal(), next != revealed else { return }
             let all = NSRange(location: 0, length: storage.length)
             let parts = [NSIntersectionRange(revealed.lines, all), next.lines].map(painted.clip)
             revealed = next
@@ -604,7 +632,7 @@ struct Editor: NSViewRepresentable {
         }
         func decorate(force: Bool = true, keepingCaret: Bool? = nil) {
             guard let view, !view.hasMarkedText(), let storage = view.textStorage, document == desk.document,
-                  force || desk.annotationsReady || desk.mode == .source else { return }
+                  force || desk.looksReady || desk.mode == .source else { return }
             let target = painted.update(text: storage.mutableString, force: force) {
                 let rect = view.visibleRect
                 return (view.characterIndexForInsertion(at: NSPoint(x: rect.minX, y: rect.minY)),
@@ -612,11 +640,28 @@ struct Editor: NSViewRepresentable {
             }
             guard let window = target else { return }
             revealed = reveal() ?? .nothing
+            defer { pageMoved() }
             hold.keep(withCaret: keepingCaret ?? (mode != .read && reading == nil)) { paint(window, in: storage) }
+        }
+        /// The looks follow the typing: only the lines that an edit changed are painted.
+        func restyle(_ change: LookChange?) {
+            guard let view, let storage = view.textStorage, !applying, !preview, reading == nil, mode == .live, desk.mode == .live,
+                  document == desk.document, desk.looksReady, !view.hasMarkedText() else { return }
+            applying = true
+            defer { applying = false }
+            let next = reveal() ?? .nothing
+            guard lastPaint == desk.paint, let change,
+                  let parts = painted.parts(of: change, besides: [revealed.lines, next.lines], in: storage.mutableString) else {
+                lastPaint = desk.paint
+                decorate()
+                return
+            }
+            revealed = next
+            hold.keep(withCaret: true) { for part in parts { paint(part, in: storage) } }
         }
         private func paint(_ window: NSRange, in storage: NSTextStorage) {
             guard let view else { return }
-            let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
+            let markdown = mode != .source && desk.looksReady ? (reading?.markdown ?? desk.structure) : nil
             // A block is drawn, or shows its source, as a whole.
             let window = mode == .live ? markdown?.whole(window, in: storage.mutableString) ?? window : window
             // A page whose long lines do not wrap has no width. What is drawn then takes that of the window.
@@ -632,7 +677,8 @@ struct Editor: NSViewRepresentable {
                                          picture: { [desk] in desk.picture($0, room: $1) },
                                          note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) })
             self.plain = plain
-            view.typingAttributes = plain
+            // While somebody types, this comes with every key and seldom changes.
+            if !(view.typingAttributes as NSDictionary).isEqual(plain as NSDictionary) { view.typingAttributes = plain }
         }
     }
 }

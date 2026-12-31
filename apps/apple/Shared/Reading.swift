@@ -8,6 +8,8 @@ import AppKit
 extension NSAttributedString.Key {
     /// The character to draw in place of one character of the source.
     static let glyph = NSAttributedString.Key("app.sanukite.glyph")
+    /// Words that are marked as with a pen.
+    static let marked = NSAttributedString.Key("app.sanukite.marked")
 }
 
 /// Shows a bullet, a check box, a formula or a picture in place of its Markdown. The text storage keeps the source,
@@ -15,6 +17,10 @@ extension NSAttributedString.Key {
 final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
     func textContentStorage(_ textContentStorage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         guard let source = textContentStorage.textStorage, NSMaxRange(range) <= source.length else { return nil }
+        return Self.shown(source, in: range).map { NSTextParagraph(attributedString: $0) }
+    }
+    /// A part of the text as it is drawn, or nil where that is the source itself.
+    static func shown(_ source: NSAttributedString, in range: NSRange) -> NSMutableAttributedString? {
         var changes: [(NSRange, String)] = []
         source.enumerateAttribute(.glyph, in: range) { value, place, _ in
             if let value = value as? String, place.length == value.utf16.count { changes.append((place, value)) }
@@ -51,7 +57,7 @@ final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
             shown.replaceCharacters(in: place, with: "\u{FFFC}")
             shown.addAttribute(.attachment, value: drawing.attachment, range: place)
         }
-        return NSTextParagraph(attributedString: shown)
+        return shown
     }
 }
 
@@ -67,15 +73,16 @@ enum CodeColors {
         "code-removed": pair(0xB3261E, 0xFF9D94),
     ]
     static let teal = pair(0x0B6B5E, 0x7ED9C8)
-    static func pair(_ light: Int, _ dark: Int) -> NoteColor {
-        func color(_ value: Int) -> NoteColor {
-            NoteColor(red: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
-                      blue: CGFloat(value & 255) / 255, alpha: 1)
+    static func pair(_ light: Int, _ dark: Int, opacity: (light: CGFloat, dark: CGFloat) = (1, 1)) -> NoteColor {
+        func color(dark isDark: Bool) -> NoteColor {
+            let value = isDark ? dark : light
+            return NoteColor(red: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
+                             blue: CGFloat(value & 255) / 255, alpha: isDark ? opacity.dark : opacity.light)
         }
         #if os(iOS)
-        return UIColor { color($0.userInterfaceStyle == .dark ? dark : light) }
+        return UIColor { color(dark: $0.userInterfaceStyle == .dark) }
         #else
-        return NSColor(name: nil) { color($0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light) }
+        return NSColor(name: nil) { color(dark: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua) }
         #endif
     }
 }
@@ -245,6 +252,42 @@ enum CodeColors {
         return (edges, cells)
     }
 
+    /// The properties of a note are no code: their names stand back, and a thin line below ends them. Returns the
+    /// place of that line.
+    static func properties(_ whole: NSRange, names: [NSRange], in window: NSRange, storage: NSTextStorage,
+                           clear: [NSAttributedString.Key: Any]) -> NSRange? {
+        for name in names { storage.addAttribute(.foregroundColor, value: Look.muted, range: name) }
+        let text = storage.mutableString
+        let first = text.paragraphRange(for: NSRange(location: whole.location, length: 0))
+        let last = text.paragraphRange(for: NSRange(location: NSMaxRange(whole) - 1, length: 0))
+        guard first.location < last.location else { return nil }
+        if NSIntersectionRange(window, first).length == first.length {
+            storage.addAttributes(clear, range: first)
+            let thin = NSMutableParagraphStyle()
+            thin.maximumLineHeight = 1
+            storage.addAttribute(.paragraphStyle, value: thin, range: first)
+        }
+        let line = NSIntersectionRange(last, whole)
+        return line.length > 1 && NSIntersectionRange(window, line).length == line.length ? line : nil
+    }
+
+    /// The text of another note stands a little to the right, on a ground of its own.
+    static let inset: CGFloat = 14, outset: CGFloat = 8
+    static func embed(_ range: NSRange, in storage: NSTextStorage, accent: NoteColor) {
+        var styles: [(NSParagraphStyle, NSRange)] = [], bare: [NSRange] = []
+        storage.enumerateAttribute(.paragraphStyle, in: range) { value, place, _ in
+            let style = NSMutableParagraphStyle()
+            if let value = value as? NSParagraphStyle { style.setParagraphStyle(value) }
+            style.firstLineHeadIndent += inset
+            style.headIndent += inset
+            if style.tailIndent == 0 { style.tailIndent = -outset }
+            styles.append((style, place))
+        }
+        storage.enumerateAttribute(.backgroundColor, in: range) { value, place, _ in if value == nil { bare.append(place) } }
+        for (style, place) in styles { storage.addAttribute(.paragraphStyle, value: style, range: place) }
+        for place in bare { storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.09), range: place) }
+    }
+
     private static func embolden(_ storage: NSTextStorage, _ range: NSRange) {
         storage.enumerateAttribute(.font, in: range) { value, place, _ in
             guard let font = value as? NoteFont, font.pointSize > 1 else { return }
@@ -281,7 +324,7 @@ extension Desk {
     func pageColour(dark: Bool) {
         formulas.changed = { [weak self] in self?.redrawFormulas() }
         pictures.changed = { [weak self] in
-            guard let self, self.draws, self.structure.hasPictures else { return }
+            guard let self, self.draws, self.structure.hasPictures || self.showsNotes else { return }
             self.paint += 1
         }
         embeds.changed = { [weak self] in
@@ -293,11 +336,13 @@ extension Desk {
         redrawFormulas()
     }
     private func redrawFormulas() {
-        if draws, !structure.math.isEmpty { paint += 1 }
+        if draws, !structure.math.isEmpty || showsNotes { paint += 1 }
     }
+    /// Other notes on the page have formulas and pictures too.
+    private var showsNotes: Bool { reading != nil || embeds.shows }
     func widthChanged() {
         guard draws, !structure.tables.isEmpty || !structure.blocks.isEmpty || !structure.math.isEmpty || structure.hasPictures
-                || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
+                || structure.properties != nil || showsNotes || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
         paint += 1
     }
 }

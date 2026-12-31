@@ -8,7 +8,7 @@ import AppKit
 /// A part of the source that live preview draws while the caret is not in it.
 struct LiveBlock: Equatable {
     /// The place in the list of the parser.
-    enum Kind: Equatable { case table(Int), formula(Int), picture(Int), note(Int) }
+    enum Kind: Equatable { case table(Int), formula(Int), picture(Int), note(Int), properties }
     let kind: Kind
     let start, end: Int
     /// Nothing else stands on its lines, so the caret opens it from everywhere on them.
@@ -38,6 +38,9 @@ extension Markdown {
         for (index, table) in tables.enumerated()
         where !table.align.isEmpty && table.rows.count * table.align.count <= Self.largestTable && table.end <= text.length {
             found.append(LiveBlock(kind: .table(index), start: table.start, end: table.end, alone: true))
+        }
+        if let properties, NSMaxRange(properties) <= text.length {
+            found.append(LiveBlock(kind: .properties, start: properties.location, end: NSMaxRange(properties), alone: true))
         }
         let grids = tables
         func inTable(_ place: Int) -> Bool {
@@ -182,7 +185,7 @@ final class LineDrawing: NSObject {
         self.size = size
         self.zoom = zoom
         super.init()
-        let label = pieces.map(\.text.string).joined(separator: " ")
+        let label = pieces.map { Self.spoken($0.text) }.joined(separator: " ")
         #if os(iOS)
         attachment.image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
         attachment.isAccessibilityElement = true
@@ -195,6 +198,14 @@ final class LineDrawing: NSObject {
         attachment.bounds = CGRect(origin: .zero, size: size)
     }
 
+    /// The words that can be seen. The signs of the source are smaller than any letter.
+    private static func spoken(_ text: NSAttributedString) -> String {
+        var words = ""
+        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, place, _ in
+            if (value as? NoteFont)?.pointSize ?? 17 >= 1 { words += (text.string as NSString).substring(with: place) }
+        }
+        return words
+    }
     static func height(of text: NSAttributedString, width: CGFloat) -> CGFloat {
         text.boundingRect(with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
                           options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height.rounded(.up)
@@ -274,6 +285,7 @@ extension ReadingLayout {
                 style.lineSpacing = base.lineSpacing
                 style.alignment = table.align[column] == "right" ? .right : table.align[column] == "center" ? .center : .left
                 words.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: words.length))
+                groundMarked(words)
                 cells.append((words, words.length == 0 ? 0 : LineDrawing.height(of: words, width: widths[column] - 2 * padding)))
             }
             let height = (cells.map { $0.1 }.max() ?? 0) + 2 * edge
@@ -288,6 +300,15 @@ extension ReadingLayout {
                   storage: storage, clear: clear)
         }
         return edges.map { $0 * zoom }
+    }
+
+    /// Outside of a page, the text draws the ground of its marked words itself.
+    static func groundMarked(_ words: NSMutableAttributedString) {
+        var places: [NSRange] = []
+        words.enumerateAttribute(.marked, in: NSRange(location: 0, length: words.length)) { value, place, _ in
+            if value != nil { places.append(place) }
+        }
+        for place in places { words.addAttribute(.backgroundColor, value: Look.marker, range: place) }
     }
 
     /// Whether a table or a note is drawn as it would be drawn again. Only blocks that begin a line are left alone,

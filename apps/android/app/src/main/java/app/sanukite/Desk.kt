@@ -1628,6 +1628,22 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    var pdf by mutableStateOf<PdfFile?>(null)
+    /** A note as PDF. The open note is taken with its unsaved text. */
+    fun exportPdf(path: String = note.path) = task {
+        problem = ""
+        val text = source.takeIf { path == note.path }
+        val font = preferences.font
+        pdf = io { db -> db.exportPdf(path, text, font, app.cacheDir) { preview(db.attachment(it), 2400) } }
+    }
+    fun savePdf(made: PdfFile, uri: Uri) = task {
+        withContext(Dispatchers.IO) {
+            val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException(tr("Export incomplete. Check {0}.", made.name))
+            output.use { to -> made.file.inputStream().use { it.copyTo(to) } }
+        }
+        pdf = null
+        android.widget.Toast.makeText(app, tr("Exported to {0}", made.name), android.widget.Toast.LENGTH_LONG).show()
+    }
     fun export(uri: Uri) = transition {
         exporting = true
         try {

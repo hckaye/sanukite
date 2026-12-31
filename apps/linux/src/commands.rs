@@ -28,6 +28,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("close-tab", "Close tab", "<Ctrl>w"),
     ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
     ("vault", "Open folder", "<Ctrl><Shift>o"),
+    ("export-pdf", "Export as PDF…", ""),
     ("export-vault", "Export vault…", ""),
     ("rename", "Rename or move a note", "F2"),
     ("delete", "Delete", ""),
@@ -537,6 +538,129 @@ impl Ui {
         }
     }
 
+    fn show_exporting(&self) {
+        clear(&self.export_status);
+        self.export_status.set_visible(true);
+        let spinner = gtk::Spinner::new();
+        spinner.start();
+        self.export_status.append(&spinner);
+        self.export_status.append(&caption(t("Exporting…")));
+    }
+    /// Says what was written. A click opens it.
+    fn show_exported(&self, summary: &str, file: PathBuf) {
+        clear(&self.export_status);
+        // Children of a hidden box would not make the bar wider.
+        self.export_status.set_visible(true);
+        let show = button("", summary);
+        let label = caption(summary);
+        label.set_max_width_chars(40);
+        // An ellipsized label gives way to nothing, so a short one stays whole.
+        let long = summary.chars().count() > 40;
+        label.set_width_chars(if long { 40 } else { -1 });
+        label.set_ellipsize(if long {
+            gtk::pango::EllipsizeMode::Middle
+        } else {
+            gtk::pango::EllipsizeMode::None
+        });
+        show.set_child(Some(&label));
+        let view = self.clone();
+        show.connect_clicked(move |_| view.show_folder(&file));
+        let close = button("×", t("Close"));
+        let status = self.export_status.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(status) = status.upgrade() {
+                status.set_visible(false);
+                clear(&status);
+            }
+        });
+        self.export_status.append(&show);
+        self.export_status.append(&close);
+    }
+
+    /// Writes the note as a PDF. Without a path it is the open one, with its unsaved text.
+    pub(crate) async fn export_pdf(&self, path: Option<String>) -> Result<()> {
+        ensure!(!self.exporting.get(), t("Export in progress."));
+        let open = self.page.borrow().path.clone();
+        let path = path.unwrap_or_else(|| open.clone());
+        let mut request = json!({"path": path});
+        if path == open {
+            request["text"] = json!(self.contents());
+        }
+        if gtk::PaperSize::new(None).name() == "na_letter" {
+            request["paper"] = json!("letter");
+        }
+        // The names that stand for a font of the system are no fonts to look for.
+        let (body, code) = self.preferences.borrow().families();
+        if body != "Sans" {
+            request["font"] = json!(body);
+        }
+        if code != "Monospace" {
+            request["codeFont"] = json!(code);
+        }
+        self.exporting.set(true);
+        self.show_exporting();
+        let made = self.make_pdf(request).await;
+        self.exporting.set(false);
+        self.export_status.set_visible(false);
+        clear(&self.export_status);
+        let (pdf, reply) = made?;
+        let chooser = gtk::FileChooserNative::new(
+            Some(t("Export as PDF…")),
+            Some(&self.win),
+            gtk::FileChooserAction::Save,
+            Some(t("Export")),
+            Some(t("Cancel")),
+        );
+        chooser.set_current_name(reply["name"].as_str().unwrap_or("note.pdf"));
+        if chooser.run_future().await != gtk::ResponseType::Accept {
+            return Ok(());
+        }
+        let file = chooser
+            .file()
+            .and_then(|file| file.path())
+            .context(t("Invalid path."))?;
+        let target = file.clone();
+        gio::spawn_blocking(move || std::fs::write(target, pdf))
+            .await
+            .map_err(|_| anyhow::anyhow!(t("Core process stopped.")))??;
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        self.show_exported(&tr!("Exported to {0}", name), file.clone());
+        let missing: Vec<_> = reply["missing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !missing.is_empty() {
+            self.report(&tr!("Not in the PDF: {0}", missing.join(", ")));
+        } else if reply["unknown"].as_str().is_some_and(|c| !c.is_empty()) {
+            self.report(t("No font on this device has some of the characters."));
+        }
+        Ok(())
+    }
+    async fn make_pdf(&self, mut request: Value) -> Result<(Vec<u8>, Value)> {
+        let engine = base64::engine::general_purpose::STANDARD;
+        let mut reply = self.call("exportPdf", request.clone()).await?;
+        // The core knows the usual formats. GTK reads the others with the loaders of the system.
+        let mut pictures = vec![];
+        let missing = reply["missing"].as_array().cloned().unwrap_or_default();
+        for target in missing {
+            let Ok(data) = self.call("image", json!({"path": target})).await else {
+                continue;
+            };
+            let png = gio::spawn_blocking(move || crate::presentation::png(data)).await;
+            if let Ok(Some(png)) = png {
+                pictures.push(json!({"target": target, "base64": engine.encode(png)}));
+            }
+        }
+        if !pictures.is_empty() {
+            request["pictures"] = json!(pictures);
+            reply = self.call("exportPdf", request).await?;
+        }
+        let pdf = engine.decode(reply["pdf"].as_str().unwrap_or_default())?;
+        Ok((pdf, reply))
+    }
+
     async fn export_vault(&self) -> Result<()> {
         ensure!(!self.exporting.get(), t("Export in progress."));
         let Some(directory) = self
@@ -551,12 +675,7 @@ impl Ui {
         }
         let root = self.root();
         self.exporting.set(true);
-        clear(&self.export_status);
-        let spinner = gtk::Spinner::new();
-        spinner.start();
-        self.export_status.append(&spinner);
-        self.export_status.append(&caption(t("Exporting…")));
-        self.export_status.set_visible(true);
+        self.show_exporting();
         // The chooser and saves use the editor gate. The copy runs after it is released.
         self.spawn(move |ui| async move {
             let reply = Self::call_at(&root, "exportVault", args).await;
@@ -570,24 +689,7 @@ impl Ui {
                 result["files"],
                 folder.display()
             );
-            let show = button("", &summary);
-            let label = caption(&summary);
-            label.set_max_width_chars(40);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            show.set_child(Some(&label));
-            let view = ui.clone();
-            show.connect_clicked(move |_| view.show_folder(&folder));
-            let close = button("×", t("Close"));
-            let status = ui.export_status.downgrade();
-            close.connect_clicked(move |_| {
-                if let Some(status) = status.upgrade() {
-                    status.set_visible(false);
-                    clear(&status);
-                }
-            });
-            ui.export_status.append(&show);
-            ui.export_status.append(&close);
-            ui.export_status.set_visible(true);
+            ui.show_exported(&summary, folder);
             Ok(())
         });
         Ok(())
@@ -673,6 +775,7 @@ impl Ui {
                 self.close.set(true);
                 self.win.close();
             }
+            "export-pdf" => self.export_pdf(None).await?,
             "export-vault" => self.export_vault().await?,
             "vault" | "synced-folder" => {
                 if let Some(path) = self.choose(true).await {

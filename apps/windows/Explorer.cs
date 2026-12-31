@@ -312,6 +312,7 @@ public sealed partial class Workspace
                 {
                     Command(BookmarkLabel(row.Path), bookmarks.Contains(row.Path) ? "\uE735" : "\uE734", () => ToggleBookmark(row.Path));
                     Command(Tr("Duplicate"), "\uE8C8", () => Duplicate(row.Path));
+                    Command(Tr("Export as PDF…"), "\uEA90", () => ExportPdf(row.Path));
                 }
                 Command(Tr("Copy link"), "\uE71B", () => CopyText(LinkFor(row)));
             }

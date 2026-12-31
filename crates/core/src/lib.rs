@@ -16,6 +16,7 @@ mod isolate;
 mod login;
 pub mod markdown;
 mod math;
+mod pdf;
 mod sync;
 mod vault;
 pub use commands::evaluate;
@@ -130,6 +131,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         "index" | "backlinks" | "linkedMentions" | "mentions" | "noteEmbeds" | "resolve"
         | "newLinkPath" | "search" | "searchPage" | "aliases" | "renamePreview"
         | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
+        "exportPdf" => v.export_pdf(r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),
         _ => v.local_ops(op, r),

@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.graphics.Bitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -55,6 +56,22 @@ class LocalTest {
         assertEquals("追記", today().text)
         db.noteOptions(NoteOptions())
         assertEquals(body, today().text)
+    }
+
+    @Test fun aNoteBecomesAPdfWithThePicturesThatOnlyAndroidReads() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Bridge(context, "pdf-" + UUID.randomUUID())
+        val asked = mutableListOf<String>()
+        val pdf = db.exportPdf("", "# 旅の記録\n\n本文 ${'$'}x^2${'$'}\n\n![[写真.heic]]\n\n![[ない.png]]\n", "", context.cacheDir) {
+            asked += it
+            if (it == "写真.heic") Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888) else null
+        }
+        assertEquals("旅の記録.pdf", pdf.name)
+        assertEquals(1, pdf.pages)
+        assertEquals("", pdf.unknown)
+        assertEquals(setOf("写真.heic", "ない.png"), asked.toSet())
+        assertEquals(listOf("ない.png"), pdf.missing)
+        assertEquals("%PDF-", String(pdf.file.readBytes(), 0, 5, Charsets.US_ASCII))
     }
 
     @Test fun onlyLocalMarkdownNamesCanStartANoteFromALink() {

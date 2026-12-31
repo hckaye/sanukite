@@ -71,6 +71,7 @@ struct WorkspaceCommands: Commands {
                 Button(tr("Save")) {
                     if desk?.panel == .app { desk?.saveSource() } else { desk?.checkpoint() }
                 }.keyboardShortcut("s")
+                Button(tr("Export as PDF…")) { desk?.exportPdf() }
             }.disabled(desk == nil)
         }
         CommandGroup(before: .sidebar) {
@@ -616,6 +617,8 @@ struct Panels: View {
         case .tags: TagBrowser(desk: desk)
         case .graph: GraphView(desk: desk)
         case .properties: PropertyListView(desk: desk)
+        case .pdf:
+            if let pdf = desk.pdf { PdfReady(desk: desk, pdf: pdf) } else { ProgressView(tr("Exporting…")).padding(40) }
         case .noteOptions: NoteOptionsView(desk: desk).id(desk.panelSession)
         case .bookmarks, .templates: NotePicker(desk: desk, panel: panel)
         case .outline: Outline(desk: desk)

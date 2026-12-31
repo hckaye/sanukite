@@ -259,9 +259,18 @@ impl Presentation {
     }
     fn quote(&mut self, offsets: &Offsets<'_>, span: &markdown::Span, depth: usize) {
         let text = &offsets.text[span.start..span.end];
+        // A quote inside a quote begins after the marks of the outer one. The line takes its
+        // margin from its first character.
+        let line = offsets.text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+        let marks = &offsets.text[line..span.start];
+        let first = if marks.trim_matches([' ', '\t', '>']).is_empty() {
+            line
+        } else {
+            span.start
+        };
         self.frames.push(Style {
             tag: QUOTES[(depth - 1).min(QUOTES.len() - 1)],
-            start: offsets.at(span.start),
+            start: offsets.at(first),
             end: offsets.at(span.start + text.trim_end().len()),
         });
         if depth > 1 {
@@ -1443,7 +1452,7 @@ mod tests {
         assert_eq!(marks.len(), 4);
         let frames: Vec<_> = view.frames.iter().map(|s| (s.tag, text(s))).collect();
         assert_eq!(frames[0], ("quote1", "> 一\n> > 二\n続き".to_owned()));
-        assert_eq!(frames[1].0, "quote2");
+        assert_eq!(frames[1], ("quote2", "> > 二\n続き".to_owned()));
         let block = "```rust\nlet a = 1;\n```".to_owned();
         assert!(frames.contains(&("block", block.clone())));
         assert!(

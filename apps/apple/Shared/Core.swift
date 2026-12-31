@@ -38,10 +38,10 @@ struct Version: Decodable, Identifiable {
     let choices: [String]?
     /// When a version of the history was replaced. Versions of earlier releases have no time.
     let until: Double?
-    let compare: Comparison?
+    let compare: ConflictComparison?
 }
 /// What differs between the two versions of a conflict. The core words all of it.
-struct Comparison: Decodable {
+struct ConflictComparison: Decodable {
     struct Row: Decodable { let kind, text: String }
     let summary, legend: String
     let rows: [Row]

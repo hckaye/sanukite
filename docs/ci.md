@@ -18,6 +18,8 @@
 
 [単体 Server の手順](server-run.md#ソースからビルド)は [GitHub のホストランナー](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)と [Rust のホスト対応ターゲット](https://doc.rust-lang.org/rustc/platform-support.html)を使用する。対象は `windows-2025`、`windows-11-arm`、`ubuntu-24.04`、`ubuntu-24.04-arm`、`macos-26-intel`、`macos-26`。アーカイブと SHA-256 の生成はランナー内で行い、バイナリをアップロードしない。
 
+**Rust and desktop** を手動で起動するときに `only` でランナーを選ぶと、そのランナーのジョブだけを実行する。
+
 Android と Apple は独立して実行する。片方の OS だけを修正した場合、もう片方のビルドと試験は中断しない。共通コアと同期試験スクリプトの変更は両方で確認する。
 
 5 OS で同じ [箇条書きコマンド](../plugins/markdown-list/main.js) を試す。日本語と絵文字を含む見出しを選択範囲から外し、香川と讃岐の 2 行だけが変わったことを末尾の改行まで照合する。PC は [外部拡張の試験](../scripts/test-plugins.ps1) で許可後の初回呼び出しを計測し、権限を取り消すと再実行と提案の承認を拒否することも確認する。Android と iOS は同梱版の初回呼び出しを計測し、承認と取り消しまで確認する。ログで `Sanukite markdown-list` を検索すると所要時間が分かる。PC は CLI と隔離プロセスの起動を含み、モバイルはアプリ内からの呼び出しを測る。いずれも計測は提案が返るまでで、描画とユーザーの操作を含まない。

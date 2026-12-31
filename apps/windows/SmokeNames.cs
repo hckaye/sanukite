@@ -457,6 +457,17 @@ public sealed partial class Workspace
         FileList.UpdateLayout();
         var folderItem = (ListViewItem)FileList.ContainerFromItem(directory);
         await Until(() => Task.FromResult(folderItem.IsLoaded && folderItem.ActualWidth > 0), "folder row");
+        var noteItem = (ListViewItem)FileList.ContainerFromItem(row);
+        check(FrameworkElementAutomationPeer.CreatePeerForElement(folderItem).GetLevel() == 1 &&
+            FrameworkElementAutomationPeer.CreatePeerForElement(noteItem).GetLevel() == 2 &&
+            directory.ToString().EndsWith("開いたフォルダー") && (directory with { Closed = true }).ToString().EndsWith("閉じたフォルダー"),
+            "The list tells how deep a row stands and whether a folder is open");
+        var small = new FrameworkElement[] { Rail, NoteTools, EditingTools, StatusBar }.SelectMany(Inside)
+            .OfType<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>()
+            .Where(button => button is Button or CheckBox && button.ActualWidth > 0 && (button.ActualWidth < 32 || button.ActualHeight < 32))
+            .Select(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button)).ToArray();
+        check(small.Length == 0 && folderItem.ActualHeight >= 32 && noteItem.ActualHeight >= 32,
+            "Every button and every row is large enough to hit" + (small.Length == 0 ? "" : ", except " + string.Join(", ", small)));
         folderItem.Focus(FocusState.Keyboard);
         FrameworkElementAutomationPeer.CreatePeerForElement(folderItem).ShowContextMenu();
         Microsoft.UI.Xaml.Controls.Primitives.Popup? menu = null;

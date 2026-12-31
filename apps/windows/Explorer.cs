@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -102,6 +103,8 @@ public sealed partial class Workspace
         {
             var item = e.ItemContainer;
             item.AllowDrop = !e.InRecycleQueue && e.Item is Row { IsFolder: true };
+            // The name of the row says whether a folder is open. How deep it stands is seen by its margin only.
+            if (!e.InRecycleQueue && e.Item is Row row) AutomationProperties.SetLevel(item, row.Depth + 1);
             if (dropHighlight != null && item.ContentTemplateRoot == dropHighlight) HighlightDrop(null);
         };
         FileList.AddHandler(PointerPressedEvent, new PointerEventHandler((_, e) =>

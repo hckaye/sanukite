@@ -207,22 +207,22 @@ public sealed partial class Workspace
             bool shown = node.Path == current?.Path;
             var dot = new Ellipse { Width = size, Height = size, Fill = node.Path == anchor || shown ? accent : muted };
             // A ring marks the open note, not only a colour.
-            var button = new Button { Width = 30, Height = 30, Content = dot, Padding = new(0), Background = Themed("CanvasBrush"),
-                CornerRadius = new(15), BorderBrush = accent, BorderThickness = new(shown ? 2 : 0) };
+            var button = new Button { Width = 32, Height = 32, Content = dot, Padding = new(0), Background = Themed("CanvasBrush"),
+                CornerRadius = new(16), BorderBrush = accent, BorderThickness = new(shown ? 2 : 0) };
             var label = new Border
             {
                 Child = new TextBlock { Text = node.Label, TextTrimming = TextTrimming.CharacterEllipsis, Width = 104, FontSize = 12,
                     TextAlignment = TextAlignment.Center },
                 IsHitTestVisible = false, Background = Themed("CanvasBrush")
             };
-            var rect = new Rect(pt.X-52,pt.Y+16,104,19);
+            var rect = new Rect(pt.X-52,pt.Y+17,104,19);
             bool show = !used.Any(r => r.Left < rect.Right && rect.Left < r.Right && r.Top < rect.Bottom && rect.Top < r.Bottom);
             if (show) used.Add(rect);
             label.Visibility = Visible(show);
             Canvas.SetLeft(label, rect.X);
             Canvas.SetTop(label, rect.Y);
-            Canvas.SetLeft(button, pt.X-15);
-            Canvas.SetTop(button, pt.Y-15);
+            Canvas.SetLeft(button, pt.X-16);
+            Canvas.SetTop(button, pt.Y-16);
             AutomationProperties.SetName(button, shown ? Tr("{0}, open now", node.Path) : node.Path);
             ToolTipService.SetToolTip(button, node.Path);
             void Highlight(bool active)

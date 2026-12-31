@@ -83,7 +83,7 @@ extension Desk {
         while let last = closed.popLast() {
             guard !tabs.contains(last.path) else { continue }
             tabPositions[last.path] = last
-            go(last.path)
+            go(last.path, atTab: last.tab)
             return
         }
     }

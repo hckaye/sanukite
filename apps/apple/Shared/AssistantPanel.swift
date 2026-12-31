@@ -293,7 +293,7 @@ extension Desk {
         }
     }
     func suggest(_ answer: String) {
-        editor?.capture()
+        takeWord()
         let savedSelection = selection
         transition {
             let text = self.note.text

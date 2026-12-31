@@ -172,7 +172,7 @@ extension Desk {
         return "![[" + result.path + "]]"
     }
     func chooseAttachment(_ way: AttachWay) {
-        editor?.capture()
+        takeWord()
         guard editable, !composing, panel == nil else { return }
         attachWay = way
     }

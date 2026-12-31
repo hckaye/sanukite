@@ -141,6 +141,15 @@ enum InlineAction {
     Cell(Way),
 }
 
+/// A picture, a file or a note that stands in the text.
+struct Named {
+    start: i32,
+    end: i32,
+    name: (i32, i32),
+    /// None for what is never shown in its place, such as a sound.
+    target: Option<String>,
+}
+
 /// A heading as the outline shows it.
 pub(crate) struct Heading {
     pub title: String,
@@ -175,6 +184,10 @@ pub(crate) struct Presentation {
     pub folds: Vec<folds::Fold>,
     // Whole lines that hold nothing but a comment. A reader does not see them.
     pub empty: Vec<(i32, i32)>,
+    // Pictures, files and notes in the text, and the part of the source that names them.
+    embeds: Vec<Named>,
+    // The end of the name of a picture that cannot be shown, and why.
+    pub lost: Vec<(i32, i32, String)>,
     // The length of the text that all of this belongs to.
     length: i32,
     // The colour of the callout whose title comes next.
@@ -228,6 +241,32 @@ impl Presentation {
                     start: link.start,
                     end: link.end,
                 });
+            }
+        }
+        self.styles.sort_by_key(|style| style.start);
+    }
+    /// Puts the name of what cannot be shown in the place of its source. `lost` has the targets
+    /// that were asked for, and why nothing came.
+    fn name_embeds(&mut self, lost: &std::collections::HashMap<String, String>) {
+        self.styles
+            .retain(|style| !matches!(style.tag, "around" | "name"));
+        self.lost.clear();
+        for embed in &self.embeds {
+            let why = embed.target.as_ref().map(|target| lost.get(target));
+            if matches!(why, Some(None)) {
+                continue;
+            }
+            if let Some(why) = why.flatten().filter(|why| !why.is_empty()) {
+                self.lost.push((embed.start, embed.name.1, why.clone()));
+            }
+            for (tag, start, end) in [
+                ("around", embed.start, embed.name.0),
+                ("name", embed.name.0, embed.name.1),
+                ("around", embed.name.1, embed.end),
+            ] {
+                if start < end {
+                    self.styles.push(Style { tag, start, end });
+                }
             }
         }
         self.styles.sort_by_key(|style| style.start);
@@ -318,13 +357,31 @@ impl Presentation {
             .map(|s| s.start..s.end)
             .collect();
         for range in &doc.hidden {
-            let after = blocks.partition_point(|b| b.start <= range.start);
-            if after > 0 && range.end <= blocks[after - 1].end {
+            // One range can hold the mark of a quote and the fence after it.
+            let after = blocks.partition_point(|b| b.start < range.end);
+            if after > 0 && range.start < blocks[after - 1].end {
+                let start = range.start.max(blocks[after - 1].start);
                 view.marks.push(Style {
-                    tag: "syntax",
-                    start: offsets.at(range.start),
+                    // Its fences show while the caret is anywhere in the block.
+                    tag: if source[start..range.end].starts_with(['`', '~']) {
+                        "fences"
+                    } else {
+                        "syntax"
+                    },
+                    start: offsets.at(start),
                     end: offsets.at(range.end),
                 });
+            }
+        }
+        // Backslashes and tags of HTML that say how the words between them look.
+        for range in doc.hidden.iter().filter(|r| !covered(r.start)) {
+            let after = blocks.partition_point(|b| b.start <= range.start);
+            if after > 0 && range.end <= blocks[after - 1].end {
+                continue;
+            }
+            if let Some(at) = source[range.clone()].find(['\\', '<']) {
+                let (start, end) = (offsets.at(range.start + at), offsets.at(range.end));
+                view.style("syntax", start, end);
             }
         }
         // The marks of the title of a callout, and those of a footnote.
@@ -390,8 +447,12 @@ impl Presentation {
                 view.span(&offsets, span);
             }
         }
+        let embeds: Vec<_> = (doc.embeds.into_iter())
+            .filter(|embed| !covered(embed.start))
+            .collect();
         // A list item can begin on the line of its indentation.
         view.reading.sort_by_key(|s| s.start);
+        view.frames.sort_by_key(|s| s.start);
         for style in &view.reading {
             let Style { tag, start, end } = *style;
             if matches!(tag, "footnote" | "titlecase") {
@@ -404,6 +465,8 @@ impl Presentation {
                 view.tints.push(Style { tag, start, end });
             }
         }
+        // Those of code came first, wherever they stand.
+        view.tints.sort_by_key(|s| s.start);
         view.marks.sort_by_key(|s| s.start);
         view.lists.sort_by_key(|s| s.start);
         view.grids = doc
@@ -446,6 +509,7 @@ impl Presentation {
                 end: offsets.at(link.end),
                 note_embed: link.wiki
                     && source[link.start..link.end].starts_with("![[")
+                    && !is_file(&link.target)
                     && loader_for(&kind_of(&link.target)).is_none(),
                 width: picture_width(&source[link.start..link.end]),
                 target: link.target,
@@ -457,19 +521,23 @@ impl Presentation {
             .into_iter()
             .map(|web| (offsets.at(web.start), offsets.at(web.end), web.address))
             .collect();
-        // An embedded PDF, audio or video file is a link to the OS viewer.
-        // Inline images stay unstyled: a picture replaces their text in the reader.
-        let embedded: Vec<_> = view
-            .links
+        view.embeds = embeds
             .iter()
-            .filter(|link| link.image)
-            .filter(|link| loader_for(&kind_of(&link.target)).is_none())
-            .map(|link| (link.start, link.end))
+            .map(|embed| {
+                let start = offsets.at(embed.start);
+                let link = view.links.binary_search_by_key(&start, |link| link.start);
+                let link = link.ok().map(|index| &view.links[index]);
+                let shown = link.filter(|link| live::drawable(link));
+                Named {
+                    start,
+                    end: offsets.at(embed.end),
+                    name: (offsets.at(embed.name.start), offsets.at(embed.name.end)),
+                    target: shown.map(|link| link.target.clone()),
+                }
+            })
             .collect();
-        for (start, end) in embedded {
-            view.style("ref", start, end);
-        }
         view.styles.sort_unstable_by_key(|m| m.start);
+        view.name_embeds(&Default::default());
         view
     }
     fn style(&mut self, tag: &'static str, start: i32, end: i32) {
@@ -477,9 +545,10 @@ impl Presentation {
             self.styles.push(Style { tag, start, end });
         }
     }
-    /// The first line of a list item. Each space before the marker is half as wide as the text is
-    /// high, and a wrapped line begins below the text, in steps of the same width.
-    fn item(&mut self, offsets: &Offsets<'_>, at: usize) {
+    /// The first line of a list item. However many spaces the source has for a level, each level
+    /// is as wide as in the reading view: three steps, of which one is half as wide as the text is
+    /// high. A wrapped line begins below the text.
+    fn item(&mut self, offsets: &Offsets<'_>, at: usize, level: usize) {
         let source = offsets.text;
         let start = source[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = source[start..].lines().next().unwrap_or_default();
@@ -494,14 +563,22 @@ impl Presentation {
             number if number.ends_with(['.', ')']) => number.len(),
             _ => return,
         };
+        let spaces = match level {
+            1 => 4,
+            _ => ((lead + level / 2 - 1) / (level - 1)).clamp(1, DEPTHS.len()),
+        };
         self.lists.push(Style {
-            tag: "depth",
+            tag: DEPTHS[spaces - 1],
             start: offsets.at(start),
             end: offsets.at(start + lead),
         });
-        let tabs = line[..lead].matches('\t').count();
         self.lists.push(Style {
-            tag: HANGS[(lead + tabs + marker - 1).min(HANGS.len() - 1)],
+            tag: HANGS[(lead * 3 / spaces + marker - 1).min(HANGS.len() - 1)],
+            start: offsets.at(start),
+            end: offsets.at(start + line.len()),
+        });
+        self.reading.push(Style {
+            tag: HANGS[marker.min(HANGS.len()) - 1],
             start: offsets.at(start),
             end: offsets.at(start + line.len()),
         });
@@ -593,8 +670,10 @@ impl Presentation {
                 }
                 "ref"
             }
-            "strong" | "italic" | "strike" | "code" | "mark" => {
+            "strong" | "italic" | "strike" | "code" | "mark" | "underline" => {
                 let n = match kind {
+                    // Tags of HTML are among the hidden parts of the source.
+                    _ if raw.starts_with('<') => 0,
                     "code" => (raw.len() - raw.trim_start_matches(char::from(96)).len()) as i32,
                     "italic" => 1,
                     _ => 2,
@@ -608,6 +687,7 @@ impl Presentation {
                     "italic" => "italic",
                     "strike" => "strike",
                     "mark" => "mark",
+                    "underline" => "underline",
                     _ => "bold",
                 }
             }
@@ -615,6 +695,20 @@ impl Presentation {
             "bullet" => "dot",
             "rule" => "line",
             "block" => {
+                // A block that is still written has no last fence. The empty lines at its end are
+                // part of it.
+                let fence = raw.trim_start_matches(['`', '~']);
+                let fence = &raw[..raw.len() - fence.len()];
+                let last = raw.rsplit('\n').next().unwrap_or_default();
+                let last = last.trim_matches([' ', '\t', '>']);
+                let closed = raw.contains('\n')
+                    && last.starts_with(fence)
+                    && last.trim_matches(['`', '~']).is_empty();
+                let end = if fence.len() > 2 && !closed && source[b..].trim().is_empty() {
+                    offsets.at(source.len())
+                } else {
+                    end
+                };
                 return self.frames.push(Style {
                     tag: "block",
                     start,
@@ -664,9 +758,11 @@ impl Presentation {
             }
             _ => {
                 let depth = kind.strip_prefix("item").and_then(|n| n.parse().ok());
-                if let Some(tag) = depth.and_then(|n: usize| ITEMS.get(n - 1)) {
+                if let Some(level) = depth
+                    && let Some(&tag) = ITEMS.get(level - 1)
+                {
                     self.reading.push(Style { tag, start, end });
-                    self.item(offsets, a);
+                    self.item(offsets, a, level);
                 }
                 return;
             }
@@ -677,6 +773,7 @@ impl Presentation {
 
 const TAGS: &[&str] = &[
     "syntax",
+    "fences",
     "lead",
     "title",
     "head",
@@ -686,8 +783,11 @@ const TAGS: &[&str] = &[
     "bold",
     "strike",
     "italic",
+    "underline",
     "code",
     "mark",
+    "around",
+    "name",
     "property",
     "comment",
     "titlecase",
@@ -772,8 +872,9 @@ pub(crate) const HANGS: [&str; 16] = [
     "hang1", "hang2", "hang3", "hang4", "hang5", "hang6", "hang7", "hang8", "hang9", "hang10",
     "hang11", "hang12", "hang13", "hang14", "hang15", "hang16",
 ];
+pub(crate) const DEPTHS: [&str; 4] = ["depth1", "depth2", "depth3", "depth4"];
 const QUOTES: [&str; 3] = ["quote1", "quote2", "quote3"];
-const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
+pub(crate) const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
 
 // A table keeps the order and the alignment of its columns. A wide one scrolls by itself.
 /// The text of a cell for Pango. A link is a span of this colour, or one that a label follows.
@@ -794,6 +895,7 @@ pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>, dark: bool)
                 "strong" => "b",
                 "italic" => "i",
                 "strike" => "s",
+                "underline" => "u",
                 _ => "tt",
             };
             text = format!("<{name}>{text}</{name}>");
@@ -912,7 +1014,7 @@ impl Ui {
         self.wire_scroll();
         self.wire_folds();
         let buffer = &self.text();
-        for name in ["syntax", "lead", "preview-tail"] {
+        for name in ["syntax", "fences", "lead", "around", "preview-tail"] {
             // In GTK 4.14 an invisible range inside a wrapped multibyte
             // paragraph can leave text layout with an invalid byte index.
             // Keep all glyphs in its layout and collapse only the delimiters.
@@ -939,10 +1041,9 @@ impl Ui {
                 ],
             );
         }
-        buffer.create_tag(
-            Some("ref"),
-            &[("underline", &gtk::pango::Underline::Single)],
-        );
+        for name in ["ref", "name", "underline"] {
+            buffer.create_tag(Some(name), &[("underline", &gtk::pango::Underline::Single)]);
+        }
         buffer.create_tag(Some("missing"), &[]);
         buffer.create_tag(Some("task"), &[("weight", &700i32)]);
         buffer.create_tag(Some("bold"), &[("weight", &700i32)]);
@@ -954,7 +1055,16 @@ impl Ui {
                 &[("left-margin", &18i32), ("accumulative-margin", &true)],
             );
         }
-        buffer.create_tag(Some("block"), &[("pixels-inside-wrap", &2i32)]);
+        // The ground of code begins where the other text does.
+        buffer.create_tag(
+            Some("block"),
+            &[
+                ("pixels-inside-wrap", &2i32),
+                ("left-margin", &12i32),
+                ("right-margin", &12i32),
+                ("accumulative-margin", &true),
+            ],
+        );
         buffer.create_tag(
             Some("listing"),
             &[("family", &"monospace"), ("scale", &0.9f64)],
@@ -994,23 +1104,22 @@ impl Ui {
                 ("foreground", &clear),
             ],
         );
-        for name in HANGS.iter().chain(&["depth"]) {
+        for name in HANGS {
             buffer.create_tag(Some(name), &[]);
+        }
+        for name in DEPTHS {
+            buffer.create_tag(Some(name), &[("accumulative-margin", &true)]);
         }
         buffer.create_tag(Some("dot"), &[("foreground", &clear)]);
         buffer.create_tag(Some("line"), &[("foreground", &clear)]);
         buffer.create_tag(Some("footnote"), &[("rise", &5000i32), ("scale", &0.76f64)]);
         for name in ITEMS {
             // Margins of nested items add up, and a wrapped line starts below the text. The
-            // first level stands at the edge, as in the editor.
-            let margin = if name == ITEMS[0] { 0 } else { 20i32 };
+            // first level stands at the edge, as in the editor. The size of the text decides how
+            // wide the others are.
             buffer.create_tag(
                 Some(name),
-                &[
-                    ("left-margin", &margin),
-                    ("accumulative-margin", &true),
-                    ("indent", &-14i32),
-                ],
+                &[("left-margin", &0i32), ("accumulative-margin", &true)],
             );
         }
         // Another line of the same item starts below its text, not below its marker.
@@ -1115,8 +1224,16 @@ impl Ui {
                 ui.activate_line(true);
                 return glib::Propagation::Stop;
             }
+            if modifiers == gdk::ModifierType::ALT_MASK
+                && matches!(key, gdk::Key::Up | gdk::Key::Down)
+                && !ui.composing.get()
+            {
+                ui.move_lines(key == gdk::Key::Down);
+                return glib::Propagation::Stop;
+            }
             if modifiers.is_empty() && !ui.composing.get() {
                 let handled = match key {
+                    gdk::Key::BackSpace => ui.step_left(),
                     gdk::Key::Up | gdk::Key::Down => ui.step_completion(key == gdk::Key::Down),
                     gdk::Key::Tab => ui.complete(None) || ui.format("indent"),
                     gdk::Key::Return | gdk::Key::KP_Enter => {
@@ -1551,6 +1668,7 @@ impl Ui {
             self.clear_live();
         }
         view.mark_missing(&self.missing.borrow());
+        view.name_embeds(&self.lost.borrow());
         let old = self.display.replace(view);
         {
             let current = self.display.borrow();
@@ -1586,6 +1704,25 @@ impl Ui {
         self.schedule_styles();
     }
 
+    /// Notes which pictures and notes came and which did not, and why.
+    pub(crate) fn found_embeds(&self, found: Vec<(String, Option<String>)>) {
+        let mut changed = false;
+        let mut lost = self.lost.borrow_mut();
+        for (target, why) in found {
+            changed |= match why {
+                Some(why) => lost.insert(target, why.clone()) != Some(why),
+                None => lost.remove(&target).is_some(),
+            };
+        }
+        if changed {
+            let mut view = self.display.borrow_mut();
+            view.name_embeds(&lost);
+            view.visible = None;
+            drop(view);
+            self.schedule_styles();
+        }
+    }
+
     fn clear_styles(buffer: &gtk::TextBuffer, start: i32, end: i32) {
         if start >= end {
             return;
@@ -1597,7 +1734,7 @@ impl Ui {
     }
     fn clear_frames(buffer: &gtk::TextBuffer, start: i32, end: i32) {
         let (from, to) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
-        for name in FRAMES.iter().chain(&HANGS).chain(&["depth"]) {
+        for name in FRAMES.iter().chain(&HANGS).chain(&DEPTHS) {
             buffer.remove_tag_by_name(name, &from, &to);
         }
     }
@@ -1667,7 +1804,7 @@ impl Ui {
         let start = buffer.iter_at_offset(a.offset().max(buffer.iter_at_mark(from).offset()));
         let end = buffer.iter_at_offset(b.offset().min(buffer.iter_at_mark(to).offset()));
         if start < end {
-            for name in ["syntax", "line", "footnote", "fence", "titlecase"] {
+            for name in ["syntax", "around", "line", "footnote", "fence", "titlecase"] {
                 buffer.remove_tag_by_name(name, &start, &end);
             }
         }
@@ -1770,7 +1907,7 @@ impl Ui {
         {
             // The marks on the line of the caret show, and the marker of an item where it touches it.
             let mark = match span.tag {
-                "syntax" | "line" => span.start < active.1 && span.end > active.0,
+                "syntax" | "around" | "line" => span.start < active.1 && span.end > active.0,
                 "dot" | "box" => span.start == touched,
                 "lead" => span.end == touched,
                 _ => false,
@@ -1786,7 +1923,16 @@ impl Ui {
         }
         // A quote, a list or a code block can begin far above the visible lines.
         let more = if live { &view.marks } else { &view.reading };
-        let hidden = |s: &&Style| s.start < active.1 && s.end > active.0;
+        let hidden = |s: &&Style| {
+            s.start < active.1 && s.end > active.0
+                || s.tag == "fences"
+                    && view.frames.iter().any(|block| {
+                        block.tag == "block"
+                            && (block.start..=block.end).contains(&s.start)
+                            && block.start < active.1
+                            && block.end >= active.0
+                    })
+        };
         let lists: &[Style] = if live { &view.lists } else { &[] };
         let tints: &[Style] = if live { &view.tints } else { &[] };
         for span in view
@@ -1952,6 +2098,7 @@ impl Ui {
         let tail = buffer.tag_table().lookup("preview-tail");
         let gone = buffer.tag_table().lookup("gone");
         self.paint_folds(view, snapshot);
+        self.paint_lost(view, snapshot, live);
         for &name in FRAMES.iter().chain(&["code", "mark", "box", "dot", "line"]) {
             let Some(tag) = buffer.tag_table().lookup(name) else {
                 continue;
@@ -1989,7 +2136,7 @@ impl Ui {
                     "quote1" => canvas::Shape::Quote(0),
                     "quote2" => canvas::Shape::Quote(1),
                     "quote3" => canvas::Shape::Quote(2),
-                    "block" => canvas::Shape::Block,
+                    "block" => canvas::Shape::Block(depth_of(&at)),
                     "box" => {
                         let mut mark = at;
                         mark.forward_char();
@@ -2024,6 +2171,48 @@ impl Ui {
                     break;
                 }
             }
+        }
+    }
+
+    /// Why a picture is not there, beside its name.
+    fn paint_lost(&self, view: &gtk::TextView, snapshot: &gtk::Snapshot, live: bool) {
+        let shown = self.display.borrow();
+        if shown.generation != self.generation.get() || !live && view != &self.reader {
+            return;
+        }
+        let buffer = view.buffer();
+        let (from, to) = shown.visible.unwrap_or_default();
+        let around = buffer.tag_table().lookup("around");
+        for (start, name_end, why) in &shown.lost {
+            if *name_end < from || *start > to {
+                continue;
+            }
+            let (mut end, first) = (
+                buffer.iter_at_offset(*name_end),
+                buffer.iter_at_offset(*start),
+            );
+            // Where the source shows, or where other words follow, there is no room for it.
+            if around.as_ref().is_none_or(|tag| !first.has_tag(tag)) {
+                continue;
+            }
+            let mut rest = end;
+            if !rest.ends_line() {
+                rest.forward_to_line_end();
+            }
+            if around.as_ref().is_some_and(|tag| end.has_tag(tag)) {
+                end.forward_to_tag_toggle(None::<&gtk::TextTag>);
+            }
+            if !buffer.text(&end, &rest, true).trim().is_empty() {
+                continue;
+            }
+            let words = view.create_pango_layout(Some(why));
+            let at = view.iter_location(&end);
+            snapshot.save();
+            let name = view.iter_location(&buffer.iter_at_offset(*name_end - 1));
+            let y = name.y() + (name.height() - words.pixel_size().1) / 2;
+            snapshot.translate(&gtk::graphene::Point::new(at.x() as f32 + 14., y as f32));
+            snapshot.append_layout(&words, &look::color(self.palette.get().muted));
+            snapshot.restore();
         }
     }
 
@@ -2259,7 +2448,10 @@ impl Ui {
                 if let Ok(response) = result {
                     let resolved: Vec<EmbeddedNote> = serde_json::from_value(response)?;
                     for link in notes {
-                        if let Some(note) = resolved.iter().find(|n| n.target == link.target) {
+                        let note = resolved.iter().find(|n| n.target == link.target);
+                        let why = note.is_none().then(String::new);
+                        ui.found_embeds(vec![(link.target.clone(), why)]);
+                        if let Some(note) = note {
                             let owner = ui.clone();
                             note.show(&ui.reader, &link, ui.card_ink(), move |way| {
                                 owner.go_along(way);
@@ -2282,12 +2474,17 @@ impl Ui {
                     break;
                 }
                 // No URI loader. Only validated Vault-relative paths reach the core.
-                let Ok(data) = ui.call("image", json!({"path":image.target})).await else {
-                    continue;
-                };
+                let data = ui.call("image", json!({"path":image.target})).await;
                 if stale() {
                     break;
                 }
+                let data = match data {
+                    Ok(data) => data,
+                    Err(error) => {
+                        ui.found_embeds(vec![(image.target, Some(no_picture(&error)))]);
+                        continue;
+                    }
+                };
                 // The core matched the leading bytes with this type.
                 let Some(kind) = data["type"].as_str().and_then(loader_for) else {
                     continue;
@@ -2299,14 +2496,16 @@ impl Ui {
                 let Ok(Some((texture, size))) =
                     gio::spawn_blocking(move || thumbnail(data, kind, room, wanted, scale)).await
                 else {
-                    // Without the gdk-pixbuf loader for this format the Markdown stays,
-                    // and a click on it opens the file in the OS viewer.
+                    // Without the gdk-pixbuf loader for this format its name stands here, and a
+                    // click on it opens the file in the OS viewer.
+                    ui.found_embeds(vec![(image.target, Some(String::new()))]);
                     continue;
                 };
                 if stale() {
                     break;
                 }
                 let picture = canvas::Picture::new(texture, size);
+                ui.found_embeds(vec![(image.target.clone(), None)]);
                 image.preview(&buffer, |at| buffer.insert_paintable(at, &picture));
             }
             Ok(())
@@ -2430,6 +2629,31 @@ fn picture_width(raw: &str) -> Option<i32> {
         .parse()
         .ok()
         .filter(|width| (1..=4000).contains(width))
+}
+
+/// What to say beside the name of a picture that did not come.
+pub(crate) fn no_picture(error: &anyhow::Error) -> String {
+    let words = error.to_string();
+    if words == t("Attachment not found.") {
+        t("Image not found.").to_owned()
+    } else {
+        words
+    }
+}
+
+const FILES: [&str; 10] = [
+    "pdf", "mp3", "wav", "ogg", "m4a", "flac", "webm", "mp4", "mov", "mkv",
+];
+/// Whether a target is a file that is neither a note nor a picture, such as a sound.
+pub(crate) fn is_file(target: &str) -> bool {
+    FILES.contains(&&*kind_of(target))
+}
+
+/// How many quotes a line stands in.
+fn depth_of(at: &gtk::TextIter) -> i32 {
+    let table = at.buffer().tag_table();
+    let inside = |name: &&&str| table.lookup(name).is_some_and(|tag| at.has_tag(&tag));
+    QUOTES.iter().filter(inside).count() as i32
 }
 
 // Lowercase extension of a link target, without a "#fragment" or "|size" suffix.
@@ -2608,6 +2832,77 @@ mod tests {
     }
 
     #[test]
+    fn every_way_to_indent_a_list_is_as_wide() {
+        let of = |source: &str| {
+            let view = Presentation::parse(source, "日記.md", 1);
+            view.lists.iter().map(|s| s.tag).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of("- a\n  - b\n    - c")[2..],
+            ["depth2", "hang4", "depth2", "hang7"]
+        );
+        assert_eq!(
+            of("- a\n    - b\n        - c")[2..],
+            ["depth4", "hang4", "depth4", "hang7"]
+        );
+        assert_eq!(of("1. a\n   - b")[2..], ["depth3", "hang4"]);
+    }
+
+    #[test]
+    fn signs_tags_and_what_cannot_be_shown_leave_only_words() {
+        let source = "\\*海\\* <u>空</u> **<b>山</b>** ![[会議.pdf]] ![絵](a.png)\n![[a.png]]\n";
+        let mut view = Presentation::parse(source, "日記.md", 1);
+        let read = |view: &Presentation| {
+            let out = |at: i32| {
+                let mut parts = view.styles.iter();
+                parts.any(|s| matches!(s.tag, "syntax" | "around") && s.start <= at && at < s.end)
+            };
+            let letters = source.chars().enumerate();
+            let seen = letters.filter(|(at, _)| !out(*at as i32));
+            seen.map(|(_, c)| c).collect::<String>()
+        };
+        assert_eq!(
+            read(&view),
+            "*海* 空 山 会議.pdf ![絵](a.png)\n![[a.png]]\n"
+        );
+        assert!(view.styles.iter().any(|s| s.tag == "underline"));
+        let lost = [("./a.png", "ない"), ("a.png", "")];
+        view.name_embeds(&lost.map(|(a, b)| (a.into(), b.into())).into());
+        assert_eq!(read(&view), "*海* 空 山 会議.pdf 絵\na.png\n");
+        assert_eq!(view.lost.len(), 1);
+        view.name_embeds(&Default::default());
+        assert_eq!(
+            read(&view),
+            "*海* 空 山 会議.pdf ![絵](a.png)\n![[a.png]]\n"
+        );
+    }
+
+    #[test]
+    fn a_code_block_that_is_written_holds_its_empty_lines() {
+        let of = |source: &str| {
+            let view = Presentation::parse(source, "日記.md", 1);
+            let block = view.frames.iter().find(|s| s.tag == "block").unwrap();
+            (block.start, block.end)
+        };
+        assert_eq!(of("海\n```js\na\n\n"), (2, 11));
+        assert_eq!(of("```js\na\n```\n\n"), (0, 11));
+        assert_eq!(of("```js\n"), (0, 6));
+        // A callout after code keeps its look, also where only the callout is seen.
+        let view = Presentation::parse("> [!tip] a\n\n```js\n1\n```\n", "日記.md", 1);
+        assert!(view.tints.is_sorted_by_key(|s| s.start));
+    }
+
+    #[test]
+    fn files_have_the_endings_that_the_core_knows() {
+        let kinds = sanukite::execute(&json!({"op": "attachmentTypes"})).unwrap();
+        for kind in kinds.as_array().unwrap() {
+            let name = format!("a.{}", kind.as_str().unwrap());
+            let picture = loader_for(&kind_of(&name)).is_some();
+            assert!(picture != is_file(&name), "{name}");
+        }
+    }
+
+    #[test]
     fn wiki_note_embeds_exclude_images_and_plain_links() {
         let source = "日記\n![[予定]]\n![[資料#今週]]\n[[参照]]\n![[photo.png]]\n";
         let view = Presentation::parse(source, "日記.md", 1);
@@ -2646,11 +2941,11 @@ mod tests {
         assert_eq!(
             lists,
             [
-                ("depth", 0),
+                ("depth4", 0),
                 ("hang1", 7),
-                ("depth", 2),
-                ("hang3", 5),
-                ("depth", 0),
+                ("depth2", 2),
+                ("hang4", 5),
+                ("depth4", 0),
                 ("hang3", 8)
             ]
         );

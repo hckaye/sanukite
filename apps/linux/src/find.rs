@@ -17,6 +17,8 @@ pub(crate) struct FindBar {
     close: gtk::Button,
     counter: gtk::Label,
     context: RefCell<sourceview5::SearchContext>,
+    /// The match that is marked, and the version of the text that it belongs to.
+    marked: Cell<Option<(i32, i32, u64)>>,
 }
 
 fn toggle(label: &str, name: &str) -> gtk::ToggleButton {
@@ -93,6 +95,7 @@ impl FindBar {
             close,
             counter,
             context: RefCell::new(context),
+            marked: Default::default(),
         }
     }
 
@@ -289,8 +292,7 @@ impl Ui {
             f.counter.set_text(t("No results"));
         } else {
             let pos = self
-                .text()
-                .selection_bounds()
+                .marked_match()
                 .map_or(0, |(a, b)| f.context().occurrence_position(&a, &b));
             f.counter.set_text(&if pos > 0 {
                 format!("{pos} / {count}")
@@ -298,6 +300,18 @@ impl Ui {
                 tr!("{0} matches", count)
             });
         }
+    }
+
+    /// The marked match, or else what is selected. On X11 the text loses its selection as soon as
+    /// something is selected in a field of this bar, so the bar keeps the match in mind.
+    fn marked_match(&self) -> Option<(gtk::TextIter, gtk::TextIter)> {
+        let text = self.text();
+        text.selection_bounds().or_else(|| {
+            let (start, end, version) = self.find.marked.get()?;
+            let caret = text.cursor_position();
+            (version == self.generation.get() && (caret == start || caret == end))
+                .then(|| (text.iter_at_offset(start), text.iter_at_offset(end)))
+        })
     }
 
     pub fn find_next(&self, forward: bool) {
@@ -313,7 +327,7 @@ impl Ui {
         if context.regex_error().is_some() {
             return;
         }
-        let at = match self.text().selection_bounds() {
+        let at = match self.marked_match() {
             Some((_, b)) if forward && !include_current => b,
             Some((a, _)) => a,
             None => self.text().iter_at_offset(self.text().cursor_position()),
@@ -325,6 +339,8 @@ impl Ui {
         };
         if let Some((a, b, _)) = found {
             self.text().select_range(&b, &a);
+            let place = (a.offset(), b.offset(), self.generation.get());
+            self.find.marked.set(Some(place));
             self.show_spot(a.offset(), Aim::Show(0.25));
             self.show_read_selection();
         }
@@ -339,7 +355,7 @@ impl Ui {
         let replacement = f.replacement.text();
         let result = if all {
             f.context().replace_all(&replacement).map(|_| ())
-        } else if let Some((mut a, mut b)) = self.text().selection_bounds()
+        } else if let Some((mut a, mut b)) = self.marked_match()
             && f.context()
                 .forward(&a)
                 .is_some_and(|(x, y, _)| x == a && y == b)

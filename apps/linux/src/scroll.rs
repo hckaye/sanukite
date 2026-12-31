@@ -84,9 +84,29 @@ impl Ui {
             let keys = gtk::EventControllerKey::new();
             keys.set_propagation_phase(gtk::PropagationPhase::Capture);
             let ui = self.clone();
-            keys.connect_key_pressed(move |_, _, _, _| {
+            keys.connect_key_pressed(move |_, key, _, state| {
                 ui.scrolling.leads.set(reading);
-                glib::Propagation::Proceed
+                if !reading {
+                    return glib::Propagation::Proceed;
+                }
+                // GTK would go to where the end of the note was before the lines on the way there
+                // had their height.
+                use gdk::Key;
+                let held = state & gtk::accelerator_get_default_mod_mask();
+                let only = held.is_empty() || held == gdk::ModifierType::CONTROL_MASK;
+                let page = ui.read_pane.vadjustment().page_size();
+                match key {
+                    Key::Home | Key::KP_Home if only => ui.hold(true, 0, Aim::Below(page)),
+                    Key::End | Key::KP_End if only => {
+                        let end = ui.reader.buffer().char_count();
+                        ui.hold(true, end, Aim::Below(0.));
+                    }
+                    _ => {
+                        ui.release(true);
+                        return glib::Propagation::Proceed;
+                    }
+                }
+                glib::Propagation::Stop
             });
             view.add_controller(keys);
         }

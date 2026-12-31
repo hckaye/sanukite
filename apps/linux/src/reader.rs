@@ -91,7 +91,7 @@ pub fn draw(view: &gtk::TextView, snapshot: &gtk::Snapshot, areas: &[Area], dark
                 }
                 let (top, _) = view.line_yrange(&from);
                 let (bottom, height) = view.line_yrange(&buffer.iter_at_offset(end - 1));
-                let left = (view.iter_location(&from).x() - 14) as f32;
+                let left = (view.iter_location(&from).x() - 18) as f32;
                 let right = (view.width() - view.right_margin()) as f32;
                 let area = graphene::Rect::new(
                     left,

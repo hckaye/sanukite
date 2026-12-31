@@ -194,7 +194,7 @@ impl Ui {
             let palette = look::Palette::choose(dark, contrast);
             self.palette.set(palette);
             self.colors.load_from_data(&palette.css());
-            for name in ["task", "ref"] {
+            for name in ["task", "ref", "name"] {
                 if let Some(tag) = self.text().tag_table().lookup(name) {
                     tag.set_foreground(Some(palette.jade));
                 }
@@ -242,12 +242,30 @@ impl Ui {
             view.set_pixels_inside_wrap(room);
             view.set_pixels_below_lines(room - room / 2 + 2);
         }
-        // A step of a list is half as wide as the text is high.
+        // A step of a list is half as wide as the text is high, and a level has three of them,
+        // however many spaces or tabs the source has.
         let space = self.edit.create_pango_layout(Some(" "));
         space.set_font_description(Some(&description(&prefs.body, size)));
         let table = self.text().tag_table();
-        if let Some(tag) = table.lookup("depth") {
-            tag.set_letter_spacing((size * gtk::pango::SCALE / 2 - space.size().0).max(0));
+        let level = size * 3 / 2;
+        let mut stops = gtk::pango::TabArray::new(9, true);
+        for i in 0..9 {
+            stops.set_tab(i, gtk::pango::TabAlign::Left, (i + 1) * level);
+        }
+        for (i, name) in presentation::DEPTHS.iter().enumerate() {
+            if let Some(tag) = table.lookup(name) {
+                // Pango leaves out half of the spacing at the edge of a line.
+                let spaces = i as i32 + 1;
+                let more = level * gtk::pango::SCALE / spaces - space.size().0;
+                tag.set_letter_spacing(more);
+                tag.set_left_margin(more.max(0) / 2 / gtk::pango::SCALE);
+                tag.set_tabs(Some(&stops));
+            }
+        }
+        for name in &presentation::ITEMS[1..] {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_left_margin(level);
+            }
         }
         for (i, name) in presentation::HANGS.iter().enumerate() {
             if let Some(tag) = table.lookup(name) {

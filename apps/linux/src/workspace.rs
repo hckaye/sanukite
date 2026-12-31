@@ -100,6 +100,8 @@ pub(crate) struct Desktop {
     pub folding: crate::folds::Folds,
     /// The links of the open note that lead nowhere yet.
     pub missing: RefCell<std::collections::HashSet<String>>,
+    /// The pictures and notes in a text that could not be shown, and why.
+    pub lost: RefCell<std::collections::HashMap<String, String>>,
     pub dirty: Cell<bool>,
     pub busy: Cell<bool>,
     pub saving: Cell<bool>,
@@ -790,6 +792,7 @@ pub(crate) fn start(app: &gtk::Application) {
         live: Default::default(),
         folding: Default::default(),
         missing: Default::default(),
+        lost: Default::default(),
         dirty: Default::default(),
         busy: Default::default(),
         saving: Default::default(),

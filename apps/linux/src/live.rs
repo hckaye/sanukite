@@ -3,7 +3,9 @@
 //! block is drawn there with every frame, so that it moves with the text while someone types.
 use super::*;
 use crate::look::color;
-use crate::presentation::{Drawing, Link, Look, kind_of, loader_for, thumbnail};
+use crate::presentation::{
+    Drawing, Link, Look, is_file, kind_of, loader_for, no_picture, thumbnail,
+};
 use gtk::{graphene::Rect, pango};
 use sanukite::markdown::{Formula, Table};
 use std::collections::HashMap;
@@ -505,6 +507,10 @@ impl Ui {
         self.spawn(move |ui| async move {
             let result = ui.fetch_live(wanted, look).await;
             ui.live.loading.set(false);
+            let (result, found) = match result {
+                Ok(found) => (Ok(()), found),
+                Err(error) => (Err(error), vec![]),
+            };
             if ui.root() == root && !ui.close.get() {
                 // The caret, or else the top line, stays where it is while the others move.
                 if !ui.follows_caret()
@@ -512,13 +518,20 @@ impl Ui {
                 {
                     ui.go_to_spot(false, place);
                 }
+                ui.found_embeds(found);
                 ui.redraw_live();
             }
             result
         });
     }
 
-    async fn fetch_live(&self, wanted: Wanted, look: Look) -> Result<()> {
+    /// Returns which pictures and notes came, and why the others did not.
+    async fn fetch_live(
+        &self,
+        wanted: Wanted,
+        look: Look,
+    ) -> Result<Vec<(String, Option<String>)>> {
+        let mut came = vec![];
         let room = self.live_room() as i32;
         let (size, ink, zoom) = &look;
         for part in wanted.formulas.chunks(40) {
@@ -551,6 +564,7 @@ impl Ui {
                         text: format!("{text}{more}"),
                     }
                 });
+                came.push((target.clone(), found.is_none().then(String::new)));
                 notes.insert(key.clone(), Known { found, fresh: true });
             }
         }
@@ -561,6 +575,7 @@ impl Ui {
             let asked = Some(asked).filter(|width| *width > 0);
             // No URI loader. Only validated Vault-relative paths reach the core.
             let data = self.call("image", json!({"path": target})).await;
+            let why = data.as_ref().err().map(no_picture);
             let found = match data {
                 Ok(data) => match data["type"].as_str().and_then(loader_for) {
                     Some(kind) => {
@@ -573,6 +588,8 @@ impl Ui {
                 },
                 Err(_) => None,
             };
+            let why = found.is_none().then(|| why.unwrap_or_default());
+            came.push((target.clone(), why));
             let mut pictures = self.live.pictures.borrow_mut();
             // A page of photos needs a lot of memory.
             if pictures.len() > 60 {
@@ -580,7 +597,7 @@ impl Ui {
             }
             pictures.insert(key.clone(), Known { found, fresh: true });
         }
-        Ok(())
+        Ok(came)
     }
 
     // The place of each item on the page: left edge, top edge, and the room beside it.
@@ -697,7 +714,10 @@ impl Ui {
 
 /// The links whose picture or text can stand in the place of the source.
 pub(crate) fn drawable(link: &Link) -> bool {
-    link.image && (link.note_embed || loader_for(&kind_of(&link.target)).is_some())
+    // No note has the ending of a sound or a page.
+    link.image
+        && !is_file(&link.target)
+        && (link.note_embed || loader_for(&kind_of(&link.target)).is_some())
 }
 
 #[cfg(test)]

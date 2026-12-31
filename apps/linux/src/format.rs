@@ -127,6 +127,91 @@ impl Ui {
         true
     }
 
+    /// Moves the lines of the selection or of the caret above or below the next one. The caret and
+    /// the selection go along with their words.
+    pub fn move_lines(&self, down: bool) {
+        if !self.can_edit() {
+            return;
+        }
+        let text = self.text();
+        let caret = text.iter_at_mark(&text.get_insert());
+        let bound = text.iter_at_mark(&text.selection_bound());
+        let (first, mut last) = (caret.min(bound), caret.max(bound));
+        if last.starts_line() && last > first {
+            last.backward_char();
+        }
+        let room = if down {
+            last.line() + 1 < text.line_count()
+        } else {
+            first.line() > 0
+        };
+        if !room {
+            return;
+        }
+        let place = |at: gtk::TextIter| (at.line() + if down { 1 } else { -1 }, at.line_offset());
+        let (caret, bound) = (place(caret), place(bound));
+        self.edit.emit_by_name::<()>("move-lines", &[&down]);
+        let at = |(line, column): (i32, i32)| {
+            let mut at = text.iter_at_line(line).unwrap_or_else(|| text.end_iter());
+            at.forward_chars(column);
+            at
+        };
+        text.select_range(&at(caret), &at(bound));
+        self.hold(false, 0, Aim::Caret);
+    }
+
+    /// Backspace in front of the first letter of an indented line takes back one step.
+    pub fn step_left(&self) -> bool {
+        let text = self.text();
+        if !self.can_edit() || text.has_selection() {
+            return false;
+        }
+        let caret = text.iter_at_mark(&text.get_insert());
+        let mut start = caret;
+        start.set_line_offset(0);
+        let lead = text.text(&start, &caret, true);
+        if lead.len() < 2 || !lead.bytes().all(|b| b == b' ') {
+            return false;
+        }
+        let mut end = caret;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let rest = text.text(&caret, &end, true);
+        let marker = rest.split(' ').next().unwrap_or_default();
+        if matches!(marker, "-" | "*" | "+")
+            || marker.ends_with(['.', ')']) && marker[..marker.len() - 1].parse::<u32>().is_ok()
+        {
+            return self.format("outdent");
+        }
+        // The step is that of the lines above, where one of them stands further left.
+        let tab = self.edit.tab_width() as usize;
+        let mut step = (lead.len() - 1) / tab * tab;
+        let mut above = start;
+        for _ in 0..20 {
+            if !above.backward_line() {
+                break;
+            }
+            let mut end = above;
+            if !end.ends_line() {
+                end.forward_to_line_end();
+            }
+            let line = text.text(&above, &end, true);
+            let spaces = line.len() - line.trim_start_matches(' ').len();
+            if spaces < line.len() && spaces < lead.len() {
+                step = step.max(spaces);
+                break;
+            }
+        }
+        let mut from = start;
+        from.forward_chars(step as i32);
+        text.begin_user_action();
+        text.delete(&mut from, &mut caret.clone());
+        text.end_user_action();
+        self.hold(false, 0, Aim::Caret);
+        true
+    }
+
     /// Makes the text of notes larger or smaller by some steps, or takes the default for 0.
     pub fn resize_text(&self, steps: i32) {
         let changed = {

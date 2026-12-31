@@ -103,9 +103,9 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
             words = "•".to_owned();
         } else if has("task") {
             words = if raw == "[ ]" { "☐" } else { "☑" }.to_owned();
-        } else if let Some(link) = link.filter(|l| text[l.start..].starts_with('!')) {
-            whole = link.end;
-            words = named(&text[link.start..link.end]).to_owned();
+        } else if let Some(embed) = doc.embeds.iter().find(|e| e.start == start) {
+            whole = embed.end;
+            words = text[embed.name.clone()].to_owned();
         } else if has("titlecase") {
             words = words[..1].to_uppercase() + &words[1..];
         }
@@ -123,6 +123,7 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
                 "heading3" => add("size", "110%"),
                 "italic" => add("style", "italic"),
                 "strike" => add("strikethrough", "true"),
+                "underline" => add("underline", "single"),
                 "mark" => add("background", marker(ink.dark)),
                 "footnote" => add("rise", "4pt"),
                 _ => {}
@@ -163,22 +164,6 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         out.push_str(rest);
     }
     (out.trim_matches('\n').to_owned(), ways)
-}
-
-/// The name of a picture or a note that stands for it: what the person called it, or its file.
-fn named(raw: &str) -> &str {
-    let words = raw.trim_start_matches('!');
-    match words
-        .strip_prefix("[[")
-        .and_then(|words| words.strip_suffix("]]"))
-    {
-        Some(words) => words.split('|').next().unwrap_or(words),
-        None => match words.trim_start_matches('[').split_once("](") {
-            Some(("", target)) => target.trim_end_matches(')'),
-            Some((name, _)) => name,
-            None => words,
-        },
-    }
 }
 
 fn rows(table: &markdown::Table, ink: Ink) -> String {

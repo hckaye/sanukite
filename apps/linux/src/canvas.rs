@@ -99,7 +99,8 @@ impl Editor {
 pub(crate) enum Shape {
     /// A quote inside this many others.
     Quote(i32),
-    Block,
+    /// Code of whole lines, inside this many quotes.
+    Block(i32),
     Code,
     /// Words that are marked as with a pen.
     Mark,
@@ -156,13 +157,19 @@ impl Brush<'_> {
         match shape {
             Shape::Quote(depth) => {
                 let (top, bottom) = self.rows(start, end);
-                let x = left + 18.0 * depth as f32 + 1.0;
+                let x = left + 18.0 * depth as f32;
                 let bar = rectangle(x, top, 3.0, (bottom - top).max(0.0));
                 self.fill(bar, 1.5, &self.faded(self.palette.jade, 0.45));
             }
-            Shape::Block => {
+            Shape::Block(depth) => {
                 let (top, bottom) = self.rows(start, end);
-                let ground = rectangle(left - 6.0, top, width + 12.0, (bottom - top).max(0.0));
+                let inside = 18.0 * depth as f32;
+                let ground = rectangle(
+                    left + inside,
+                    top,
+                    (width - inside).max(1.0),
+                    (bottom - top).max(0.0),
+                );
                 self.fill(ground, 8.0, &self.faded(ink, 0.06));
             }
             Shape::Code | Shape::Mark => {

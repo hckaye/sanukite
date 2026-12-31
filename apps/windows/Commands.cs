@@ -286,6 +286,8 @@ public sealed partial class Workspace
         var updating = Task.CompletedTask;
         // The keyboard stays in the field, so a screen reader is told which row Enter takes.
         void Say() { if (choices.SelectedItem is string option) Announce(choices, Spoken(option)); }
+        // A dialog gives the keyboard back to what had it when it opened, and that is the unseen field.
+        var origin = lastFocus;
         ExpectKeys();
         var result = await Ask(title, Column(field, area), Tr("Select"), init: dialog =>
         {
@@ -343,6 +345,11 @@ public sealed partial class Workspace
             Narrow();
         });
         TakeKeys();
+        if (!dialogOpen && !closed && origin is { IsLoaded: true })
+        {
+            lastFocus = origin;
+            ReturnFocus();
+        }
         return chosen ?? (result == ContentDialogResult.Primary ? (string?)choices.SelectedItem : null);
     }
 

@@ -54,16 +54,6 @@ public sealed partial class Workspace
         string? create = null, creating = null;
         // Notes that were found by another name are shown with that name.
         var called = new Dictionary<string, string>();
-        int Rank(string path, string filter)
-        {
-            string title = Path.GetFileNameWithoutExtension(path);
-            if (title.Equals(filter, ignore)) return 0;
-            if (title.StartsWith(filter, ignore)) return 1;
-            if (titles[path].Any(a => a.StartsWith(filter, ignore))) return 2;
-            if (title.Contains(filter, ignore)) return 3;
-            if (path.Contains(filter, ignore) || titles[path].Any(a => a.Contains(filter, ignore))) return 4;
-            return 5;
-        }
         // A note that has this very name is opened and not made again.
         bool Named(string name) => paths.Any(path => Path.GetFileNameWithoutExtension(path).Equals(name, ignore) ||
             path[..^3].Equals(name, ignore) || titles[path].Any(title => title.Equals(name, ignore)));
@@ -72,11 +62,20 @@ public sealed partial class Workspace
             create = creating = null;
             called.Clear();
             if (filter.Length == 0) return paths.Take(100).ToArray();
-            var hits = paths.Select(p => (path: p, rank: Rank(p, filter))).Where(x => x.rank < 5)
-                .OrderBy(x => x.rank).Take(100).Select(x => x.path).ToArray();
-            foreach (var (path, rank) in hits.Select(p => (p, Rank(p, filter))))
-                if (rank is 2 or 4 && (titles[path].FirstOrDefault(a => a.StartsWith(filter, ignore)) ??
-                    titles[path].FirstOrDefault(a => a.Contains(filter, ignore))) is { } other) called[path] = other;
+            var words = Typed.Words(filter);
+            var found = paths.Select(p => (path: p, rank: Typed.Rank(p, titles[p], filter, words))).Where(x => x.rank < Typed.Unlike)
+                .OrderBy(x => x.rank).Take(100).ToArray();
+            foreach (var (path, rank) in found)
+            {
+                var other = rank switch
+                {
+                    2 or 4 => titles[path].FirstOrDefault(a => a.StartsWith(filter, ignore)) ?? titles[path].FirstOrDefault(a => a.Contains(filter, ignore)),
+                    6 => titles[path].FirstOrDefault(a => words.Any(word => a.Contains(word, ignore) && !path.Contains(word, ignore))),
+                    _ => null
+                };
+                if (other != null) called[path] = other;
+            }
+            string[] hits = [.. found.Select(x => x.path)];
             string name = filter.EndsWith(".md", ignore) ? filter[..^3] : filter;
             if (name.Length == 0 || name.IndexOfAny(['#', '|', '[', ']']) >= 0 || Named(name)) return hits;
             create = name;
@@ -105,6 +104,10 @@ public sealed partial class Workspace
         if (selected != null && owner == vault) Find("tag:#" + names[selected]);
     }
 
+    // The folders that hold templates without a setting.
+    private static bool InTemplates(string path) => path.Split('/') is [var folder, _, ..] &&
+        (folder.Equals("Templates", StringComparison.OrdinalIgnoreCase) || folder == "テンプレート");
+
     private async Task InsertTemplate()
     {
         if (!CanEdit) return;
@@ -115,7 +118,14 @@ public sealed partial class Workspace
         int start = selection.StartPosition, end = selection.EndPosition;
         bool Valid() => owner == vault && tick == serial && current?.Path == original.Path && CanEdit && !closed;
         var choices = await owner.Call<string[]>("templateList");
+        var options = await owner.Call<NoteOptions>("noteOptions");
         if (!Valid()) return;
+        // Without a folder the core names every note.
+        if (options.TemplateFolder.Length == 0 && (choices.Length == 0 || !choices.All(InTemplates)))
+        {
+            Message(Tr("No template folder is set."), label: Tr("Choose a folder…"), action: () => ShowSettings("Daily notes and templates"));
+            return;
+        }
         if (choices.Length == 0) { Message(Tr("No templates yet. A note in the folder “Templates” becomes one.")); return; }
         var path = await Pick(Tr("Insert template…"), choices, NoteRow);
         if (path == null || !Valid()) return;

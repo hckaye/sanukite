@@ -728,6 +728,9 @@ impl Ui {
         self.show_text(&page);
         self.dirty.set(false);
         self.injecting.set(false);
+        if self.page.borrow().path != page.path {
+            self.forget_folds();
+        }
         *self.page.borrow_mut() = page;
         self.update_tabs();
         self.jump(caret);

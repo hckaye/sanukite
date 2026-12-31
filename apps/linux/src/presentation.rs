@@ -172,6 +172,11 @@ pub(crate) struct Presentation {
     grids: Vec<(String, Vec<Vec<i32>>)>,
     math: Vec<(i32, i32, markdown::Formula)>,
     pub callouts: Vec<crate::reader::Area>,
+    pub folds: Vec<folds::Fold>,
+    // Whole lines that hold nothing but a comment. A reader does not see them.
+    pub empty: Vec<(i32, i32)>,
+    // The length of the text that all of this belongs to.
+    length: i32,
     // The colour of the callout whose title comes next.
     tone: usize,
     visible: Option<(i32, i32)>,
@@ -237,8 +242,10 @@ impl Presentation {
         let links = links.filter(|link| link.image).map(|link| link.start);
         let first = self.math.partition_point(|math| math.1 < from);
         let math = self.math[first..].iter().take_while(|math| math.0 <= to);
+        let folds = self.folds.iter().filter(|fold| fold.touches(from, to));
         links
             .chain(math.map(|math| math.0))
+            .chain(folds.map(|fold| fold.title))
             .fold(0, |all, start| all * 31 + i64::from(start) + 1)
     }
     // Where the bullet or the box begins that the caret touches, or -1.
@@ -255,6 +262,10 @@ impl Presentation {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+    /// How long the text was when it was parsed.
+    pub fn length(&self) -> i32 {
+        self.length
+    }
     pub fn parse(source: &str, path: &str, generation: u64) -> Self {
         let doc = markdown::layout_at(source, Some(path));
         let offsets = Offsets::new(source);
@@ -269,6 +280,35 @@ impl Presentation {
                 tag: "syntax",
                 start: offsets.at(range.start),
                 end: offsets.at(range.end),
+            });
+        }
+        view.length = offsets.at(source.len());
+        for range in doc.comments.iter().filter(|r| !covered(r.start)) {
+            let (start, end) = (offsets.at(range.start), offsets.at(range.end));
+            if source[..range.start].ends_with('\n') || range.start == 0 && end > start {
+                view.empty.push((start, end));
+            }
+            view.reading.push(Style {
+                tag: "syntax",
+                start,
+                end,
+            });
+        }
+        let mut names = std::collections::HashMap::<&str, usize>::new();
+        for fold in &doc.folds {
+            let above = &source[..fold.start - 1];
+            let line = above.rfind('\n').map_or(0, |i| i + 1);
+            let name = above[line..].trim();
+            let count = names.entry(name).or_default();
+            *count += 1;
+            let end = offsets.at(fold.end);
+            view.folds.push(folds::Fold {
+                title: offsets.at(line),
+                start: offsets.at(fold.start),
+                end,
+                last: end - i32::from(source[..fold.end].ends_with('\n')),
+                closed: fold.closed,
+                key: (name.to_owned(), *count),
             });
         }
         let blocks: Vec<_> = doc
@@ -354,9 +394,9 @@ impl Presentation {
         view.reading.sort_by_key(|s| s.start);
         for style in &view.reading {
             let Style { tag, start, end } = *style;
-            if tag == "footnote" {
+            if matches!(tag, "footnote" | "titlecase") {
                 view.marks.push(Style { tag, start, end });
-            } else if tag == "property"
+            } else if matches!(tag, "property" | "comment")
                 || tag.starts_with("callout-")
                 || INNER.contains(&tag)
                 || TITLES.contains(&tag)
@@ -588,10 +628,12 @@ impl Presentation {
                     end,
                 });
             }
-            "footnote" | "continued" | "property" => {
+            "footnote" | "continued" | "property" | "comment" | "titlecase" => {
                 let tag = match kind {
                     "footnote" => "footnote",
                     "continued" => "continued",
+                    "comment" => "comment",
+                    "titlecase" => "titlecase",
                     _ => "property",
                 };
                 return self.reading.push(Style { tag, start, end });
@@ -647,6 +689,8 @@ const TAGS: &[&str] = &[
     "code",
     "mark",
     "property",
+    "comment",
+    "titlecase",
     "fence",
     "task",
     "box",
@@ -866,6 +910,7 @@ impl Ui {
     pub fn wire_display(&self) {
         self.wire_tasks();
         self.wire_scroll();
+        self.wire_folds();
         let buffer = &self.text();
         for name in ["syntax", "lead", "preview-tail"] {
             // In GTK 4.14 an invisible range inside a wrapped multibyte
@@ -919,9 +964,15 @@ impl Ui {
             &[("family", &"monospace"), ("scale", &0.94f64)],
         );
         buffer.create_tag(Some("strike"), &[("strikethrough", &true)]);
-        for name in ["mark", "properties", "property"] {
+        for name in ["mark", "properties", "property", "comment"] {
             buffer.create_tag(Some(name), &[]);
         }
+        buffer.create_tag(
+            Some("titlecase"),
+            &[("text-transform", &gtk::pango::TextTransform::Capitalize)],
+        );
+        // Whole lines are never laid out, so the fault of GTK 4.14 does not concern them.
+        buffer.create_tag(Some("gone"), &[("invisible", &true)]);
         // The lines around the properties are room and no more.
         buffer.create_tag(
             Some("fence"),
@@ -1021,6 +1072,16 @@ impl Ui {
             if count != 1 || ui.reader.buffer().has_selection() {
                 return;
             }
+            if let Some(fold) = ui.fold_at(&ui.reader, x as i32, y as i32)
+                && ui
+                    .offset_at(&ui.reader, x as i32, y as i32)
+                    .is_none_or(|at| {
+                        ui.target_at(at).is_none() && ui.marker_between(at, at + 1).is_none()
+                    })
+            {
+                ui.turn_fold(true, &fold);
+                return;
+            }
             let (x, y) =
                 ui.reader
                     .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
@@ -1091,6 +1152,14 @@ impl Ui {
         click.connect_pressed(move |gesture, count, x, y| {
             press.take();
             let plain = gesture.current_event_state() & gtk::accelerator_get_default_mod_mask();
+            if count == 1
+                && plain.is_empty()
+                && let Some(fold) = ui.fold_at(ui.edit.upcast_ref(), x as i32, y as i32)
+                && gesture.set_state(gtk::EventSequenceState::Claimed)
+            {
+                ui.turn_fold(false, &fold);
+                return;
+            }
             if count == 1
                 && plain.is_empty()
                 && let Some(place) = ui.block_at(x as i32, y as i32)
@@ -1179,6 +1248,7 @@ impl Ui {
                         || (reading || ui.mode.get() == Mode::Live)
                             && ui.marker_between(at, at + 1).is_some()
                 });
+                let acts = acts || ui.fold_at(&view, x as i32, y as i32).is_some();
                 let name = if acts { "pointer" } else { "text" };
                 if last.replace(name) != name {
                     view.set_cursor_from_name(Some(name));
@@ -1428,6 +1498,8 @@ impl Ui {
         }
         if mode == Mode::Read {
             self.hide_suggestions();
+        } else {
+            self.show_folds(false);
         }
         if let Some(place) = place.filter(|_| mode != previous) {
             self.release_all();
@@ -1502,6 +1574,9 @@ impl Ui {
             );
         }
         self.show_outline();
+        if self.mode.get() != Mode::Read {
+            self.show_folds(false);
+        }
         if self.mode.get().shows_reader() {
             self.render_reader(self.snapshot().as_str());
         }
@@ -1554,7 +1629,7 @@ impl Ui {
         end.forward_line();
         (start, end)
     }
-    fn chosen(&self) -> (i32, i32) {
+    pub(crate) fn chosen(&self) -> (i32, i32) {
         let caret = self.text().cursor_position();
         let bounds = self.text().selection_bounds();
         bounds.map_or((caret, caret), |(a, b)| (a.offset(), b.offset()))
@@ -1579,6 +1654,7 @@ impl Ui {
         view.active = active;
         view.visible = None;
         drop(view);
+        self.show_folds(false);
         // The line must not move under the pointer while its marks appear.
         if !self.text().has_selection()
             && let Some(place) = self.spot(false).filter(|p| p.line() == caret)
@@ -1591,7 +1667,7 @@ impl Ui {
         let start = buffer.iter_at_offset(a.offset().max(buffer.iter_at_mark(from).offset()));
         let end = buffer.iter_at_offset(b.offset().min(buffer.iter_at_mark(to).offset()));
         if start < end {
-            for name in ["syntax", "line", "footnote", "fence"] {
+            for name in ["syntax", "line", "footnote", "fence", "titlecase"] {
                 buffer.remove_tag_by_name(name, &start, &end);
             }
         }
@@ -1745,7 +1821,9 @@ impl Ui {
     ) -> Vec<(i32, i32)> {
         let buffer = self.text();
         let (from, to) = self.chosen();
-        let seen = |a: i32, b: i32| a < end && b > start;
+        let gone = self.closed(&view.folds, false);
+        let shut = |at: i32| gone.iter().any(|(a, b)| *a <= at && at < *b);
+        let seen = |a: i32, b: i32| a < end && b > start && !shut(a);
         let open = |a: i32, b: i32| a < active.1 && b > active.0;
         let touched = |a: i32, b: i32| a <= to && b >= from;
         let mut wanted = live::Wanted::default();
@@ -1783,12 +1861,12 @@ impl Ui {
         let in_table = |a: i32| view.tables.iter().any(|t| t.0 <= a && a < t.1);
         let first = view.math.partition_point(|math| math.1 <= start);
         for (a, b, math) in view.math[first..].iter().take_while(|math| math.0 < end) {
-            let shut = if math.alone {
+            let source = if math.alone {
                 open(*a, *b)
             } else {
                 touched(*a, *b)
             };
-            if shut || in_table(*a) || b - a < 3 {
+            if source || shut(*a) || in_table(*a) || b - a < 3 {
                 continue;
             }
             if let Some(art) = self.formula_art(math, &look, &mut wanted) {
@@ -1808,7 +1886,7 @@ impl Ui {
             .take_while(|link| link.start < end)
         {
             let (a, b) = (link.start, link.end);
-            if !live::drawable(link) || in_table(a) || b - a < 3 {
+            if !live::drawable(link) || shut(a) || in_table(a) || b - a < 3 {
                 continue;
             }
             let alone = alone(a, b);
@@ -1862,12 +1940,18 @@ impl Ui {
         };
         let live = self.mode.get() == Mode::Live && view == self.edit.upcast_ref::<gtk::TextView>();
         if live {
-            let areas = self.display.borrow().callouts.clone();
+            let mut areas = self.display.borrow().callouts.clone();
+            for area in &mut areas {
+                area.1 = self.moved(area.1);
+                area.0 = self.moved(area.0);
+            }
             crate::reader::draw(view, snapshot, &areas, self.palette.get().dark());
             self.paint_blocks(snapshot);
         }
         let mark = buffer.tag_table().lookup("syntax");
         let tail = buffer.tag_table().lookup("preview-tail");
+        let gone = buffer.tag_table().lookup("gone");
+        self.paint_folds(view, snapshot);
         for &name in FRAMES.iter().chain(&["code", "mark", "box", "dot", "line"]) {
             let Some(tag) = buffer.tag_table().lookup(name) else {
                 continue;
@@ -1931,7 +2015,8 @@ impl Ui {
                     }
                 }
                 // A table stands where its source was, with the ground of its own.
-                if tail.as_ref().is_none_or(|tail| !from.has_tag(tail)) {
+                let out = [&tail, &gone].into_iter().flatten();
+                if !out.into_iter().any(|tag| from.has_tag(tag)) {
                     brush.draw(shape, &from, &to);
                 }
                 at = end;
@@ -1974,6 +2059,9 @@ impl Ui {
             let start = buffer.iter_at_offset(a.offset());
             let end = buffer.iter_at_offset(b.offset());
             buffer.select_range(&end, &start);
+            if a.offset() < b.offset() {
+                self.unfold(a.offset());
+            }
             self.hold(true, a.offset(), Aim::Show(0.25));
         }
     }
@@ -2080,6 +2168,7 @@ impl Ui {
         self.widest_formula.set(0);
         crate::reader::Reader::show_callouts(&self.reader, view.callouts.clone());
         self.show_blocks(&view);
+        self.show_folds(true);
         if let Some(place) = place {
             self.go_to_spot(true, place);
         }
@@ -2178,6 +2267,7 @@ impl Ui {
                         }
                     }
                     ui.size_note_previews();
+                    ui.show_folds(true);
                 }
             }
             // The pane has no width before its first layout.
@@ -2462,6 +2552,25 @@ mod tests {
         ] {
             assert_eq!(picture_width(raw), width, "{raw}");
         }
+    }
+
+    #[test]
+    fn callouts_fold_and_comments_stay_out_of_what_is_read() {
+        let source = "%%一人の\nメモ%%\n海%%x%%\n\n> [!tip]-\n> 靴\n\n> [!tip]-\n> 傘";
+        let view = Presentation::parse(source, "日記.md", 1);
+        assert_eq!(view.empty, [(0, 11)]);
+        let folds: Vec<_> = view
+            .folds
+            .iter()
+            .map(|f| (f.title, f.start, f.end, f.last, f.closed, f.key.1))
+            .collect();
+        assert_eq!(
+            folds,
+            [(19, 29, 33, 32, true, 1), (34, 44, 47, 47, true, 2)]
+        );
+        assert!(!view.folds[0].touches(18, 18) && view.folds[0].touches(19, 19));
+        assert!(view.folds[1].touches(47, 47) && !view.folds[0].touches(33, 33));
+        assert!(view.tints.iter().any(|s| s.tag == "comment"));
     }
 
     #[test]

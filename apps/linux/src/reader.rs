@@ -80,11 +80,15 @@ pub fn draw(view: &gtk::TextView, snapshot: &gtk::Snapshot, areas: &[Area], dark
             let (first, _) = view.line_at_y(seen.y());
             let (last, _) = view.line_at_y(seen.y() + seen.height());
             let (first, last) = (first.offset(), last.offset());
+            let gone = buffer.tag_table().lookup("gone");
             for &(start, end, tone) in areas.iter().take_while(|a| a.0 <= last) {
                 if end <= first {
                     continue;
                 }
                 let from = buffer.iter_at_offset(start);
+                if gone.as_ref().is_some_and(|gone| from.has_tag(gone)) {
+                    continue;
+                }
                 let (top, _) = view.line_yrange(&from);
                 let (bottom, height) = view.line_yrange(&buffer.iter_at_offset(end - 1));
                 let left = (view.iter_location(&from).x() - 14) as f32;

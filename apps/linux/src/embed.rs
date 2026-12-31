@@ -29,7 +29,9 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
     for span in doc.spans.iter().filter(|s| shown(&s.kind)) {
         edges.extend([span.start, span.end]);
     }
-    for part in &doc.hidden {
+    let mut unread: Vec<_> = doc.hidden.iter().chain(&doc.comments).collect();
+    unread.sort_by_key(|part| (part.start, part.end));
+    for part in &unread {
         edges.extend([part.start, part.end]);
     }
     for table in &doc.tables {
@@ -42,7 +44,7 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
     edges.sort_unstable();
     edges.dedup();
 
-    let mut hidden = doc.hidden.iter().peekable();
+    let mut hidden = unread.into_iter().peekable();
     let mut table = doc.tables.iter().peekable();
     let mut open: Vec<&markdown::Span> = vec![];
     let mut spans = doc.spans.iter().filter(|s| shown(&s.kind)).peekable();
@@ -56,6 +58,10 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
             open.push(span);
         }
         while hidden.next_if(|h| h.end <= start).is_some() {}
+        let reads = !doc
+            .comments
+            .iter()
+            .any(|c| c.start <= start && start < c.end);
         while table.next_if(|t| t.end <= start).is_some() {}
         let has = |kind: &str| open.iter().any(|s| s.kind == kind);
         let raw = &text[start..end];
@@ -65,7 +71,11 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
             }
             continue;
         }
-        if has("properties") || start < whole || hidden.peek().is_some_and(|h| h.start <= start) {
+        if !reads
+            || has("properties")
+            || start < whole
+            || hidden.peek().is_some_and(|h| h.start <= start)
+        {
             // The line break after a mark that is alone on its line goes with it.
             fresh |= start < whole && raw.ends_with('\n');
             continue;
@@ -96,6 +106,8 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         } else if let Some(link) = link.filter(|l| text[l.start..].starts_with('!')) {
             whole = link.end;
             words = named(&text[link.start..link.end]).to_owned();
+        } else if has("titlecase") {
+            words = words[..1].to_uppercase() + &words[1..];
         }
         fresh = raw.ends_with('\n');
         let mut style = String::new();
@@ -225,6 +237,8 @@ mod tests {
             "予定 海.png 絵"
         );
         assert_eq!(plain("> [!warning] 満潮\n> 岩場\n"), "▎ 満潮\n▎ 岩場");
+        assert_eq!(plain("> [!tip]-\n> 靴\n"), "▎ Tip\n▎ 靴");
+        assert_eq!(plain("a %%b%%c\n%%d\n\ne%%\nf\n"), "a c\nf");
     }
 
     #[test]
@@ -262,6 +276,8 @@ mod tests {
             "1. ",
             "[^1]",
             "$x$",
+            "%%",
+            "[!a]-",
         ];
         let mut seed = 11u64;
         for _ in 0..4000 {

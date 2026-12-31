@@ -199,7 +199,7 @@ impl Ui {
                     tag.set_foreground(Some(palette.jade));
                 }
             }
-            for name in ["missing", "property"] {
+            for name in ["missing", "property", "comment"] {
                 if let Some(tag) = self.text().tag_table().lookup(name) {
                     tag.set_foreground(Some(palette.muted));
                 }

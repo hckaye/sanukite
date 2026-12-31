@@ -238,6 +238,7 @@ impl Ui {
         f.expand.set_active(replace);
         self.hide_suggestions();
         f.area.set_visible(true);
+        self.show_folds(false);
         self.find_changed();
         f.query.grab_focus();
         f.query.select_region(0, -1);
@@ -248,6 +249,7 @@ impl Ui {
         if f.area.is_visible() {
             f.area.set_visible(false);
             f.context().settings().set_search_text(None);
+            self.show_folds(false);
         }
     }
 

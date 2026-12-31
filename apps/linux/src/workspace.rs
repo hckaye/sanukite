@@ -97,6 +97,7 @@ pub(crate) struct Desktop {
     pub injecting: Cell<bool>,
     pub scrolling: crate::scroll::Holds,
     pub live: crate::live::Live,
+    pub folding: crate::folds::Folds,
     /// The links of the open note that lead nowhere yet.
     pub missing: RefCell<std::collections::HashSet<String>>,
     pub dirty: Cell<bool>,
@@ -787,6 +788,7 @@ pub(crate) fn start(app: &gtk::Application) {
         injecting: Default::default(),
         scrolling: Default::default(),
         live: Default::default(),
+        folding: Default::default(),
         missing: Default::default(),
         dirty: Default::default(),
         busy: Default::default(),

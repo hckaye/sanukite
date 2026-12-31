@@ -57,7 +57,7 @@ const STILL: u32 = 30;
 const FRAMES: u32 = 240;
 
 impl Ui {
-    fn page_view(&self, reading: bool) -> (gtk::TextView, &gtk::ScrolledWindow) {
+    pub(crate) fn page_view(&self, reading: bool) -> (gtk::TextView, &gtk::ScrolledWindow) {
         if reading {
             (self.reader.clone(), &self.read_pane)
         } else {
@@ -142,7 +142,7 @@ impl Ui {
         }
     }
 
-    fn line_below(&self, reading: bool, line: i32) -> Option<(f64, f64, f64)> {
+    pub(crate) fn line_below(&self, reading: bool, line: i32) -> Option<(f64, f64, f64)> {
         let (view, _) = self.page_view(reading);
         let area = view.visible_rect();
         let buffer = view.buffer();
@@ -285,6 +285,9 @@ impl Ui {
 
     /// Shows a place of the note in every view that is open.
     pub fn show_spot(&self, line: i32, aim: Aim) {
+        if matches!(aim, Aim::Show(_)) {
+            self.unfold(line);
+        }
         let mode = self.mode.get();
         if mode != Mode::Read {
             self.hold(false, line, aim);

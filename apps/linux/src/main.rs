@@ -28,6 +28,7 @@ mod embed;
 mod explorer;
 mod find;
 mod focus;
+mod folds;
 mod format;
 mod graph;
 mod help;

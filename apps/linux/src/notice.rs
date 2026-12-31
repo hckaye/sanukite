@@ -110,7 +110,7 @@ impl Notice {
 
 // GTK can hand a message to the screen reader from 4.14 on. The program also runs with older
 // releases, so it asks for the function at run time.
-pub(crate) fn announce(widget: &gtk::Label, message: &str, urgent: bool) {
+pub(crate) fn announce(widget: &impl IsA<gtk::Widget>, message: &str, urgent: bool) {
     use glib::translate::ToGlibPtr;
     type Announce = unsafe extern "C" fn(
         *mut gtk::ffi::GtkAccessible,
@@ -123,7 +123,7 @@ pub(crate) fn announce(widget: &gtk::Label, message: &str, urgent: bool) {
             return;
         }
         let announce: Announce = std::mem::transmute(found);
-        let widget: *mut gtk::ffi::GtkLabel = widget.to_glib_none().0;
+        let widget: *mut gtk::ffi::GtkWidget = widget.upcast_ref().to_glib_none().0;
         // The numbers of a medium and of a high priority.
         announce(
             widget.cast(),

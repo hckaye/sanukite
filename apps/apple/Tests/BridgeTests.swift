@@ -780,6 +780,43 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTheListIsSortedAndRemembersItsOrder() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("createFolder", ["path": "旅"])
+        for (name, age) in [("第10回.md", 30.0), ("第2回.md", 20.0), ("第1回.md", 10.0)] {
+            try await desk.core.run("save", ["path": name, "text": name, "version": ""])
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age * 60)],
+                                                  ofItemAtPath: root.appendingPathComponent(name).path)
+        }
+        desk.ready = true
+        desk.refreshLibrary()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.treeRows.map(\.path), ["旅", "第1回.md", "第2回.md", "第10回.md"])
+        desk.sortList(by: .nameDescending)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.treeRows.map(\.path), ["旅", "第10回.md", "第2回.md", "第1回.md"])
+        XCTAssertEqual(defaults.string(forKey: "sort." + root.path), "nameDescending")
+        desk.sortList(by: .changed)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.treeRows.map(\.path), ["旅", "第1回.md", "第2回.md", "第10回.md"])
+        var tree = desk.tree
+        tree.addNote("第5回.md", sort: .changed)
+        XCTAssertEqual(tree.rows(collapsed: []).map(\.path)[1], "第5回.md")
+        tree = VaultTree(folders: ["旅"], files: ["第1回.md", "第10回.md"], sources: ["a.html"])
+        tree.addNote("第5回.md")
+        tree.addNote("第11回.md")
+        XCTAssertEqual(tree.rows(collapsed: []).map(\.path), ["旅", "第1回.md", "第5回.md", "第10回.md", "第11回.md", "a.html"])
+    }
+
+    @MainActor
     func testDailyNoteAndTemplateUseTheLocalCalendar() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

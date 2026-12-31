@@ -276,6 +276,8 @@ private struct VaultSnapshot {
     private var listing: Task<Void, Never>?
     private(set) var tree = VaultTree()
     @Published private(set) var treeRows: [VaultEntry] = []
+    /// Remembered for each vault.
+    @Published private(set) var sort = VaultSort.name
     @Published private(set) var bookmarks: [String] = []
     private var bookmarkRead = UUID()
     @Published private(set) var collapsed: Set<String> = []
@@ -457,6 +459,7 @@ private struct VaultSnapshot {
         resultAnchor = nil
         closeQuickLook()
         core = next
+        sort = VaultSort(rawValue: defaults.string(forKey: "sort." + next.root.path) ?? "") ?? .name
         defaults.set(bookmark, forKey: "folder")
         if let bookmark {
             defaults.set(bookmark, forKey: "lastFolder")
@@ -909,7 +912,7 @@ private struct VaultSnapshot {
             remember()
             if created {
                 inventoryRevision += 1
-                tree.addNote(result.path)
+                tree.addNote(result.path, sort: sort)
                 treeRows = tree.rows(collapsed: collapsed)
                 search()
             }
@@ -1037,6 +1040,12 @@ private struct VaultSnapshot {
         collapsed = collapsed.filter { !path.hasPrefix($0 + "/") }
         if collapsed.count != before { treeRows = tree.rows(collapsed: collapsed) }
     }
+    func sortList(by order: VaultSort) {
+        guard order != sort else { return }
+        sort = order
+        defaults.set(order.rawValue, forKey: "sort." + core.root.path)
+        refreshLibrary(index: false)
+    }
     func refreshLibrary(index: Bool = true) {
         inventoryRevision += 1
         guard listing == nil else { return }
@@ -1050,11 +1059,11 @@ private struct VaultSnapshot {
                 try await Task.sleep(for: .milliseconds(120))
                 var build = index
                 while true {
-                    let generation = inventoryRevision
+                    let generation = inventoryRevision, order = sort
                     let inventory = try await Task.detached(priority: .utility) {
-                        let folders = try current.decoded([String].self, "folders", [:])
+                        let folders = try current.decoded([String].self, "folders", ["sort": order.folders.rawValue])
                         try Task.checkCancellation()
-                        let files = try current.decoded([String].self, "list", ["includeAttachments": true])
+                        let files = try current.decoded([String].self, "list", ["includeAttachments": true, "sort": order.rawValue])
                         try Task.checkCancellation()
                         let sources = try current.decoded([String].self, "sourceList", [:])
                         return VaultTree(folders: folders, files: files, sources: sources)

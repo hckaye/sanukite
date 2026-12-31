@@ -20,6 +20,20 @@ struct VaultEntry: Identifiable, Equatable {
     }
 }
 
+/// The order of the notes in the list. The core sorts them, by the same names on every client.
+enum VaultSort: String, CaseIterable {
+    case name, nameDescending, changed
+    var title: String {
+        switch self {
+        case .name: return tr("Name (A to Z)")
+        case .nameDescending: return tr("Name (Z to A)")
+        case .changed: return tr("Latest Change First")
+        }
+    }
+    /// Folders have no change of their own.
+    var folders: VaultSort { self == .changed ? .name : self }
+}
+
 struct VaultTree {
     private(set) var folders: [String] = []
     private var children: [String: [VaultEntry]] = [:]
@@ -38,9 +52,20 @@ struct VaultTree {
         children[item.parent, default: []].append(item)
     }
 
-    mutating func addNote(_ path: String) {
-        let entry = VaultEntry(path: path, kind: .note)
-        if children[entry.parent]?.contains(entry) != true { add(entry) }
+    /// Puts a new note where the next reading of the vault will have it.
+    mutating func addNote(_ path: String, sort: VaultSort = .name) {
+        let entry = VaultEntry(path: path, kind: .note), around = children[entry.parent] ?? []
+        guard !around.contains(entry) else { return }
+        let place = around.firstIndex { other in
+            switch other.kind {
+            case .folder: return false
+            case .source: return true
+            case .note, .attachment:
+                let order = entry.name.localizedStandardCompare(other.name)
+                return sort == .changed || order == (sort == .name ? .orderedAscending : .orderedDescending)
+            }
+        }
+        children[entry.parent, default: []].insert(entry, at: place ?? around.count)
     }
 
     func destinations(for entry: VaultEntry?) -> [String] {

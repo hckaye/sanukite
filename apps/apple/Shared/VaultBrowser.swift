@@ -107,6 +107,9 @@ struct Library: View {
         Button(Panel.tags.title) { desk.present(.tags) }
         Button(Panel.graph.title) { desk.present(.graph) }
         Divider()
+        Picker(tr("Sort By"), selection: Binding(get: { desk.sort }, set: { desk.sortList(by: $0) })) {
+            ForEach(VaultSort.allCases, id: \.self) { Text($0.title).tag($0) }
+        }.pickerStyle(.menu)
         Button(tr("Collapse All")) { desk.setFoldersCollapsed(true) }.disabled(desk.tree.folders.isEmpty)
         Button(tr("Expand All")) { desk.setFoldersCollapsed(false) }.disabled(desk.collapsed.isEmpty)
         Button(tr("Refresh")) { desk.refreshLibrary() }

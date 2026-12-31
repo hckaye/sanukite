@@ -6,13 +6,12 @@ import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -31,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,12 +38,18 @@ import java.io.File
 
 internal const val DEFAULT_SIZE = 17
 private const val DEFAULT_SPACING = 15
-private val delays = listOf(250, 500, 1000, 2000, 5000)
+private val delays = listOf(300, 500, 1000, 2000)
+/** Choices of earlier versions. Who took one keeps it. */
+private val formerDelays = listOf(250, 5000)
+private const val DEFAULT_INDENT = 4
+private val indents = listOf(2, DEFAULT_INDENT, 8)
 
 class EditorPreferences(private val prefs: SharedPreferences) {
     var theme by mutableStateOf(prefs.getString("theme", "system").orEmpty())
         private set
     var font by mutableStateOf(prefs.getString("font", "").orEmpty())
+        private set
+    var codeFont by mutableStateOf(prefs.getString("codeFont", "").orEmpty())
         private set
     var size by mutableIntStateOf(prefs.getInt("size", DEFAULT_SIZE).coerceIn(12, 36))
         private set
@@ -57,17 +63,27 @@ class EditorPreferences(private val prefs: SharedPreferences) {
         private set
     var toolbar by mutableStateOf(prefs.getBoolean("toolbar", true))
         private set
-    var saveDelay by mutableIntStateOf(prefs.getInt("saveDelay", delays.first()).takeIf { it in delays } ?: delays.first())
+    var saveDelay by mutableIntStateOf(prefs.getInt("saveDelay", delays.first())
+        .takeIf { it in delays || it in formerDelays } ?: delays.first())
+        private set
+    /** Spaces for one level of a list. */
+    var indent by mutableIntStateOf(prefs.getInt("indent", DEFAULT_INDENT).takeIf { it in indents } ?: DEFAULT_INDENT)
+        private set
+    var spelling by mutableStateOf(prefs.getBoolean("spelling", false))
         private set
     var sidebar by mutableStateOf(prefs.getBoolean("sidebar", true))
         private set
     var outline by mutableStateOf(prefs.getBoolean("outline", false))
+        private set
+    /** The keys of the main screen on this device. */
+    internal var keys by mutableStateOf(KeyTable.load(prefs.getString("keys", "").orEmpty()))
         private set
     var view by mutableStateOf(Mode.entries.firstOrNull { it.name == prefs.getString("view", null) } ?: Mode.LIVE)
         private set
 
     fun appearance(value: String) { theme = value; prefs.edit().putString("theme", value).apply() }
     fun textFont(value: String) { font = value; prefs.edit().putString("font", value).apply() }
+    fun codeFont(value: String) { codeFont = value; prefs.edit().putString("codeFont", value).apply() }
     fun textSize(value: Int) { size = value.coerceIn(12, 36); prefs.edit().putInt("size", size).apply() }
     fun lineHeight(value: Int) { spacing = value.coerceIn(10, 22); prefs.edit().putInt("spacing", spacing).apply() }
     fun location(value: Boolean) { sameFolder = value; prefs.edit().putBoolean("sameFolder", value).apply() }
@@ -77,14 +93,14 @@ class EditorPreferences(private val prefs: SharedPreferences) {
     fun autoSave(value: Int) {
         if (value in delays) { saveDelay = value; prefs.edit().putInt("saveDelay", value).apply() }
     }
+    fun indentBy(value: Int) {
+        if (value in indents) { indent = value; prefs.edit().putInt("indent", value).apply() }
+    }
+    fun checkSpelling(value: Boolean) { spelling = value; prefs.edit().putBoolean("spelling", value).apply() }
     fun showSidebar(value: Boolean) { sidebar = value; prefs.edit().putBoolean("sidebar", value).apply() }
     fun showOutline(value: Boolean) { outline = value; prefs.edit().putBoolean("outline", value).apply() }
+    internal fun keys(value: KeyTable) { keys = value; prefs.edit().putString("keys", value.save()).apply() }
     fun defaultView(value: Mode) { view = value; prefs.edit().putString("view", value.name).apply() }
-    fun resetType() {
-        textFont("")
-        textSize(DEFAULT_SIZE)
-        lineHeight(DEFAULT_SPACING)
-    }
 }
 
 /** Android draws the first moment of a start by itself. It follows the theme of the app from Android 12 on. */
@@ -108,6 +124,8 @@ private val families = listOf(
     FontOption("serif", "Serif"), FontOption("monospace", "Monospace"),
     FontOption("sans-serif-condensed", "Condensed"), FontOption("sans-serif-medium", "Medium")
 )
+/** For code nothing chosen means letters of one width. */
+private val codeFamilies = listOf(FontOption("", "Monospace")) + families.filter { it.key.isNotEmpty() && it.key != "monospace" }
 
 // Never treat a preference as a path to open. Resolve it against Android's own list.
 private val installedFonts by lazy {
@@ -124,7 +142,8 @@ private val installedFonts by lazy {
 }
 
 @Composable
-internal fun editorTypeface(key: String): Typeface {
+internal fun editorTypeface(key: String, code: Boolean = false): Typeface {
+    if (code && key.isEmpty()) return Typeface.MONOSPACE
     val family = remember(key) { families.find { it.key == key } }
     if (family != null) return remember(key) { family.face() }
     val selected by produceState(Typeface.DEFAULT, key) {
@@ -171,29 +190,30 @@ internal fun Choice(title: String, value: String, options: Map<String, String>, 
 private fun Stepper(title: String, value: Int, range: IntRange, label: String, set: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
-        OutlinedIconButton({ set(value - 1) }, enabled = value > range.first,
+        val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        OutlinedIconButton({ set(value - 1) }, enabled = value > range.first, border = border,
             modifier = Modifier.semantics { contentDescription = tr("Decrease {0}", title) }) { Text("−", fontSize = 20.sp) }
         Box(Modifier.widthIn(min = 56.dp), contentAlignment = Alignment.Center) {
             Text(label, style = MaterialTheme.typography.bodyLarge)
         }
-        OutlinedIconButton({ set(value + 1) }, enabled = value < range.last,
+        OutlinedIconButton({ set(value + 1) }, enabled = value < range.last, border = border,
             modifier = Modifier.semantics { contentDescription = tr("Increase {0}", title) }) { Text("+", fontSize = 20.sp) }
     }
 }
 
 @Composable
-private fun ChooseFont(preferences: EditorPreferences, close: () -> Unit) {
-    val fonts by produceState(families) { value = withContext(Dispatchers.IO) { families + installedFonts } }
+private fun ChooseFont(title: String, own: List<FontOption>, chosen: String, choose: (String) -> Unit, close: () -> Unit) {
+    val fonts by produceState(own) { value = withContext(Dispatchers.IO) { own + installedFonts } }
     var query by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = close, title = { Text(tr("Text font")) }, text = {
+    AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             OutlinedTextField(query, { query = it }, label = { Text(tr("Search fonts")) }, singleLine = true)
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 items(fonts.filter { tr(it.name).contains(query.trim(), ignoreCase = true) }, key = { it.key }) { font ->
-                    Row(Modifier.fillMaxWidth().clickable { preferences.textFont(font.key); close() }
+                    Row(Modifier.fillMaxWidth().clickable { choose(font.key); close() }
                         .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(tr(font.name), Modifier.weight(1f))
-                        if (font.key == preferences.font) Icon(Icons.Default.Check, tr("Selected"))
+                        if (font.key == chosen) Icon(Icons.Default.Check, tr("Selected"))
                     }
                 }
             }
@@ -202,85 +222,76 @@ private fun ChooseFont(preferences: EditorPreferences, close: () -> Unit) {
 }
 
 private enum class NoteLocation(val label: String, val fallback: String) {
-    DAILY("Daily note folder", "Vault root"),
+    DAILY("Daily notes folder", "Vault root"),
     INITIAL("Daily note template", "None"),
-    TEMPLATES("Template folder", "Automatic")
-}
+    TEMPLATES("Templates folder", "Automatic");
 
-/** Each change is kept at once. One that cannot be kept leaves what was there and says why. */
-@Composable
-private fun EditNoteOptions(d: Desk, close: () -> Unit) {
-    var options by remember { mutableStateOf<NoteOptions?>(null) }
-    var location by remember { mutableStateOf<NoteLocation?>(null) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(d.vaultName) {
-        try { options = d.noteOptions() }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (failure: Exception) { error = failure.forDisplay() }
+    fun of(options: NoteOptions) = when (this) {
+        DAILY -> options.dailyFolder
+        INITIAL -> options.dailyTemplate
+        TEMPLATES -> options.templateFolder
     }
+    fun put(options: NoteOptions, path: String) = when (this) {
+        DAILY -> options.copy(dailyFolder = path)
+        INITIAL -> options.copy(dailyTemplate = path)
+        TEMPLATES -> options.copy(templateFolder = path)
+    }
+}
+private val dateFormats = listOf("YYYY-MM-DD", "YYYYMMDD", "YYYY/MM/YYYY-MM-DD", "YYYY年MM月DD日")
+
+/** Keeps each change of the daily notes at once. One that cannot be kept leaves what was there and says why. */
+private class NoteOptionsState(private val d: Desk, private val scope: CoroutineScope) {
+    var now by mutableStateOf<NoteOptions?>(null)
+        private set
+    var saving by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    suspend fun load() = attempt { now = d.noteOptions() }
     fun keep(next: NoteOptions) {
-        if (saving || next == options) return
+        if (saving || next == now) return
         saving = true
         error = null
         scope.launch {
-            try { options = d.noteOptions(next) }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (failure: Exception) { error = failure.forDisplay() }
-            finally { saving = false }
+            try { attempt { now = d.noteOptions(next) } } finally { saving = false }
         }
     }
-    val now = options
-    val pick = location
-    if (pick != null && now != null) {
-        val notes = pick == NoteLocation.INITIAL
-        val choices = if (notes) d.notePaths else d.folderPaths
-        PathPicker(tr(pick.label), listOf("") + choices, tr(pick.fallback), { location = null }, notes) { path ->
-            keep(when (pick) {
-                NoteLocation.DAILY -> now.copy(dailyFolder = path)
-                NoteLocation.INITIAL -> now.copy(dailyTemplate = path)
-                NoteLocation.TEMPLATES -> now.copy(templateFolder = path)
-            })
-        }
-        return
+    private suspend fun attempt(work: suspend () -> Unit) {
+        try { work() }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (failure: Exception) { error = failure.forDisplay() }
     }
-    AlertDialog(onDismissRequest = close, title = { Text(tr("Daily notes and templates")) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (saving || now == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (now != null) {
-                @Composable fun path(field: NoteLocation, value: String) {
-                    Setting(tr(field.label), value.ifEmpty { tr(field.fallback) }) { location = field }
-                }
-                path(NoteLocation.DAILY, now.dailyFolder)
-                Choice(tr("Date format"), now.dateFormat,
-                    listOf("YYYY-MM-DD", "YYYYMMDD", "YYYY/MM/YYYY-MM-DD", "YYYY年MM月DD日").associateWith { it }) {
-                    keep(now.copy(dateFormat = it))
-                }
-                path(NoteLocation.INITIAL, now.dailyTemplate)
-                path(NoteLocation.TEMPLATES, now.templateFolder)
-                if (now != NoteOptions()) TextButton({ keep(NoteOptions()) }, enabled = !saving) { Text(tr("Restore defaults")) }
-            }
-        }
-    }, confirmButton = { TextButton(onClick = close) { Text(tr("Close")) } })
 }
 
 private class Option(val name: String, val changed: Boolean, val reset: () -> Unit,
                      val field: @Composable (String) -> Unit)
 
 @Composable
-internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
+internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface) {
     val prefs = d.preferences
     val context = LocalContext.current
     val system = tr("System default")
     var query by rememberSaveable { mutableStateOf("") }
     var chooseFont by remember { mutableStateOf(false) }
-    var noteOptions by remember(d.vaultName) { mutableStateOf(false) }
+    var chooseCode by remember { mutableStateOf(false) }
+    var chooseAttachments by remember(d.vaultName) { mutableStateOf(false) }
+    var location by remember(d.vaultName) { mutableStateOf<NoteLocation?>(null) }
+    val scope = rememberCoroutineScope()
+    val daily = remember(d.vaultName) { NoteOptionsState(d, scope) }
+    LaunchedEffect(daily) { daily.load() }
     PanelTitle(tr("Settings"), d::closePanel)
     SearchBox(tr("Search settings"), query) { query = it }
-    if (chooseFont) ChooseFont(prefs) { chooseFont = false }
-    if (noteOptions) EditNoteOptions(d) { noteOptions = false }
+    if (chooseFont) ChooseFont(tr("Text font"), families, prefs.font, prefs::textFont) { chooseFont = false }
+    if (chooseCode) ChooseFont(tr("Code font"), codeFamilies, prefs.codeFont, prefs::codeFont) { chooseCode = false }
+    if (chooseAttachments) PathPicker(tr("Attachment folder"),
+        (listOf("", tr("Attachments")) + d.folderPaths).distinct(), tr("Vault root"), { chooseAttachments = false },
+        create = true, choose = d::attachTo)
+    location?.let { field ->
+        val now = daily.now
+        val notes = field == NoteLocation.INITIAL
+        if (now != null) PathPicker(tr(field.label), listOf("") + if (notes) d.notePaths else d.folderPaths,
+            tr(field.fallback), { location = null }, notes) { daily.keep(field.put(now, it)) }
+    }
     val options = linkedMapOf<String, MutableList<Option>>()
     val needle = query.trim()
     fun add(group: String, title: String, changed: Boolean = false, reset: () -> Unit = {}, aliases: List<String> = emptyList(),
@@ -290,8 +301,8 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
         }) return
         options.getOrPut(group) { mutableListOf() }.add(Option(title, changed, reset, field))
     }
-    fun toggle(title: String, enabled: Boolean, default: Boolean, change: (Boolean) -> Unit) {
-        add("Editor", title, enabled != default, { change(default) }) { label ->
+    fun toggle(group: String, title: String, enabled: Boolean, default: Boolean, change: (Boolean) -> Unit) {
+        add(group, title, enabled != default, { change(default) }) { label ->
             // The whole line switches, and a screen reader says its name with its state.
             Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = change)
                 .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -308,66 +319,99 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
     add("Appearance", "Theme", prefs.theme != "system", { prefs.appearance("system") }) {
         Choice(it, prefs.theme, mapOf("system" to system, "light" to tr("Light"), "dark" to tr("Dark")), prefs::appearance)
     }
-    add("Typography", "Text font", prefs.font.isNotEmpty(), { prefs.textFont("") }) { label ->
-        val family = families.find { it.key == prefs.font }
-        Setting(label, family?.let { tr(it.name) } ?: prefs.font.substringBefore('#')) { chooseFont = true }
-    }
-    add("Typography", "Font size", prefs.size != DEFAULT_SIZE, { prefs.textSize(DEFAULT_SIZE) }) {
+    fun font(title: String, own: List<FontOption>, chosen: String, reset: () -> Unit, open: () -> Unit) =
+        add("Appearance", title, chosen.isNotEmpty(), reset) { label ->
+            val family = own.find { it.key == chosen }
+            Setting(label, family?.let { tr(it.name) } ?: chosen.substringBefore('#'), open)
+        }
+    font("Text font", families, prefs.font, { prefs.textFont("") }) { chooseFont = true }
+    font("Code font", codeFamilies, prefs.codeFont, { prefs.codeFont("") }) { chooseCode = true }
+    add("Appearance", "Font size", prefs.size != DEFAULT_SIZE, { prefs.textSize(DEFAULT_SIZE) }) {
         Stepper(it, prefs.size, 12..36, prefs.size.toString(), prefs::textSize)
     }
-    add("Typography", "Line spacing", prefs.spacing != DEFAULT_SPACING, { prefs.lineHeight(DEFAULT_SPACING) }) {
+    add("Appearance", "Line spacing", prefs.spacing != DEFAULT_SPACING, { prefs.lineHeight(DEFAULT_SPACING) }) {
         Stepper(it, prefs.spacing, 10..22, "%.1f".format(Messages.locale, prefs.spacing / 10f), prefs::lineHeight)
     }
-    add("Editor", "Default view", prefs.view != Mode.LIVE, { prefs.defaultView(Mode.LIVE) }) { label ->
-        Choice(label, prefs.view.name, Mode.entries.associate { it.name to it.title }) {
+    toggle("Appearance", "Limit line width", prefs.limitWidth, false, prefs::readableWidth)
+    toggle("Appearance", "Show editing toolbar", prefs.toolbar, true, prefs::showToolbar)
+    add("Editor", "Default view", prefs.view != Mode.LIVE, { prefs.defaultView(Mode.LIVE); d.mode = Mode.LIVE }) { label ->
+        Choice(label, prefs.view.takeIf { it in d.modes }?.name ?: Mode.LIVE.name, d.modes.associate { it.name to it.title }) {
             prefs.defaultView(Mode.valueOf(it))
             d.mode = Mode.valueOf(it)
         }
     }
+    toggle("Editor", "Continue lists on Enter", prefs.smartLists, true, prefs::continueLists)
+    add("Editor", "Indent size", prefs.indent != DEFAULT_INDENT, { prefs.indentBy(DEFAULT_INDENT) }) { label ->
+        Choice(label, prefs.indent.toString(), indents.associate { it.toString() to it.toString() }) { prefs.indentBy(it.toInt()) }
+    }
+    toggle("Editor", "Spell check", prefs.spelling, false, prefs::checkSpelling)
     add("Editor", "Auto-save delay", prefs.saveDelay != delays.first(), { prefs.autoSave(delays.first()) }) { label ->
-        Choice(label, prefs.saveDelay.toString(), delays.associate {
+        Choice(label, prefs.saveDelay.toString(), (delays + prefs.saveDelay).distinct().sorted().associate {
             it.toString() to if (it < 1000) tr("{0} ms", it) else tr("{0} s", it / 1000)
         }) { prefs.autoSave(it.toInt()) }
     }
-    toggle("Continue lists", prefs.smartLists, true, prefs::continueLists)
-    toggle("Limit line width", prefs.limitWidth, false, prefs::readableWidth)
-    toggle("Editor toolbar", prefs.toolbar, true, prefs::showToolbar)
-    add("Files", "New notes", prefs.sameFolder, { prefs.location(false) }) { label ->
+    add("Files and links", "Vaults") { Item(it, d.title()) { d.panel = Panel.VAULT } }
+    add("Files and links", "New note location", prefs.sameFolder, { prefs.location(false) }) { label ->
         Choice(label, prefs.sameFolder.toString(),
             mapOf("false" to tr("Vault root"), "true" to tr("Current folder"))) { prefs.location(it.toBoolean()) }
     }
-    add("Files", "Sort by", d.order != SortOrder.NAME, { d.sortBy(SortOrder.NAME) }) { label ->
+    add("Files and links", "Attachment folder", d.attachmentFolder != tr("Attachments"), { d.attachTo(null) }) {
+        Setting(it, d.attachmentFolder.ifEmpty { tr("Vault root") }) { chooseAttachments = true }
+    }
+    add("Files and links", "Sort by", d.order != SortOrder.NAME, { d.sortBy(SortOrder.NAME) }) { label ->
         Choice(label, d.order.name, SortOrder.entries.associate { it.name to it.title }) { d.sortBy(SortOrder.valueOf(it)) }
     }
-    add("Files", "Daily notes and templates", aliases = NoteLocation.entries.map { it.label } + "Date format") {
-        Item(it, d.title()) { noteOptions = true }
+    daily.now?.let { now ->
+        fun path(field: NoteLocation) = add("Daily notes and templates", field.label, field.of(now).isNotEmpty(),
+            { daily.keep(field.put(now, "")) }) {
+            Setting(it, field.of(now).ifEmpty { tr(field.fallback) }) { location = field }
+        }
+        path(NoteLocation.DAILY)
+        add("Daily notes and templates", "Date format", now.dateFormat != dateFormats.first(),
+            { daily.keep(now.copy(dateFormat = dateFormats.first())) }) { label ->
+            Choice(label, now.dateFormat, dateFormats.associateWith { it }) { daily.keep(now.copy(dateFormat = it)) }
+        }
+        path(NoteLocation.INITIAL)
+        path(NoteLocation.TEMPLATES)
     }
-    add("Save and sync", "Vaults") { Item(it, d.title()) { d.panel = Panel.VAULT } }
-    add("Save and sync", "Sync") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
-    if (store.enabled || store.removed) add("Save and sync", "Remove ads") {
-        Item(it, if (store.removed) tr("Purchased") else null) { d.panel = Panel.AD }
+    add("Sync", "Sync destination") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
+    add("AI", "AI settings", aliases = listOf("OpenAI-compatible API", "Endpoint URL", "API type", "API key (optional)", "Model ID")) {
+        Item(it, d.agent.connection.endpoint.ifEmpty { tr("No endpoint configured") }) { d.panel = Panel.AI }
     }
-    add("Help", "Keyboard shortcuts") { Item(it) { d.panel = Panel.SHORTCUTS } }
+    add("Keyboard shortcuts", "Keyboard shortcuts") { Item(it) { d.panel = Panel.SHORTCUTS } }
     add("Help", "Manual") { Item(it) { d.openManual() } }
     add("Help", "About Sanukite", aliases = listOf("Licences of the parts")) {
         Item(it, tr("Version {0}", BuildConfig.VERSION_NAME)) { d.panel = Panel.ABOUT }
     }
+    if (store.enabled || store.removed) add("Help", "Remove ads") {
+        Item(it, if (store.removed) tr("Purchased") else null) { d.panel = Panel.AD }
+    }
     for ((group, fields) in options) key(group) {
         Section(tr(group))
+        if (group == "Daily notes and templates") {
+            daily.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (daily.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
         for (field in fields) key(field.name) {
             val title = tr(field.name)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { field.field(title) }
                 if (field.changed) Action(tr("Reset {0}", title), Icons.Default.Refresh, field.reset)
             }
-        }
-        if (group == "Typography") {
-            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
-                Text(tr("Aa Bb Cc 123\nThe quick brown fox"), Modifier.fillMaxWidth().padding(12.dp),
-                    fontFamily = FontFamily(face), fontSize = prefs.size.sp, lineHeight = (prefs.size * prefs.spacing / 10f).sp)
-            }
-            if (fields.count { it.changed } > 1) TextButton(prefs::resetType) { Text(tr("Reset typography")) }
+            if (field.name == "Line spacing") Sample(prefs, face, code)
         }
     }
     if (options.isEmpty()) Text(tr("No matches"))
+}
+
+/** Text and code in the fonts, the size and the spacing that are chosen. */
+@Composable
+private fun Sample(prefs: EditorPreferences, face: Typeface, code: Typeface) {
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            val height = (prefs.size * prefs.spacing / 10f).sp
+            Text(tr("Aa Bb Cc 123\nThe quick brown fox"), fontFamily = FontFamily(face), fontSize = prefs.size.sp, lineHeight = height)
+            Text("let total = 42", fontFamily = FontFamily(code), fontSize = prefs.size.sp, lineHeight = height)
+        }
+    }
 }

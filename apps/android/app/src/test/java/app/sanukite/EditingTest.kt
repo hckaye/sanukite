@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.view.KeyEvent
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,6 +40,26 @@ class EditingTest {
         buffer.load("別の版")
         assertFalse(buffer.accept(second.revision, second.join(), false))
         assertEquals("別の版", buffer.text)
+    }
+
+    @Test fun theTextsOfTabsFollowTheirNamesAndTheOldestLeaveFirst() {
+        val texts = TabTexts(limit = 10)
+        texts.shown = "a.md"
+        texts.move("a.md", "A/a.md")
+        assertEquals("A/a.md", texts.shown)
+        texts.keep("a.md", 4, "a")
+        texts.keep("b.md", 4, "b")
+        texts.move("a.md", "c.md")
+        assertNull(texts.take("a.md"))
+        texts.keep("d.md", 4, "d")
+        assertNull("The one that was shown longest ago", texts.take("b.md"))
+        assertEquals("a", texts.take("c.md"))
+        assertNull("A text comes back once", texts.take("c.md"))
+        texts.keep("long.md", 11, "long")
+        assertNull(texts.take("long.md"))
+        texts.keep("e.md", 1, "e")
+        texts.forget("e.md")
+        assertNull(texts.take("e.md"))
     }
 
     @Test fun undoPasteAndDisjointReplacementsRetainBothUntouchedEnds() {
@@ -145,32 +166,79 @@ class EditingTest {
         assertEquals(1 to 3, countText("# a"))
     }
 
+    private fun keys(shortcut: Shortcut, table: KeyTable = KeyTable()) = table.of(shortcut).joinToString(" / ")
+
     @Test fun everyShortcutHasKeysOfItsOwn() {
-        val keys = Shortcut.entries.map { it.keys }
-        assertEquals(keys.distinct(), keys)
-        assertTrue(keys.none { "null" in it })
-        assertEquals("Ctrl+Alt+1", Shortcut.HEADING1.keys)
-        assertEquals("Ctrl+Shift+Tab", Shortcut.PREVIOUS_TAB.keys)
-        assertEquals("Alt+←", Shortcut.BACK.keys)
-        assertEquals("Shift+F3", Shortcut.PREVIOUS_MATCH.keys)
-        assertTrue(Shortcut.entries.none { "null" in it.keys })
-        val help = shortcutLines()
-        assertTrue("New note" to "Ctrl+N / Ctrl+T" in help)
-        assertEquals(help.size, help.map { it.first }.toSet().size)
-        val e = android.view.KeyEvent.KEYCODE_E
-        assertEquals(Shortcut.READING, Shortcut.of(e, ctrl = true, shift = false, alt = false))
-        assertNull(Shortcut.of(e, ctrl = false, shift = false, alt = false))
-        val equals = android.view.KeyEvent.KEYCODE_EQUALS
-        for (shift in listOf(true, false)) assertEquals(Shortcut.LARGER, Shortcut.of(equals, ctrl = true, shift = shift, alt = false))
-        for (entry in Shortcut.entries) assertEquals(entry, Shortcut.of(entry.code, entry.ctrl, entry.shift, entry.alt))
+        val all = Shortcut.entries.flatMap { it.usual }
+        assertEquals(all.distinct(), all)
+        for (chord in all) assertTrue("$chord", chord.assignable && "null" !in "$chord")
+        assertEquals("Ctrl+Alt+1", keys(Shortcut.HEADING1))
+        assertEquals("Ctrl+Shift+Tab / Ctrl+Page Up", keys(Shortcut.PREVIOUS_TAB))
+        assertEquals("Alt+←", keys(Shortcut.BACK))
+        assertEquals("Shift+F3", keys(Shortcut.PREVIOUS_MATCH))
+        val table = KeyTable()
+        val help = shortcutLines(table)
+        assertTrue(help.any { it.label == "New note" && it.keys == "Ctrl+N" })
+        assertEquals(help.size, help.map { it.label }.toSet().size)
+        for (entry in Shortcut.entries) for (chord in entry.usual) assertEquals(entry, table.find(chord))
+        assertNull(table.find(Chord(KeyEvent.KEYCODE_E)))
+        for (shift in listOf(true, false)) for (code in listOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD))
+            assertEquals(Shortcut.LARGER, table.find(Chord(code, ctrl = true, shift = shift)))
+    }
+
+    @Test fun changedKeysTakeThePlaceOfTheUsualOnesAndAreKept() {
+        val free = Chord(KeyEvent.KEYCODE_J, ctrl = true)
+        val table = KeyTable().with(Shortcut.NEXT_TAB, free).with(Shortcut.GRAPH, null)
+        for (now in listOf(table, KeyTable.load(table.save()))) {
+            assertEquals(Shortcut.NEXT_TAB, now.find(free))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_TAB, ctrl = true)))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_G, ctrl = true)))
+            assertEquals("", keys(Shortcut.GRAPH, now))
+            assertTrue(now.changed(Shortcut.GRAPH) && !now.changed(Shortcut.NEW))
+            // What a command gave up is free for another one, and then keeps it from coming back.
+            assertEquals(Shortcut.NEXT_TAB, now.holder(listOf(free), Shortcut.NEW))
+            assertNull(now.holder(Shortcut.GRAPH.usual, Shortcut.NEW))
+            assertEquals(Shortcut.NEW, now.with(Shortcut.NEW, Shortcut.GRAPH.usual[1]).holder(Shortcut.GRAPH.usual, Shortcut.GRAPH))
+            assertEquals("Ctrl+G / Ctrl+Shift+G", keys(Shortcut.GRAPH, now.without(Shortcut.GRAPH)))
+        }
+        val again = KeyTable().with(Shortcut.NEW, free).with(Shortcut.NEW, Shortcut.NEW.usual.single())
+        assertEquals("", again.save())
+        assertEquals("NEW=", KeyTable.load("NEW=;LATER=29:4096;FIND=;;FIND=x:1;SAVE=29:4096;OPEN").without(Shortcut.FIND).save())
+        for (chord in listOf(Chord(KeyEvent.KEYCODE_A), Chord(KeyEvent.KEYCODE_V, ctrl = true), Chord(KeyEvent.KEYCODE_3, ctrl = true),
+            Chord(KeyEvent.KEYCODE_F10, shift = true), Chord(KeyEvent.KEYCODE_ENTER), Chord(KeyEvent.KEYCODE_TAB, alt = true),
+            Chord(KeyEvent.KEYCODE_SPACE, ctrl = true))) assertFalse("$chord", chord.assignable)
     }
 
     @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {
         val body = "aAaAあAa"
-        assertEquals(TextMatch(2, 2, 3, 0, 5), findText(body, "aa", 1, false))
-        assertEquals(TextMatch(0, 1, 3, 5, 2), findText(body, "aa", 6, false))
-        assertNull(findText(body, "aa", 0, true))
-        assertEquals(TextMatch(4, 1, 1, 4, 4), findText(body, "あ", 0, true))
+        assertEquals(TextMatch(2, 2, 3, 0, 5, 4), findText(body, TextQuery("aa"), 1))
+        assertEquals(TextMatch(0, 1, 3, 5, 2, 2), findText(body, TextQuery("aa"), 6))
+        assertNull(findText(body, TextQuery("aa", matchCase = true), 0))
+        assertEquals(TextMatch(4, 1, 1, 4, 4, 5), findText(body, TextQuery("あ", matchCase = true), 0))
+        assertNull(findText(body, TextQuery(""), 0))
+        assertNull("Half of a character", findText("a😀", TextQuery("\uDE00"), 0))
+    }
+
+    @Test fun wholeWordsEndAtLettersOfEveryScript() {
+        val body = "note notes _note note\u0301 Note, 𠮷note"
+        assertEquals(TextMatch(0, 1, 2, 23, 23, 4), findText(body, TextQuery("note", words = true), 0))
+        assertEquals(1, findText(body, TextQuery("note", matchCase = true, words = true), 0)!!.count)
+        assertEquals(6, findText(body, TextQuery("NOTE"), 0)!!.count)
+    }
+
+    @Test fun anExpressionFindsLinesAndPutsItsGroupsIntoTheReplacement() {
+        val body = "- 牛乳 2\n- 卵 10\n"
+        val query = TextQuery("^- (\\S+) (?<count>\\d+)$", regex = true)
+        assertEquals(TextMatch(7, 2, 2, 0, 0, 13), findText(body, query, 3))
+        assertEquals("2: 牛乳 $3 ${'$'}{x} $ - 牛乳 2 $", replacementAt(body, query, 0, "${'$'}{count}: $1 $3 ${'$'}{x} $ $& $$"))
+        assertNull(replacementAt(body, query, 1, "x"))
+        assertEquals("牛乳\n卵\n", replaceEvery(body, query, "$1", 100))
+        assertEquals("A price is $1", replaceEvery("A price is x", TextQuery("X"), "$1", 100))
+        assertNull(replaceEvery(body, query, "$1", 4))
+        // An empty match is a place. It does not hold the search.
+        assertEquals("> a\n> b", replaceEvery("a\nb", TextQuery("^", regex = true), "> ", 100))
+        assertEquals(TextMatch(2, 2, 2, 0, 0, 2), findText("a\nb", TextQuery("^", regex = true), 1))
+        assertEquals("Invalid regex", kotlinx.coroutines.runBlocking { searchText { findText("a", TextQuery("(", regex = true), 0) } }.problem)
     }
 
     @Test fun substitutedNamesAreNotInterpretedAsPlaceholders() {
@@ -212,6 +280,14 @@ class ReadingTest {
         assertEquals(listOf("> 引用"), of("quote"))
         assertEquals(3, of("inset").size)
         assertEquals(false, inlineStyle("callout-teal"))
+    }
+
+    @Test fun aPictureTakesTheWidthThatItsLinkNames() {
+        assertEquals(200, pictureWidth("![[添付/図.png|200]]"))
+        assertEquals(200, pictureWidth("![[図.png|200x100]]"))
+        assertEquals(64, pictureWidth("![題|名| 64](図.png)"))
+        for (link in listOf("![[図.png]]", "![[図.png|説明]]", "![[図.png|0]]", "![題](a|20.png)", "![200](図.png)"))
+            assertEquals(link, null, pictureWidth(link))
     }
 
     @Test fun aLineHasRoomForItsFormula() {

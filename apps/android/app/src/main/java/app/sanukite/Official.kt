@@ -249,7 +249,7 @@ class Official(private val context: Context) {
         }
         if (!d.linked) {
             Row { for (n in listOf("1", "2", "3")) {
-                FilterChip(slot == n, { slot = n }, { Text(tr("Vault {0}", n)) })
+                Chip(slot == n, { slot = n }, tr("Vault {0}", n))
             } }
             Text(tr("Use the same recovery key for an existing vault. If you lose the key and your device, we can’t recover the data."))
             OutlinedTextField(key, { key = it.trim(); confirmed = false },

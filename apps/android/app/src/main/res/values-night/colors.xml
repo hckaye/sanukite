@@ -1,8 +1,8 @@
 <resources>
-    <color name="page">#171D1B</color>
-    <color name="accent">#A5DFCD</color>
-    <color name="quick_note_surface">#212C29</color>
-    <color name="quick_note_text">#A5DFCD</color>
-    <color name="quick_note_button">#A5DFCD</color>
-    <color name="quick_note_on_button">#123530</color>
+    <color name="page">#1A1E21</color>
+    <color name="accent">#7AE0BA</color>
+    <color name="quick_note_surface">#20262A</color>
+    <color name="quick_note_text">#7AE0BA</color>
+    <color name="quick_note_button">#7AE0BA</color>
+    <color name="quick_note_on_button">#132421</color>
 </resources>

@@ -48,6 +48,7 @@ fun HtmlApp(d: Desk) {
     val page = d.page
     val source = d.sourceShown || entry == null
     var editor by remember { mutableStateOf<EditText?>(null) }
+    val code = editorTypeface(d.preferences.codeFont, code = true)
     fun typed() = editor?.text?.toString() ?: file.text
     Surface(Modifier.fillMaxSize(), color = color.surface) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -73,8 +74,7 @@ fun HtmlApp(d: Desk) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val folder = entry.orEmpty().substringBeforeLast('/', "").length.let { if (it == 0) 0 else it + 1 }
                     files.forEach { path ->
-                        FilterChip(selected = path == file.path, onClick = { if (path != file.path) d.editSource(path) },
-                            label = { Text(path.drop(folder)) })
+                        Chip(path == file.path, { if (path != file.path) d.editSource(path) }, path.drop(folder))
                     }
                 }
             }
@@ -99,6 +99,7 @@ fun HtmlApp(d: Desk) {
                                 sourceEditor(context, d, file.text).also { editor = it }
                             },
                             update = {
+                                if (it.typeface != code) it.typeface = code
                                 it.setTextColor(color.onSurface.toArgb())
                                 it.highlightColor = color.primary.copy(alpha = .3f).toArgb()
                             },

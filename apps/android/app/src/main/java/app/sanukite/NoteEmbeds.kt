@@ -13,26 +13,11 @@ import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.ReplacementSpan
 import android.text.style.StyleSpan
-import androidx.compose.runtime.*
-import kotlinx.coroutines.CancellationException
+import androidx.compose.runtime.Composable
 
 @Composable
-internal fun readingEmbeds(d: Desk): List<NoteEmbed> {
-    if (d.mode != Mode.READ) return emptyList()
-    val parsed = d.structure
-    if (!d.annotationsReady || parsed.targets.isEmpty()) return emptyList()
-    val path = d.note.path
-    val text = d.source
-    return key(d.vaultName, path, d.revision) {
-        var notes by remember { mutableStateOf(emptyList<NoteEmbed>()) }
-        LaunchedEffect(d.syncRevision, d.indexing, d.scanningFolder) {
-            notes = try { d.noteEmbeds(path, text, parsed) }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { emptyList() }
-        }
-        notes
-    }
-}
+internal fun readingEmbeds(d: Desk): Drawn<NoteEmbed> =
+    drawnFor(d, d.syncRevision, d.indexing, d.scanningFolder) { text, parsed -> d.noteEmbeds(d.note.path, text, parsed) }
 
 /** Only affects measurement and drawing. The EditText buffer keeps its source and offsets. */
 internal class NoteEmbedSpan(val note: NoteEmbed, private val width: Int, base: TextPaint,

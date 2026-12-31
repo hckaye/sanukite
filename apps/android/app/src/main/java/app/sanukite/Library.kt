@@ -2,6 +2,10 @@ package app.sanukite
 
 internal fun childPath(parent: String, name: String) = if (parent.isEmpty()) name else "$parent/$name"
 internal fun notePath(name: String) = if (name.endsWith(".md", ignoreCase = true)) name else "$name.md"
+/** Whether a typed text can be the path of a folder inside the vault. */
+internal fun folderName(path: String) = path.split('/').all { part ->
+    part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
+}
 internal fun movedPath(path: String, from: String, to: String, folder: Boolean) = when {
     path == from -> to
     folder && path.startsWith("$from/") -> to + path.removePrefix(from)
@@ -14,6 +18,10 @@ internal data class Entry(val path: String, val folder: Boolean = false, val sni
     val title get() = if (folder) name else name.dropLast(3)
 }
 
+/** Whether a note or a folder can go into [folder]. It is not there yet, and no folder goes into itself. */
+internal fun movable(entry: Entry, folder: String) = folder != entry.parent &&
+    (!entry.folder || folder != entry.path && !folder.startsWith(entry.path + "/"))
+
 /** The orders of the list. The core sorts, so that every client agrees. [id] is the name there. */
 internal enum class SortOrder(val id: String, private val label: String) {
     NAME("name", "Name (A to Z)"),
@@ -21,6 +29,30 @@ internal enum class SortOrder(val id: String, private val label: String) {
     CHANGED("changed", "Latest change first");
     val title get() = tr(label)
 }
+
+/** Notes for a typed name or alias. Without one the notes opened last come first, and with one the best match. */
+internal fun openChoices(typed: String, recent: List<String>, notes: List<String>, aliases: Map<String, List<String>>): List<String> {
+    val name = typed.trim()
+    val known = notes.toHashSet()
+    val paths = (recent.filter { it in known } + notes).distinct()
+    if (name.isEmpty()) return paths.take(100)
+    fun rank(path: String): Int {
+        val title = Entry(path).title
+        val others = aliases[path].orEmpty()
+        return when {
+            title.equals(name, ignoreCase = true) -> 0
+            title.startsWith(name, ignoreCase = true) -> 1
+            others.any { it.startsWith(name, ignoreCase = true) } -> 2
+            title.contains(name, ignoreCase = true) -> 3
+            path.contains(name, ignoreCase = true) || others.any { it.contains(name, ignoreCase = true) } -> 4
+            else -> 5
+        }
+    }
+    return paths.map { it to rank(it) }.filter { it.second < 5 }.sortedBy { it.second }.take(100).map { it.first }
+}
+
+/** The name of a note that can be made of what was typed. A link could not hold the other characters. */
+internal fun newNoteName(typed: String) = typed.trim().takeIf { name -> name.isNotEmpty() && name.none { it in "#|[]" } }
 
 /** Folders first, each with what it holds. Notes and folders keep the order in which they come. */
 internal class Library(notes: List<Hit>, folders: List<String>) {

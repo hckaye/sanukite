@@ -198,12 +198,11 @@ internal fun GraphPanel(d: Desk) {
                 PanelTitle(tr("Graph"), d::closePanel)
                 SearchBox(tr("Search notes"), query) { query = it }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(!local, { local = false }, label = { Text(tr("All notes")) })
+                    Chip(!local, { local = false }, tr("All notes"))
                     if (d.note.version.isNotEmpty()) {
-                        FilterChip(local, { local = true }, label = { Text(tr("Local graph")) })
+                        Chip(local, { local = true }, tr("Local graph"))
                     }
-                    if (center == null) FilterChip(orphans, { orphans = !orphans },
-                        label = { Text(tr("Unlinked notes")) })
+                    if (center == null) Chip(orphans, { orphans = !orphans }, tr("Unlinked notes"))
                     else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
                 }
                 Notices(d)
@@ -262,7 +261,7 @@ private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (St
             }
         }) {
         val points = graph.nodes.map(::point)
-        graph.edges.forEach { (a, b) -> drawLine(colors.outlineVariant, points[a], points[b], 1.dp.toPx()) }
+        graph.edges.forEach { (a, b) -> drawLine(colors.outline, points[a], points[b], 1.dp.toPx()) }
         fun radius(node: GraphNode) = (5f + sqrt(node.degree.toFloat()).coerceAtMost(9f)).dp.toPx()
         for (node in graph.nodes) drawCircle(if (node.path == current) colors.primary else colors.secondary,
             radius(node), point(node))

@@ -10,6 +10,12 @@ enum Look {
     /// The button that begins something, with its ink. Both stay the same on a dark page.
     static let fill = CodeColors.pair(0xA1F3CD, 0xA1F3CD)
     static let ink = CodeColors.pair(0x132421, 0x132421)
+    /// The smallest side of what is pressed: a finger needs more room than a pointer.
+    #if os(iOS)
+    static let target: CGFloat = 44, bar: CGFloat = 44
+    #else
+    static let target: CGFloat = 28, bar: CGFloat = 40
+    #endif
 }
 
 private extension NoteColor {
@@ -31,6 +37,17 @@ extension ShapeStyle where Self == Color {
     static var warning: Color { Look.warning.onPage }
     static var jadeFill: Color { Look.fill.onPage }
     static var jadeInk: Color { Look.ink.onPage }
+}
+
+/// One line, or some more where the letters are so large that a line holds only a few words.
+private struct OneLine: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+    func body(content: Content) -> some View {
+        content.lineLimit(size.isAccessibilitySize ? 4 : 1).truncationMode(.middle)
+    }
+}
+extension View {
+    func oneLine() -> some View { modifier(OneLine()) }
 }
 
 /// The one button of a page that goes on.

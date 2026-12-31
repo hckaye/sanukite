@@ -112,7 +112,7 @@ struct Notices: View {
                     }.disabled(desk.busy)
                 }
                 Button { desk.news = nil } label: {
-                    Image(systemName: "xmark").frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
+                    Image(systemName: "xmark").frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tr("Dismiss This Message"))

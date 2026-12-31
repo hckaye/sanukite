@@ -1,5 +1,6 @@
 import ImageIO
 import PDFKit
+import SwiftUI
 import XCTest
 import UIKit
 @testable import Sanukite
@@ -472,9 +473,11 @@ final class BridgeTests: XCTestCase {
     @MainActor
     func testTheListOfShortcutsNamesEveryKeyOnce() throws {
         XCTAssertEqual(Set(Shortcuts.rows.map(\.name)).count, Shortcuts.rows.count)
-        XCTAssertEqual(Set(Shortcuts.rows.map(\.keys)).count, Shortcuts.rows.count)
-        XCTAssertEqual(Shortcuts.keys(for: "Heading 1"), "⌥⌘1")
-        XCTAssertEqual(NoteStyle.strike.keyLabel, "⇧⌘X")
+        let given = Shortcuts.rows.map(\.usual).filter { !$0.isEmpty }
+        XCTAssertEqual(Set(given).count, given.count)
+        XCTAssertEqual(Shortcuts.usual("Heading 1").label, "⌥⌘1")
+        XCTAssertEqual(NoteStyle.strike.usual.label, "⇧⌘X")
+        XCTAssertEqual(AppCommand.previousTab.usual.label, "⌃⇧⇥")
         for row in Shortcuts.rows { XCTAssertNotNil(AppLanguage.japanese[row.name], row.name) }
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -487,6 +490,251 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(preferences.typography.size, EditorPreferences.textSizes.lowerBound)
         preferences.resizeText(0, telling: nil)
         XCTAssertEqual(preferences.typography.size, 17)
+    }
+
+    @MainActor
+    func testAKeyIsGivenToOneCommandAndStaysOutOfTheMenus() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = EditorPreferences(defaults: defaults)
+        XCTAssertEqual(preferences.menuKey(.newNote)?.key.character, "n")
+        XCTAssertEqual(preferences.menuKey(.newNote)?.modifiers, .command)
+        XCTAssertNil(preferences.menuKey(.find))
+        let key = KeyChord("j", [.command, .option])
+        XCTAssertNil(preferences.assign(key, to: "Tags"))
+        XCTAssertEqual(preferences.chord(for: "Tags"), key)
+        // The menus of an iPad end the app when one of their keys is there already.
+        XCTAssertNil(preferences.menuKey(.tags))
+        XCTAssertEqual(preferences.assign(key, to: "Graph"), tr("Already assigned to “{0}”", tr("Tags")))
+        XCTAssertEqual(preferences.assign(KeyChord("n", .command), to: "Graph"), tr("Already assigned to “{0}”", tr("New Note")))
+        for refused in [KeyChord("c", .command), KeyChord("j", []), KeyChord("j", .option), KeyChord("\u{F702}", .command), KeyChord("a", .control)] {
+            XCTAssertEqual(preferences.assign(refused, to: "Graph"), tr("Choose a different shortcut."), refused.label)
+        }
+        XCTAssertNil(preferences.assign(KeyChord.none, to: "New Note"))
+        XCTAssertNil(preferences.menuKey(.newNote))
+        XCTAssertNil(preferences.assign(KeyChord("n", .command), to: "Graph"))
+        let restored = EditorPreferences(defaults: defaults)
+        XCTAssertEqual(restored.keys, preferences.keys)
+        XCTAssertEqual(restored.chord(for: "Graph").label, "⌘N")
+        XCTAssertNil(restored.assign(KeyChord.none, to: "Graph"))
+        XCTAssertNil(restored.assign(AppCommand.newNote.usual, to: "New Note"))
+        XCTAssertNil(restored.keys["New Note"])
+        XCTAssertEqual(KeyChord("\u{F700}", [.command, .option]).input, UIKeyCommand.inputUpArrow)
+        XCTAssertEqual(KeyChord("x", [.command, .shift]).flags, [.command, .shift])
+    }
+
+    @MainActor
+    func testTheWritingChoicesAreKeptAndReachTheDesk() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let preferences = EditorPreferences(defaults: defaults)
+        XCTAssertEqual(preferences.writing, WritingChoices())
+        XCTAssertNil(preferences.column)
+        preferences.writing.indent = 2
+        preferences.writing.delay = 1000
+        preferences.writing.view = .source
+        preferences.writing.limitsWidth = true
+        XCTAssertEqual(EditorPreferences(defaults: defaults).writing, preferences.writing)
+        XCTAssertEqual(try XCTUnwrap(preferences.column), preferences.typography.font.pointSize * 38)
+        for group in SettingGroup.allCases {
+            for name in [group.rawValue] + group.lines { XCTAssertNotNil(AppLanguage.japanese[name], name) }
+        }
+
+        let desk = Desk(defaults: defaults), editor = InsertRecorder()
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.editor = editor
+        desk.source = "- 香川"
+        desk.selection = NSRange(location: 4, length: 0)
+        XCTAssertTrue(desk.format("indent"))
+        XCTAssertEqual(editor.edits.last?.replacement, "  ")
+        XCTAssertTrue(desk.format("enter"))
+        preferences.writing.continuesLists = false
+        XCTAssertFalse(desk.format("enter"))
+        desk.begin(in: .split)
+        XCTAssertTrue(desk.splitPreview)
+        desk.begin(in: .read)
+        XCTAssertEqual(desk.mode, .read)
+        XCTAssertFalse(desk.splitPreview)
+        preferences.writing = WritingChoices()
+        XCTAssertNil(defaults.object(forKey: "defaultView"))
+
+        try await desk.core.run("createFolder", ["path": "日記"])
+        try await desk.core.run("save", ["path": "日記/朝.md", "text": "本文", "version": ""])
+        desk.go("日記/朝.md")
+        try await waitForDesk(desk)
+        desk.newNotesBeside = true
+        desk.go()
+        try await waitForDesk(desk)
+        XCTAssertTrue(desk.note.path.hasPrefix("日記/"))
+        desk.newNotesBeside = false
+        desk.go()
+        try await waitForDesk(desk)
+        XCTAssertFalse(desk.note.path.contains("/"))
+        XCTAssertEqual(desk.attachmentPath("a.png"), tr("Attachments") + "/a.png")
+        desk.attachmentFolder = ""
+        XCTAssertEqual(desk.attachmentPath("a.png"), "a.png")
+        XCTAssertEqual(Desk.folderPath(" 資料/画像/ "), "資料/画像")
+        for wrong in ["../外", "a//b", ".隠し", "a:b"] { XCTAssertNil(Desk.folderPath(wrong), wrong) }
+    }
+
+    @MainActor
+    func testEveryTabKeepsItsWayBack() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), view = UITextView(usingTextLayoutManager: true), buffer = EditorBuffer()
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        for name in ["a.md", "b.md"] { try await desk.core.run("save", ["path": name, "text": "本文", "version": ""]) }
+        func open(_ name: String) async throws {
+            desk.go(name)
+            try await waitForDesk(desk)
+            view.text = desk.source
+            buffer.load(length: view.textStorage.length)
+        }
+        func write(_ text: String, over range: NSRange) {
+            view.textStorage.replaceCharacters(in: range, with: text)
+            desk.changed()
+            buffer.capture(desk, in: view.textStorage, marked: false)
+        }
+        buffer.observe(view.textStorage)
+        try await open("a.md")
+        write("🌸", over: NSRange(location: 2, length: 0))
+        write("讃岐", over: NSRange(location: 0, length: 2))
+        XCTAssertEqual(desk.source, "讃岐🌸")
+        XCTAssertEqual(desk.journal.steps.map(\.location), [2, 0])
+        try await open("b.md")
+        XCTAssertTrue(desk.journal.steps.isEmpty)
+        try await open("a.md")
+        XCTAssertEqual(desk.journal.steps.count, 2)
+        for step in desk.journal.steps.reversed() {
+            XCTAssertNotNil(view.textStorage.reverse(step, attributes: [:]))
+        }
+        XCTAssertEqual(view.textStorage.string, "本文")
+        // The text is another one, so the step finds nothing to take back.
+        XCTAssertNil(view.textStorage.reverse(desk.journal.steps[1], attributes: [:]))
+
+        // Another program wrote into the note in the meantime.
+        try await open("b.md")
+        try "外部".write(to: root.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
+        try await open("a.md")
+        XCTAssertEqual(desk.source, "外部")
+        XCTAssertTrue(desk.journal.steps.isEmpty)
+    }
+
+    func testTheJournalJoinsWordsAndForgetsWhatIsTooLarge() throws {
+        func change(_ location: Int, _ old: Int, _ new: String, in length: Int) -> TextEdits.Change {
+            TextEdits.Change(originalLength: length, range: NSRange(location: location, length: old), replacement: Array(new.utf16))
+        }
+        let start = ContinuousClock.now
+        var journal = TextJournal("")
+        journal.add(change(0, 0, "ab", in: 0), after: "ab", at: start)
+        journal.add(change(2, 0, "c", in: 2), after: "abc", at: start + .milliseconds(200))
+        XCTAssertEqual(journal.steps.map(\.new), [Array("abc".utf16)])
+        journal.add(change(3, 0, "d", in: 3), after: "abcd", at: start + .seconds(5))
+        XCTAssertEqual(journal.steps.count, 2)
+        // Taking the last step back leaves the one before.
+        journal.add(change(3, 1, "", in: 4), after: "abc", at: start + .seconds(6))
+        XCTAssertEqual(journal.steps.count, 1)
+        journal.add(nil, after: "別の文章", at: start + .seconds(7))
+        XCTAssertTrue(journal.steps.isEmpty)
+        XCTAssertEqual(journal.base, "別の文章")
+        for n in 0..<300 {
+            journal.add(change(0, 0, "x", in: 4 + n), after: String(repeating: "x", count: n + 1) + "別の文章", at: start + .seconds(10 + 2 * n))
+        }
+        XCTAssertEqual(journal.steps.count, TextJournal.longest)
+    }
+
+    @MainActor
+    func testANameWithoutANoteIsOfferedAndTheLastNotesComeFirst() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        for name in ["朝.md", "昼.md", "夜.md"] {
+            try await desk.core.run("save", ["path": name, "text": name, "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        desk.refreshLibrary()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.recent, ["昼.md", "朝.md"])
+        XCTAssertEqual(desk.creatable("旅"), "旅.md")
+        XCTAssertEqual(desk.creatable("旅/讃岐.md"), "旅/讃岐.md")
+        for typed in ["朝", "tag:#旅", "-旅", "", "a//b", "[x]"] { XCTAssertNil(desk.creatable(typed), typed) }
+    }
+
+    @MainActor
+    func testADeletedAttachmentComesBackWithTheNotice() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), bytes = Data("%PDF-1.7\n".utf8)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        try await desk.core.run("attach", ["path": "資料/報告.pdf", "base64": bytes.base64EncodedString()])
+        desk.go()
+        try await waitForDesk(desk)
+        let file = root.appendingPathComponent("資料/報告.pdf")
+        try await confirmDeletion(desk, VaultEntry(path: "資料/報告.pdf", kind: .attachment))
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
+    @MainActor
+    func testTheAIPanelAnswersThroughAnAPIAndKeepsItsTextWhenItCloses() async throws {
+        XCTAssertEqual(AIService.offered, [.openai])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = Desk()
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.toggleAssistant()
+        XCTAssertTrue(desk.assistant.isOpen)
+        desk.assistant.draft = "讃岐について"
+        XCTAssertFalse(desk.assistant.canSend)
+        // A key that nobody wants to keep is only in the panel.
+        XCTAssertTrue(AssistantPreferences().savesKey)
+        let endpoint = APIEndpoint(address: "https://example.invalid/v1", format: .chat)
+        desk.assistant.connect(endpoint, key: "鍵", saving: false)
+        XCTAssertEqual(desk.assistant.apiKey, "鍵")
+        XCTAssertFalse(desk.assistant.preferences.savesKey)
+        XCTAssertNil(try Secret.get(endpoint.account))
+        desk.toggleAssistant()
+        XCTAssertFalse(desk.assistant.isOpen)
+        XCTAssertEqual(desk.assistant.draft, "讃岐について")
+        // A narrow window has the panel on a sheet.
+        desk.wide = false
+        desk.toggleAssistant()
+        XCTAssertEqual(desk.panel, .assistant)
+        XCTAssertFalse(desk.assistant.isOpen)
+        let options = try await desk.core.get(AgentOptions.self, "agentOptions", ["agent": "openai", "model": ""])
+        XCTAssertFalse(options.efforts.isEmpty)
     }
 
     @MainActor
@@ -1615,7 +1863,7 @@ final class BridgeTests: XCTestCase {
         desk.core = Core(root: root, external: false)
         desk.ready = true
         desk.editor = editor
-        let report = outside.appendingPathComponent("報告.pdf"), folder = tr("Attachments/")
+        let report = outside.appendingPathComponent("報告.pdf"), folder = tr("Attachments") + "/"
         try Data("%PDF-1.7\n".utf8).write(to: report)
         desk.attach([.file(report)])
         try await waitForDesk(desk, inventory: true)

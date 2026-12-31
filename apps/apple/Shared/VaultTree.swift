@@ -72,6 +72,14 @@ struct VaultTree {
         (children[(path as NSString).deletingLastPathComponent] ?? []).contains { $0.path == path }
     }
 
+    /// Whether a note has this name, or this path without its ending.
+    func hasNote(named name: String) -> Bool {
+        func same(_ text: String) -> Bool { text.compare(name, options: .caseInsensitive) == .orderedSame }
+        return children.values.contains { entries in
+            entries.contains { $0.kind == .note && (same($0.title) || same(String($0.path.dropLast(3)))) }
+        }
+    }
+
     func destinations(for entry: VaultEntry?) -> [String] {
         guard let entry, entry.kind == .folder else { return folders }
         return folders.filter { $0 != entry.path && !$0.hasPrefix(entry.path + "/") }

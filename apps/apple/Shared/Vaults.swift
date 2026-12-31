@@ -86,9 +86,8 @@ struct VaultList: View {
                     HStack(spacing: 10) {
                         Image(systemName: "checkmark").opacity(open ? 1 : 0)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: choice.name).lineLimit(1).truncationMode(.middle)
-                            Text(verbatim: choice.place).font(.caption).foregroundStyle(.muted)
-                                .lineLimit(1).truncationMode(.middle)
+                            Text(verbatim: choice.name).oneLine()
+                            Text(verbatim: choice.place).font(.caption).foregroundStyle(.muted).oneLine()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,7 +99,7 @@ struct VaultList: View {
                 .accessibilityValue(choice.place)
                 if !open {
                     Button { desk.removeFromList(choice) } label: {
-                        Image(systemName: "xmark").font(.caption).frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
+                        Image(systemName: "xmark").font(.caption).frame(minWidth: Look.target, minHeight: Look.target).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(tr("Remove from this list. The files stay."))

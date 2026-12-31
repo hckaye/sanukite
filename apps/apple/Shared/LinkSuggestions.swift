@@ -24,7 +24,7 @@ struct LinkSuggestions: View {
                 let place = suggestionPlace(line: line, list: size, in: area.size)
                 list.frame(width: place.width, height: place.height)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.muted.opacity(0.7)) }
                     .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
                     .offset(x: place.minX, y: place.minY)
             }

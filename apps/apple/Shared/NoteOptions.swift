@@ -13,72 +13,98 @@ struct NoteOptions: Decodable, Equatable {
     }
 }
 
-struct NoteOptionsView: View {
-    @ObservedObject var desk: Desk
-    @State private var original: NoteOptions?
-    @State private var options = NoteOptions()
-    @State private var loading = true
+/// The options of the open vault. Every choice is kept at once.
+@MainActor final class NoteOptionsBook: ObservableObject {
+    @Published private(set) var options: NoteOptions?
+    @Published private(set) var loading = true
+    private var vault: UUID?
+    private var core: Core?
 
-    var body: some View {
-        Form {
-            if loading {
-                ProgressView()
-            } else if original != nil {
-                LabeledContent(tr("Vault"), value: desk.core.name)
-                Section(tr("Daily Notes")) {
-                    choose(tr("Folder"), value: $options.dailyFolder, empty: tr("Vault Root"))
-                    Picker(tr("Date Format"), selection: $options.dateFormat) {
-                        ForEach(NoteOptions.formats, id: \.self) { Text(verbatim: $0).tag($0) }
-                    }
-                    choose(tr("Template"), value: $options.dailyTemplate, empty: tr("None"), notes: true)
-                }
-                Section(tr("Templates")) {
-                    choose(tr("Template Folder"), value: $options.templateFolder, empty: tr("Automatic"))
-                }
-            } else {
-                Button(tr("Retry")) { desk.problem = ""; loading = true }
-            }
-        }
-        .formStyle(.grouped)
-        .disabled(desk.busy)
-        // Every choice applies at once.
-        .onChange(of: options) { _, next in if let original, original != next { save(next, instead: original) } }
-        .task(id: loading) {
-            guard loading else { return }
+    /// Reads them once for each vault.
+    func load(_ desk: Desk, again: Bool = false) {
+        guard again || vault != desk.syncID else { return }
+        let core = desk.core, id = desk.syncID
+        vault = id
+        self.core = core
+        options = nil
+        loading = true
+        Task {
             do {
-                let saved = try await desk.core.get(NoteOptions.self, "noteOptions")
-                try Task.checkCancellation()
-                original = saved
+                let saved = try await core.get(NoteOptions.self, "noteOptions")
+                guard vault == id else { return }
                 options = saved
             } catch {
-                guard !Task.isCancelled else { return }
+                guard vault == id else { return }
                 desk.problem = error.localizedDescription
             }
             loading = false
         }
     }
-
-    private func choose(_ title: String, value: Binding<String>, empty: String, notes: Bool = false) -> some View {
-        NavigationLink {
-            NotePathPicker(desk: desk, selection: value, empty: empty, notes: notes)
-                .navigationTitle(title)
-        } label: {
-            LabeledContent(title) {
-                Text(verbatim: value.wrappedValue.isEmpty ? empty : value.wrappedValue)
-                    .lineLimit(1).truncationMode(.middle)
+    func value(_ field: WritableKeyPath<NoteOptions, String>, of desk: Desk) -> Binding<String> {
+        Binding(get: { self.options?[keyPath: field] ?? "" }, set: { self.choose($0, for: field, telling: desk) })
+    }
+    private func choose(_ text: String, for field: WritableKeyPath<NoteOptions, String>, telling desk: Desk) {
+        guard let before = options, let core, before[keyPath: field] != text else { return }
+        var next = before
+        next[keyPath: field] = text
+        let chosen = next, id = vault
+        options = chosen
+        desk.perform {
+            do { try await chosen.save(to: core) }
+            catch {
+                if self.vault == id { self.options = before }
+                throw error
             }
         }
     }
+}
 
-    private func save(_ next: NoteOptions, instead before: NoteOptions) {
-        let target = desk.core
-        original = next
-        desk.perform {
-            do { try await next.save(to: target) }
-            catch {
-                original = before
-                options = before
-                throw error
+struct NoteOptionsView: View {
+    @ObservedObject var desk: Desk
+    @StateObject private var book = NoteOptionsBook()
+    var body: some View {
+        Form {
+            Section(desk.core.name) { NoteOptionRows(desk: desk, book: book) }
+        }
+        .formStyle(.grouped)
+        .disabled(desk.busy)
+        .onAppear { book.load(desk) }
+    }
+}
+
+/// The lines for daily notes and templates, in their panel and in the settings.
+struct NoteOptionRows: View {
+    @ObservedObject var desk: Desk
+    @ObservedObject var book: NoteOptionsBook
+    var body: some View {
+        if book.options != nil {
+            choose("Daily Notes Folder", \.dailyFolder, empty: "Vault Root")
+            SettingRow(name: "Date Format", changed: format.wrappedValue != NoteOptions.formats[0],
+                       reset: { format.wrappedValue = NoteOptions.formats[0] }) {
+                Picker(tr("Date Format"), selection: format) {
+                    ForEach(NoteOptions.formats, id: \.self) { Text(verbatim: $0).tag($0) }
+                }
+            }
+            choose("Daily Note Template", \.dailyTemplate, empty: "None", notes: true)
+            choose("Template Folder", \.templateFolder, empty: "Automatic")
+        } else if book.loading {
+            ProgressView()
+        } else {
+            Button(tr("Retry")) { desk.problem = ""; book.load(desk, again: true) }
+        }
+    }
+    private var format: Binding<String> { book.value(\.dateFormat, of: desk) }
+
+    private func choose(_ name: String, _ field: WritableKeyPath<NoteOptions, String>, empty: String, notes: Bool = false) -> some View {
+        let value = book.value(field, of: desk)
+        return SettingRow(name: name, changed: !value.wrappedValue.isEmpty, reset: { value.wrappedValue = "" }) {
+            NavigationLink {
+                NotePathPicker(desk: desk, selection: value, empty: tr(empty), notes: notes)
+                    .navigationTitle(tr(name))
+            } label: {
+                LabeledContent(tr(name)) {
+                    Text(verbatim: value.wrappedValue.isEmpty ? tr(empty) : value.wrappedValue).oneLine()
+                }
             }
         }
     }

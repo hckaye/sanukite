@@ -41,7 +41,7 @@ Windows では Ctrl+N で新しくノートを作り、Ctrl+O で名前や別名
 
 [Vault 内の HTML アプリ](docs/vault-apps.md) として、Vault に置いた HTML をタブに表示し、ソースの編集に切り替えられます。Windows と Linux では、利用者が許可した版に限って JavaScript を実行します。アプリが読めるのは利用者が選んだノートだけで、変更は差分を確認して承認するまで保存しません。Mac、iPhone、iPad、Android ではスクリプトを実行せず、表示とソースの編集だけを行います。動作を確認したのは Windows、仮想環境の Linux、Android のエミュレータです。Apple 向けは CI でビルドし、シミュレータの試験で、スクリプトを止める応答とソースの保存を確かめました。画面への描画は確かめていません。Ubuntu 24.04 では [AppArmor のプロファイル](docs/linux.md#ubuntu-2404-の-apparmor-プロファイル)が必要です。OS ごとの確認状況は[実装の状況](docs/vault-apps.md#実装の状況)にまとめています。
 
-PC の [AI パネル](docs/clients.md#pc-の-ai-パネル)で **Codex、Claude Code、Gemini CLI、OpenAI 互換 API** を選べます。パネル内でモデルと、対応するモデルでは推論量を切り替えられます。CLI は事前にインストールと認証が必要です。互換 API は接続先の URL とモデル ID を指定します。API キーは既定で保存しません。Windows では、希望する場合だけ暗号化してこの PC に保存できます。
+PC の [AI パネル](docs/clients.md#pc-の-ai-パネル)で **Codex、Claude Code、Gemini CLI、OpenAI 互換 API** を選べます。パネル内でモデルと、対応するモデルでは推論量を切り替えられます。CLI は事前にインストールと認証が必要です。互換 API は接続先の URL とモデル ID を指定します。API キーは既定で保存しません。Windows では、希望する場合だけ暗号化してこの PC に保存できます。Mac では、希望する場合だけキーチェーンに保存できます。iPhone と iPad の [AI パネル](docs/apple.md#ai-パネル)では互換 API だけを使えます。
 
 回答は本文の選択範囲と比較できます。「アプリ作成」で受け取った HTML・CSS・JavaScript は、差分を確認してから保存できます。
 

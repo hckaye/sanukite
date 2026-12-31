@@ -427,7 +427,7 @@ struct Core {
     func followMove(_ defaults: UserDefaults) {
         guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
         for old in earlier where old != root.path {
-            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned."]
+            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments."]
             where defaults.object(forKey: key + root.path) == nil {
                 guard let value = defaults.object(forKey: key + old) else { continue }
                 defaults.set(value, forKey: key + root.path)
@@ -471,14 +471,15 @@ struct Core {
             else { throw Failure(response["error"] as? String ?? tr("Operation failed.")) }
             return data
         }
-        guard selectedFolder, !stateless, !operation.hasPrefix("agent"),
-              !operation.hasPrefix("official"), !operation.hasPrefix("oidc") else { return try invoke(root) }
+        guard selectedFolder, !stateless, !operation.hasPrefix("official"), !operation.hasPrefix("oidc")
+        else { return try invoke(root) }
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
         #if os(iOS)
         guard access else { throw Failure(tr("Choose the folder again.")) }
         #endif
-        guard external else { return try invoke(root) }
+        // A question to an AI takes long and writes no note, so other programs do not wait for it.
+        guard external, !operation.hasPrefix("agent") else { return try invoke(root) }
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
@@ -487,7 +488,7 @@ struct Core {
             "index", "history", "backlinks", "noteOptions",
             "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
-            "appClose", "missingNotes", "missingNote", "eraseWarning"]
+            "appClose", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes
             // to save.

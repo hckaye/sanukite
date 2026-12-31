@@ -189,7 +189,13 @@ public sealed partial class Workspace
             await running;
         }
 
-        await ToggleAgent();
+        // The button that sends needs a command of the chosen service. The fixture stands in for it
+        // on a computer without one.
+        string search = Environment.GetEnvironmentVariable("PATH") ?? "";
+        if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_AGENTS") is { Length: > 0 } agents)
+            Environment.SetEnvironmentVariable("PATH", agents);
+        try { await ToggleAgent(); }
+        finally { Environment.SetEnvironmentVariable("PATH", search); }
         if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
             await CaptureFixture("ai", AgentPane);
         CheckNames("The window with the agent", this, check, "コマンド", "変更案と履歴", "プラグイン", "設定", "ノートを検索", "保管庫のファイル",

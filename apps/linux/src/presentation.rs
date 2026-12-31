@@ -866,7 +866,7 @@ impl Ui {
         self.edit
             .connect_query_tooltip(move |_, x, y, keyboard, tip| {
                 if !keyboard && ui.inline_action(x, y, false).is_some() {
-                    tip.set_text(Some(t("Toggle task   Ctrl+Enter")));
+                    tip.set_text(Some(&format!("{}   Ctrl+Enter", t("Toggle task"))));
                     return true;
                 }
                 // Hidden marks leave only the text of a link, so its target stands here.

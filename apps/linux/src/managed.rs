@@ -311,7 +311,7 @@ impl Ui {
             if sales {
                 choices.extend([("month", t("Monthly")), ("year", t("Annual"))]);
             }
-            choices.push(("restore", t("Restore purchase")));
+            choices.push(("restore", t("Restore purchases")));
         }
         if p["source"] == "stripe" {
             choices.push(("manage", t("Manage subscription")))
@@ -380,7 +380,7 @@ impl Ui {
                     payment_browser(&checkout["url"])?;
                 }
                 if self
-                    .ask(t("Confirm purchase"), &reference, t("Verify"), "")
+                    .ask(t("Verify purchase"), &reference, t("Verify"), "")
                     .await
                     != gtk::ResponseType::Accept
                 {

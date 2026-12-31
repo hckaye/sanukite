@@ -1,22 +1,19 @@
 use super::*;
 use base64::Engine;
 
-/// What a command is called, its name in the program and the keys it comes with.
+/// The name of a command in the program, what it is called and the keys it comes with. Every client
+/// has the same list in the same order.
 pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("new", "New note", "<Ctrl>n"),
+    ("new-tab", "New tab", "<Ctrl>t"),
     ("new-folder", "New folder", "<Ctrl><Shift>n"),
-    ("daily-note", "Open today's note", ""),
+    ("open", "Open note", "<Ctrl>o"),
+    ("search", "Search notes", "<Ctrl><Shift>f"),
+    ("daily-note", "Open today’s note", ""),
     ("bookmarks", "Bookmarks", ""),
     ("bookmark", "Add bookmark", ""),
     ("template", "Insert template…", ""),
     ("properties", "Properties", "<Ctrl>semicolon"),
-    ("tab-left", "Move tab left", "<Ctrl><Shift>Page_Up"),
-    ("tab-right", "Move tab right", "<Ctrl><Shift>Page_Down"),
-    ("new-tab", "New tab", "<Ctrl>t"),
-    ("next-tab", "Next tab", "<Ctrl>Tab"),
-    ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
-    ("open", "Open note", "<Ctrl>o"),
-    ("search", "Search notes", "<Ctrl><Shift>f"),
     ("tags", "Tags", ""),
     ("graph", "Graph", ""),
     ("mentions", "Unlinked mentions", ""),
@@ -40,56 +37,64 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("table", "Table", ""),
     ("rule", "Horizontal line", ""),
     ("weblink", "Web link", "<Ctrl><Shift>k"),
-    ("larger", "Larger text", "<Ctrl>plus"),
-    ("smaller", "Smaller text", "<Ctrl>minus"),
-    ("default-size", "Default text size", "<Ctrl>0"),
+    ("link", "Insert link", "<Ctrl>k"),
+    ("attach", "Attach file…", ""),
+    ("toggle-task", "Toggle task", ""),
     ("save", "Save", "<Ctrl>s"),
-    ("close-tab", "Close tab", "<Ctrl>w"),
-    ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
-    ("close", "Quit", "<Ctrl>q"),
-    ("vault", "Switch vault…", "<Ctrl><Shift>o"),
-    ("open-folder", "Open folder…", ""),
-    ("new-vault", "New vault…", ""),
-    ("export-pdf", "Export as PDF…", ""),
-    ("export-vault", "Export vault…", ""),
-    ("rename", "Rename", "F2"),
+    ("rename", "Rename…", "F2"),
     ("move", "Move to…", ""),
-    ("duplicate", "Duplicate…", ""),
+    ("duplicate", "Duplicate", ""),
     ("copy-link", "Copy link", ""),
     ("copy-path", "Copy path", ""),
     ("reveal", "Show in file manager", ""),
-    ("delete", "Delete", ""),
-    ("collapse", "Collapse all", ""),
-    ("expand", "Expand all", ""),
-    ("attach", "Attach file…", ""),
-    ("apps", "HTML apps and source", ""),
-    ("link", "Insert link", "<Ctrl>k"),
-    ("toggle-task", "Toggle task   Ctrl+Enter", ""),
+    ("export-pdf", "Export as PDF…", ""),
+    ("delete", "Delete…", ""),
+    ("next-tab", "Next tab", "<Ctrl>Tab"),
+    ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
+    ("tab-left", "Move tab left", "<Ctrl><Shift>Page_Up"),
+    ("tab-right", "Move tab right", "<Ctrl><Shift>Page_Down"),
+    ("pin-tab", "Pin tab", ""),
+    ("close-others", "Close other tabs", ""),
+    ("tabs", "All open tabs", ""),
+    ("close-tab", "Close tab", "<Ctrl>w"),
+    ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
     ("back", "Back", "<Alt>Left"),
     ("forward", "Forward", "<Alt>Right"),
-    ("focus", "Focus mode", "F11"),
-    ("mode", "Toggle reading view", "<Ctrl>e"),
-    ("source", "Source", ""),
     ("live", "Live preview", ""),
+    ("source", "Source", ""),
     ("split", "Split view", "<Ctrl><Shift>e"),
     ("read", "Reading view", ""),
+    ("mode", "Toggle reading view", "<Ctrl>e"),
+    ("focus", "Focus mode", "F11"),
     ("rail", "Sidebar", "<Ctrl><Shift>b"),
     ("details", "Outline and links", ""),
-    ("refresh", "Refresh index", "F5"),
+    ("collapse", "Collapse all", ""),
+    ("expand", "Expand all", ""),
+    ("larger", "Larger text", "<Ctrl>plus"),
+    ("smaller", "Smaller text", "<Ctrl>minus"),
+    ("default-size", "Default text size", "<Ctrl>0"),
+    ("vault", "Switch vault…", "<Ctrl><Shift>o"),
+    ("open-folder", "Open folder…", ""),
+    ("new-vault", "New vault…", ""),
+    ("export-vault", "Export vault…", ""),
+    ("apps", "HTML apps and source", ""),
+    ("sync", "Sync and conflicts", ""),
     ("recovery", "Drafts and history", ""),
     ("missing", "Restore deleted notes", ""),
-    ("sync", "Sync and conflicts", ""),
-    ("agent", "AI panel", "<Ctrl>grave"),
     ("changes", "Suggested changes", ""),
     ("undo", "Approval history", ""),
-    ("list", "Convert bullets to a Markdown list", ""),
     ("task-list", "Open tasks in selection", ""),
+    ("list", "Convert bullets to a Markdown list", ""),
     ("extensions", "Plugins", ""),
+    ("agent", "AI panel", "<Ctrl>grave"),
+    ("ai-settings", "AI settings", ""),
     ("settings", "Settings", "<Ctrl>comma"),
-    ("commands", "Commands", "<Ctrl>p"),
     ("shortcuts", "Keyboard shortcuts", "<Ctrl>slash"),
     ("help", "Manual", "F1"),
     ("about", "About Sanukite", ""),
+    ("refresh", "Refresh index", "F5"),
+    ("close", "Quit", "<Ctrl>q"),
+    ("commands", "Commands", "<Ctrl>p"),
 ];
 
 impl Ui {
@@ -249,6 +254,9 @@ impl Ui {
             "agent" => self.spawn(|ui| async move { ui.toggle_agent().await }),
             "apps" => self.spawn(|ui| async move { ui.choose_sheet().await }),
             "sync" => self.spawn(|ui| async move { ui.sync_menu().await }),
+            "ai-settings" if !self.busy.get() => {
+                self.spawn(|ui| async move { ui.preferences_dialog("ai").await })
+            }
             "settings" if !self.busy.get() => {
                 self.spawn(|ui| async move { ui.preferences_dialog("appearance").await })
             }
@@ -303,10 +311,11 @@ impl Ui {
                         COMMANDS
                             .iter()
                             .map(|&(id, name, _)| {
-                                let title = if id == "bookmark" {
-                                    ui.bookmark_label(&ui.page.borrow().path)
-                                } else {
-                                    t(name)
+                                let path = &ui.page.borrow().path;
+                                let title = match id {
+                                    "bookmark" => ui.bookmark_label(path),
+                                    "pin-tab" => ui.pin_label(path),
+                                    _ => t(name),
                                 };
                                 match keys.get(id) {
                                     Some(keys) => format!("{title}    {keys}"),
@@ -847,6 +856,21 @@ impl Ui {
             "new-folder" => self.edit_entry(name, "", true, None).await?,
             "rename" | "delete" => self.edit_entry(name, &path, false, None).await?,
             "close-tab" => self.close_tab(&path, true).await?,
+            "pin-tab" | "close-others" if self.page.borrow().version.is_empty() => {
+                self.inform(t("Save the note first."))
+            }
+            "pin-tab" => self.pin_tab(&path)?,
+            "close-others" => self.close_others(&path).await?,
+            "tabs" => {
+                let tabs = self.config.borrow().tabs.clone();
+                let names = tabs
+                    .iter()
+                    .map(|tab| explorer::note_title(tab).to_owned())
+                    .collect();
+                if let Some(i) = self.pick(t("All open tabs"), names).await {
+                    self.navigate(&tabs[i], "", None).await?;
+                }
+            }
             "tab-left" | "tab-right" => self.move_tab(name == "tab-right")?,
             "reopen-tab" => self.reopen_tab().await?,
             "next-tab" | "previous-tab" => self.switch_tab(name == "next-tab").await?,

@@ -180,7 +180,7 @@ impl Ui {
         form.append(&message(t(
             "Edits and deletions will sync to other devices.",
         )));
-        if self.ask(t(REVIEW), &form, t("Start syncing"), "").await != gtk::ResponseType::Accept {
+        if self.ask(t(REVIEW), &form, t("Start sync"), "").await != gtk::ResponseType::Accept {
             return Ok(false);
         }
         ensure!(current(), t("Files changed. Review sync again."));

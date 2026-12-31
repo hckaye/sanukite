@@ -169,9 +169,9 @@ impl Controls {
         let (model, select_model) = field(&row, t("Model"), 12);
         let fetch = named(
             gtk::Button::builder().child(&icon(Icon::Reload)).build(),
-            t("Load models"),
+            t("Fetch models"),
         );
-        fetch.set_tooltip_text(Some(t("Load models")));
+        fetch.set_tooltip_text(Some(t("Fetch models")));
         row.append(&fetch);
         let effort_row = gtk::Box::new(Horizontal, 8);
         let (effort, select_effort) = field(&effort_row, t("Reasoning effort"), 6);
@@ -527,13 +527,13 @@ impl Ui {
         if insecure
             && !self
                 .confirm(
-                    t("Load models"),
+                    t("Fetch models"),
                     &format!(
                         "{}\n{}",
                         endpoint,
                         t("HTTP sends the API key without encryption.")
                     ),
-                    t("Load models"),
+                    t("Fetch models"),
                 )
                 .await
         {

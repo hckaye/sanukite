@@ -693,7 +693,7 @@ impl Ui {
         sheet.append(&sidebar);
         sheet.append(&pages);
         content.append(&sheet);
-        let nothing = caption(t("No matches"));
+        let nothing = caption(t("No results"));
         nothing.set_vexpand(true);
         nothing.set_valign(gtk::Align::Start);
         nothing.set_visible(false);

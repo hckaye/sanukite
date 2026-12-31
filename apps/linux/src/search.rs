@@ -435,7 +435,7 @@ impl Ui {
                 .as_array()
                 .context(t("Could not load search results."))?;
             if items.is_empty() {
-                rows.append(&caption(t("No matches")));
+                rows.append(&caption(t("No results")));
             }
             for item in items {
                 let Some(note) = item["path"].as_str() else {
@@ -603,7 +603,7 @@ impl Ui {
             .as_array()
             .context(t("Could not load search results."))?
         {
-            let path = item["path"].as_str().context(t("Missing note path."))?;
+            let path = item["path"].as_str().context(t("Note not found."))?;
             paths.push(path.to_string());
             if let Ok(hit) = serde_json::from_value::<SearchHit>(item.clone()) {
                 hits.insert(path.to_owned(), hit);
@@ -639,7 +639,7 @@ impl Ui {
                 .map(str::to_owned),
         );
         let range = if count == 0 {
-            t("No matches").to_string()
+            t("No results").to_string()
         } else {
             tr!(
                 "Matches: {0}–{1}",

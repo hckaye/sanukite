@@ -29,6 +29,14 @@ impl Ui {
         });
     }
 
+    pub fn pin_label(&self, path: &str) -> &'static str {
+        if self.config.borrow().pinned.contains(path) {
+            t("Unpin tab")
+        } else {
+            t("Pin tab")
+        }
+    }
+
     pub fn pin_tab(&self, path: &str) -> Result<()> {
         {
             let mut config = self.config.borrow_mut();
@@ -84,7 +92,6 @@ impl Ui {
         press.connect_pressed(move |gesture, _, x, y| {
             let Some(tab) = gesture.widget() else { return };
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            let pinned = ui.config.borrow().pinned.contains(&path);
             let menu = gio::Menu::new();
             let actions = gio::SimpleActionGroup::new();
             type Run = fn(&Ui, String);
@@ -101,15 +108,11 @@ impl Ui {
                 ("reopen", t("Reopen closed tab"), |ui, _| {
                     ui.dispatch("reopen-tab")
                 }),
-                (
-                    "pin",
-                    if pinned { t("Unpin tab") } else { t("Pin tab") },
-                    |ui, path| {
-                        if let Err(error) = ui.pin_tab(&path) {
-                            ui.report(&error.to_string());
-                        }
-                    },
-                ),
+                ("pin", ui.pin_label(&path), |ui, path| {
+                    if let Err(error) = ui.pin_tab(&path) {
+                        ui.report(&error.to_string());
+                    }
+                }),
                 ("link", t("Copy link"), |ui, path| {
                     ui.entry_action("link", path, false)
                 }),

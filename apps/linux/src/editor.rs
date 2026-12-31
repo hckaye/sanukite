@@ -236,7 +236,7 @@ impl Ui {
         self.open_root(path, false).await
     }
     pub async fn open_root(&self, path: PathBuf, os_folder: bool) -> Result<()> {
-        ensure!(!self.syncing.get(), t("Sync is in progress."));
+        ensure!(!self.syncing.get(), t("Sync in progress."));
         ensure!(
             !self.sending.get(),
             t("Stop the assistant before switching vaults.")
@@ -256,7 +256,7 @@ impl Ui {
             );
         }
         self.stop_agent().await?;
-        ensure!(!self.syncing.get(), t("Sync is in progress."));
+        ensure!(!self.syncing.get(), t("Sync in progress."));
         // Pages, grants in use and note references belong to the Vault they were opened in.
         ensure!(
             self.close_sheets().await,
@@ -981,7 +981,7 @@ impl Ui {
             self.config.borrow_mut().tabs.retain(|p| p != &path);
             self.load(self.blank(), 0);
             self.remember()?;
-            self.inform(&tr!("{0} was deleted.", path));
+            self.inform(&tr!("“{0}” was deleted.", path));
         }
         Ok(())
     }

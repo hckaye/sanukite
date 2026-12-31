@@ -340,7 +340,7 @@ impl Sheet {
             t("Revoke permission"),
             t("Revoke permission to run this version"),
         );
-        let history = button(t("History"), t("View previous versions"));
+        let history = button(t("History"), t("Show older versions"));
         let toggle = button(t("Source"), t("Toggle source view   Ctrl+E"));
         let save = button(t("Save"), t("Save source   Ctrl+S"));
         bar.append(&files);
@@ -651,7 +651,7 @@ impl Sheet {
             } else if !app.can_grant {
                 t("Scripts disabled")
             } else {
-                t("Scripts stopped")
+                t("Scripts paused")
             };
             if state.is_empty() {
                 extra.trim_start_matches([' ', '·']).into()

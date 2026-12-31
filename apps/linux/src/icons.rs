@@ -138,7 +138,9 @@ impl Icon {
                  L 9.8 16.2 C 9.2 16.8 8.3 16.8 7.7 16.2 C 7.1 15.6 7.1 14.7 7.7 14.1 L 14 7.8"
             }
             Icon::Close => "M 7 7 L 17 17 M 17 7 L 7 17",
-            Icon::Pin => "M 9 4 H 15 M 10 4 V 11 L 7 14 H 17 L 14 11 V 4 M 12 14 V 20",
+            Icon::Pin => {
+                "M 8.5 4.5 L 15.5 4.5 M 10 4.5 L 10 11 L 7 14.5 L 17 14.5 L 14 11 L 14 4.5 M 12 14.5 L 12 20"
+            }
             Icon::Check => "M 5.5 12.5 L 10 17 L 18.5 7.5",
             Icon::Spark => {
                 "M 12 3.8 C 12.6 8.5 15.5 11.4 20.2 12 C 15.5 12.6 12.6 15.5 12 20.2 \
@@ -288,6 +290,8 @@ mod tests {
     #[test]
     fn every_icon_draws_something_inside_its_square() {
         for icon in Icon::ALL {
+            let mut words = icon.path().split_whitespace();
+            assert!(words.all(|word| "MLCODRZ".contains(word) || word.parse::<f64>().is_ok()));
             let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 48, 48).unwrap();
             {
                 let context = cairo::Context::new(&surface).unwrap();

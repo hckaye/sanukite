@@ -342,7 +342,7 @@ pub(crate) fn start(app: &gtk::Application) {
         &menu(&[
             &[(t("New note"), "new"), (t("New folder"), "new-folder")],
             &[
-                (t("Open today's note"), "daily-note"),
+                (t("Open today’s note"), "daily-note"),
                 (t("Bookmarks"), "bookmarks"),
                 (t("Tags"), "tags"),
                 (t("Graph"), "graph"),
@@ -505,7 +505,7 @@ pub(crate) fn start(app: &gtk::Application) {
     let extra = gio::Menu::new();
     extra.append_submenu(Some(t("Formatting")), &formatting);
     let notes = gio::Menu::new();
-    notes.append(Some(t("Open today's note")), Some("win.daily-note"));
+    notes.append(Some(t("Open today’s note")), Some("win.daily-note"));
     notes.append(Some(t("Bookmarks")), Some("win.bookmarks"));
     notes.append(Some(t("Insert template…")), Some("win.template"));
     notes.append(Some(t("Properties")), Some("win.properties"));
@@ -634,7 +634,7 @@ pub(crate) fn start(app: &gtk::Application) {
         .connect_changed(move |text| hint.set_visible(text.char_count() == 0));
     composer.append(&field);
     let app_request = gtk::ToggleButton::with_label(t("Create app"));
-    app_request.set_tooltip_text(Some(t("Review files before saving.")));
+    app_request.set_tooltip_text(Some(t("Compare files before saving.")));
     app_request.set_valign(gtk::Align::End);
     composer.append(&app_request);
     let send = button(t("Send"), t("Send   Ctrl+Enter"));
@@ -928,7 +928,7 @@ impl Ui {
             &[
                 (t("Rename…"), "rename"),
                 (t("Move to…"), "move"),
-                (t("Duplicate…"), "duplicate"),
+                (t("Duplicate"), "duplicate"),
                 (self.bookmark_label(&page.path), "bookmark"),
             ],
             &[

@@ -177,8 +177,7 @@ fn usual(name: &str) -> Option<Chord> {
 
 fn title(name: &str) -> &'static str {
     let command = COMMANDS.iter().find(|(id, ..)| *id == name);
-    let title = command.map_or("", |(_, title, _)| t(title));
-    title.split("   ").next().unwrap_or(title)
+    command.map_or("", |(_, title, _)| t(title))
 }
 
 /// The commands that have keys, with those that someone chose first: they win over a key that a
@@ -216,8 +215,10 @@ impl Ui {
     /// The keys of every command that has some, as people read them.
     pub fn key_names(&self) -> std::collections::HashMap<&'static str, String> {
         let all = chords(&self.preferences.borrow().keys);
-        all.into_iter()
-            .map(|(name, chord)| (name, chord.show()))
+        let shown = all.into_iter().map(|(name, chord)| (name, chord.show()));
+        // The editor takes this one by itself, on the line of the caret.
+        shown
+            .chain([("toggle-task", "Ctrl+Enter".to_owned())])
             .collect()
     }
 

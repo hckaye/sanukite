@@ -284,7 +284,7 @@ impl Ui {
         } else if empty || count < 0 {
             f.counter.set_text("");
         } else if count == 0 {
-            f.counter.set_text(t("No matches"));
+            f.counter.set_text(t("No results"));
         } else {
             let pos = self
                 .text()

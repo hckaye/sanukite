@@ -518,7 +518,7 @@ impl Ui {
         if note || (folder && !root) {
             let mut commands = vec![("rename", t("Rename…")), ("move", t("Move to…"))];
             if note {
-                commands.push(("duplicate", t("Duplicate…")));
+                commands.push(("duplicate", t("Duplicate")));
                 commands.push(("bookmark", self.bookmark_label(&path)));
                 commands.push(("export-pdf", t("Export as PDF…")));
             }
@@ -619,15 +619,22 @@ impl Ui {
                 .await
                 .map(|i| join(if i == 0 { "" } else { &options[i] }, split(path).1)));
         }
-        let (parent, name) = split(path);
+        if id == "duplicate" {
+            // The copy stands beside the note at once. Its name can be changed as any other.
+            let (parent, name) = split(path);
+            let copy = tr!("{0} copy", note_title(name));
+            let taken = self.filenames.borrow();
+            let free = (0..)
+                .map(|n| match n {
+                    0 => join(parent, &format!("{copy}.md")),
+                    n => join(parent, &format!("{copy} {n}.md")),
+                })
+                .find(|to| !taken.iter().any(|path| path.eq_ignore_ascii_case(to)));
+            return Ok(free);
+        }
         let (title, initial, ok) = match id {
             "new-folder" => (t("New folder"), join(path, ""), t("Create")),
             "new-note" => (t("New note"), join(path, ""), t("Create")),
-            "duplicate" => (
-                t("Duplicate note"),
-                join(parent, &tr!("{0} copy", note_title(name))),
-                t("Duplicate"),
-            ),
             _ => (
                 t("Rename"),
                 if folder {

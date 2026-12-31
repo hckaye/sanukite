@@ -224,7 +224,7 @@ impl GraphWindow {
                 }
             }
             let message = if graph.nodes.is_empty() {
-                t("No matches").to_owned()
+                t("No results").to_owned()
             } else if graph.truncated {
                 tr!("Showing the first {0} notes", graph.nodes.len())
             } else {

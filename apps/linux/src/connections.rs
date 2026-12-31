@@ -407,7 +407,7 @@ impl Ui {
                 if code.is_empty() {
                     return;
                 }
-                destination.set_text(t("Checking destination…"));
+                destination.set_text(t("Checking server…"));
                 let input = input.clone();
                 let (entry, connect, destination) =
                     (entry.clone(), connect.clone(), destination.clone());
@@ -420,7 +420,7 @@ impl Ui {
                         return Ok(());
                     }
                     if let Some(url) = preview.as_ref().and_then(|p| p["origin"].as_str()) {
-                        destination.set_text(&tr!("Destination: {0}", url));
+                        destination.set_text(&tr!("Server: {0}", url));
                         entry.set_sensitive(true);
                         connect.set_sensitive(true);
                     } else {
@@ -485,7 +485,7 @@ impl Ui {
         form.append(&message(place));
         let root = named(gtk::Entry::new(), place.lines().next().unwrap_or(place));
         form.append(&root);
-        let create = gtk::CheckButton::with_label(t("Create a sync folder"));
+        let create = gtk::CheckButton::with_label(t("Create sync folder"));
         if can_create {
             root.set_text(
                 self.root()

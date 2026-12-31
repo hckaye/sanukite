@@ -256,7 +256,7 @@ public sealed partial class Workspace
         var proposal = await vault.Call<Proposal>("command", new() {
             ["path"] = item.Path, ["version"] = item.Version, ["start"] = 0,
             ["end"] = TextMap.ByteAt(item.Text, item.Text.Length), ["command"] = "markdownList" });
-        await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "ファイル", "読み上げ.md", "表示");
+        await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "ファイル", "読み上げ", "表示");
         await CountSuggestions();
         int waiting = ChangesCount.Value;
         check(waiting > 0 && ChangesCount.Visibility == Visibility.Visible &&
@@ -516,6 +516,8 @@ public sealed partial class Workspace
         await ReopenTab();
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
         await CheckLinks(check);
+        await CheckPlaces(check);
+        await CheckNaming(check);
         await CheckUndo(check);
         await CheckPast(check);
         await CheckVersions(check);
@@ -638,8 +640,12 @@ public sealed partial class Workspace
         Undo();
         await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo brings a note back to its folder");
 
+        var linking = await vault.Save(new("取り消しへ.md", "[[取り消し]]", ""));
         var deleting = FromTree(() => DeleteEntry(new Row(note.Path, "")));
         var dialog = await Opened("ノートを削除");
+        check(dialog.DefaultButton == ContentDialogButton.Primary && Inside(dialog).OfType<TextBlock>().Any(line =>
+            line.Text == "「取り消し」を削除しますか？\n1件のノートがリンクしています。\n\n「削除したノートを復元」で元に戻せます。" && !line.IsTextSelectionEnabled),
+            "The question before a deletion says what links to the note and how it comes back");
         ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(b => b.Content as string == "削除"))).Invoke();
         await deleting;
         check(!File.Exists(Path.Combine(vault.Root, note.Path)) && current?.Path != note.Path && justDeleted &&
@@ -648,6 +654,7 @@ public sealed partial class Workspace
         Undo();
         await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo restores a deleted note");
         check(Source() == note.Text && File.Exists(Path.Combine(vault.Root, note.Path)), "The restored note has its text");
+        await vault.Run("delete", new() { ["path"] = linking.Path, ["version"] = linking.Version });
         Message("失敗", InfoBarSeverity.Error);
         check(!leaving.IsEnabled && Notice.ActionButton == null, "A problem stays until it is closed");
         Notice.IsOpen = false;
@@ -843,6 +850,118 @@ public sealed partial class Workspace
         SelectMode(mode);
     }
 
+    // Where the page stands after a jump, another view and writing at the end.
+    private async Task CheckPlaces(Action<bool, string> check)
+    {
+        check(Moved("ab\ncd", "ab\nXcd", 4) == 5 && Moved("ab\ncd", "ab\nXcd", 0) == 0 && Moved("abcd", "ad", 2) == 1,
+            "A place of the text follows what is written before it");
+        var moved = MoveSpans([new("heading1", 10, 14), new("strong", 12, 14)], 10, "# あい", "# あいう");
+        check(moved[0] is { Start: 10, End: 15 } && moved[1] is { Start: 12, End: 14 } &&
+            MoveSpans([new("strong", 11, 13)], 10, "a**b", "Xa**b").Single() is { Start: 12, End: 14 },
+            "The styles of a line follow the writing until the next parse");
+
+        string text = "# 初め\n\n" + string.Concat(Enumerable.Range(1, 200).Select(i => $"{i} 行目の文章\n\n")) + "## 途中\n\n" +
+            string.Concat(Enumerable.Range(201, 200).Select(i => $"{i} 行目の **文章**\n\n")) + "[[どこにもない先]] と [[文書]]";
+        int heading = text.IndexOf("## 途中", StringComparison.Ordinal);
+        var note = await vault.Save(new("長いノート.md", text, ""));
+        string mode = prefs.Mode;
+        SelectMode("live");
+        await Open(note.Path);
+        double Part(bool reading, int at) => PageView(reading) is { } page && LineOn(reading, page, at) is { } line ? line.Below / page.ViewportHeight : -1;
+        bool High(bool reading, int at) => Part(reading, at) is > 0.04 and < 0.3;
+        Jump(heading);
+        await Until(() => Task.FromResult(High(false, heading) && holds[0] == null), "A jump shows its place near the top and leaves it there");
+        Keep(false, new(heading, Aim.At, 0.4));
+        await Until(() => Task.FromResult(holds[0] == null), "The page rests");
+        double before = Scroller(Editor)!.VerticalOffset;
+        Keep(false, new(heading, Aim.Show, 0.1));
+        await Until(() => Task.FromResult(holds[0] == null), "The page rests again");
+        check(Math.Abs(Scroller(Editor)!.VerticalOffset - before) < 1, "A place that can be seen well does not move the page");
+        Jump(heading);
+        await Until(() => Task.FromResult(High(false, heading) && holds[0] == null), "Back near the top");
+
+        SelectMode("read");
+        await Until(async () => { await Render(); return High(true, heading) && holds[1] == null; }, "The reading view opens at the same line");
+        SelectMode("live");
+        await Until(async () => { await Render(); return High(false, heading) && holds[0] == null; }, "The editor comes back to that line");
+        await Open("文書.md");
+        await Open(note.Path);
+        await Until(async () => { await Render(); return High(false, heading) && holds[0] == null; }, "A tab comes back to its line");
+
+        var doc = Editor.TextDocument;
+        doc.Selection.SetRange(text.Length, text.Length);
+        KeyPressed();
+        FollowCaret();
+        await Until(() => Task.FromResult(holds[0] == null), "The page follows the caret");
+        var end = LineOn(false, PageView(false)!, text.Length)!.Value;
+        double height = PageView(false)!.ViewportHeight + Editor.Padding.Bottom - UsualRoom;
+        check(end.Below + end.Height * 2.5 <= height + 1, $"The line that is written keeps room below it ({end.Below}, {end.Height}, {height})");
+
+        await Until(async () => { await Render(); return missing.SetEquals(["どこにもない先"]); }, "A link without a note is told from the others");
+        SelectMode("read");
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of the links");
+        check(previewLinks.Single(l => l.Target == "文書").Words.Foreground == Themed("JadeBrush") &&
+            previewLinks.Single(l => l.Target == "どこにもない先").Words.Foreground == Themed("MutedBrush"), "A link that leads nowhere yet is muted");
+        SelectMode("live");
+
+        const string styled = "**太い** 文\n\n- [ ] **下** の行";
+        var small = await vault.Save(new("字の形.md", styled, ""));
+        await Open(small.Path);
+        doc.Selection.SetRange(8, 8);
+        await Until(async () => { await Render(); return parsedAt == serial && InlineStyles.Children.OfType<Grid>().Any(box => box.Tag is DrawnLine); }, "Live preview of a short note");
+        check(ActiveStyles is { Children.Count: > 0 } && !doc.CanUndo() && Source() == styled, "The line with the caret keeps its bold words and its source");
+        Insert("字");
+        syntax.Stop();
+        FollowEdit();
+        syntax.Stop();
+        check(ActiveStyles.Children.Count > 0 && InlineStyles.Children.OfType<Grid>().Select(box => box.Tag).OfType<DrawnLine>().Single().Start ==
+            Source().IndexOf("- [ ]", StringComparison.Ordinal), "The lines keep their look while someone writes");
+        doc.Selection.SetRange(Source().Length, Source().Length);
+        await Until(async () => { await Render(); return parsedAt == serial; }, "The parse of the changed line");
+        DrawInline(Snapshot(), parsed!);
+        check(InlineStyles.Children.OfType<Grid>().Any(box => box.Tag is not DrawnLine), "The box of a task stays drawn until the caret touches it");
+        while (doc.CanUndo()) doc.Undo();
+        await Task.Yield();
+        await Save();
+        SelectMode(mode);
+    }
+
+    private async Task CheckNaming(Action<bool, string> check)
+    {
+        var naming = NewFolder("");
+        var dialog = await Opened("新規フォルダー");
+        var input = Inside(dialog).OfType<TextBox>().Single();
+        var create = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "作成");
+        bool Says(string words) => Inside(dialog).OfType<TextBlock>().Any(line => line.Text == words && line.Visibility == Visibility.Visible);
+        input.Text = "何?";
+        await Until(() => Task.FromResult(!create.IsEnabled && Says("名前に「?」は使えません。")), "A name that cannot be used says why");
+        input.Text = "資";
+        input.Text = "書庫";
+        await Until(() => Task.FromResult(!create.IsEnabled && Says("その名前は使用中です。")), "A name that is taken says so");
+        check(input.Text == "書庫" && dialogOpen, "What was typed stays");
+        input.Text = "新しい名前";
+        await Until(() => Task.FromResult(create.IsEnabled && !Says("その名前は使用中です。")), "A name that can be used is accepted");
+        dialog.Hide();
+        await naming;
+        await Until(() => Task.FromResult(!navigating), "The dialog closes");
+
+        await Refresh();
+        Query.Text = "行目の文章";
+        await Search();
+        check(TreeTitle.Text == "検索結果（1件）" && FileList.SelectedItem is Row { Found: "行目の文章", Title: "長いノート" }, "The list says how many it found and marks the words");
+        Query.Text = "文";
+        await Search();
+        int count = FileList.Items.Count;
+        FileList.SelectedIndex = 0;
+        StepResult(1);
+        check(count > 1 && FileList.SelectedIndex == 1 && Query.Text == "文", "The arrows choose a result while the words stay in the field");
+        StepResult(-1);
+        StepResult(-1);
+        check(FileList.SelectedIndex == 0, "The first result is the first");
+        Query.Text = "";
+        await Search();
+    }
+
     private void CheckFormatting(string text, Action<bool, string> check)
     {
         var doc = Editor.TextDocument;
@@ -987,11 +1106,11 @@ public sealed partial class Workspace
         await Until(() =>
         {
             if (graphWindow?.Content is Grid panel)
-                target = Inside(panel).OfType<Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "文書.md");
+                target = Inside(panel).OfType<Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "文書");
             return Task.FromResult(target != null);
         }, "Local graph shows the linked note");
         check(Inside(graphWindow!.Content).OfType<Button>().Count(b => b.BorderThickness.Left == 2 &&
-            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == Tr("{0}, open now", note.Path)) == 1,
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == Tr("{0}, open now", "旅行")) == 1,
             "A ring and its name mark the open note in the graph");
         ((IInvokeProvider)new ButtonAutomationPeer(target!)).Invoke();
         await Until(() => Task.FromResult(!navigating && current?.Path == "文書.md"), "Open a linked note from the graph");

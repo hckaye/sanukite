@@ -45,8 +45,8 @@ public sealed partial class Workspace
         }
         int caret = first + next.Before.Length;
         doc.Selection.SetRange(caret, caret + next.Selected.Length);
-        doc.Selection.ScrollIntoView(PointOptions.None);
         FocusEditor();
+        Keep(false, new(0, Aim.Caret));
         return true;
     }
 

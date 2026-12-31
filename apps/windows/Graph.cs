@@ -48,6 +48,10 @@ public sealed partial class Workspace
         AutomationProperties.SetName(viewport, Tr("Graph"));
         Grid.SetRow(viewport, 1);
         panel.Children.Add(viewport);
+        var nothing = new TextBlock { Text = Tr("No results"), Foreground = Themed("MutedBrush"), Visibility = Visibility.Collapsed,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        Grid.SetRow(nothing, 1);
+        panel.Children.Add(nothing);
         var caption = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = Themed("MutedBrush") };
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
@@ -78,6 +82,7 @@ public sealed partial class Workspace
             if (graphWindow != frame || data == null) return;
             double width = Math.Max(300, viewport.ActualWidth - 6);
             double height = Math.Max(200, viewport.ActualHeight - 6);
+            nothing.Visibility = Visible(data.Nodes.Length == 0);
             DrawGraph(canvas, data, width, height, anchor, path => Guard(async () =>
             {
                 if (closed || graphWindow != frame || owner != vault) return;
@@ -98,7 +103,7 @@ public sealed partial class Workspace
             });
             if (owner != vault || graphWindow != frame || revision != ticket) return;
             data = graph;
-            caption.Text = (path == null ? "" : path + "   ·   ") + Tr("Notes: {0} · Links: {1}", graph.Nodes.Length, graph.Edges.Length)
+            caption.Text = (path == null ? "" : NoteTitle(path) + "   ·   ") + Tr("Notes: {0} · Links: {1}", graph.Nodes.Length, graph.Edges.Length)
                 + (graph.Truncated ? Tr(" · Showing a subset") : "");
             Draw();
         }
@@ -163,7 +168,7 @@ public sealed partial class Workspace
         {
             panel.RequestedTheme = prefs.Theme;
             panel.Background = canvas.Background = Themed("CanvasBrush");
-            caption.Foreground = Themed("MutedBrush");
+            caption.Foreground = nothing.Foreground = Themed("MutedBrush");
             DarkCaption(frame);
             Draw();
         };
@@ -224,8 +229,8 @@ public sealed partial class Workspace
             Canvas.SetTop(label, rect.Y);
             Canvas.SetLeft(button, pt.X-16);
             Canvas.SetTop(button, pt.Y-16);
-            AutomationProperties.SetName(button, shown ? Tr("{0}, open now", node.Path) : node.Path);
-            ToolTipService.SetToolTip(button, node.Path);
+            AutomationProperties.SetName(button, shown ? Tr("{0}, open now", PlainPath(node.Path)) : PlainPath(node.Path));
+            ToolTipService.SetToolTip(button, PlainPath(node.Path));
             void Highlight(bool active)
             {
                 label.Visibility = Visible(show || active);

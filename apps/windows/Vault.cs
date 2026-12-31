@@ -10,7 +10,9 @@ namespace Sanukite.Desktop;
 
 internal record Note(string Path, string Text, string Version);
 internal record Revision(string Id, string Path, string Text, string Version, long? Until = null);
-internal record Match(string Path, string Snippet, int? MatchStart = null, int? MatchEnd = null, string? MatchText = null)
+// The snippet is the lead, the words that were found and the tail, without Markdown.
+internal record Match(string Path, string Snippet, int? MatchStart = null, int? MatchEnd = null, string? MatchText = null,
+    string Lead = "", string Name = "", string Tail = "")
 {
     internal (int Start, int Length)? Selection(string text)
     {
@@ -30,10 +32,8 @@ internal record GraphNode(string Path, string Label, double X, double Y, int Deg
 internal record GraphEdge(int Source, int Target);
 internal record LinkGraph(GraphNode[] Nodes, GraphEdge[] Edges, bool Truncated);
 internal record MatchPage(Match[] Items, string? Next);
-// A sentence of another note, split around the words of its link to the open note.
-internal record Mention(string Path, string Snippet, string Lead, string Name, string Tail,
-    int? MatchStart, int? MatchEnd, string? MatchText) : Match(Path, Snippet, MatchStart, MatchEnd, MatchText);
-internal record MentionPage(Mention[] Items, string? Next, int Notes);
+// Sentences of other notes around their links to the open note, and how many notes there are.
+internal record MentionPage(Match[] Items, string? Next, int Notes);
 internal record NoteEmbed(string Target, string Path, string Text, bool Truncated);
 internal record Span(string Kind, int Start, int End);
 internal record Heading(string Title, int Level, int Start);
@@ -137,14 +137,21 @@ public sealed record Row(string Path, string Title, string Detail = "", int Dept
     bool IsFolder = false, bool Closed = false, bool Source = false, bool Bookmarked = false)
 {
     internal Match? SearchMatch { get; init; }
+    // The folder of a result, and its text around the words that were found.
+    public string Place { get; init; } = "";
+    public string Lead { get; init; } = "";
+    public string Found { get; init; } = "";
+    public string Tail { get; init; } = "";
     public bool Attachment => !IsFolder && !Source && !Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
     public bool Editable => !Source && !Attachment;
     public string Glyph => Bookmarked ? "\uE735" : Attachment ? "\uE723" : IsFolder ? (Closed ? "\uE76C" : "\uE70D") : Source ? "\uE943" : "\uE8A5";
+    // The whole place of an entry. A note is called by its name.
+    public string Hint => !IsFolder && !Source && !Attachment ? Path[..^3] : Path;
     public Thickness Indent => new(Math.Min(80, Depth * 14), 0, 0, 0);
     public Visibility Details => Detail.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     // The name of the row for a screen reader.
     public override string ToString() => IsFolder ? $"{Title}  {(Closed ? Tr("Collapsed folder") : Tr("Expanded folder"))}"
-        : Detail.Length == 0 ? Title : $"{Title}  {Detail}";
+        : string.Join("  ", new[] { Title, Place.Trim(), Detail }.Where(part => part.Length > 0));
 }
 
 internal sealed class Vault(string root)
@@ -419,7 +426,9 @@ internal sealed class VaultSession
     public bool OsFolder { get; set; }
 }
 
-internal record Position(int Caret, double Scroll);
+// A line of the note, by a character of it, and how far below the edge of the page it stands.
+internal record Spot(int At, double Below);
+internal record Position(int Caret, double Scroll, Spot? Place = null);
 // In pixels of the whole desktop. A maximized window keeps the size that it returns to.
 internal sealed record WindowPlace(int X, int Y, int Width, int Height, bool Maximized);
 

@@ -36,7 +36,7 @@ public sealed partial class Workspace
         var choices = await owner.Call<string[]>("bookmarks");
         if (owner != vault || closed) return;
         if (choices.Length == 0) { Message(Tr("No bookmarks yet. Add one from the menu of a note.")); return; }
-        var path = await Pick(Tr("Bookmarks"), choices);
+        var path = await Pick(Tr("Bookmarks"), choices, NoteRow);
         if (owner == vault && path != null) await Open(path);
     }
 
@@ -52,6 +52,8 @@ public sealed partial class Workspace
         var titles = aliases.ToLookup(a => a.Path, a => a.Title);
         const StringComparison ignore = StringComparison.CurrentCultureIgnoreCase;
         string? create = null, creating = null;
+        // Notes that were found by another name are shown with that name.
+        var called = new Dictionary<string, string>();
         int Rank(string path, string filter)
         {
             string title = Path.GetFileNameWithoutExtension(path);
@@ -68,16 +70,21 @@ public sealed partial class Workspace
         string[] Choices(string filter)
         {
             create = creating = null;
+            called.Clear();
             if (filter.Length == 0) return paths.Take(100).ToArray();
             var hits = paths.Select(p => (path: p, rank: Rank(p, filter))).Where(x => x.rank < 5)
                 .OrderBy(x => x.rank).Take(100).Select(x => x.path).ToArray();
+            foreach (var (path, rank) in hits.Select(p => (p, Rank(p, filter))))
+                if (rank is 2 or 4 && (titles[path].FirstOrDefault(a => a.StartsWith(filter, ignore)) ??
+                    titles[path].FirstOrDefault(a => a.Contains(filter, ignore))) is { } other) called[path] = other;
             string name = filter.EndsWith(".md", ignore) ? filter[..^3] : filter;
             if (name.Length == 0 || name.IndexOfAny(['#', '|', '[', ']']) >= 0 || Named(name)) return hits;
             create = name;
             creating = Tr("Create “{0}”", name);
             return [.. hits, creating];
         }
-        var selected = await FilterList(Tr("Open note"), Tr("Note name or alias"), Choices);
+        var selected = await FilterList(Tr("Open note"), Tr("Note name or alias"), Choices, choice => choice == creating ? (choice, "")
+            : called.TryGetValue(choice, out var other) ? (other, PlainPath(choice)) : NoteRow(choice));
         if (selected == null || owner != vault) return;
         if (create != null && selected == creating) await CreateLinked(create);
         else await Open(selected);
@@ -110,7 +117,7 @@ public sealed partial class Workspace
         var choices = await owner.Call<string[]>("templateList");
         if (!Valid()) return;
         if (choices.Length == 0) { Message(Tr("No templates yet. A note in the folder “Templates” becomes one.")); return; }
-        var path = await Pick(Tr("Insert template…"), choices);
+        var path = await Pick(Tr("Insert template…"), choices, NoteRow);
         if (path == null || !Valid()) return;
         var now = DateTime.Now;
         var template = await owner.Call<JsonElement>("templateText", new JsonObject

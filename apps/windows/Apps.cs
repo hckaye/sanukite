@@ -477,7 +477,7 @@ public sealed partial class Workspace
     private async Task<AppNote?> ChooseNote(Sheet s)
     {
         if (!sheetVisible || !s.Running || s.App is not { } app) return null;
-        string? path = await Pick(Tr("Share a note with “{0}”", app.Entry), files);
+        string? path = await Pick(Tr("Share a note with “{0}”", app.Entry), files, NoteRow);
         if (path == null || s != sheet || s.App != app || !s.Running) return null;
         return await s.Owner.Call<AppNote>("appPick", new() { ["session"] = app.Session, ["path"] = path });
     }
@@ -539,7 +539,7 @@ public sealed partial class Workspace
     {
         if (sheet is not { App: { Scripts: true, CanGrant: true } app } s || s.Running || s.Starting) return;
         if (app.Granted) { await ShowApp(s, true); return; }
-        if (!await Confirm(Tr("Run “{0}”", app.Entry), GrantSummary(app), Tr("Run")) || s != sheet || s.App != app) return;
+        if (!await Confirm(Tr("Run “{0}”", app.Entry), GrantSummary(app), Tr("Run"), final: true) || s != sheet || s.App != app) return;
         await Grant(s);
     }
     // Only this native path records a grant. A page, an AI answer or a synced file cannot.
@@ -824,7 +824,7 @@ public sealed partial class Workspace
         string[] found = all.Contains(name) ? [name] : exact ? [] : all.Contains(folder + name) ? [folder + name]
             : all.Where(path => path.EndsWith("/" + name, StringComparison.Ordinal)).ToArray();
         if (found.Length == 0) return false;
-        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Choose link destination"), found);
+        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Choose link destination"), found, NoteRow);
         if (path != null) await OpenSheet(path);
         return true;
     }
@@ -834,6 +834,6 @@ public sealed partial class Workspace
         var all = await owner.Call<string[]>("sourceList");
         if (owner != vault) return;
         if (all.Length == 0) { Message(Tr("No HTML, CSS, JavaScript or JSON files.")); return; }
-        if (await Pick(Tr("HTML apps and source"), all) is { } path) await OpenSheet(path);
+        if (await Pick(Tr("HTML apps and source"), all, NoteRow) is { } path) await OpenSheet(path);
     }
 }

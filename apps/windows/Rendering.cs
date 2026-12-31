@@ -70,9 +70,16 @@ public sealed partial class Workspace
         }
         if (mode == "read" && prefs.Mode is "live" or "source" or "split")
             prefs.LastEditingMode = prefs.Mode;
+        // The line that is being read or written stays at its height on the page.
+        var place = mode == prefs.Mode || !ready ? null : PlaceNow(prefs.Mode == "read");
         if (mode == "read") HideFind();
         prefs.Mode = mode;
         ApplyMode();
+        if (place != null)
+        {
+            ReleaseHolds();
+            ShowPlace(place.At, Aim.Below, Math.Max(0, place.Below));
+        }
         if (ready) Schedule(syntax, 1);
         if (ready && focus) FocusEditor();
     }
@@ -83,6 +90,7 @@ public sealed partial class Workspace
         if (prefs.Mode is "read" or "split" && PreviewBox == null) FindName(nameof(PreviewBox));
         if (InlineStyles != null)
         {
+            ForgetActive();
             InlineStyles.Children.Clear();
             InlineStyles.Visibility = Visible(prefs.Mode == "live");
         }
@@ -90,6 +98,7 @@ public sealed partial class Workspace
         {
             Preview.Blocks.Clear();
             PreviewAreas.Children.Clear();
+            previewMarks.Clear();
             previewState = default;
         }
         Layout();
@@ -117,17 +126,20 @@ public sealed partial class Workspace
         selection.SetText(TextSetOptions.None, value);
         selection.SetRange(end, end);
         FocusEditor();
+        Keep(false, new(0, Aim.Caret));
     }
+    // Goes to a place of the note in the view that is open, and shows it near the top.
     private void Jump(int offset, int length = 0)
     {
         if (composing) return;
-        if (prefs.Mode == "read") ToggleReading();
         showNarrowRail = false;
         Layout();
         FocusEditor();
         Editor.TextDocument.Selection.SetRange(offset, offset + length);
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            Editor.TextDocument.Selection.ScrollIntoView(PointOptions.Start));
+        ShowPlace(offset, Aim.At, 0.12);
+        if (prefs.Mode != "read") return;
+        Preview?.Focus(FocusState.Programmatic);
+        ShowReadSelection();
     }
 
     private static TextBlock Label(string text) => new()
@@ -135,9 +147,17 @@ public sealed partial class Workspace
         Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new(3, 4, 3, 4)
     };
 
-    private void LinkButton(StackPanel area, string text, Func<Task> target, int indent = 0)
+    // A tooltip says only what is not on the screen.
+    private static void HintWhenCut(TextBlock label, FrameworkElement on, string text)
     {
-        var button = ToolButton(new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13 }, text, target);
+        ToolTipService.SetToolTip(on, null);
+        label.IsTextTrimmedChanged += (_, _) => ToolTipService.SetToolTip(on, label.IsTextTrimmed ? text : null);
+    }
+    private void LinkButton(StackPanel area, string text, Func<Task> target, int indent = 0, string? hint = null)
+    {
+        var label = new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13 };
+        var button = ToolButton(label, hint ?? text, target);
+        if (hint == null || hint == text) HintWhenCut(label, button, text);
         button.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.HorizontalContentAlignment = HorizontalAlignment.Left;
         button.Margin = new(indent, 0, 0, 0);
@@ -145,7 +165,7 @@ public sealed partial class Workspace
     }
     private int backlinksTicket;
     private (Vault? Vault, string? Path) referencesFor;
-    private Mention[] displayedBacklinks = [];
+    private Match[] displayedBacklinks = [];
     private string? moreBacklinks;
     private async Task UpdateBacklinks()
     {
@@ -190,14 +210,11 @@ public sealed partial class Workspace
             if (hit.Path != note)
             {
                 note = hit.Path;
-                LinkButton(References, hit.Path, () => Open(hit.Path));
+                LinkButton(References, NoteTitle(hit.Path), () => Open(hit.Path), hint: PlainPath(hit.Path));
             }
-            var words = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 4,
-                TextTrimming = TextTrimming.CharacterEllipsis };
-            words.Inlines.Add(new Run { Text = hit.Lead });
-            words.Inlines.Add(new Run { Text = hit.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            words.Inlines.Add(new Run { Text = hit.Tail });
+            var words = Sentence(hit.Lead, hit.Name, hit.Tail, 4);
             var row = ToolButton(words, hit.Snippet, () => Open(hit.Path, query: hit.MatchText, hit: hit));
+            HintWhenCut(words, row, hit.Snippet);
             row.HorizontalAlignment = HorizontalAlignment.Stretch;
             row.HorizontalContentAlignment = HorizontalAlignment.Left;
             row.Margin = new(10, 0, 0, 0);
@@ -247,12 +264,17 @@ public sealed partial class Workspace
             if (page.Items.Length == 0) MentionList.Children.Add(EmptyHint(Tr("Notes that name this one without a link appear here.")));
             foreach (var hit in page.Items)
             {
-                var row = SearchRow(hit, Path.GetFileNameWithoutExtension(note.Path));
+                var row = SearchRow(hit);
+                var title = new TextBlock { FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis };
+                title.Inlines.Add(new Run { Text = row.Title });
+                title.Inlines.Add(new Run { Text = row.Place, FontSize = 12, Foreground = Themed("MutedBrush") });
+                var words = Sentence(row.Lead, row.Found, row.Tail, 3);
+                words.Foreground = Themed("MutedBrush");
                 var body = new StackPanel { Spacing = 2 };
-                body.Children.Add(new TextBlock { Text = row.Title, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis });
-                body.Children.Add(new TextBlock { Text = row.Detail, FontSize = 12, Foreground = Themed("MutedBrush"),
-                    TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
-                var button = ToolButton(body, hit.Path + "\n" + hit.Snippet, () => Open(hit.Path, query: hit.MatchText, hit: hit));
+                body.Children.Add(title);
+                body.Children.Add(words);
+                var button = ToolButton(body, row.ToString(), () => Open(hit.Path, query: hit.MatchText, hit: hit));
+                HintWhenCut(words, button, hit.Snippet);
                 button.HorizontalAlignment = HorizontalAlignment.Stretch;
                 button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
                 MentionList.Children.Add(button);
@@ -312,6 +334,7 @@ public sealed partial class Workspace
             foreach (var target in parsed.Links.Select(l => l.Target).Distinct().Take(100))
                 LinkButton(Links, target, () => Follow(target));
             if (Links.Children.Count == 0) Links.Children.Add(EmptyHint(Tr("The links of this note appear here. Type [[ to make one.")));
+            Guard(CheckLinks);
         }
         if (prefs.Mode == "live") DrawInline(text, parsed);
         else if (prefs.Mode is "split" or "read") await DrawPreview(text, parsed);
@@ -319,13 +342,13 @@ public sealed partial class Workspace
 
     // RichEditBox.CharacterFormat changes are undoable. Use the native document
     // solely for measurement and keep all display runs out of the edit history.
-    private int inlineCaret;
     private void ConfigureInline()
     {
         FindName(nameof(InlineStyles));
         void Invalidate(bool render)
         {
             if (prefs.Mode != "live") return;
+            ForgetActive();
             InlineStyles.Children.Clear();
             if (render && ready && !composing && !injecting) Schedule(syntax, 70);
         }
@@ -333,31 +356,33 @@ public sealed partial class Workspace
         if (Scroller(Editor) is { } view)
             view.ViewChanged += (_, args) =>
             {
-                Invalidate(!args.IsIntermediate);
+                // While someone scrolls, the lines move before this is told. A page that moved at
+                // once, as below the caret, takes its lines along.
+                if (args.IsIntermediate) Invalidate(false);
+                else if (prefs.Mode == "live")
+                {
+                    FollowScroll();
+                    if (ready && !composing && !injecting) Schedule(syntax, 70);
+                }
                 PlaceCompletions();
             };
-        Editor.TextCompositionStarted += (_, _) => Invalidate(false);
-        Editor.TextCompositionEnded += (_, _) => Invalidate(true);
+        Editor.TextCompositionEnded += (_, _) => { if (prefs.Mode == "live" && ready) Schedule(syntax, 70); };
         Editor.TextChanging += (_, args) =>
         {
             if (!args.IsContentChanging || prefs.Mode != "live") return;
-            if (injecting || composing) { Invalidate(false); return; }
-            // Rows above the insertion point remain stable during uninterrupted typing.
-            int cursor = Editor.TextDocument.Selection.StartPosition;
-            Reveal(Math.Min(inlineCaret, cursor), int.MaxValue);
+            if (injecting) Invalidate(false);
+            else FollowSoon();
         };
         Editor.SelectionChanged += (_, _) =>
         {
             CountSelection();
             if (prefs.Mode != "live" || injecting || composing || !ready) return;
-            // Expose the original Markdown immediately on pointer/keyboard selection.
-            if (InlineStyles.Children.Count > 0)
-            {
-                var active = SelectedLines();
-                inlineCaret = active.start;
-                Reveal(active.start, active.end);
-            }
-            if (parsedAt == serial) Schedule(syntax, 65);
+            if (parsedAt != serial || parsed == null) { FollowSoon(); return; }
+            // The marks appear at once where the caret goes. The rest of the line keeps its look.
+            var active = SelectedLines();
+            Reveal(active.start, active.end);
+            ShowActive(active, parsed);
+            Schedule(syntax, 65);
         };
         // The text under a click moves once its line shows the source, so the caret goes to
         // the character that was drawn there. A drag or a double click selects as usual.
@@ -371,10 +396,15 @@ public sealed partial class Workspace
     private (int Position, long Serial)? landing;
 
     // A line that is drawn over its source, and where the text of each run comes from.
-    private sealed class DrawnLine(int start, int end, RichTextBlock view)
+    private sealed class DrawnLine(int start, string text, double top, RichTextBlock view)
     {
-        public readonly int Start = start, End = end;
+        public int Start = start;
+        public int End => Start + Text.Length;
+        public readonly string Text = text;
+        // Where it stands in the note, without the scrolling.
+        public double Top = top;
         public readonly RichTextBlock View = view;
+        // The places inside the line.
         public readonly List<(Run Run, int Start)> Runs = [];
         // How far the letters are moved down to stand where the source has them.
         public double Shift;
@@ -385,7 +415,7 @@ public sealed partial class Workspace
             {
                 int first = run.ContentStart.Offset;
                 if (offset <= run.ContentEnd.Offset)
-                    return from + Math.Clamp(offset - first, 0, run.Text.Length);
+                    return Start + from + Math.Clamp(offset - first, 0, run.Text.Length);
             }
             return End;
         }
@@ -431,13 +461,12 @@ public sealed partial class Workspace
 
     private void DrawInline(string text, Parsed parsed)
     {
+        ForgetActive();
         InlineStyles.Children.Clear();
         if (composing || text.Length == 0 || Editor.ActualWidth < 40 || Editor.ActualHeight < 20) return;
         var doc = Editor.TextDocument;
         var active = SelectedLines();
-        inlineCaret = active.start;
-        var origin = Editor.TransformToVisual(InlineStyles).TransformPoint(new(Editor.Padding.Left, Editor.Padding.Top));
-        double scroll = Scroller(Editor)?.VerticalOffset ?? 0, aside = Scroller(Editor)?.HorizontalOffset ?? 0;
+        var (origin, scroll, aside) = LivePage();
         double height = Editor.ActualHeight - Editor.Padding.Top - Editor.Padding.Bottom;
         double width = Editor.ActualWidth - Editor.Padding.Left - Editor.Padding.Right;
         if (height <= 0 || width <= 0) return;
@@ -446,11 +475,11 @@ public sealed partial class Workspace
         int last = Math.Min(text.Length, doc.GetRangeFromPoint(new(width, scroll + height), client).EndPosition);
         if (last <= first || first < 0) return;
         var canvas = Themed("CanvasBrush");
-        const PointOptions anywhere = PointOptions.ClientCoordinates | PointOptions.AllowOffClient;
         InlineStyles.Clip = new() { Rect = new(origin.X - Editor.Padding.Left, origin.Y - Editor.Padding.Top, Editor.ActualWidth, Editor.ActualHeight) };
         first = first == 0 ? 0 : text.LastIndexOf('\n', first - 1) + 1;
         var near = parsed with
         {
+            Links = parsed.Links.Where(l => l.Start < last && l.End > first).ToArray(),
             Layout = parsed.Layout.Where(s => s.Start < last && s.End > first).ToArray(),
             Hidden = parsed.Hidden.Where(h => h.Start < last && h.End > first).ToArray(),
             Tables = parsed.Tables.Where(t => t.Start < last && t.End > first).ToArray()
@@ -462,9 +491,9 @@ public sealed partial class Workspace
             if (end == start || end - start > 8000 || start <= active.end && end >= active.start) continue;
             var pieces = LivePieces(text, near, start, end);
             if (pieces.Count == 0) continue;
-            doc.GetRange(start, start + 1).GetRect(anywhere, out var top, out _);
-            doc.GetRange(end - 1, end).GetRect(anywhere, out var bottom, out _);
-            doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(anywhere, out var head, out _);
+            doc.GetRange(start, start + 1).GetRect(OnPage, out var top, out _);
+            doc.GetRange(end - 1, end).GetRect(OnPage, out var bottom, out _);
+            doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(OnPage, out var head, out _);
             double tall = bottom.Bottom - top.Y;
             if (top.Height <= 0 || tall < top.Height - 1 || Math.Abs(head.Y - top.Y) > top.Height / 2) continue;
             // The whole line is drawn as one text, so nothing is left where a delimiter was.
@@ -474,7 +503,7 @@ public sealed partial class Workspace
                 IsTextSelectionEnabled = false, IsHitTestVisible = false, TextWrapping = Editor.TextWrapping
             };
             if (prefs.WrapLines) view.Width = width;
-            var line = new DrawnLine(start, end, view);
+            var line = new DrawnLine(start, text[start..end], top.Y, view);
             var rich = new Paragraph
             {
                 TextIndent = Math.Max(0, head.X), LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
@@ -482,8 +511,8 @@ public sealed partial class Workspace
             };
             foreach (var piece in pieces)
             {
-                var run = piece.Task ? TaskMark(piece.Text) : LiveRun(piece);
-                line.Runs.Add((run, piece.Start));
+                var run = piece.Task ? TaskMark(piece.Text) : LiveRun(piece, near.Links);
+                line.Runs.Add((run, piece.Start - start));
                 rich.Inlines.Add(run);
             }
             view.Blocks.Add(rich);
@@ -498,34 +527,36 @@ public sealed partial class Workspace
             if (view.DesiredSize.Height > tall + 1) continue;
             // A line that does not wrap is as wide as its text, and its source stays hidden behind it.
             double across = prefs.WrapLines ? width : Math.Max(width, Math.Max(bottom.Right, view.DesiredSize.Width));
-            if (prefs.LineSpacing != Preferences.DefaultLineSpacing)
-            {
-                // Both kinds of text put the room of a higher line to other sides of its letters.
-                doc.GetRange(start, start).GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, anywhere, out var letters);
-                line.Shift = letters.Y - top.Y - view.BaselineOffset;
-                view.RenderTransform = new TranslateTransform { Y = line.Shift };
-            }
+            line.Shift = Settle(view, start, top.Y);
             AutomationProperties.SetAccessibilityView(view, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
             var box = new Grid { Width = across, Height = tall, Tag = line };
             box.Children.Add(new Border { Child = view, Background = canvas, IsHitTestVisible = false });
             if (pieces.FirstOrDefault(p => p.Task) is { } task)
             {
-                var tick = serial;
-                var hit = new Border
-                {
-                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-                    Margin = new(Math.Max(0, head.X), 0, 0, 0), Width = Editor.FontSize * 1.5, Height = rich.LineHeight
-                };
-                int marker = text.IndexOf('[', task.Start);
-                hit.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
-                ToolTipService.SetToolTip(hit, Tr("Toggle task") + "   Ctrl+Enter");
+                var hit = TaskHit(text.IndexOf('[', task.Start), rich.LineHeight);
+                hit.Margin = new(Math.Max(0, head.X), 0, 0, 0);
                 box.Children.Add(hit);
             }
             Canvas.SetLeft(box, origin.X - aside);
             Canvas.SetTop(box, origin.Y + top.Y - scroll);
             InlineStyles.Children.Add(box);
         }
+        ShowActive(active, parsed);
+    }
+
+    // The place of a box that a tap ticks.
+    private Border TaskHit(int marker, double height)
+    {
+        var tick = serial;
+        var hit = new Border
+        {
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+            Width = Editor.FontSize * 1.5, Height = height
+        };
+        hit.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
+        ToolTipService.SetToolTip(hit, Tr("Toggle task") + "   Ctrl+Enter");
+        return hit;
     }
 
     private sealed record Piece(int Start, string Text, Look Look, bool Link, bool Task);
@@ -584,16 +615,19 @@ public sealed partial class Workspace
         return pieces;
     }
 
-    private Run LiveRun(Piece piece)
+    private Run LiveRun(Piece piece, Link[] links)
     {
         var run = Styled(piece.Text, piece.Look);
-        // A heading has to fit the height of its source line.
+        // A heading has the size of its source, so that it stays as it is when the caret comes.
         if (piece.Look.Heading > 0)
         {
-            run.FontSize = Editor.FontSize * (piece.Look.Heading == 1 ? 1.13 : 1.04);
+            run.FontSize = Editor.FontSize;
             run.FontWeight = FontWeights.Bold;
         }
-        if (piece.Link) run.TextDecorations |= Windows.UI.Text.TextDecorations.Underline;
+        if (!piece.Link) return run;
+        run.TextDecorations |= Windows.UI.Text.TextDecorations.Underline;
+        if (links.FirstOrDefault(l => l.Start <= piece.Start && piece.Start < l.End) is { } link && missing.Contains(link.Target))
+            run.Foreground = Themed("MutedBrush");
         return run;
     }
 
@@ -752,7 +786,7 @@ public sealed partial class Workspace
                         "center" => TextAlignment.Center, "right" => TextAlignment.Right, _ => TextAlignment.Left
                     }
                 };
-                if (cell.Target is { } target) label.Inlines.Add(LinkTo(cell.Text.Trim(), () => Follow(target), default));
+                if (cell.Target is { } target) label.Inlines.Add(LinkTo(cell.Text.Trim(), () => Follow(target), default, target: target));
                 else if (web.FirstOrDefault(w => w.Start >= cell.Start && w.End <= cell.End) is { } site)
                     label.Inlines.Add(LinkTo(cell.Text.Trim(), () => OpenWeb(site.Address), default, site.Address));
                 else label.Text = cell.Text.Trim();
@@ -792,7 +826,13 @@ public sealed partial class Workspace
                 DrawCallouts();
             };
         }
+        // The line that is being read stays although the page is drawn again.
+        if (holds[1] == null && previewNote == current?.Path && PlaceNow(true) is { } before)
+            Keep(true, new(Moved(previewText, text, before.At), Aim.Below, before.Below));
+        (previewNote, previewText) = (current?.Path, text);
         Preview.Blocks.Clear();
+        previewMarks.Clear();
+        previewLinks.Clear();
         previewRules.Clear();
         previewTables.Clear();
         previewFormulas.Clear();
@@ -822,13 +862,22 @@ public sealed partial class Workspace
             if (waiting.Length > 0) rich.Inlines.Add(Styled(waiting.ToString(), style));
             waiting.Clear();
         }
-        void Write(ReadOnlySpan<char> value, Look look)
+        // Remembers where the next character of the page comes from.
+        void Trace(int source, int length, int character) => previewMarks.Add(new(source, length, rich, rich.Inlines.Count, character));
+        void Write(int source, ReadOnlySpan<char> value, Look look)
         {
             if (look != style) Flush();
             style = look;
+            Trace(source, value.Length, waiting.Length);
             waiting.Append(value);
         }
-        void Place(Inline item) { Flush(); rich.Inlines.Add(item); }
+        // The text of a link begins one step inside it.
+        void Place(int source, Inline item, int length = 0)
+        {
+            Flush();
+            Trace(source, length, length > 0 ? 1 : 0);
+            rich.Inlines.Add(item);
+        }
         var layout = doc.Layout;
         var open = new List<Span>();
         int at = 0, next = 0, hidden = 0, table = 0, math = 0, pieces = 0, cells = 0;
@@ -860,6 +909,7 @@ public sealed partial class Workspace
                 double left = LineMargin(open);
                 if (left != margin) { Flush(); Begin(left); }
                 else waiting.Append('\n');
+                Trace(at, 0, waiting.Length);
                 fresh = false;
                 foreach (var span in open.Where(IsCallout))
                 {
@@ -870,13 +920,14 @@ public sealed partial class Workspace
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
-                Place(new InlineUIContainer { Child = TableView(found, doc.Web) });
+                Place(at, new InlineUIContainer { Child = TableView(found, doc.Web) });
                 at = found.End;
                 continue;
             }
             if (math < doc.Math.Length && doc.Math[math] is var formula && formula.Start <= at)
             {
                 Flush();
+                Trace(at, 0, 0);
                 PlaceFormula(formula, text[formula.Start..formula.End], rich);
                 at = formula.End;
                 continue;
@@ -888,29 +939,33 @@ public sealed partial class Workspace
             {
                 at = atom.End;
                 var raw = text[atom.Start..atom.End];
-                if (atom.Kind == "bullet") Write("•", look);
-                else if (atom.Kind == "task") Place(TaskBox(raw, text.IndexOf('[', atom.Start)));
+                if (atom.Kind == "bullet") Write(position, "•", look);
+                else if (atom.Kind == "task") Place(position, TaskBox(raw, text.IndexOf('[', atom.Start)));
                 else if (atom.Kind == "rule")
                 {
                     var rule = new Border { Height = 1, Background = Themed("RuleBrush"), Margin = new(0, 8, 0, 8) };
                     previewRules.Add(rule);
-                    Place(new InlineUIContainer { Child = rule });
+                    Place(position, new InlineUIContainer { Child = rule });
                 }
                 else if (atom.Kind == "tag")
                 {
                     var tag = new Hyperlink { Foreground = accent };
                     tag.Inlines.Add(new Run { Text = raw });
                     tag.Click += (_, _) => Find("tag:" + raw);
-                    Place(tag);
+                    Place(position, tag, raw.Length);
                 }
                 else if (!links.TryGetValue(atom.Start, out var target))
                 {
                     // A picture of the web is never loaded. Its Markdown leads to it.
                     string shown = raw.StartsWith('!') ? raw : Shown(atom.Start, atom.End);
-                    if (web.TryGetValue(atom.Start, out var address)) Place(LinkTo(shown, () => OpenWeb(address), look, address));
-                    else Write(shown, look);
+                    if (web.TryGetValue(atom.Start, out var address)) Place(position, LinkTo(shown, () => OpenWeb(address), look, address), shown.Length);
+                    else Write(position, shown, look);
                 }
-                else if (!raw.StartsWith('!')) Place(LinkTo(Shown(atom.Start, atom.End), () => Follow(target), look));
+                else if (!raw.StartsWith('!'))
+                {
+                    string shown = Shown(atom.Start, atom.End);
+                    Place(position, LinkTo(shown, () => Follow(target), look, target: target), shown.Length);
+                }
                 else
                 {
                     // Never construct a URI from Markdown. Only the Vault bridge may read bytes.
@@ -919,22 +974,22 @@ public sealed partial class Workspace
                     {
                         var slot = new InlineUIContainer { Child = Label(raw) };
                         images.Add((target, slot));
-                        Place(slot);
+                        Place(position, slot);
                     }
                     else if (kind is not ("" or "md"))
                     {
                         // PDF, audio, video and images beyond the inline budget open in the OS viewer.
-                        Place(LinkTo("📎 " + TargetName(target),
+                        Place(position, LinkTo("📎 " + TargetName(target),
                             () => IsSource(TargetName(target)) ? Follow(target) : OpenAttachment(target), look));
                     }
                     else
                     {
-                        Place(LinkTo(LinkLabel(raw), () => Follow(target), look));
+                        Place(position, LinkTo(LinkLabel(raw), () => Follow(target), look, target: target));
                         if (embeds.Count < 8)
                         {
                             var body = new Run { Foreground = Themed("MutedBrush") };
                             embeds.Add((target, body));
-                            Place(body);
+                            Place(position, body);
                         }
                     }
                 }
@@ -955,13 +1010,14 @@ public sealed partial class Workspace
             if (hidden < doc.Hidden.Length) end = Math.Min(end, doc.Hidden[hidden].Start);
             if (table < doc.Tables.Length && doc.Tables[table].Start > at) end = Math.Min(end, doc.Tables[table].Start);
             if (math < doc.Math.Length) end = Math.Min(end, doc.Math[math].Start);
-            Write(text.AsSpan(at, end - at), look);
+            Write(at, text.AsSpan(at, end - at), look);
             at = end;
         }
         if (margin < 0) Begin(0);
-        if (at < text.Length) { Flush(); style = default; Write(text.AsSpan(at), default); }
+        if (at < text.Length) { Flush(); style = default; Write(at, text.AsSpan(at), default); }
         Flush();
         FitPreview();
+        ShowReadSelection();
         if (previewCallouts.Count > 0) { Preview.UpdateLayout(); DrawCallouts(); }
         var first = Preview.Blocks[0];
         // Decode sequentially and stop when the rendered document is no longer visible.
@@ -1030,13 +1086,39 @@ public sealed partial class Workspace
         if (!Stale()) previewDone = state;
     }
 
-    private Hyperlink LinkTo(string label, Func<Task> open, Look look, string? hint = null)
+    private Hyperlink LinkTo(string label, Func<Task> open, Look look, string? hint = null, string? target = null)
     {
-        var link = new Hyperlink { Foreground = Themed("JadeBrush") };
-        link.Inlines.Add(Styled(label, look with { Accent = true }));
+        var words = Styled(label, look with { Accent = true });
+        var link = new Hyperlink();
+        link.Inlines.Add(words);
         link.Click += (_, _) => Guard(open);
         if (hint != null) ToolTipService.SetToolTip(link, hint);
+        if (target != null) previewLinks.Add((target, link, words));
+        PaintLink(target, link, words);
         return link;
+    }
+
+    // The links of the reading view that lead into the vault.
+    private readonly List<(string Target, Hyperlink Link, Run Words)> previewLinks = [];
+    private void PaintLink(string? target, Hyperlink link, Run words) =>
+        link.Foreground = words.Foreground = Themed(target != null && missing.Contains(target) ? "MutedBrush" : "JadeBrush");
+
+    // The targets that nothing in the vault answers to yet. A click still offers to make the note.
+    private HashSet<string> missing = [];
+    private int linksTicket;
+    private async Task CheckLinks()
+    {
+        if (parsed is not { } doc || parsedAt != serial) return;
+        var (owner, tick, ticket) = (vault, serial, ++linksTicket);
+        var targets = doc.Links.Select(l => l.Target).Distinct().Select(t => (JsonNode?)t).ToArray();
+        string[] found = [];
+        // The look of a link is a courtesy. The next change asks again.
+        try { if (targets.Length > 0) found = await owner.Call<string[]>("missingLinks", new() { ["targets"] = new JsonArray(targets) }); }
+        catch (IOException) { return; }
+        if (closed || ticket != linksTicket || owner != vault || tick != serial || missing.SetEquals(found)) return;
+        missing = [.. found];
+        foreach (var (target, link, words) in previewLinks) PaintLink(target, link, words);
+        if (prefs.Mode == "live") Schedule(syntax, 1);
     }
 
     private string? launched;
@@ -1135,7 +1217,7 @@ public sealed partial class Workspace
             await CreateLinked(target, ask: true);
             return;
         }
-        string? path = options.Length == 1 ? options[0] : await Pick(Tr("Choose link destination"), options);
+        string? path = options.Length == 1 ? options[0] : await Pick(Tr("Choose link destination"), options, NoteRow);
         if (path is not null) await Open(path, split.ElementAtOrDefault(1));
     }
 
@@ -1152,7 +1234,7 @@ public sealed partial class Workspace
         }
         await Navigate(async () =>
         {
-            if (ask && !await Confirm(Tr("New note"), Label(Tr("Create “{0}”?", path)), Tr("Create"))) return;
+            if (ask && !await Confirm(Tr("New note"), Label(Tr("Create “{0}”?", PlainPath(path))), Tr("Create"))) return;
             var note = await owner.Save(new Note(path, "", ""));
             RememberBack();
             RevealFolder(ParentPath(path));
@@ -1206,7 +1288,7 @@ public sealed partial class Workspace
             Foreground = Themed("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(place, 1);
         row.Children.Add(place);
-        AutomationProperties.SetName(row, candidate.Insert);
+        AutomationProperties.SetName(row, candidate.Kind == "new" ? candidate.Label : candidate.Insert);
         return row;
     }
     // Start of the text typed after an open "[[", or -1 outside a link.
@@ -1237,7 +1319,13 @@ public sealed partial class Workspace
         long tick = serial;
         var owner = vault;
         Candidate[] found;
-        try { found = await LinkCandidates(owner, text, start, caret); }
+        string typed = text[start..caret].Trim();
+        try
+        {
+            found = await LinkCandidates(owner, text, start, caret);
+            // A link can come before its note. A click on it makes the note.
+            if (found.Length == 0 && typed.Length > 0 && !typed.Contains('#')) found = [new(typed, Tr("Link to a new note: {0}", typed), "", "new")];
+        }
         catch (Exception e) when (e is IOException or InvalidOperationException) { found = []; }
         if (ticket != completionTicket || owner != vault || composing || closed) return;
         if (found.Length == 0) { CloseCompletions(); return; }
@@ -1294,6 +1382,7 @@ public sealed partial class Workspace
     }
     private void EditorKeys(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key is not (VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu)) KeyPressed();
         if (composing) return;
         if (candidates.Length > 0)
         {

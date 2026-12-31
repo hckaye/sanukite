@@ -107,7 +107,7 @@ Mac と iPhone では、縮めても幅に収まらない表は列をそろえ�
 
 ### PDF への書き出し
 
-コマンドの一覧、またはファイルの一覧のメニューから「PDFに書き出す…」を選ぶ。どの OS でも共通コアが同じ紙面を作り、WebView と印刷の機能は使わない。
+コマンドの一覧、またはファイルの一覧のメニューから「PDF に書き出す…」を選ぶ。どの OS でも共通コアが同じ紙面を作り、WebView と印刷の機能は使わない。
 
 - 中身: 閲覧と同じ整形。保存していない文章も含める。埋め込んだノートは枠に入れて載せ、先頭のプロパティは載せない。
 - 紙: A4。地域が米国、カナダ、メキシコならレター。ページ番号と、見出しから作った目次が付く。文字は選んで写せる。
@@ -222,7 +222,7 @@ Windows、Linux、macOS の直接配布版では、AI パネルで接続先と�
 - **CLI**　[Codex](https://developers.openai.com/codex/cli/reference)、[Claude Code](https://code.claude.com/docs/en/cli-reference)、[Gemini CLI](https://geminicli.com/docs/cli/cli-reference/) は各社の手順でインストールしてログインする。モデルを指定しなければ CLI の既定値を使う。Gemini CLI には推論量を渡さない。
 - **OpenAI 互換 API**　接続先の設定でベース URL（例 `http://localhost:1234/v1`）、API の種類、必要に応じてキーを入力する。`/chat/completions` または `/responses` まで含む URL なら種類を自動判定する。モデル ID は直接入力するか、「モデル一覧を取得」で[接続先の一覧](https://developers.openai.com/api/reference/resources/models/methods/list)から選ぶ。取得できなくても手入力で送信できる。
 
-Windows は「設定」→「AI」またはパネルの「AI設定」から、Mac は「設定」→「AI パネル」、Linux は「設定」→「外観」の「OpenAI 互換 API」から接続先を指定できる。
+Windows は「設定」→「AI」またはパネルの「AI 設定」から、Mac は「設定」→「AI パネル」、Linux は「設定」→「外観」の「OpenAI 互換 API」から接続先を指定できる。
 
 互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは既定で保存しない。Windows では保存を選んだ場合だけ[暗号化して端末に保存する](windows.md#ai-パネル)。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
 

@@ -199,7 +199,7 @@ public sealed partial class Workspace
         if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
             await CaptureFixture("ai", AgentPane);
         CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",
-            "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AIサービス", "モデル", "推論量", "メッセージ", "送信");
+            "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AI サービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);
         await ToggleAgent();
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
@@ -238,7 +238,7 @@ public sealed partial class Workspace
         var proposal = await vault.Call<Proposal>("command", new() {
             ["path"] = item.Path, ["version"] = item.Version, ["start"] = 0,
             ["end"] = TextMap.ByteAt(item.Text, item.Text.Length), ["command"] = "markdownList" });
-        await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "対象ファイル", "読み上げ.md", "表示内容");
+        await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "ファイル", "読み上げ.md", "表示");
         await CountSuggestions();
         int waiting = ChangesCount.Value;
         check(waiting > 0 && ChangesCount.Visibility == Visibility.Visible &&
@@ -609,13 +609,13 @@ public sealed partial class Workspace
         var dialog = await Opened("下書きと履歴");
         var back = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "この版に戻す");
         await Until(() => Task.FromResult(back.IsEnabled), "The first version is compared");
-        CheckNames("下書きと履歴", dialog, check, "下書きと履歴", "表示内容", "この版に戻す", "別のノートに保存");
+        CheckNames("下書きと履歴", dialog, check, "下書きと履歴", "表示", "この版に戻す", "別のノートに保存");
         var lines = Inside(dialog).OfType<TextBlock>().Select(line => line.Text).ToArray();
         check(lines.Contains("− 書き直した文章") && lines.Any(line => line.StartsWith("+ 最初に書いた文章。")),
             "The differences to an earlier version have marks beside their colours");
         ((IInvokeProvider)new ButtonAutomationPeer(back)).Invoke();
         await browsing;
-        check(Source() == old && (await vault.Read(note.Path)).Text == old && Notice.Message == "以前の版に戻しました", "Return to an earlier version in place");
+        check(Source() == old && (await vault.Read(note.Path)).Text == old && Notice.Message == "以前の版に戻しました。", "Return to an earlier version in place");
         ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
         await Until(() => Task.FromResult(!navigating && Source() == text), "Undo takes the newer text back");
 

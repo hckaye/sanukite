@@ -1075,8 +1075,8 @@ elif [ "$mode" = names ]; then
     await grep -Fq later notes/second.md
     sleep 1
     pick ctrl+p '^コマンド$' 下書き
-    await focused '^下書き・履歴$'
-    seen 'The earlier versions' '下書き・履歴を検索' '下書き・履歴'
+    await focused '^下書きと履歴$'
+    seen 'The earlier versions' '下書きと履歴を検索' '下書きと履歴'
     xdotool key Return
     await focused '^別のノートを作成$'
     seen 'An earlier version' 内容
@@ -1087,7 +1087,7 @@ elif [ "$mode" = names ]; then
     xdotool type --delay 50 moved
     sleep 1
     last_button
-    await focused '^提案と変更$'
+    await focused '^変更の提案$'
     seen 'The proposals' 'first.md を選択' 変更の内容 差分
     xdotool key Escape
     await focused '·  Sanukite'

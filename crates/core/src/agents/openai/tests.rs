@@ -253,7 +253,7 @@ fn api_failures_hide_credentials_and_do_not_follow_redirects() {
     input["language"] = json!("ja");
     let reply = ask(&mut input);
     assert_eq!(reply["success"], false);
-    assert!(reply["text"].as_str().unwrap().contains("APIキー"));
+    assert!(reply["text"].as_str().unwrap().contains("API キー"));
     assert!(!reply.to_string().contains("local-test-key"));
     assert_eq!(server.join().unwrap().len(), 2);
 }

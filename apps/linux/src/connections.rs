@@ -164,7 +164,7 @@ impl Ui {
             }
             Ok(s) if s["conflicts"] != 0 => t("Needs attention"),
             Ok(s) if s["drafts"] != 0 => t("Review drafts"),
-            Ok(s) if s["pending"] != 0 || self.dirty.get() => t("Pending"),
+            Ok(s) if s["pending"] != 0 || self.dirty.get() => t("Waiting to send"),
             Ok(s) if s["held"] != 0 => t("Needs attention"),
             Ok(_) => t("Synced"),
         };

@@ -718,7 +718,7 @@ ui dump
 await ui press AXButton '閉じる' last
 await closed
 keys menu 'コマンド'
-await ui press AXButton '許可を取り消す'
+await ui press AXButton '実行許可を取り消す'
 allowed() { ui has AXButton '選択範囲の未完了タスク' > /dev/null 2>&1; }
 revoked() { ! allowed; }
 await revoked

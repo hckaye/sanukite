@@ -446,7 +446,7 @@ await shows 0000c0
 xdotool type --delay 50 card
 sleep 1
 xdotool key Return
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 cmp -s apps/card.md - <<'NOTE'
 # Card
@@ -552,7 +552,7 @@ xdotool type --delay 50 moved
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 # The keyboard starts on the button that selects every proposal of the group.
 xdotool key space
@@ -578,7 +578,7 @@ xdotool type --delay 50 again
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 if none; then echo 'The second rename proposed no link update'; exit 1; fi
 xdotool key space

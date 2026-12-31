@@ -207,7 +207,7 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
     val state = if (collapsed) tr("Collapsed") else tr("Expanded")
     val click = if (entry.folder) ({ d.toggleFolder(entry.path) }) else open
     Row(Modifier.fillMaxWidth()
-        .background(if (selected) color.primary.copy(alpha = .11f) else Color.Transparent, MaterialTheme.shapes.small)
+        .background(if (selected) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
         .heightIn(min = 48.dp).padding(start = (depth * 14).dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 48.dp)
             .opensMenu(entry.path) { menu = true }
@@ -274,15 +274,14 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             d.focusSearch = false
         }
     }
-    var request by remember(d.vaultName) { mutableStateOf<Pair<Entry, FileAction>?>(null) }
     val root = Entry("", folder = true)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
             Text(d.title(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
             Icon(Icons.Default.ArrowDropDown, tr("Vaults"))
         }
-        Action(tr("New note"), Icons.Default.Edit) { request = root to FileAction.NOTE }
-        if (!d.external) IconButton({ request = root to FileAction.FOLDER }) {
+        Action(tr("New note"), Icons.Default.Edit) { d.asking = root to FileAction.NOTE }
+        if (!d.external) IconButton({ d.asking = root to FileAction.FOLDER }) {
             Icon(painterResource(R.drawable.new_folder), tr("New folder"))
         }
         var expanded by remember { mutableStateOf(false) }
@@ -391,10 +390,9 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list) {
         items(rows, key = { it.path }) { row ->
             EntryRow(d, row, searching, suggested = searching && rows.getOrNull(selected) == row,
-                open = { choose(row) }, request = { request = row to it })
+                open = { choose(row) }, request = { d.asking = row to it })
         }
     }
-    request?.let { (entry, action) -> FileDialog(d, entry, action) { request = null } }
 }
 
 /** Goes to a note by its name. A name that no note has makes one. */
@@ -531,7 +529,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
             var menu by remember { mutableStateOf(false) }
             val pinned = path in d.pinned
             Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp).followsMouse(d, path, state))
-                .background(if (active) color.primary.copy(alpha = .12f) else Color.Transparent, MaterialTheme.shapes.small),
+                .background(if (active) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (pinned) Icon(painterResource(R.drawable.pin), tr("Pinned"),
                     Modifier.padding(start = 8.dp).size(16.dp), tint = color.primary)

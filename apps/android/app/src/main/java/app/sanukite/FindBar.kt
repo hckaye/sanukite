@@ -84,8 +84,8 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                 label = { Text(tr("Replace with")) }, singleLine = true)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(matchCase, { matchCase = !matchCase }, label = { Text("Aa") },
-                modifier = Modifier.semantics { contentDescription = tr("Match case") })
+            Chip(matchCase, { matchCase = !matchCase }, "Aa",
+                Modifier.semantics { contentDescription = tr("Match case") })
             if (d.mode != Mode.READ) TextButton({ d.replaceOpen = !d.replaceOpen }) {
                 Text(if (replacing) tr("Find only") else tr("Replace…"))
             }

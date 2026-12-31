@@ -74,8 +74,7 @@ fun HtmlApp(d: Desk) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val folder = entry.orEmpty().substringBeforeLast('/', "").length.let { if (it == 0) 0 else it + 1 }
                     files.forEach { path ->
-                        FilterChip(selected = path == file.path, onClick = { if (path != file.path) d.editSource(path) },
-                            label = { Text(path.drop(folder)) })
+                        Chip(path == file.path, { if (path != file.path) d.editSource(path) }, path.drop(folder))
                     }
                 }
             }

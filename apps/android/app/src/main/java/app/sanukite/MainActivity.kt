@@ -83,26 +83,7 @@ class MainActivity : ComponentActivity() {
                     AndroidColor.argb(0x80, 0x1B, 0x1B, 0x1B)) { dark })
                 onDispose { }
             }
-            val colors = if (dark) darkColorScheme(
-                primary = Color(0xFFA5DFCD), onPrimary = Color(0xFF123530),
-                primaryContainer = Color(0xFF185343), onPrimaryContainer = Color(0xFFC3F3E3),
-                secondaryContainer = Color(0xFF324C45), onSecondaryContainer = Color(0xFFD0E9E1),
-                surface = Color(0xFF171D1B), surfaceContainer = Color(0xFF212C29),
-                surfaceContainerLow = Color(0xFF1B2421), surfaceContainerHigh = Color(0xFF26322F),
-                surfaceContainerHighest = Color(0xFF303D39), onSurfaceVariant = Color(0xFFBACAC2),
-                outline = Color(0xFF899B93), outlineVariant = Color(0xFF3E4C46),
-                background = Color(0xFF171D1B), onSurface = Color(0xFFE7F1E9)
-            ) else lightColorScheme(
-                primary = Color(0xFF176451), onPrimary = Color.White,
-                primaryContainer = Color(0xFFBAEADB), onPrimaryContainer = Color(0xFF123B30),
-                secondaryContainer = Color(0xFFD0E9E1), onSecondaryContainer = Color(0xFF182D27),
-                surface = Color(0xFFFCFDF9), surfaceContainer = Color(0xFFEFF4EF),
-                surfaceContainerLow = Color(0xFFF6F9F5), surfaceContainerHigh = Color(0xFFEBF2ED),
-                surfaceContainerHighest = Color(0xFFE1ECE5), onSurfaceVariant = Color(0xFF414D47),
-                outline = Color(0xFF6C7B74), outlineVariant = Color(0xFFC0CCC4),
-                background = Color(0xFFFCFDF9), onSurface = Color(0xFF202D29)
-            )
-            MaterialTheme(colorScheme = colors) {
+            AppTheme(dark, desk.strong) {
                 Surface(Modifier.fillMaxSize()) { Workspace(desk, editor, store) }
                 LaunchedEffect(foreground, desk.canTransfer, desk.provider, desk.vaultName) {
                     if (foreground) desk.watch()
@@ -150,6 +131,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onStart() {
         super.onStart()
+        desk.strong = wantsContrast(this)
         BackgroundSync.enter(applicationContext)
     }
     override fun onStop() {
@@ -371,8 +353,12 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             }
             Row(Modifier.fillMaxSize()) {
                 if (sidebar) {
-                    Column(Modifier.width(300.dp).fillMaxHeight().background(color.surfaceContainer).padding(14.dp)) {
-                        Notes(d, sidebarList, false) { path, from -> checked { d.go(path, from) } }
+                    SidebarTheme(d.strong) {
+                        Surface(Modifier.width(300.dp).fillMaxHeight()) {
+                            Column(Modifier.padding(14.dp)) {
+                                Notes(d, sidebarList, false) { path, from -> checked { d.go(path, from) } }
+                            }
+                        }
                     }
                 }
                 Column(Modifier.weight(1f)) {
@@ -449,7 +435,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                         checked { d.forward() }
                     }
                     Action(tr("Search"), Icons.Default.Search) { checked { d.showNotes(search = true) } }
-                    FilledIconButton(onClick = { checked { d.go() } }, modifier = Modifier.padding(4.dp)) {
+                    FilledIconButton(onClick = { checked { d.go() } }, modifier = Modifier.padding(4.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = CreateFill, contentColor = CreateInk)) {
                         Icon(Icons.Default.Add, tr("New note"))
                     }
                     Action(tr("Outline and links"), Icons.AutoMirrored.Filled.List) {

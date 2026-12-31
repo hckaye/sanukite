@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
 import android.os.Build
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -189,12 +190,13 @@ internal fun Choice(title: String, value: String, options: Map<String, String>, 
 private fun Stepper(title: String, value: Int, range: IntRange, label: String, set: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
-        OutlinedIconButton({ set(value - 1) }, enabled = value > range.first,
+        val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        OutlinedIconButton({ set(value - 1) }, enabled = value > range.first, border = border,
             modifier = Modifier.semantics { contentDescription = tr("Decrease {0}", title) }) { Text("−", fontSize = 20.sp) }
         Box(Modifier.widthIn(min = 56.dp), contentAlignment = Alignment.Center) {
             Text(label, style = MaterialTheme.typography.bodyLarge)
         }
-        OutlinedIconButton({ set(value + 1) }, enabled = value < range.last,
+        OutlinedIconButton({ set(value + 1) }, enabled = value < range.last, border = border,
             modifier = Modifier.semantics { contentDescription = tr("Increase {0}", title) }) { Text("+", fontSize = 20.sp) }
     }
 }

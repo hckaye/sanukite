@@ -142,8 +142,8 @@ private fun ColumnScope.VersionDetails(d: Desk, version: Version, title: String,
     }
     val rows = change
     if (rows != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(!whole, { whole = false }, label = { Text(tr("What returning changes")) })
-        FilterChip(whole, { whole = true }, label = { Text(tr("Full text")) })
+        Chip(!whole, { whole = false }, tr("What returning changes"))
+        Chip(whole, { whole = true }, tr("Full text"))
     }
     if (rows != null && !whole) Text(rows.summary, Modifier.padding(vertical = 6.dp), fontWeight = FontWeight.Bold)
     val lines = remember(version) { version.text.ifEmpty { tr("(empty note)") }.lines() }

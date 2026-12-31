@@ -83,6 +83,9 @@ fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: Lis
     return result.sortedBy { it.start }
 }
 
+/** The share of the text colour, of 255, that a line of a table or a rule has. It gives a contrast of 3:1 on both pages. */
+private const val LINE = 140
+
 /** Leaves out a delimiter without taking it from the text. */
 internal class HiddenSpan : ReplacementSpan() {
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) = 0
@@ -101,7 +104,7 @@ internal class RuleSpan(private val width: () -> Int, private val thickness: Flo
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) = 1
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
                       top: Int, y: Int, bottom: Int, paint: Paint) {
-        val line = Paint(paint).apply { alpha = 80; strokeWidth = thickness }
+        val line = Paint(paint).apply { alpha = LINE; strokeWidth = thickness }
         val middle = (top + bottom) / 2f
         canvas.drawLine(x, middle, width().toFloat(), middle, line)
     }
@@ -239,7 +242,7 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
         return null
     }
     fun draw(canvas: Canvas, row: Int, bottom: Int, accent: Int) {
-        val line = Paint(body).apply { alpha = 70; strokeWidth = (body.density).coerceAtLeast(1f) }
+        val line = Paint(body).apply { alpha = LINE; strokeWidth = (body.density).coerceAtLeast(1f) }
         val end = bottom.toFloat()
         if (row == 0) {
             canvas.drawRect(0f, 0f, width.toFloat(), end, Paint(body).apply { alpha = 18 })

@@ -67,7 +67,7 @@ fun Providers(d: Desk) {
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         services.forEach { (id, title) ->
-            FilterChip(source == id, { source = id }, { Text(title) })
+            Chip(source == id, { source = id }, title)
         }
     }
     val hint = when (source) {

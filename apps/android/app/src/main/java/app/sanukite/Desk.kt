@@ -179,6 +179,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         hide(hiddenVaults - name)
         vaults = (vaults + name).distinct().sorted()
     }
+    /** The person asked the system for more contrast. */
+    var strong by mutableStateOf(false)
     var panel by mutableStateOf(Panel.CLOSED)
     var focusSearch by mutableStateOf(false)
     var focusCommands = false

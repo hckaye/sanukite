@@ -78,9 +78,8 @@ public sealed partial class Workspace
         report["processCountAfterIndex"] = tree.Count;
         report["treeWorkingSetAfterIndex"] = tree.WorkingSet;
         report["treePrivateWorkingSetAfterIndex"] = unshared;
-        // Windows can take pages away between the two counts, and the tree holds this process as well.
-        process.Refresh();
-        report["workingSetAfterIndex"] = Math.Min(report["workingSetAfterIndex"]!.GetValue<long>(), process.WorkingSet64);
+        // The figure that the tree counted for this process. Another moment has another one.
+        report["workingSetAfterIndex"] = process.WorkingSet64;
         if (memoryOnly) return;
         if (files.Length != 10000) throw new IOException("Incomplete test Vault");
         string[] words = ["会議の決定", "次回の予定", "設計と試作", "作業記録", "日本語の検索"];

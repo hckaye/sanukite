@@ -122,7 +122,7 @@ struct Assistant: View {
             Picker(tr("AI Tool"), selection: service) {
                 ForEach(AIService.allCases, id: \.self) { tool in
                     let missing = tool != .openai && available[tool.rawValue] == false
-                    Text(tool.title + (missing ? tr(" (not installed)") : "")).tag(tool)
+                    Text(missing ? tr("{0} (not installed)", tool.title) : tool.title).tag(tool)
                 }
             }
             .labelsHidden().frame(width: 165).disabled(request != nil)

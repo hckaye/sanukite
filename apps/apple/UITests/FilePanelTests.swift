@@ -33,7 +33,7 @@ final class FilePanelTests: XCTestCase {
     /// The picture lies in a folder that was never a Vault.
     func test2AttachingAPictureOfAnotherFolder() {
         launch()
-        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
+        expect(app.buttons["同期フォルダー"], "the label of a folder of the system")
         attach("second", from: "Sanukite Pictures")
     }
 
@@ -45,7 +45,7 @@ final class FilePanelTests: XCTestCase {
     /// whether the app inserted the picture.
     func test3AttachingAPictureOfTheVault() {
         launch()
-        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
+        expect(app.buttons["同期フォルダー"], "the label of a folder of the system")
         openPanel(from: "Sanukite UI")
         var taken = pick("attached", within: 30)
         var taps = 1
@@ -62,12 +62,12 @@ final class FilePanelTests: XCTestCase {
 
     func test4ExportingTheVault() {
         launch()
-        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
+        expect(app.buttons["同期フォルダー"], "the label of a folder of the system")
         tap(app.buttons["保管庫"], "the vault switcher")
         tap(app.buttons["保管庫を書き出す…"], "the button that exports the Vault")
         browse(to: "Sanukite Export")
         tap(element(exactly(["Open", "開く"]), "the button that chooses the folder"), "the button Open")
-        expect(app.staticTexts["フォルダを書き出しました。"], "the report of the export")
+        expect(app.staticTexts["フォルダーを書き出しました。"], "the report of the export")
         closePanel()
     }
 
@@ -84,7 +84,7 @@ final class FilePanelTests: XCTestCase {
     /// The app does not open that folder in this launch, and no test tapped the picture before.
     func test6AttachingAPictureOfAFormerVault() {
         launch()
-        expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
+        expect(app.buttons["同期フォルダー"], "the label of a folder of the system")
         attach("third", from: "Sanukite UI")
     }
 

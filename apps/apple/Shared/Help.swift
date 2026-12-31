@@ -11,14 +11,14 @@ enum Shortcuts {
     private static func list() -> [Row] {
         var rows = [
             row("New Note", "⌘N"), row("New Window", "⇧⌘N"), row("New Tab", "⌘T"),
-            row("Open Note", "⌘O"), row("Search Vault", "⇧⌘F"), row("Commands", "⌘P"), row("Save", "⌘S"),
+            row("Open Note", "⌘O"), row("Search Notes", "⇧⌘F"), row("Commands", "⌘P"), row("Save", "⌘S"),
             row("Close Tab", "⌥⌘W"), row("Reopen Closed Tab", "⇧⌘T"), row("Next Tab", "⌃⇥"), row("Previous Tab", "⌃⇧⇥"),
             row("Back", "⌘["), row("Forward", "⌘]"),
-            row("Live Preview", "⌘1"), row("Source Mode", "⌘2"), row("Reading View", "⌘3")
+            row("Live Preview", "⌘1"), row("Source", "⌘2"), row("Reading View", "⌘3")
         ]
         #if os(macOS)
         rows += [
-            row("Split Preview", "⇧⌘E"), row("Toggle Sidebar", "⌃⌘S"), row("Properties", "⌘;"),
+            row("Split View", "⇧⌘E"), row("Toggle Sidebar", "⌃⌘S"), row("Properties", "⌘;"),
             row("Find Next", "⌘G"), row("Settings", "⌘,"), row("Keyboard Shortcuts", "⌘/")
         ]
         #endif

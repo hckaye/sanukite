@@ -65,7 +65,7 @@ struct CommandPalette: View {
             let marked = desk.bookmarks.contains(path)
             add(marked ? "Remove Bookmark" : "Add Bookmark", .daily) { desk.setBookmark(path, enabled: !marked) }
         }
-        add("Insert Template", .daily, enabled: desk.editable) { desk.present(.templates) }
+        add("Insert Template…", .daily, enabled: desk.editable) { desk.present(.templates) }
         add("Rename", .note, enabled: !query.isEmpty || !rename.isEmpty) {
             if query.isEmpty { desk.rename(rename) }
             else {
@@ -85,7 +85,7 @@ struct CommandPalette: View {
         add("Export as PDF…", .note, enabled: !desk.source.isEmpty) { desk.exportPdf() }
         add("Properties", .note) { desk.present(.properties) }
         add("Drafts and History", .note) { desk.history() }
-        add("Restore Deleted or Moved Notes", .note) { desk.panel = .missing }
+        add("Restore Deleted Notes", .note) { desk.panel = .missing }
         if desk.hasSyncHistory { add("Sanukite Sync History", .note) { desk.panel = .syncHistory } }
         if desk.dirty {
             add("Save a Copy", .note) { desk.recover(desk.source) }
@@ -94,9 +94,9 @@ struct CommandPalette: View {
         add("List Open Tasks in Selection", .tools, enabled: desk.canRunCommand) { desk.command(action: "taskList") }
         add("Convert Bullets to Markdown", .tools, enabled: desk.canRunCommand) { desk.command() }
         if desk.lastApproval != nil { add("Undo Last Approval", .tools) { desk.undoApproval() } }
-        add("Search Vault", .vault) { desk.searchVault() }
+        add("Search Notes", .vault) { desk.searchVault() }
         add("Tags", .vault) { desk.present(.tags) }
-        add("Graph View", .vault) { desk.present(.graph) }
+        add("Graph", .vault) { desk.present(.graph) }
         add("Suggested Changes", .vault) { desk.panel = .changes }
         add("New Note") { desk.go() }
         add("Open Note") { desk.present(.library) }
@@ -113,15 +113,17 @@ struct CommandPalette: View {
         add("Keyboard Shortcuts") { desk.present(.shortcuts) }
         add("Manual") { if let manual = Shortcuts.manual { desk.browse(manual) } }
         add("Live Preview") { desk.switchMode(.live); desk.closePanel() }
+        add("Source") { desk.switchMode(.source); desk.closePanel() }
+        #if os(macOS)
+        add("Split View") { desk.closePanel(); desk.togglePreview() }
+        #endif
         add("Reading View") { desk.switchMode(.read); desk.closePanel() }
-        add("Source Mode") { desk.switchMode(.source); desk.closePanel() }
         for style in NoteStyle.allCases {
             add(style.name, enabled: desk.editable) { desk.closePanel(); desk.format(style.rawValue); desk.editor?.focus() }
         }
         add("Delete Note") { desk.requestDeletion() }
         #if os(macOS)
         add("Settings") { desk.closePanel(); openSettings() }
-        add("Split Preview") { desk.closePanel(); desk.togglePreview() }
         add("Focus Mode") { desk.closePanel(); desk.focusMode.toggle() }
         for plugin in plugins {
             for action in plugin.commands {

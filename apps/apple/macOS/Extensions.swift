@@ -53,7 +53,7 @@ struct Extensions: View {
             if let review {
                 let plugin = review.plugin
                 Text(verbatim: plugin.id + "  " + plugin.version)
-                Text(verbatim: tr("Permissions: ") + plugin.permissions.joined(separator: ", "))
+                Text(verbatim: tr("Permissions: {0}", plugin.permissions.joined(separator: ", ")))
                 Text(plugin.access)
                 Button(tr("Allow This Version")) { authorize(plugin, directory: review.directory) }
             }

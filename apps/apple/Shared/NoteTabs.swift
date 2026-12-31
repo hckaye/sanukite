@@ -127,7 +127,7 @@ struct NoteTabs: View {
                 Button(tr("Rename…")) { desk.fileAction = .rename(VaultEntry(path: path, kind: .note)) }
             }
             #if os(macOS)
-            if selected { Button(tr("Split Preview")) { desk.togglePreview() } }
+            if selected { Button(tr("Split View")) { desk.togglePreview() } }
             #endif
         }
     }

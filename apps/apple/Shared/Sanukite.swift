@@ -79,7 +79,10 @@ struct WorkspaceCommands: Commands {
         CommandGroup(before: .sidebar) {
             Group {
                 Button(tr("Live Preview")) { desk?.switchMode(.live) }.keyboardShortcut("1")
-                Button(tr("Source Mode")) { desk?.switchMode(.source) }.keyboardShortcut("2")
+                Button(tr("Source")) { desk?.switchMode(.source) }.keyboardShortcut("2")
+                #if os(macOS)
+                Button(tr("Split View")) { desk?.togglePreview() }.keyboardShortcut("e", modifiers: [.command, .shift])
+                #endif
                 Button(tr("Reading View")) { desk?.switchMode(.read) }.keyboardShortcut("3")
             }.disabled(desk == nil)
             // iPadOS has this command and its shortcut in the menu of every split view, and
@@ -87,8 +90,6 @@ struct WorkspaceCommands: Commands {
             #if os(macOS)
             Button(tr("Toggle Sidebar")) { toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.control, .command]).disabled(sidebar == nil)
-            Button(tr("Split Preview")) { desk?.togglePreview() }
-                .keyboardShortcut("e", modifiers: [.command, .shift]).disabled(desk == nil)
             #endif
             Button(tr("Focus Mode")) { desk?.focusMode.toggle() }
                 .keyboardShortcut("f", modifiers: [.command, .control, .shift]).disabled(sidebar == nil)
@@ -117,7 +118,7 @@ struct WorkspaceCommands: Commands {
                     #if os(macOS)
                     .keyboardShortcut("f", modifiers: [.command, .option])
                     #endif
-                Button(tr("Search Vault")) { desk?.searchVault() }
+                Button(tr("Search Notes")) { desk?.searchVault() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
             }.disabled(desk == nil)
         }
@@ -384,7 +385,7 @@ struct Workspace: View {
                     .accessibilityLabel(tr("Attach"))
                     #endif
                     #if os(macOS)
-                    icon("rectangle.split.2x1", tr("Split Preview")) { desk.togglePreview() }
+                    icon("rectangle.split.2x1", tr("Split View")) { desk.togglePreview() }
                     #endif
                     icon(desk.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                          tr("Focus Mode")) { desk.focusMode.toggle() }
@@ -478,7 +479,7 @@ struct Workspace: View {
                     Menu {
                         FormatItems(desk: desk)
                         Divider()
-                        Button(tr("Search Vault")) { desk.searchVault() }
+                        Button(tr("Search Notes")) { desk.searchVault() }
                     } label: {
                         Image(systemName: "textformat")
                     }.accessibilityLabel(tr("Format"))
@@ -786,8 +787,8 @@ struct Conflict: View {
     @State private var pending: String?
     private var decision: String {
         switch pending {
-        case "local": return tr("Keep the local version?")
-        case "remote": return tr("Keep the remote version?")
+        case "local": return tr("Use this device’s version?")
+        case "remote": return tr("Use the synced version?")
         default: return tr("Save the merged version?")
         }
     }
@@ -808,10 +809,11 @@ struct Conflict: View {
                 } else { Text(tr("The selected version will replace both copies.")) }
             }
         if record.choices?.contains("local") == true {
-            Button(tr("Keep Local")) { pending = "local" }
+            Button(tr("Use This Device’s")) { pending = "local" }
         }
-        Button(tr("Keep Remote")) { pending = "remote" }
+        Button(tr("Use the Synced One")) { pending = "remote" }
         if record.choices?.contains("manual") == true {
+            Text(tr("Merge by Hand")).font(.headline)
             TextEditor(text: $merged).frame(minHeight: 120).onAppear { merged = record.local ?? record.remote ?? "" }
                 .accessibilityLabel(tr("Merged Text"))
             Button(tr("Save Merge")) { pending = "manual" }
@@ -820,7 +822,7 @@ struct Conflict: View {
     @ViewBuilder private var bodies: some View {
         Text(tr("This Device")).font(.headline)
         Text(record.local ?? tr("(Deleted)")).textSelection(.enabled)
-        Text(tr("Sync Location")).font(.headline)
+        Text(tr("Sync Destination")).font(.headline)
         Text(record.remote ?? tr("(Deleted)")).textSelection(.enabled)
     }
     private func choose(_ choice: String) { desk.settle(record.id, choice: choice, merged: merged) }

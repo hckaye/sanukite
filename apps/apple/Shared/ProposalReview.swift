@@ -22,7 +22,7 @@ struct ProposalReview: View {
                 HStack {
                     Picker(tr("Changes"), selection: $history) {
                         Text(tr("Pending Review")).tag(false)
-                        Text(tr("Approval History (50)")).tag(true)
+                        Text(tr("Approval History")).tag(true)
                     }.pickerStyle(.segmented).labelsHidden()
                     Button(tr("Reload")) { reload += 1 }
                 }.disabled(locked).padding(.horizontal)

@@ -12,7 +12,7 @@ enum Panel: String, Identifiable {
         switch self {
         case .library: return tr("Open Note")
         case .vault: return tr("Vaults")
-        case .commands: return tr("Note Commands")
+        case .commands: return tr("Commands")
         case .commandList: return tr("Command Results")
         case .outline: return tr("Outline and Links")
         case .sync: return tr("Sync")
@@ -20,17 +20,17 @@ enum Panel: String, Identifiable {
         case .preview: return tr("Review Changes")
         case .changes: return tr("Suggested Changes")
         case .history: return tr("Drafts and History")
-        case .missing: return tr("Restore Notes")
+        case .missing: return tr("Restore Deleted Notes")
         case .syncHistory: return tr("Sanukite Sync History")
         case .ads: return tr("Ads")
         case .sources: return tr("HTML Apps and Sources")
         case .app: return tr("HTML App")
         case .settings: return tr("Settings")
         case .bookmarks: return tr("Bookmarks")
-        case .templates: return tr("Insert Template")
+        case .templates: return tr("Insert Template…")
         case .noteOptions: return tr("Daily Notes and Templates")
         case .tags: return tr("Tags")
-        case .graph: return tr("Graph View")
+        case .graph: return tr("Graph")
         case .properties: return tr("Properties")
         case .pdf: return tr("Export as PDF…")
         case .shortcuts: return tr("Keyboard Shortcuts")
@@ -42,7 +42,7 @@ enum Editing: String, CaseIterable {
     var title: String {
         switch self {
         case .live: return tr("Live Preview")
-        case .source: return tr("Source Mode")
+        case .source: return tr("Source")
         case .read: return tr("Reading View")
         }
     }
@@ -132,7 +132,7 @@ private struct VaultSnapshot {
     @Published var dirty = false
     @Published var busy = false
     @Published var status = "Loading…"
-    @Published var connection = "On Device"
+    @Published var connection = "On This Device"
     /// Why the last sync did not finish.
     @Published private(set) var syncFailure: String?
     @Published var problem = "" {
@@ -503,7 +503,7 @@ private struct VaultSnapshot {
         destination = next.external ? "" : defaults.string(forKey: "destination." + next.root.path) ?? ""
         syncPhase = next.external || next.isScratch ? .unlinked : .checking
         lastApproval = nil
-        connection = core.external ? "Synced Folder" : "On Device"
+        connection = core.external ? "Synced Folder" : "On This Device"
         syncFailure = nil
         problem = ""
         news = nil
@@ -940,7 +940,7 @@ private struct VaultSnapshot {
         let created = note.version.isEmpty, path = note.path, text = source
         let fields: [String: Any] = created ? ["path": path, "text": text, "finished": finished]
             : ["path": path, "text": text, "version": note.version]
-        status = "Saving…"
+        status = "Saving"
         do {
             let result = try await current.get(Note.self, created ? "saveNew" : "save", fields)
             try Task.checkCancellation()
@@ -970,7 +970,7 @@ private struct VaultSnapshot {
             if linked { sync() }
         } catch {
             guard !Task.isCancelled, current.root == core.root else { throw CancellationError() }
-            status = "Unable to save"
+            status = "Cannot Save"
             saveFailed = true
             throw error
         }
@@ -1257,7 +1257,7 @@ private struct VaultSnapshot {
                     if kinds.contains(kind) {
                         let attachment: AttachmentFile
                         do { attachment = try await current.get(AttachmentFile.self, "attachmentFile", ["path": link]) }
-                        catch { throw Failure(tr("Cannot open “{0}”. ", link) + error.localizedDescription) }
+                        catch { throw Failure(tr("Cannot open “{0}”. {1}", link, error.localizedDescription)) }
                         guard self.document == generation, self.panelSession == session else { return }
                         self.showQuickLook(URL(fileURLWithPath: attachment.file), in: current)
                         return
@@ -1555,7 +1555,7 @@ private struct VaultSnapshot {
                     case .copy:
                         let copy = try await current.get(Note.self, "saveNew",
                             ["path": self.untitled().path, "text": item.before, "finished": true])
-                        message = tr("Saved as ") + copy.path
+                        message = tr("Saved as {0}", copy.path)
                         refresh = true
                     case .approve, .undo:
                         guard protected != item.path, self.note.path != item.path || !self.hasUnfinishedEdits else {
@@ -1700,7 +1700,7 @@ private struct VaultSnapshot {
                     if status.linked {
                         if !known {
                             syncPhase = .missingKey
-                            connection = "Sign-in required"
+                            connection = "Sign In Again"
                         } else if status.review {
                             requireReview()
                         } else {
@@ -1711,17 +1711,17 @@ private struct VaultSnapshot {
                     }
                 }
                 syncPhase = .unlinked
-                connection = "On Device"
+                connection = "On This Device"
             } catch {
                 guard syncID == id else { return }
                 syncPhase = .unavailable
-                connection = "Connection error"
+                connection = "Needs Attention"
             }
         }
     }
     private func requireReview() {
         syncPhase = .review
-        connection = "Review sync"
+        connection = "Needs Attention"
         syncAgain = false
     }
     // Scanning only fills in an invitation. Pairing still requires the Connect button.
@@ -1771,7 +1771,7 @@ private struct VaultSnapshot {
                 self.requireReview()
             } catch {
                 self.syncPhase = .missingKey
-                self.connection = "Sign-in required"
+                self.connection = "Sign In Again"
                 throw error
             }
         }
@@ -1871,7 +1871,7 @@ private struct VaultSnapshot {
             self.destination = ""
             self.defaults.removeObject(forKey: "provider." + name)
             self.defaults.removeObject(forKey: "destination." + name)
-            self.connection = "On Device"
+            self.connection = "On This Device"
             self.syncFailure = nil
             try await Task.detached {
                 try Secret.put(name, nil)
@@ -1901,7 +1901,7 @@ private struct VaultSnapshot {
                 backoff = 2
             } catch is Unauthorized {
                 guard !Task.isCancelled, canWatch, syncID == id else { return }
-                connection = "Disconnected"
+                connection = "Sign In Again"
                 return
             }
             catch {
@@ -1980,7 +1980,7 @@ private struct VaultSnapshot {
         if syncing { syncAgain = true; return }
         let current = core
         syncing = true
-        connection = "Syncing…"
+        connection = "Syncing"
         perform {
             defer {
                 self.syncing = false
@@ -1990,15 +1990,14 @@ private struct VaultSnapshot {
                 let result = try await self.authenticated(SyncResult.self, "sync", current)
                 self.syncFailure = nil
                 if result.review { self.requireReview(); return }
-                if result.conflicts > 0 { self.connection = "Needs review" }
-                else if result.drafts > 0 { self.connection = "Review drafts" }
-                else if result.pending > 0 { self.connection = "Pending" }
-                else { self.connection = (result.held ?? 0) > 0 ? "Needs review" : "Synced" }
+                if result.conflicts > 0 || result.drafts > 0 { self.connection = "Needs Attention" }
+                else if result.pending > 0 { self.connection = "Waiting to Send" }
+                else { self.connection = (result.held ?? 0) > 0 ? "Needs Attention" : "Synced" }
                 if result.received > 0 { self.refreshLibrary(index: false) }
             } catch is CancellationError {
                 return
             } catch {
-                self.connection = error is TemporaryFailure ? "Retrying sync" : "Needs review"
+                self.connection = error is TemporaryFailure ? "Waiting to Send" : "Needs Attention"
                 self.syncFailure = error.localizedDescription
                 throw error
             }

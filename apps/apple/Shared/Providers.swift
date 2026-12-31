@@ -37,7 +37,7 @@ struct Providers: View {
     var body: some View {
         Section(tr("External Services")) {
             if let login, let code = login.user_code {
-                Text(tr("GitHub code: ") + code).textSelection(.enabled)
+                Text(tr("GitHub code: {0}", code)).textSelection(.enabled)
                 Button(tr("Open GitHub")) { openURL(login.url) }
                 Button(tr("Check Authorization")) {
                     if enabledAt > Date() { desk.problem = tr("Wait a few seconds before checking again."); return }
@@ -45,7 +45,7 @@ struct Providers: View {
                 }
                 Button(tr("Cancel")) { self.login = nil }
             } else {
-                Picker(tr("Sync Location"), selection: $selected) {
+                Picker(tr("Sync Destination"), selection: $selected) {
                     ForEach(Self.enabled, id: \.self) { key in
                         Text(Self.services[key] ?? key).tag(key)
                     }

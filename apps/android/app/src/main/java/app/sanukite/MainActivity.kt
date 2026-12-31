@@ -649,10 +649,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
     val hints: Map<String, Chord?> = if (hasKeyboard()) Shortcut.entries.associate { tr(it.label) to d.preferences.keys.of(it).firstOrNull() }
         else emptyMap()
-    val commands = mutableListOf<PaletteAction>()
+    val all = mutableListOf<PaletteAction>()
     fun command(label: String, enabled: Boolean = true, detail: String = "", run: () -> Unit) {
-        if (label.contains(query.trim(), ignoreCase = true))
-            commands.add(PaletteAction(label, enabled && !d.busy, detail, hints[label]?.toString().orEmpty(), run))
+        all.add(PaletteAction(label, enabled && !d.busy, detail, hints[label]?.toString().orEmpty(), run))
     }
     fun keyed(shortcut: Shortcut) { command(tr(shortcut.label)) { d.closePanel(); perform(d, editor, shortcut) } }
     fun write(tool: EditorTool) { command(tr(tool.label)) { d.closePanel(); tool.use(editor) } }
@@ -765,6 +764,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     command(tr("Keyboard shortcuts")) { d.panel = Panel.SHORTCUTS }
     command(tr("Manual")) { d.openManual() }
     command(tr("About Sanukite")) { d.panel = Panel.ABOUT }
+    val commands = all.namedLike(query) { it.label }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }
     LaunchedEffect(Unit) {

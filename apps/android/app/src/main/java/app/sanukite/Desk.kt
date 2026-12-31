@@ -93,6 +93,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     var templates by mutableStateOf<List<String>>(emptyList())
         private set
+    /** Nobody chose a folder for templates, and none has the usual name. */
+    var templatesNowhere by mutableStateOf(false)
+        private set
     /** The order of the list of notes. Every vault has its own. */
     internal var order by mutableStateOf(SortOrder.NAME)
         private set
@@ -193,6 +196,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var panel by mutableStateOf(Panel.CLOSED)
     var focusSearch by mutableStateOf(false)
     var focusCommands = false
+    /** The setting that the settings show first. */
+    var wantedSetting = ""
+    fun showSetting(name: String) {
+        wantedSetting = tr(name)
+        panel = Panel.SETTINGS
+    }
     fun showCommands(focus: Boolean = false) {
         focusCommands = focus
         panel = Panel.COMMANDS
@@ -1444,9 +1453,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun showTemplates() = transition {
         val generation = display
-        val paths = io { it.list("templateList").strings() }
+        val (paths, folder) = io { it.list("templateList").strings() to it.noteOptions().templateFolder }
         if (generation == display && panel == Panel.COMMANDS && mode != Mode.READ) {
-            templates = paths
+            templates = templatesIn(paths, folder)
+            templatesNowhere = folder.isEmpty() && templates.isEmpty()
             panel = Panel.TEMPLATES
         }
     }

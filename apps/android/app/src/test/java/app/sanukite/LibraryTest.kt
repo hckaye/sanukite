@@ -43,6 +43,45 @@ class LibraryTest {
         for (typed in listOf(" ", "a#b", "[[a", "a|b")) assertEquals(null, newNoteName(typed))
     }
 
+    @Test fun wordsAreFoundInAnyOrderAfterWhatHasTheWholeText() {
+        val notes = listOf("旅/宿の予定.md", "予定 宿.md", "宿 予定 表.md", "日誌.md", "宿/日誌 2.md", "表.md")
+        val aliases = mapOf("日誌.md" to listOf("毎日の宿"))
+        fun found(typed: String) = openChoices(typed, emptyList(), notes, aliases)
+        // The whole text first, then all words in the name, then in the name, the other names and the folder.
+        assertEquals(listOf("宿 予定 表.md", "旅/宿の予定.md", "予定 宿.md"), found("宿 予定"))
+        assertEquals(found("宿 予定").toSet(), found("予定\u3000宿").toSet())
+        assertEquals(listOf("日誌.md", "宿/日誌 2.md"), found("日誌 宿"))
+        assertEquals(listOf("旅/宿の予定.md"), found("予定 旅"))
+        assertEquals("No guess from single letters", emptyList<String>(), found("宿予"))
+        assertEquals("The ending of the file is no name", emptyList<String>(), found("md"))
+        assertEquals(listOf("表.md", "宿 予定 表.md"), found("表.md"))
+    }
+
+    @Test fun commandsAndFoldersAreFoundByTheirWords() {
+        val commands = listOf("Close other tabs", "Move tab left", "Open note", "Close tab")
+        assertEquals(commands, commands.namedLike(" ") { it })
+        assertEquals(listOf("Close tab", "Close other tabs"), commands.namedLike("close tab") { it })
+        assertEquals(listOf("Close other tabs", "Close tab"), commands.namedLike("TAB  cl") { it })
+        assertEquals(emptyList<String>(), commands.namedLike("clt") { it })
+        assertEquals(listOf("仕事/会議/2026"), listOf("仕事", "仕事/会議/2026", "旅/2026").namedLike("2026　仕事") { it })
+    }
+
+    @Test fun aNoteCanBeMadeUnlessItsNameIsTaken() {
+        val notes = listOf("旅/宿.md", "日誌.md")
+        val aliases = mapOf("日誌.md" to listOf("Diary"))
+        fun name(typed: String) = nameToCreate(typed, notes, aliases)
+        assertEquals("宿 旅", name(" 宿 旅 "))
+        assertEquals("日", name("日.md"))
+        for (typed in listOf("宿", "旅/宿", "日誌.md", "diary", "", "a#b")) assertEquals(typed, null, name(typed))
+    }
+
+    @Test fun withoutAFolderForTemplatesNotEveryNoteIsOne() {
+        val all = listOf("旅.md", "templates/朝.md", "テンプレート/夜.md", "仕事/Templates/週.md", "Templates.md")
+        assertEquals(listOf("templates/朝.md", "テンプレート/夜.md"), templatesIn(all, ""))
+        assertEquals(emptyList<String>(), templatesIn(listOf("旅.md", "仕事/会議.md"), ""))
+        assertEquals(listOf("雛形/朝.md"), templatesIn(listOf("雛形/朝.md"), "雛形"))
+    }
+
     @Test fun namesOfNotesNeverEndInTheirExtension() {
         assertEquals(listOf("A/朝", "朝", "図.png", "A.md/b"), listOf("A/朝.md", "朝.MD", "図.png", "A.md/b").map(::noteName))
         assertEquals(listOf("A/朝#昼", "朝", "#昼", "図.png", "朝|今日"),

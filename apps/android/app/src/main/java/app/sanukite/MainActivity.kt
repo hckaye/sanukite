@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -164,7 +165,7 @@ class MainActivity : ComponentActivity() {
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
         super.onProvideKeyboardShortcuts(data, menu, deviceId)
         data.add(KeyboardShortcutGroup("Sanukite",
-            Shortcut.entries.flatMap { shortcut ->
+            Shortcut.entries.filter { desk.wide || !it.needsRoom }.flatMap { shortcut ->
                 desk.preferences.keys.of(shortcut).map { KeyboardShortcutInfo(tr(shortcut.label), it.code, it.modifiers) }
             }))
     }
@@ -211,11 +212,15 @@ class MainActivity : ComponentActivity() {
             Shortcut.FORWARD -> desk.forward()
             Shortcut.READING -> desk.toggleReading()
             Shortcut.ACTIVATE -> if (!editor.hasFocus()) return false else editor.activate()
-            Shortcut.SIDEBAR -> if (resources.configuration.screenWidthDp >= WIDE) {
-                desk.preferences.showSidebar(!desk.preferences.sidebar)
+            Shortcut.SPLIT -> if (desk.wide) desk.mode = Mode.SPLIT else desk.news = Notice(tr("Not enough space for split view."))
+            Shortcut.FOCUS -> if (desk.wide) desk.focused = !desk.focused
+            Shortcut.SIDEBAR -> if (desk.wide) {
+                desk.preferences.showSidebar(desk.focused || !desk.preferences.sidebar)
+                desk.focused = false
             } else desk.showNotes(search = false)
-            Shortcut.OUTLINE -> if (resources.configuration.screenWidthDp >= WIDE) {
-                desk.preferences.showOutline(!desk.preferences.outline)
+            Shortcut.OUTLINE -> if (desk.wide) {
+                desk.preferences.showOutline(desk.focused || !desk.preferences.outline)
+                desk.focused = false
             } else desk.panel = Panel.OUTLINE
             Shortcut.LINK -> editor.wikiLink()
             Shortcut.LARGER -> desk.resizeText(1)
@@ -339,11 +344,13 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     }
     val width = LocalConfiguration.current.screenWidthDp
     val wide = width >= WIDE
+    SideEffect { d.wide = wide }
+    val focused = wide && d.focused
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Box(Modifier.weight(1f)) {
             val bothPanes = width >= 1000
-            val outline = wide && prefs.outline
-            val sidebar = wide && prefs.sidebar && (bothPanes || !outline)
+            val outline = wide && prefs.outline && !focused
+            val sidebar = wide && prefs.sidebar && !focused && (bothPanes || !outline)
             LaunchedEffect(wide, sidebar, d.restoreList) {
                 val restore = d.restoreList
                 if (restore != null && !restore.sheet && (!wide || !sidebar)) {
@@ -367,6 +374,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             if (wide) {
                                 if (!sidebar && !bothPanes) prefs.showOutline(false)
                                 prefs.showSidebar(!sidebar)
+                                d.focused = false
                             } else checked { d.showNotes(search = false) }
                         }
                         Column(Modifier.weight(1f).clickable(enabled = !d.external, onClickLabel = tr("Rename")) {
@@ -376,12 +384,16 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             val unnamed = d.note.version.isEmpty()
                             Text(if (unnamed) tr("New note") else d.note.path.substringAfterLast('/').dropLast(3),
                                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (!unnamed || d.dirty) Text(tr(d.status), style = MaterialTheme.typography.labelSmall,
+                            if (!unnamed || d.dirty) Text(tr(noteState(d, wide)), style = MaterialTheme.typography.labelSmall,
                                 color = color.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (d.linked || d.external) TextButton(onClick = { panel(Panel.SYNC) }) {
+                        if (wide && (d.linked || d.external)) TextButton(onClick = { panel(Panel.SYNC) }) {
                             Text(tr(d.connection), style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+                        }
+                        ViewSwitch(d) { mode -> checked { if (mode == null) d.toggleReading() else d.mode = mode } }
+                        if (wide) IconToggleButton(focused, { d.focused = it }) {
+                            Icon(painterResource(R.drawable.focus), tr("Focus mode"))
                         }
                         if (!wide && d.tabs.isNotEmpty()) {
                             IconButton({ panel(Panel.TABS) }) {
@@ -394,20 +406,31 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                         }
                         CommandsButton(d.waitingChanges) { checked { d.showCommands() } }
                     }
-                    if (wide && d.tabs.size > 1) Tabs(d, vertical = false)
+                    if (wide && !focused && d.tabs.size > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
                     if (d.findOpen) FindBar(d, editor)
-                    Box(Modifier.weight(1f).align(Alignment.CenterHorizontally)
-                        .then(if (prefs.limitWidth) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxWidth()) {
-                        AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize()) {
-                            it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures)
+                    val column = if (prefs.limitWidth) Modifier.widthIn(max = 720.dp).fillMaxSize() else Modifier.fillMaxSize()
+                    val show: (NativeEditor) -> Unit = {
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures)
+                    }
+                    Row(Modifier.weight(1f)) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            Box(column) {
+                                AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize(), update = show)
+                                // A hardware keyboard keeps the on-screen keyboard hidden.
+                                val keys = LocalConfiguration.current.let {
+                                    it.keyboard == Configuration.KEYBOARD_QWERTY &&
+                                        it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+                                }
+                                if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
+                            }
                         }
-                        // A hardware keyboard keeps the on-screen keyboard hidden.
-                        val keys = LocalConfiguration.current.let {
-                            it.keyboard == Configuration.KEYBOARD_QWERTY &&
-                                it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+                        if (d.mode == Mode.SPLIT) {
+                            VerticalDivider(color = color.outlineVariant)
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                                Box(column) { ReadingBeside(d, editor, show) }
+                            }
                         }
-                        if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
                     }
                 }
                 if (outline) {
@@ -422,7 +445,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
             !WindowInsets.isImeVisible) EmptyVault(d, Modifier.padding(horizontal = 20.dp))
         // A sheet covers this place and shows them itself.
         if (d.panel == Panel.CLOSED) Notices(d)
-        Surface(color = color.surfaceContainer) {
+        if (!focused || WindowInsets.isImeVisible) Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 if (WindowInsets.isImeVisible && !d.findOpen && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
@@ -582,6 +605,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     val waiting = d.waitingChanges
     fun changes() = command(tr("Suggested changes"), detail = if (waiting > 0) waiting.toString() else "") { d.openReview(false) }
     if (waiting > 0) changes()
+    // What waits for the person comes first.
+    val attention = d.connection in NEEDS_PERSON
+    fun sync() = command(tr("Sync"), detail = tr(d.connection)) { d.panel = Panel.SYNC }
+    if (attention) sync()
+    if (d.wide) command(tr("Focus mode")) { d.closePanel(); d.focused = !d.focused }
     command(tr("Find in note")) { find(replace = false) }
     if (d.mode != Mode.READ) command(tr("Replace")) { find(replace = true) }
     command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
@@ -629,7 +657,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         if (d.mode != Mode.READ) for (tool in EditorTool.entries) {
             command(tr(tool.label), writes = true) { d.closePanel(); tool.use(editor) }
         }
-        if (query.isNotBlank()) for (mode in Mode.entries) {
+        if (query.isNotBlank()) for (mode in d.modes) {
             command(mode.title) { d.mode = mode; d.closePanel() }
         }
     }
@@ -645,7 +673,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.hasSyncHistory) command(tr("Sync history")) { d.panel = Panel.SYNC_HISTORY }
     if (d.dirty) command(tr("Save a copy")) { d.copyRecovery(d.source) }
     command(tr("Vaults")) { d.panel = Panel.VAULT }
-    command(tr("Sync")) { d.panel = Panel.SYNC }
+    if (!attention) sync()
     command(tr("Settings")) { d.panel = Panel.SETTINGS }
     command(tr("Keyboard shortcuts")) { d.panel = Panel.SHORTCUTS }
     command(tr("Manual")) { d.openManual() }
@@ -671,8 +699,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
     if (query.isBlank()) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            Mode.entries.forEachIndexed { i, mode ->
-                SegmentedButton(selected = d.mode == mode, shape = SegmentedButtonDefaults.itemShape(i, Mode.entries.size),
+            d.modes.forEachIndexed { i, mode ->
+                SegmentedButton(selected = d.mode == mode, shape = SegmentedButtonDefaults.itemShape(i, d.modes.size),
                     onClick = { d.mode = mode; d.closePanel() }, modifier = Modifier.heightIn(min = 52.dp)) {
                     // The longest name takes two lines on a phone.
                     Text(mode.title, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)

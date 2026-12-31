@@ -478,6 +478,43 @@ class DeskTest {
         }
     }
 
+    @Test fun theReadingViewBesideTheSourceFollowsItAndTicksItsTasks() {
+        val path = "並べて-" + UUID.randomUUID() + ".md"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            lateinit var reader: NativeEditor
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+            file.writeText("# 朝\n- [ ] 牛乳\n")
+            onMain { desk.go(path) }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 朝\n- [ ] 牛乳\n" } }
+            // A phone has no room for both. The view itself works without it.
+            scenario.onActivity { reader = NativeEditor(it, desk, editor) }
+            fun mirrored() = onMain {
+                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+                desk.annotationsReady && reader.text.toString() == editor.text.toString()
+            }
+            until("the reading view") { mirrored() }
+            assertTrue(onMain { !desk.dirty && reader.keyListener == null })
+            onMain { editor.append("- [ ] 卵\n") }
+            until("the new line") { mirrored() && onMain { "卵" in reader.text } }
+            onMain {
+                reader.setSelection(reader.text.indexOf("卵"))
+                assertTrue(reader.activate())
+                assertEquals("# 朝\n- [ ] 牛乳\n- [x] 卵\n", editor.text.toString())
+            }
+            until("the saved task") { file.readText() == "# 朝\n- [ ] 牛乳\n- [x] 卵\n" }
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
     @Test fun theReadingViewTicksTasksAndStaysWhileLinksAreFollowed() {
         val first = "閲覧-" + UUID.randomUUID()
         val second = "$first-2"

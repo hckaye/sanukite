@@ -25,7 +25,7 @@ import kotlin.math.ceil
  * buffer, so links, the outline, the selection and the undo history keep their offsets. */
 
 /** The first link in a cell leads to a note or a file ([target]) or to the web. */
-class TableCell(val text: String, val target: String?, val web: String? = null) {
+data class TableCell(val text: String, val target: String?, val web: String? = null) {
     val linked get() = target != null || web != null
 }
 class NoteTable(override val start: Int, override val end: Int, val align: List<String>,
@@ -209,6 +209,9 @@ fun fitColumns(wanted: List<Int>, available: Int, narrowest: Int): List<Int> {
     return if (total <= available) fitted else fitted.map { (it.toLong() * available / total).toInt().coerceAtLeast(1) }
 }
 
+/** What the measures of a table depend on, apart from the font. */
+internal data class TableLook(val align: List<String>, val rows: List<List<TableCell>>, val width: Int)
+
 /** The cells of a table, measured once for all of its rows. */
 internal class TableLayout(private val table: NoteTable, available: Int, base: TextPaint) {
     private val padding = (8 * base.density).toInt().coerceAtLeast(1)
@@ -308,20 +311,29 @@ internal fun tableLines(text: CharSequence, table: MarkRange): List<IntRange> {
     return lines
 }
 
-/** Pictures of the note in the Vault. A remote address is never loaded. */
+/** What a reading view shows in the place of links, and the text that the links stand in. */
+internal class Drawn<T>(val revision: Long, val items: List<T>)
+
+/** Loads for every text that was read. Until then the result still belongs to the text before. */
 @Composable
-internal fun readingPictures(d: Desk): List<NotePicture> {
-    if (d.mode != Mode.READ) return emptyList()
+internal fun <T> drawnFor(d: Desk, vararg changes: Any?, load: suspend (String, Structure) -> List<T>): Drawn<T> {
     val parsed = d.structure
-    if (!d.annotationsReady || parsed.targets.isEmpty()) return emptyList()
-    val text = d.source
-    return key(d.vaultName, d.note.path, d.revision) {
-        var pictures by remember { mutableStateOf(emptyList<NotePicture>()) }
-        LaunchedEffect(d.syncRevision, d.scanningFolder) {
-            pictures = try { d.pictures(text, parsed) }
+    if (d.mode != Mode.READ && d.mode != Mode.SPLIT || d.annotationsReady && parsed.targets.isEmpty()) return Drawn(d.revision, emptyList())
+    return key(d.vaultName, d.note.path) {
+        var drawn by remember { mutableStateOf(Drawn<T>(-1, emptyList())) }
+        LaunchedEffect(d.revision, d.annotationsReady, *changes) {
+            if (!d.annotationsReady) return@LaunchedEffect
+            val revision = d.revision
+            val items = try { load(d.source, parsed) }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { emptyList() }
+            drawn = Drawn(revision, items)
         }
-        pictures
+        drawn
     }
 }
+
+/** Pictures of the note in the Vault. A remote address is never loaded. */
+@Composable
+internal fun readingPictures(d: Desk): Drawn<NotePicture> =
+    drawnFor(d, d.syncRevision, d.scanningFolder) { text, parsed -> d.pictures(text, parsed) }

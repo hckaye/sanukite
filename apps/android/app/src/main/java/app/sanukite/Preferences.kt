@@ -335,7 +335,7 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
     toggle("Appearance", "Limit line width", prefs.limitWidth, false, prefs::readableWidth)
     toggle("Appearance", "Show editing toolbar", prefs.toolbar, true, prefs::showToolbar)
     add("Editor", "Default view", prefs.view != Mode.LIVE, { prefs.defaultView(Mode.LIVE); d.mode = Mode.LIVE }) { label ->
-        Choice(label, prefs.view.name, Mode.entries.associate { it.name to it.title }) {
+        Choice(label, prefs.view.takeIf { it in d.modes }?.name ?: Mode.LIVE.name, d.modes.associate { it.name to it.title }) {
             prefs.defaultView(Mode.valueOf(it))
             d.mode = Mode.valueOf(it)
         }

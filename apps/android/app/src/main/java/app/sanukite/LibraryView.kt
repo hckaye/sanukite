@@ -140,7 +140,7 @@ private fun Context.copy(label: String, value: String) {
 private fun linkTo(path: String) = "[[./" + path.dropLast(3) + "]]"
 
 /** A right click, the menu key and Shift+F10 open what a long press opens. */
-private fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent {
+internal fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent {
     val event = it.nativeKeyEvent
     if (event.action == KeyEvent.ACTION_DOWN && (event.keyCode == KeyEvent.KEYCODE_MENU ||
             event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_F10)) {

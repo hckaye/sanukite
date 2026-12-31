@@ -78,6 +78,8 @@ internal enum class Shortcut(val label: String, vararg usual: Chord) {
     BACK("Back", key(KeyEvent.KEYCODE_DPAD_LEFT, alt = true)),
     FORWARD("Forward", key(KeyEvent.KEYCODE_DPAD_RIGHT, alt = true)),
     READING("Toggle reading view", ctrl(KeyEvent.KEYCODE_E)),
+    SPLIT("Split view", ctrl(KeyEvent.KEYCODE_E, shift = true)),
+    FOCUS("Focus mode", key(KeyEvent.KEYCODE_F11)),
     SIDEBAR("Sidebar", ctrl(KeyEvent.KEYCODE_B, shift = true)),
     OUTLINE("Outline and links", ctrl(KeyEvent.KEYCODE_O, shift = true)),
     BOLD("Bold", ctrl(KeyEvent.KEYCODE_B)),
@@ -101,6 +103,8 @@ internal enum class Shortcut(val label: String, vararg usual: Chord) {
     GRAPH("Graph", ctrl(KeyEvent.KEYCODE_G), ctrl(KeyEvent.KEYCODE_G, shift = true));
 
     val usual: List<Chord> = usual.toList()
+    /** Commands for windows with room beside the text. */
+    val needsRoom get() = this == SPLIT || this == FOCUS
 
     /** What the core calls the command, for those that write Markdown. */
     val format get() = when (this) {
@@ -160,8 +164,8 @@ internal class KeyTable(private val changes: Map<Shortcut, Chord?> = emptyMap())
 /** A line of the help. The last ones belong to the text or to a list, so nobody can change their keys. */
 internal class KeyLine(val label: String, val keys: String, val shortcut: Shortcut? = null)
 
-internal fun shortcutLines(table: KeyTable): List<KeyLine> =
-    Shortcut.entries.map { KeyLine(tr(it.label), table.of(it).joinToString(" / "), it) } + listOf(
+internal fun shortcutLines(table: KeyTable, wide: Boolean = true): List<KeyLine> =
+    Shortcut.entries.filter { wide || !it.needsRoom }.map { KeyLine(tr(it.label), table.of(it).joinToString(" / "), it) } + listOf(
         KeyLine(tr("Tab by its number"), "Ctrl+1–8"),
         KeyLine(tr("Last tab"), "Ctrl+9"),
         KeyLine(tr("Indent"), "Tab"),

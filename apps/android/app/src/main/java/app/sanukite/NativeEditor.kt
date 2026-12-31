@@ -40,8 +40,13 @@ import kotlin.math.roundToInt
 /** What the editor asks a keyboard, the clipboard and other apps for. */
 private val ATTACHED_TYPES = arrayOf("image/*", "audio/*", "video/*", "application/pdf")
 
-/** Live styling is implemented as spans, so the source text and undo stack stay plain. */
-class NativeEditor(context: Context, private val desk: Desk) : EditText(context) {
+/** Live styling is implemented as spans, so the source text and undo stack stay plain.
+ *  With a [writer], this is the reading view beside it: it shows the text of the note and never changes it. */
+class NativeEditor(context: Context, private val desk: Desk, private val writer: NativeEditor? = null) : EditText(context) {
+    /** The reading view beside this one goes along when this one scrolls. */
+    internal var reader: NativeEditor? = null
+    /** Beside a reading view stands the source. */
+    private val showing get() = if (writer != null) Mode.READ else if (desk.mode == Mode.SPLIT) Mode.RAW else desk.mode
     private var owned = mutableMapOf<Span, List<Any>>()
     private var loading = false
     private var shown = -1
@@ -62,7 +67,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private var pictured = emptyList<NotePicture>()
     private val pictures = mutableListOf<PictureSpan>()
     private val rows = mutableListOf<TableRowSpan>()
+    /** Tables that were measured already. Text beside them changes more often than they do. */
+    private var measured = HashMap<TableLook, TableLayout>()
     private val formulas = mutableMapOf<Formula, List<ReplacementSpan>>()
+    private var drawsFormulas = false
     private val room get() = width - totalPaddingLeft - totalPaddingRight
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
@@ -90,7 +98,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         private var y = 0
         override fun onDown(event: MotionEvent): Boolean {
             initial = if (hasSelection()) -1L else desk.revision
-            mode = desk.mode
+            mode = showing
             y = scrollY
             return true
         }
@@ -98,7 +106,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             val parsed = structure ?: return false
             // The keyboard may have settled its word since the finger came down.
             if (initial != desk.revision || !isAttachedToWindow || desk.busy || desk.panel != Panel.CLOSED || shown != desk.display ||
-                !desk.annotationsReady || parsed !== desk.structure || mode != desk.mode ||
+                !desk.annotationsReady || parsed !== desk.structure || mode != showing ||
                 composing || hasSelection() || scrollY != y) return false
             val lines = layout ?: return false
             val vertical = event.y.toInt() - totalPaddingTop + scrollY
@@ -138,6 +146,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         return x in min(one, other) - room..max(one, other) + room
     }
     private fun tick(task: Pair<Int, String>) {
+        if (writer != null) {
+            if (writer.length() == length() && !desk.busy) writer.tick(task)
+            return
+        }
         text.replace(task.first, task.first + 1, task.second)
         snapshot(immediate = false)
     }
@@ -203,7 +215,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     init {
         // What an earlier view kept leads back to that view.
-        desk.texts.clear()
+        if (writer == null) desk.texts.clear()
         background = null
         gravity = Gravity.TOP or Gravity.START
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -214,12 +226,12 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         val pad = (20 * resources.displayMetrics.density).toInt()
         setPadding(pad, pad, pad, pad * 4)
         textSize = 17f
-        speakAs("Markdown body", ::activate)
+        speakAs(if (writer == null) "Markdown body" else "Reading view", ::activate)
         ViewCompat.setOnReceiveContentListener(this, ATTACHED_TYPES) { _, content ->
             if (receive(content.clip, content)) null else content
         }
         doOnTextChanged { value, start, before, count ->
-            if (!loading && value != null) {
+            if (!loading && writer == null && value != null) {
                 clearMatch()
                 desk.changed(start, before, count, value.length)
                 bufferRevision = desk.revision
@@ -228,7 +240,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             }
         }
         setOnScrollChangeListener { _, _, y, _, _ ->
-            if (!loading) desk.scroll = y
+            if (!loading && writer == null) desk.scroll = y
+            reader?.follow()
             scheduleRestyle()
             if (linkSpot != null) locateLink()
         }
@@ -268,7 +281,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     /** Takes pictures and files. Text is left to the system. */
     private fun receive(clip: ClipData?, hold: Any?): Boolean {
         val found = files(clip)
-        if (found.isEmpty() || desk.mode == Mode.READ || !isEnabled) return false
+        if (found.isEmpty() || showing == Mode.READ || !isEnabled) return false
         desk.pick(Picked(found, hold = hold))
         return true
     }
@@ -279,7 +292,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     override fun onDragEvent(event: DragEvent): Boolean {
         if (Build.VERSION.SDK_INT < 31 && event.action == DragEvent.ACTION_DROP && files(event.clipData).isNotEmpty() &&
-            desk.mode != Mode.READ && isEnabled) {
+            showing != Mode.READ && isEnabled) {
             setSelection(getOffsetForPosition(event.x, event.y))
             return receive(event.clipData, (context as? Activity)?.requestDragAndDropPermissions(event))
         }
@@ -287,7 +300,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     fun snapshot(immediate: Boolean = true) {
         removeCallbacks(capture)
-        if (loading || shown != desk.display || bufferRevision != desk.revision) return
+        if (writer != null || loading || shown != desk.display || bufferRevision != desk.revision) return
         if (selectionStart >= 0 && selectionEnd >= 0) {
             desk.cursor = selectionStart
             desk.cursorEnd = selectionEnd
@@ -300,7 +313,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     override fun onSelectionChanged(start: Int, end: Int) {
         super.onSelectionChanged(start, end)
         // EditText dispatches from its superclass initializer as well.
-        if (shown > 0 && !loading && start >= 0 && end >= 0) {
+        if (shown > 0 && writer == null && !loading && start >= 0 && end >= 0) {
             desk.cursor = start
             desk.cursorEnd = end
             // A caret that moves without an edit leaves the link that the candidates are for.
@@ -311,8 +324,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             }
         }
     }
-    internal fun update(foreground: Int, primary: Int, face: Typeface, code: Typeface, embeds: List<NoteEmbed>,
-                        images: List<NotePicture>) {
+    internal fun update(foreground: Int, primary: Int, face: Typeface, code: Typeface, embeds: Drawn<NoteEmbed>,
+                        images: Drawn<NotePicture>) {
         val preferences = desk.preferences
         val repaint = currentTextColor != foreground || accent != primary || typeface != face ||
             paintedSize != preferences.size || paintedSpacing != preferences.spacing
@@ -338,7 +351,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             paintedSpacing = preferences.spacing
             setLineSpacing(0f, paintedSpacing / 10f)
         }
-        if (shown != desk.display) {
+        if (repaint) measured.clear()
+        if (writer != null) mirror()
+        else if (shown != desk.display) {
             val index = desk.cursor
             val end = desk.cursorEnd
             val y = desk.scroll
@@ -378,13 +393,13 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 scheduleRestyle()
             }
         }
-        val changed = structure !== desk.structure || paintMode != desk.mode || accent != paintedAccent || codeFace !== paintedCode
+        val changed = structure !== desk.structure || paintMode != showing || accent != paintedAccent || codeFace !== paintedCode
         if (changed) {
             structure = desk.structure
-            if (paintMode != desk.mode) {
+            if (paintMode != showing) {
                 val editable = input
-                keyListener = if (desk.mode == Mode.READ) null else editable
-                paintMode = desk.mode
+                keyListener = if (showing == Mode.READ) null else editable
+                paintMode = showing
             }
             isCursorVisible = paintMode != Mode.READ
             decorate()
@@ -393,10 +408,32 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             applyTables()
             applyFormulas()
         }
-        if (embedded != embeds || repaint && embeds.isNotEmpty()) applyEmbeds(embeds)
-        if (pictured !== images || repaint && images.isNotEmpty()) applyPictures(images)
+        // What belongs to an earlier text stays where it is until the new one is ready.
+        if (embeds.revision == desk.revision && (embedded != embeds.items || repaint && embedded.isNotEmpty())) applyEmbeds(embeds.items)
+        if (images.revision == desk.revision && (pictured !== images.items || repaint && pictured.isNotEmpty())) applyPictures(images.items)
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
+    }
+    /** Takes the text of the note once it was read, and only the part of it that differs. */
+    private fun mirror() {
+        shown = desk.display
+        if (bufferRevision == desk.revision || !desk.annotationsReady) return
+        loading = true
+        val change = propertyEdit(text.toString(), desk.source)
+        if (change.start != change.end || change.value.isNotEmpty()) text.replace(change.start, change.end, change.value)
+        bufferRevision = desk.revision
+        loading = false
+        post(::follow)
+    }
+    /** Shows the place that the text beside this view shows at its top. */
+    private fun follow() {
+        val lines = writer?.layout ?: return
+        val own = layout ?: return
+        if (writer.length() != length()) return
+        val top = lines.getLineForVertical((writer.scrollY - writer.totalPaddingTop).coerceAtLeast(0))
+        val line = own.getLineForOffset(lines.getLineStart(top))
+        val last = (own.height + totalPaddingTop + totalPaddingBottom - height).coerceAtLeast(0)
+        scrollTo(0, if (writer.scrollY == 0) 0 else (own.getLineTop(line) + totalPaddingTop).coerceAtMost(last))
     }
     /** The text of a tab as this view held it. [drawn] are the pictures and tables that the text carries along. */
     private class Kept(val hash: Int, val state: Parcelable, val owned: MutableMap<Span, List<Any>>,
@@ -452,6 +489,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private fun applyTables() {
         rows.forEach { text.removeSpan(it) }
         rows.clear()
+        val before = measured
+        measured = HashMap()
         val parsed = structure ?: return
         if (room <= 0 || paintMode != Mode.READ || parsed.tables.isEmpty() || !desk.annotationsReady ||
             parsed !== desk.structure || bufferRevision != desk.revision) return
@@ -461,7 +500,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             // The rest of a very large note keeps its source.
             if (cells > 3000 || table.end > length()) break
             val inset = parsed.read.margin(table.start)
-            val drawn = TableLayout(table, (room - dp(inset)).coerceAtLeast(1), paint)
+            val look = TableLook(table.align, table.rows, (room - dp(inset)).coerceAtLeast(1))
+            val drawn = before[look] ?: TableLayout(table, look.width, paint)
+            measured[look] = drawn
             for ((line, range) in tableLines(text, table).withIndex()) {
                 val row = when { line == 0 -> 0; line == 1 -> null; line - 1 < table.rows.size -> line - 1; else -> break }
                 val span = TableRowSpan(drawn, row, accent, lineSpacingMultiplier)
@@ -473,7 +514,10 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     private fun applyFormulas() {
         formulas.values.forEach { spans -> spans.forEach { text.removeSpan(it) } }
         formulas.clear()
-        val waiting = if (paintMode == Mode.READ) placeFormulas() else emptyList()
+        // The source beside a reading view must not stop the pictures of that view.
+        if (paintMode != Mode.READ && !drawsFormulas) return
+        drawsFormulas = paintMode == Mode.READ
+        val waiting = if (drawsFormulas) placeFormulas() else emptyList()
         desk.drawFormulas(waiting) { placeFormulas() }
     }
     /** Shows the pictures that are ready and returns the others, each with the width it has. */
@@ -565,7 +609,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
     fun complete(candidate: Candidate): Boolean {
-        if (desk.mode == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
+        if (showing == Mode.READ || hasSelection() || linkQuery(text, selectionStart) != desk.matchingQuery) return false
         settle()
         replace("[[" + candidate.insert + "]]", completion = true)
         return true
@@ -596,7 +640,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 KeyEvent.KEYCODE_ESCAPE -> { desk.dismissMatching(); return true }
             }
         }
-        if (keyCode == KeyEvent.KEYCODE_TAB && desk.mode != Mode.READ && desk.panel == Panel.CLOSED &&
+        if (keyCode == KeyEvent.KEYCODE_TAB && showing != Mode.READ && desk.panel == Panel.CLOSED &&
             (event.hasNoModifiers() || event.hasModifiers(KeyEvent.META_SHIFT_ON))) {
             if (tabLeaves) { tabLeaves = false; return false }
             format(if (event.isShiftPressed) "outdent" else "indent")
@@ -605,13 +649,13 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         if (!KeyEvent.isModifierKey(keyCode)) tabLeaves = keyCode == KeyEvent.KEYCODE_ESCAPE
         if (keyCode == KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
         // Android would take an Esc that nothing used for Back.
-        return super.onKeyDown(keyCode, event) || tabLeaves && desk.mode != Mode.READ
+        return super.onKeyDown(keyCode, event) || tabLeaves && showing != Mode.READ
     }
     /** After Esc, Tab moves the focus. A keyboard alone could not reach the bars around the text otherwise. */
     private var tabLeaves = false
     private fun continueList(): Boolean {
         if (!desk.preferences.smartLists || !isEnabled || hasSelection() || selectionStart <= 0 ||
-            composing || desk.mode == Mode.READ || desk.panel != Panel.CLOSED) return false
+            composing || showing == Mode.READ || desk.panel != Panel.CLOSED) return false
         val start = text.lastIndexOf('\n', selectionStart - 1) + 1
         return selectionStart - start <= 4096 &&
             startsWithMarker(TextUtils.substring(text, start, selectionStart)) && format("enter")
@@ -619,7 +663,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     /** Runs one of the commands of the core on the lines of the selection. False where the key keeps its own meaning. */
     fun format(action: String): Boolean {
         settle()
-        if (desk.mode == Mode.READ || !isEnabled || selectionStart < 0) return false
+        if (showing == Mode.READ || !isEnabled || selectionStart < 0) return false
         val (first, lines) = touchedLines(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd))
         val next = editLines(action, lines, desk.preferences.indent) ?: return false
         requestFocus()
@@ -636,7 +680,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     fun wikiLink() {
         settle()
         if (!hasSelection()) { replace("[["); return }
-        if (desk.mode == Mode.READ || !isEnabled) return
+        if (showing == Mode.READ || !isEnabled) return
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
         val selected = TextUtils.substring(text, start, end)
@@ -659,7 +703,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     internal fun applyProperty(source: PropertySource, change: PropertyEdit): Boolean {
         if (!source.matches(desk) || shown != desk.display || bufferRevision != source.revision ||
             length() != source.text.length || !isEnabled || composing || desk.busy ||
-            desk.mode == Mode.READ || desk.panel != Panel.PROPERTIES) return false
+            showing == Mode.READ || desk.panel != Panel.PROPERTIES) return false
         if (change.start == change.end && change.value.isEmpty()) return true
         val start = change.map(selectionStart.coerceAtLeast(0))
         val end = change.map(selectionEnd.coerceAtLeast(0))
@@ -673,7 +717,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         return true
     }
     fun replaceMatch(revision: Long, start: Int, end: Int, value: String): Boolean {
-        if (composing || !isEnabled || desk.mode == Mode.READ || !desk.findOpen ||
+        if (composing || !isEnabled || showing == Mode.READ || !desk.findOpen ||
             bufferRevision != revision || desk.revision != revision || start !in 0..end || end > length()) return false
         beginBatchEdit()
         try {
@@ -686,7 +730,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     fun replace(value: String, delta: Int = 0, completion: Boolean = false) {
         settle()
-        if (desk.mode == Mode.READ) return
+        if (showing == Mode.READ) return
         requestFocus()
         var start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
         val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)

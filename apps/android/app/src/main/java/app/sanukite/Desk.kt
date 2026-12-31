@@ -25,7 +25,7 @@ import java.util.Locale
 
 enum class Panel { CLOSED, NOTES, OPEN, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
 enum class Mode(private val label: String) {
-    LIVE("Live preview"), RAW("Source"), READ("Reading view");
+    LIVE("Live preview"), RAW("Source"), SPLIT("Split view"), READ("Reading view");
     val title get() = tr(label)
 }
 /** What Android can pass from app to app in one piece. */
@@ -207,9 +207,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var editing by mutableStateOf(if (preferences.view == Mode.READ) Mode.LIVE else preferences.view)
     /** A blank note is there to be written, whatever view the notes before it had. */
     private var writing by mutableStateOf(false)
+    /** The window has room for lists or a second view beside the text. */
+    var wide by mutableStateOf(app.resources.configuration.screenWidthDp >= WIDE)
+    val modes get() = Mode.entries.filter { it != Mode.SPLIT || wide }
+    /** Only the text and the bar above it. The lists that were open come back afterwards. */
+    var focused by mutableStateOf(false)
     /** The view stays the same from note to note. */
     var mode: Mode
-        get() = if (writing && chosen == Mode.READ) editing else chosen
+        get() {
+            val now = if (writing && chosen == Mode.READ) editing else chosen
+            return if (now == Mode.SPLIT && !wide) Mode.LIVE else now
+        }
         set(value) {
             chosen = value
             if (value != Mode.READ) editing = value
@@ -922,12 +930,23 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     internal suspend fun noteEmbeds(path: String, text: String, parsed: Structure) =
         io { it.noteEmbeds(path, text, parsed) }
-    internal suspend fun pictures(text: String, parsed: Structure): List<NotePicture> = io { db ->
-        parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8)
-            .mapNotNull { link ->
-                val picture = runCatching { preview(db.attachment(link.target), 1024) }.getOrNull()
+    /** The pictures of the last text that was read. Beside the source they are asked for after every pause. */
+    private var decoded = emptyMap<String, Bitmap>()
+    internal suspend fun pictures(text: String, parsed: Structure): List<NotePicture> {
+        val before = decoded
+        val now = mutableMapOf<String, Bitmap>()
+        val found = io { db ->
+            parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8).mapNotNull { link ->
+                val picture = runCatching {
+                    val item = db.attachment(link.target)
+                    val look = "${item.file.path} ${item.size} ${item.file.lastModified()}"
+                    (before[look] ?: preview(item, 1024))?.also { now[look] = it }
+                }.getOrNull()
                 picture?.let { NotePicture(link, it, pictureWidth(text.substring(link.start, link.end))) }
             }
+        }
+        decoded = now
+        return found
     }
     /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */
     internal val formulas = HashMap<FormulaLook, FormulaPicture?>()

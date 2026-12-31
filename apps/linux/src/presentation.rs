@@ -120,6 +120,7 @@ pub(crate) struct Presentation {
     tasks: Vec<(i32, i32)>,
     headings: Vec<(String, i32)>,
     links: Vec<Link>,
+    web: Vec<(i32, i32, String)>,
     // Only the reader has these. The editor keeps the indentation of the source.
     reading: Vec<Style>,
     // Only the editor has these: the marks of quotes and code blocks, on the lines that the
@@ -237,6 +238,11 @@ impl Presentation {
                 image: source[link.start..link.end].starts_with('!'),
             })
             .collect();
+        view.web = doc
+            .web
+            .into_iter()
+            .map(|web| (offsets.at(web.start), offsets.at(web.end), web.address))
+            .collect();
         // An embedded PDF, audio or video file is a link to the OS viewer.
         // Inline images stay unstyled: a picture replaces their text in the reader.
         let embedded: Vec<_> = view
@@ -323,6 +329,9 @@ impl Presentation {
                         .unwrap_or(start + 2);
                     self.style("syntax", start, skip);
                     self.style("syntax", end - 2, end);
+                } else if raw.starts_with('<') && raw.ends_with('>') {
+                    self.style("syntax", start, start + 1);
+                    self.style("syntax", end - 1, end);
                 } else if raw.starts_with('[')
                     && raw.ends_with(')')
                     && let Some(i) = raw.find("](")
@@ -613,7 +622,12 @@ impl Ui {
             if let Some(iter) = ui.reader.iter_at_location(x, y)
                 && iter.child_anchor().is_none()
             {
-                ui.follow_at(iter.offset());
+                let offset = iter.offset();
+                if let Some(marker) = ui.marker_between(offset, offset + 1) {
+                    ui.toggle_marker(marker);
+                } else {
+                    ui.follow_at(offset);
+                }
             }
         });
         self.reader.add_controller(click);
@@ -707,8 +721,72 @@ impl Ui {
                     tip.set_text(Some(t("Toggle task   Ctrl+Enter")));
                     return true;
                 }
+                // Hidden marks leave only the text of a link, so its target stands here.
+                let place = ui.offset_at(ui.edit.upcast_ref(), x, y);
+                if !keyboard && let Some((_, target)) = place.and_then(|at| ui.target_at(at)) {
+                    tip.set_text(Some(&format!("{target}\n{}", t("Ctrl+click to open"))));
+                    return true;
+                }
                 false
             });
+        self.reader.set_has_tooltip(true);
+        let ui = self.clone();
+        self.reader
+            .connect_query_tooltip(move |_, x, y, keyboard, tip| {
+                let place = ui.offset_at(&ui.reader, x, y);
+                if !keyboard && let Some((_, target)) = place.and_then(|at| ui.target_at(at)) {
+                    tip.set_text(Some(&target));
+                    return true;
+                }
+                false
+            });
+        // The pointer says where a click does something.
+        for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
+            let motion = gtk::EventControllerMotion::new();
+            let ui = self.clone();
+            let last = Cell::new("text");
+            motion.connect_motion(move |motion, x, y| {
+                let Some(view) = motion.widget().and_downcast::<gtk::TextView>() else {
+                    return;
+                };
+                let held = motion
+                    .current_event_state()
+                    .contains(gdk::ModifierType::CONTROL_MASK);
+                let reading = view == ui.reader;
+                let acts = ui.offset_at(&view, x as i32, y as i32).is_some_and(|at| {
+                    (reading || held) && ui.target_at(at).is_some()
+                        || (reading || ui.mode.get() == Mode::Live)
+                            && ui.marker_between(at, at + 1).is_some()
+                });
+                let name = if acts { "pointer" } else { "text" };
+                if last.replace(name) != name {
+                    view.set_cursor_from_name(Some(name));
+                }
+            });
+            view.add_controller(motion);
+        }
+    }
+
+    /// The character under a point of a view, and nothing in the empty space beside the text.
+    fn offset_at(&self, view: &gtk::TextView, x: i32, y: i32) -> Option<i32> {
+        let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
+        Some(view.iter_at_location(x, y)?.offset())
+    }
+
+    /// Where a link begins and what it opens.
+    fn target_at(&self, offset: i32) -> Option<(i32, String)> {
+        let layout = self.display.borrow();
+        if layout.generation != self.generation.get() {
+            return None;
+        }
+        let web = layout.web.iter();
+        let mut web = web.filter(|w| w.0 <= offset && offset < w.1);
+        web.next().map(|w| (w.0, w.2.clone())).or_else(|| {
+            let mut links = layout.links.iter();
+            links
+                .find(|link| link.start <= offset && offset < link.end)
+                .map(|link| (link.start, link.target.clone()))
+        })
     }
 
     fn inline_action(&self, x: i32, y: i32, link: bool) -> Option<InlineAction> {
@@ -720,8 +798,8 @@ impl Ui {
             .window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
         let offset = self.edit.iter_at_position(x, y)?.0.offset();
         if link {
-            self.link_at(offset)
-                .map(|link| InlineAction::Link(link.start))
+            self.target_at(offset)
+                .map(|(start, _)| InlineAction::Link(start))
         } else {
             self.marker_between(offset, offset + 1)
                 .map(InlineAction::Task)
@@ -788,7 +866,22 @@ impl Ui {
         self.text.delete(&mut middle, &mut it(2));
         self.text.insert(&mut middle, replacement);
         self.text.end_user_action();
-        self.edit.grab_focus();
+        self.focus_document();
+    }
+
+    fn web_at(&self, offset: i32) -> Option<String> {
+        let layout = self.display.borrow();
+        if layout.generation != self.generation.get() {
+            return None;
+        }
+        let found = layout.web.iter().find(|w| w.0 <= offset && offset < w.1);
+        found.map(|web| web.2.clone())
+    }
+    // The core lets only addresses of the web and of mail through.
+    fn open_web(&self, address: &str) {
+        if gio::AppInfo::launch_default_for_uri(address, gio::AppLaunchContext::NONE).is_err() {
+            self.report(&tr!("No app can open {0}", address));
+        }
     }
 
     fn link_at(&self, offset: i32) -> Option<Link> {
@@ -803,6 +896,10 @@ impl Ui {
             .cloned()
     }
     pub fn follow_at(&self, offset: i32) -> bool {
+        if let Some(address) = self.web_at(offset) {
+            self.open_web(&address);
+            return true;
+        }
         if let Some(link) = self.link_at(offset) {
             let target = link.target;
             if link.image

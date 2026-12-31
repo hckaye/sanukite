@@ -8,6 +8,7 @@ use std::{
 mod apps;
 mod cloud;
 mod commands;
+pub mod editing;
 pub mod i18n;
 use i18n::t;
 mod index;
@@ -90,6 +91,17 @@ fn dispatch(r: &Value) -> Result<Value> {
         }
         "oidcRefresh" => return Ok(sanukite_providers::oidc_refresh(field(r, "refresh")?)?),
         _ => (),
+    }
+    if op == "edit" {
+        // The lines around the caret, before and after a key or a command. Null leaves the key
+        // to the client.
+        let lines = serde_json::from_value(r["lines"].clone())?;
+        let tab = r["tab"].as_u64().unwrap_or(4) as usize;
+        return Ok(serde_json::to_value(editing::edit(
+            field(r, "action")?,
+            &lines,
+            tab,
+        ))?);
     }
     if op == "parse" {
         return Ok(serde_json::to_value(markdown::layout_at(

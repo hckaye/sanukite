@@ -33,7 +33,7 @@ impl Mode {
             .into_iter()
             .find(|mode| mode.action() == action)
     }
-    fn shows_reader(self) -> bool {
+    pub fn shows_reader(self) -> bool {
         matches!(self, Self::Read | Self::Split)
     }
 }
@@ -136,7 +136,8 @@ pub(crate) struct Presentation {
     // The colour of the callout whose title comes next.
     tone: usize,
     visible: Option<(i32, i32)>,
-    active: Option<(i32, i32)>,
+    // The lines of the selection, and the marker of a list item that the caret touches.
+    active: Option<(i32, i32, i32)>,
 }
 
 // Sparse UTF-8 checkpoints bound each conversion to about 256 bytes. A 1 MiB
@@ -167,6 +168,17 @@ impl<'a> Offsets<'a> {
 // Only syntax confirmed by the shared parser receives display tags. GTK indices
 // count Unicode scalars. Keep the original UTF-8 bytes solely for inspecting delimiters.
 impl Presentation {
+    // Where the bullet or the box begins that the caret touches, or -1.
+    fn marker_at(&self, caret: i32) -> i32 {
+        let after = self.styles.partition_point(|s| s.start <= caret + 2);
+        let near = self.styles[..after].iter().rev().take(8);
+        near.filter(|s| matches!(s.tag, "dot" | "box"))
+            .find(|s| {
+                let lead = if s.tag == "box" { 2 } else { 0 };
+                caret >= s.start - lead && caret <= s.end
+            })
+            .map_or(-1, |s| s.start)
+    }
     pub fn parse(source: &str, path: &str, generation: u64) -> Self {
         let doc = markdown::layout_at(source, Some(path));
         let offsets = Offsets::new(source);
@@ -363,7 +375,7 @@ impl Presentation {
                     && source.as_bytes()[a - 1] == b' '
                     && b"-*+".contains(&source.as_bytes()[a - 2])
                 {
-                    self.style("syntax", start - 2, start);
+                    self.style("lead", start - 2, start);
                 }
                 self.tasks.push((start, end));
                 "box"
@@ -464,6 +476,7 @@ impl Presentation {
 
 const TAGS: &[&str] = &[
     "syntax",
+    "lead",
     "title",
     "head",
     "third",
@@ -629,8 +642,9 @@ fn fit(area: &gtk::ScrolledWindow, available: i32) {
 impl Ui {
     pub fn wire_display(&self) {
         self.wire_tasks();
+        self.wire_scroll();
         let buffer = &self.text();
-        for name in ["syntax", "preview-tail"] {
+        for name in ["syntax", "lead", "preview-tail"] {
             // In GTK 4.14 an invisible range inside a wrapped multibyte
             // paragraph can leave text layout with an invalid byte index.
             // Keep all glyphs in its layout and collapse only the delimiters.
@@ -788,6 +802,7 @@ impl Ui {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ui = self.clone();
         keys.connect_key_pressed(move |_, key, _, state| {
+            ui.key_pressed();
             let modifiers = state & gtk::accelerator_get_default_mod_mask();
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                 && modifiers == gdk::ModifierType::CONTROL_MASK
@@ -1106,6 +1121,7 @@ impl Ui {
         if self.composing.get() {
             return;
         }
+        let place = self.spot(self.mode.get() == Mode::Read);
         let previous = self.mode.replace(mode);
         if mode != previous {
             self.hide_find();
@@ -1132,6 +1148,10 @@ impl Ui {
         }
         if mode == Mode::Read {
             self.hide_suggestions();
+        }
+        if let Some(place) = place.filter(|_| mode != previous) {
+            self.release_all();
+            self.show_spot(place.line(), place.aim());
         }
         self.schedule_styles();
     }
@@ -1239,19 +1259,31 @@ impl Ui {
             return;
         };
         let (a, b) = self.selected_lines();
-        let active = Some((a.line(), b.line()));
+        let caret = self.text().cursor_position();
         let mut view = self.display.borrow_mut();
+        let active = Some((a.line(), b.line(), view.marker_at(caret)));
         if view.active == active {
             return;
         }
         view.active = active;
         view.visible = None;
         drop(view);
-        Self::clear_styles(
-            self.text().upcast_ref(),
-            a.offset().max(self.text().iter_at_mark(from).offset()),
-            b.offset().min(self.text().iter_at_mark(to).offset()),
-        );
+        // The line must not move under the pointer while its marks appear.
+        if !self.text().has_selection()
+            && let Some(place) = self.spot(false).filter(|p| p.line() == caret)
+            && !self.follows_caret()
+        {
+            self.go_to_spot(false, place);
+        }
+        // Only the marks change. The rest of the line keeps its look, so that it does not flicker.
+        let buffer = self.text();
+        let start = buffer.iter_at_offset(a.offset().max(buffer.iter_at_mark(from).offset()));
+        let end = buffer.iter_at_offset(b.offset().min(buffer.iter_at_mark(to).offset()));
+        if start < end {
+            for name in ["syntax", "line"] {
+                buffer.remove_tag_by_name(name, &start, &end);
+            }
+        }
         self.schedule_styles();
     }
     pub fn schedule_styles(&self) {
@@ -1296,10 +1328,13 @@ impl Ui {
         if old == Some((start, end)) {
             return;
         }
+        let mut touched = -1;
         let active = if live {
             self.clear_live();
             let (a, b) = self.selected_lines();
-            view.active = Some((a.line(), b.line()));
+            let marker = view.marker_at(self.text().cursor_position());
+            view.active = Some((a.line(), b.line(), marker));
+            touched = marker;
             self.live_marks.replace(Some((
                 self.text().create_mark(None, &lo, false),
                 self.text().create_mark(None, &hi, true),
@@ -1321,7 +1356,14 @@ impl Ui {
             .take_while(|s| s.start < end)
             .take(800)
         {
-            if span.end <= start || span.start < active.1 && span.end > active.0 {
+            // The marks on the line of the caret show, and the marker of an item where it touches it.
+            let mark = match span.tag {
+                "syntax" | "line" => span.start < active.1 && span.end > active.0,
+                "dot" | "box" => span.start == touched,
+                "lead" => span.end == touched,
+                _ => false,
+            };
+            if span.end <= start || mark {
                 continue;
             }
             buffer.apply_tag_by_name(
@@ -1477,10 +1519,10 @@ impl Ui {
             && self.display.borrow().generation == self.generation.get()
         {
             let buffer = self.reader.buffer();
-            let mut start = buffer.iter_at_offset(a.offset());
+            let start = buffer.iter_at_offset(a.offset());
             let end = buffer.iter_at_offset(b.offset());
             buffer.select_range(&end, &start);
-            self.reader.scroll_to_iter(&mut start, 0.2, false, 0., 0.);
+            self.hold(true, a.offset(), Aim::Show(0.25));
         }
     }
 
@@ -1576,7 +1618,7 @@ impl Ui {
     // The read-only buffer shares tags with SourceView, not its undo stack.
     fn render_reader(&self, source: &str) {
         let buffer = self.reader.buffer();
-        let position = self.read_pane.vadjustment().value();
+        let place = self.spot(true);
         buffer.set_text(source);
         let generation = self.generation.get();
         let view = self.display.borrow();
@@ -1586,7 +1628,9 @@ impl Ui {
         self.widest_formula.set(0);
         crate::reader::Reader::show_callouts(&self.reader, view.callouts.clone());
         self.show_blocks(&view);
-        self.read_pane.vadjustment().set_value(position);
+        if let Some(place) = place {
+            self.go_to_spot(true, place);
+        }
         self.show_read_selection();
         let ticket = self.preview_ticket.get() + 1;
         self.preview_ticket.set(ticket);

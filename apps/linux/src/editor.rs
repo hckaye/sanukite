@@ -31,6 +31,9 @@ pub(crate) struct TabPosition {
     caret: i32,
     anchor: i32,
     offset: f64,
+    /// Older versions kept only the distance from the start of the note.
+    #[serde(default)]
+    place: Option<Spot>,
 }
 
 #[derive(Clone)]
@@ -98,6 +101,7 @@ pub(crate) struct ReturnPoint {
     blank: bool,
     caret: i32,
     scroll: f64,
+    place: Option<Spot>,
     query: String,
     pub result: Option<String>,
     position: search::Position,
@@ -327,7 +331,8 @@ impl Ui {
         }
         self.set_editable(self.mode.get() != Mode::Read);
         self.focus_document();
-        self.restore_scroll(offset);
+        let place = self.config.borrow().positions.get(&path).and_then(|p| p.place);
+        self.restore_scroll(place, offset);
         if let Some(measurement) = measure::Measurement::begin(self) {
             self.spawn(|ui| measurement.finish(ui));
             return Ok(());
@@ -381,6 +386,7 @@ impl Ui {
                     .iter_at_mark(&self.text().selection_bound())
                     .offset(),
                 offset: cfg.offset,
+                place: self.spot(self.mode.get() == Mode::Read),
             };
             cfg.positions.insert(page.path.clone(), pos);
         }
@@ -438,6 +444,7 @@ impl Ui {
             blank: here.version.is_empty() && !self.dirty.get(),
             caret: self.text().cursor_position(),
             scroll: self.scroll_position().value(),
+            place: self.spot(self.mode.get() == Mode::Read),
             query: self.query.text().to_string(),
             position: self.pager.position.borrow().clone(),
             list_scroll: self.pager.scroller.vadjustment().value(),
@@ -519,7 +526,7 @@ impl Ui {
             };
             self.text()
                 .select_range(&endpoint(pos.caret), &endpoint(pos.anchor));
-            self.restore_scroll(pos.offset);
+            self.restore_scroll(pos.place, pos.offset);
         }
     }
     pub async fn switch_tab(&self, next: bool) -> Result<()> {
@@ -620,7 +627,11 @@ impl Ui {
             self.source_pane.vadjustment()
         }
     }
-    fn restore_scroll(&self, value: f64) {
+    fn restore_scroll(&self, place: Option<Spot>, value: f64) {
+        if let Some(place) = place {
+            self.go_to_spot(self.mode.get() == Mode::Read, place);
+            return;
+        }
         let generation = self.generation.get();
         let ui = self.clone();
         glib::idle_add_local_once(move || {
@@ -679,7 +690,7 @@ impl Ui {
         } else {
             self.load(page, point.caret);
         }
-        self.restore_scroll(point.scroll);
+        self.restore_scroll(point.place, point.scroll);
         if !point.query.is_empty() {
             self.rail.set_visible(true);
         }
@@ -688,23 +699,11 @@ impl Ui {
         Ok(())
     }
     pub fn jump(&self, pos: i32) {
-        let mut iter = self
+        let iter = self
             .text()
             .iter_at_offset(pos.clamp(0, self.text().char_count()));
         self.text().place_cursor(&iter);
-        self.edit.scroll_to_iter(&mut iter, 0.15, false, 0.0, 0.0);
-        if self.mode.get() == Mode::Read {
-            self.reader.scroll_to_iter(
-                &mut self
-                    .reader
-                    .buffer()
-                    .iter_at_offset(pos.clamp(0, self.reader.buffer().char_count())),
-                0.15,
-                false,
-                0.0,
-                0.0,
-            );
-        }
+        self.show_spot(pos, Aim::At(0.12));
         self.focus_document();
     }
     pub fn load(&self, page: Page, caret: i32) {

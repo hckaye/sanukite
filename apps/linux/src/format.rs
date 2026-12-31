@@ -122,7 +122,7 @@ impl Ui {
         let to = from + next.selected.chars().count() as i32;
         self.text().select_range(&at(to), &at(from));
         self.text().end_user_action();
-        self.edit.scroll_mark_onscreen(&self.text().get_insert());
+        self.hold(false, 0, Aim::Caret);
         self.edit.grab_focus();
         true
     }

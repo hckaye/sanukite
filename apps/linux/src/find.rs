@@ -321,9 +321,9 @@ impl Ui {
         } else {
             context.backward(&at)
         };
-        if let Some((mut a, b, _)) = found {
+        if let Some((a, b, _)) = found {
             self.text().select_range(&b, &a);
-            self.edit.scroll_to_iter(&mut a, 0.2, false, 0., 0.);
+            self.show_spot(a.offset(), Aim::Show(0.25));
             self.show_read_selection();
         }
         self.update_matches();

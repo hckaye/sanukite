@@ -1,0 +1,221 @@
+//! Keeps a line where it belongs on the page. GTK knows how high lines are only after it has laid
+//! them out, and the styles of a line come once it can be seen. So the place of a line is looked up
+//! again with every frame until it stays, instead of being computed once.
+use super::*;
+use std::time::{Duration, Instant};
+
+/// A line of the note and how far below the edge of the page it stands.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Spot {
+    line: i32,
+    below: f64,
+}
+
+impl Spot {
+    pub fn line(&self) -> i32 {
+        self.line
+    }
+    pub fn aim(&self) -> Aim {
+        Aim::Below(self.below)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Aim {
+    /// A part of the height of the page.
+    At(f64),
+    /// Where it is when it can be seen well, or else a part of the height of the page.
+    Show(f64),
+    /// This far below the edge.
+    Below(f64),
+    /// Wherever the caret is, with a little room around it.
+    Caret,
+}
+
+#[derive(Clone, Copy)]
+struct Hold {
+    line: i32,
+    aim: Aim,
+    frames: u32,
+    still: u32,
+}
+
+/// One for the editor and one for the reading view.
+#[derive(Default)]
+pub struct Holds {
+    held: [std::cell::Cell<Option<Hold>>; 2],
+    runs: [std::cell::Cell<bool>; 2],
+    key: std::cell::Cell<Option<Instant>>,
+}
+
+// Half a second without a change is enough, and four are the most.
+const STILL: u32 = 30;
+const FRAMES: u32 = 240;
+
+impl Ui {
+    fn page_view(&self, reading: bool) -> (gtk::TextView, &gtk::ScrolledWindow) {
+        if reading {
+            (self.reader.clone(), &self.read_pane)
+        } else {
+            (self.edit.clone().upcast(), &self.source_pane)
+        }
+    }
+
+    pub fn wire_scroll(&self) {
+        for reading in [false, true] {
+            let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+            wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let ui = self.clone();
+            wheel.connect_scroll(move |_, _, _| {
+                ui.release(reading);
+                glib::Propagation::Proceed
+            });
+            let (_, pane) = self.page_view(reading);
+            pane.add_controller(wheel);
+        }
+    }
+
+    /// The person scrolls, so the page is theirs.
+    fn release(&self, reading: bool) {
+        self.scrolling.held[usize::from(reading)].set(None);
+    }
+
+    pub fn release_all(&self) {
+        self.release(false);
+        self.release(true);
+    }
+    pub fn follows_caret(&self) -> bool {
+        let held = self.scrolling.held[0].get();
+        held.is_some_and(|h| matches!(h.aim, Aim::Caret | Aim::At(_) | Aim::Show(_)))
+    }
+
+    /// Notes that a key was pressed. Only then the page follows the caret, not after a click.
+    pub fn key_pressed(&self) {
+        self.scrolling.key.set(Some(Instant::now()));
+    }
+
+    /// The caret moved or the text changed.
+    pub fn follow_caret(&self) {
+        let recent = |key: Instant| key.elapsed() < Duration::from_secs(1);
+        if self.scrolling.key.get().is_some_and(recent) && !self.injecting.get() {
+            self.hold(false, 0, Aim::Caret);
+        }
+    }
+
+    fn line_below(&self, reading: bool, line: i32) -> Option<(f64, f64, f64)> {
+        let (view, _) = self.page_view(reading);
+        let area = view.visible_rect();
+        let buffer = view.buffer();
+        let at = buffer.iter_at_offset(line.clamp(0, buffer.char_count()));
+        let place = view.iter_location(&at);
+        (area.height() > 1).then(|| {
+            (
+                f64::from(place.y() - area.y()),
+                f64::from(place.height()),
+                f64::from(area.height()),
+            )
+        })
+    }
+
+    /// The line to come back to: the one with the caret when it can be seen, or else the top one.
+    pub fn spot(&self, reading: bool) -> Option<Spot> {
+        let (view, _) = self.page_view(reading);
+        if !view.is_mapped() {
+            return None;
+        }
+        let caret = self.text().cursor_position();
+        if let Some((below, height, page)) = self.line_below(reading, caret)
+            && !reading
+            && below >= 0.
+            && below + height <= page
+        {
+            return Some(Spot { line: caret, below });
+        }
+        let area = view.visible_rect();
+        let (mut top, _) = view.line_at_y(area.y());
+        // A line that is cut at the edge is not the one that is being read.
+        if view.iter_location(&top).y() < area.y() {
+            top.forward_line();
+        }
+        let line = top.offset();
+        let (below, ..) = self.line_below(reading, line)?;
+        Some(Spot { line, below })
+    }
+
+    pub fn go_to_spot(&self, reading: bool, place: Spot) {
+        self.hold(reading, place.line, Aim::Below(place.below));
+    }
+
+    pub fn hold(&self, reading: bool, line: i32, aim: Aim) {
+        let index = usize::from(reading);
+        let next = Hold {
+            line,
+            aim,
+            frames: 0,
+            still: 0,
+        };
+        self.scrolling.held[index].set(Some(next));
+        if self.scrolling.runs[index].replace(true) {
+            return;
+        }
+        let ui = self.clone();
+        let (view, _) = self.page_view(reading);
+        view.add_tick_callback(move |_, _| {
+            let next = ui.scrolling.held[index].get().and_then(|h| ui.steady(reading, h));
+            ui.scrolling.held[index].set(next);
+            ui.scrolling.runs[index].set(next.is_some());
+            next.map_or(glib::ControlFlow::Break, |_| glib::ControlFlow::Continue)
+        });
+    }
+
+    // One frame. None once the line stays where it should be.
+    fn steady(&self, reading: bool, mut hold: Hold) -> Option<Hold> {
+        hold.frames += 1;
+        if hold.frames > FRAMES || hold.still > STILL {
+            return None;
+        }
+        if matches!(hold.aim, Aim::Caret) {
+            hold.line = self.text().cursor_position();
+        }
+        let Some((below, height, page)) = self.line_below(reading, hold.line) else {
+            return Some(hold);
+        };
+        // Two lines above and below the caret.
+        let room = (height * 2.).min(60.).min(page / 4.);
+        let lowest = (page - height - room).max(0.);
+        let wanted = match hold.aim {
+            Aim::At(part) => page * part,
+            Aim::Below(below) => below,
+            Aim::Caret => below.clamp(room.min(lowest), lowest),
+            Aim::Show(part) => {
+                let seen = below >= room && below <= lowest;
+                let wanted = if seen { below } else { page * part };
+                hold.aim = Aim::Below(wanted);
+                wanted
+            }
+        };
+        let (_, pane) = self.page_view(reading);
+        let bar = pane.vadjustment();
+        let last = (bar.upper() - bar.page_size()).max(bar.lower());
+        let goal = (bar.value() + below - wanted).clamp(bar.lower(), last);
+        if (goal - bar.value()).abs() >= 1. {
+            // This also ends the animation of GTK, which goes to where the line was before.
+            bar.set_value(goal);
+            hold.still = 0;
+        } else {
+            hold.still += 1;
+        }
+        Some(hold)
+    }
+
+    /// Shows a place of the note in every view that is open.
+    pub fn show_spot(&self, line: i32, aim: Aim) {
+        let mode = self.mode.get();
+        if mode != Mode::Read {
+            self.hold(false, line, aim);
+        }
+        if mode.shows_reader() {
+            self.hold(true, line, aim);
+        }
+    }
+}

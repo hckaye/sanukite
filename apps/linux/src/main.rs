@@ -43,6 +43,7 @@ mod presentation;
 mod properties;
 mod reader;
 mod review;
+mod scroll;
 mod search;
 mod settings;
 mod sync_review;
@@ -54,6 +55,7 @@ mod workspace;
 use editor::*;
 use icons::*;
 use presentation::*;
+use scroll::{Aim, Spot};
 use workspace::*;
 
 const IBUS_MODE: &str = "IBUS_ENABLE_SYNC_MODE";

@@ -93,7 +93,10 @@ impl Ui {
         buffer.set_highlight_syntax(false);
         buffer.set_implicit_trailing_newline(false);
         let ui = self.clone();
-        buffer.connect_changed(move |_| ui.text_changed());
+        buffer.connect_changed(move |_| {
+            ui.text_changed();
+            ui.follow_caret();
+        });
         let ui = self.clone();
         buffer.connect_cursor_position_notify(move |_| {
             // The candidates belong to one place of the caret in the editor.
@@ -101,6 +104,7 @@ impl Ui {
             if moved == Some(true) {
                 ui.hide_suggestions();
             }
+            ui.follow_caret();
             ui.update_matches();
             if ui.text().has_selection() {
                 ui.count_soon();

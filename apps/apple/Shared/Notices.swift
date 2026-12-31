@@ -10,7 +10,7 @@ struct News: Identifiable {
 
 /// Hands a message to the screen reader, which does not look at the line where it appears.
 @MainActor func announce(_ text: String) {
-    AccessibilityNotification.Announcement(text).post()
+    AccessibilityNotification.Announcement(AttributedString(text)).post()
 }
 
 extension Desk {

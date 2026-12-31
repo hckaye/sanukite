@@ -31,6 +31,8 @@ class CommandList(data: JSONObject) {
         check(it.length() <= 100) { tr("Up to 100 items") }
     }.objects().map { Item(it.getString("title"), it.opt("description") as? String) }
 }
+/** A lost connection or a busy server. The next attempt can succeed without the user. */
+class TemporaryFailure(message: String) : IllegalStateException(message)
 class Unauthorized : Exception(tr("Check your credentials."))
 data class Hit(val path: String, val snippet: String = "", val matchStart: Int = -1,
                val matchEnd: Int = -1, val matchText: String? = null) {
@@ -114,6 +116,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         input.forEach { (key, value) -> request.put(key, value) }
         val res = JSONObject(call(request.toString()))
         if (res.optString("code") == "unauthorized") throw Unauthorized()
+        if (res.optString("code") == "temporary") throw TemporaryFailure(res.optString("error"))
         check(res.optBoolean("ok")) { res.optString("error", tr("Couldn’t complete the operation.")) }
         return res.get("data")
     }

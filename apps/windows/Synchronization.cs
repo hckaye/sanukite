@@ -29,6 +29,7 @@ public sealed partial class Workspace
     private static string ReviewLabel => Tr("Review sync");
     private bool syncing, awaitingReview;
     private string? lastSyncError;
+    private bool retryHelps;
     private static readonly Dictionary<string,string> Providers = new()
     {
         ["Dropbox"] = "dropbox", ["GitHub"] = "github", ["OneDrive"] = "onedrive",
@@ -164,7 +165,7 @@ public sealed partial class Workspace
         if (decision == ContentDialogResult.Primary)
         {
             if (status.Review) { await ReviewConnection(); return; }
-            if (lastSyncError != null && session.Provider != null && vault.GetCredentials() is { } credentials &&
+            if (lastSyncError != null && !retryHelps && session.Provider != null && vault.GetCredentials() is { } credentials &&
                 await Confirm(Tr("Refresh credentials"), Label(Tr("Refresh saved credentials and try again?")), Tr("Update")))
             {
                 var owner = vault;
@@ -203,6 +204,7 @@ public sealed partial class Workspace
             awaitingReview = false;
             syncLabel = State.Text = Tr("Saved");
             lastSyncError = null;
+            ToolTipService.SetToolTip(State, null);
             prefs.Persist();
         }
     }
@@ -552,12 +554,14 @@ public sealed partial class Workspace
         catch (Exception ex)
         {
             lastSyncError = ex.Message;
-            syncLabel = Tr("Pending · Retrying");
+            retryHelps = ex is TemporaryException;
+            syncLabel = retryHelps ? Tr("Pending · Retrying") : Tr("Needs attention");
         }
         finally
         {
             syncing = false;
             if (!closed && !dirty) State.Text = syncLabel;
+            ToolTipService.SetToolTip(State, lastSyncError);
             if (!syncTimer.IsEnabled) ScheduleSync(lastSyncError == null ? 90000 : 30000);
         }
     }

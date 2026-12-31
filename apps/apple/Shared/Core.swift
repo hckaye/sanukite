@@ -320,6 +320,13 @@ struct Unauthorized: LocalizedError {
     var errorDescription: String? { tr("Check your sign-in details.") }
 }
 
+/// A lost connection or a busy server. The next attempt can succeed without the user.
+struct TemporaryFailure: LocalizedError {
+    let reason: String?
+    init(_ text: String?) { reason = text }
+    var errorDescription: String? { reason ?? tr("Operation failed.") }
+}
+
 struct Core {
     let root: URL
     let state: URL
@@ -390,6 +397,7 @@ struct Core {
             guard let response = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
             else { throw Failure(tr("Invalid response.")) }
             if response["code"] as? String == "unauthorized" { throw Unauthorized() }
+            if response["code"] as? String == "temporary" { throw TemporaryFailure(response["error"] as? String) }
             guard response["ok"] as? Bool == true, let data = response["data"]
             else { throw Failure(response["error"] as? String ?? tr("Operation failed.")) }
             return data

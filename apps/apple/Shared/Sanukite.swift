@@ -797,7 +797,10 @@ struct Connection: View {
     }
     var body: some View {
         Form {
-            Section(desk.core.name) { Text(tr(desk.connection)) }
+            Section(desk.core.name) {
+                Text(tr(desk.connection))
+                if desk.linked, let failure = desk.syncFailure { Text(failure).foregroundStyle(.secondary) }
+            }
             if desk.core.isScratch {
                 if desk.canReconnect { Button(tr("Reconnect Folder")) { desk.reconnect() } }
             } else if desk.core.external {

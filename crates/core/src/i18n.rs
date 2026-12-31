@@ -149,9 +149,8 @@ pub(crate) fn localize(error: anyhow::Error) -> anyhow::Error {
             }
             Server::Conflict(seq) => tr!("The server has a newer version ({0}).", seq),
             Server::Http(code) => tr!("Sync failed (HTTP {0}).", code),
-            Server::Connection => {
-                t("Cannot connect to Sanukite Server or verify its certificate.").to_owned()
-            }
+            Server::Connection => t("Cannot connect to Sanukite Server.").to_owned(),
+            Server::Certificate => t("The certificate of Sanukite Server cannot be verified. Check the address and pair again if the server was set up anew.").to_owned(),
             Server::TooLarge => t("Attachments cannot exceed 50 MiB.").to_owned(),
         }
     } else {

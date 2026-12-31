@@ -132,20 +132,34 @@ fn dispatch(r: &Value) -> Result<Value> {
     }
 }
 
+fn failure(error: &anyhow::Error) -> Option<&'static str> {
+    use sanukite_providers::Error as Provider;
+    use sanukite_transport::Error as Server;
+    let (unauthorized, temporary) = if let Some(error) = error.downcast_ref::<Server>() {
+        (matches!(error, Server::Unauthorized), error.temporary())
+    } else if let Some(error) = error.downcast_ref::<Provider>() {
+        (matches!(error, Provider::Unauthorized), error.temporary())
+    } else {
+        return None;
+    };
+    unauthorized
+        .then_some("unauthorized")
+        .or(temporary.then_some("temporary"))
+}
+/// Whether a later attempt can succeed by itself, as after a lost connection. Anything else
+/// needs the user, so a client must not call it a retry.
+pub fn temporary(error: &anyhow::Error) -> bool {
+    failure(error) == Some("temporary")
+}
+
 #[uniffi::export]
 pub fn call(request: String) -> String {
     match catch_unwind(|| -> Result<Value> { execute(&serde_json::from_str(&request)?) }) {
         Ok(Ok(data)) => json!({"ok":true,"data":data}),
         Ok(Err(error)) => {
             let mut reply = json!({"ok":false,"error":error.to_string()});
-            if matches!(
-                error.downcast_ref::<sanukite_transport::Error>(),
-                Some(sanukite_transport::Error::Unauthorized)
-            ) || matches!(
-                error.downcast_ref::<sanukite_providers::Error>(),
-                Some(sanukite_providers::Error::Unauthorized)
-            ) {
-                reply["code"] = json!("unauthorized");
+            if let Some(code) = failure(&error) {
+                reply["code"] = json!(code);
             }
             reply
         }
@@ -219,5 +233,40 @@ pub unsafe extern "C" fn sanukite_read_code(
     match text.ok().flatten().and_then(|text| CString::new(text).ok()) {
         Some(text) => text.into_raw(),
         None => std::ptr::null_mut(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sanukite_providers::Error as Provider;
+    use sanukite_transport::Error as Server;
+
+    #[test]
+    fn only_what_passes_by_itself_is_called_temporary() {
+        let code = |error: anyhow::Error| failure(&i18n::localize(error));
+        for error in [
+            Server::Connection,
+            Server::Conflict(3),
+            Server::Http(429),
+            Server::Http(502),
+        ] {
+            assert_eq!(code(error.into()), Some("temporary"));
+        }
+        for error in [Provider::Network, Provider::Retry(5), Provider::Http(500)] {
+            assert_eq!(code(error.into()), Some("temporary"));
+        }
+        assert_eq!(code(Server::Unauthorized.into()), Some("unauthorized"));
+        assert_eq!(code(Provider::Unauthorized.into()), Some("unauthorized"));
+        for error in [
+            Server::Certificate,
+            Server::Http(404),
+            Server::TooLarge,
+            Server::Protocol,
+        ] {
+            assert_eq!(code(error.into()), None);
+        }
+        assert_eq!(code(Provider::Manual.into()), None);
+        assert_eq!(code(anyhow::anyhow!("The disk is full.")), None);
     }
 }

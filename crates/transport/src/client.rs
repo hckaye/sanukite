@@ -18,8 +18,30 @@ pub struct Client {
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 
+// The peer answered, but with a certificate that this device does not accept. The HTTP client
+// wraps the error of rustls in several others.
+fn refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+        return matches!(tls, rustls::Error::InvalidCertificate(_));
+    }
+    // An I/O error does not name the error it carries as its source.
+    let carried = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(|error| error.get_ref());
+    match carried {
+        Some(inner) => refused(inner),
+        None => error.source().is_some_and(refused),
+    }
+}
+
 fn read<T: DeserializeOwned>(response: reqwest::Result<Response>, limit: usize) -> Result<T> {
-    let response = response.map_err(|_| Error::Connection)?;
+    let response = response.map_err(|error| {
+        if refused(&error) {
+            Error::Certificate
+        } else {
+            Error::Connection
+        }
+    })?;
     let status = response.status().as_u16();
     if status != 200 && status != 409 {
         return Err(match status {

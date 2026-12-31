@@ -440,6 +440,7 @@ public sealed partial class Workspace
         check(EmptyList.Visibility == Visibility.Visible && FirstSteps.Visibility == Visibility.Visible && EmptyText.Text.StartsWith("右側に"),
             "An empty vault says what to do and offers the first steps");
         await CheckVaults(folder, check);
+        await CheckSecondStart(check);
         await vault.Run("createFolder", new() { ["path"] = "資料" });
         var note = await vault.Save(new("文書.md", "- [x] 記録 🌸\n記録", ""));
         var other = await vault.Save(new("資料/下書き.md", "原文", ""));
@@ -574,6 +575,21 @@ public sealed partial class Workspace
         dialog.Hide();
         await making;
         check(vault.Root == Path.Combine(folder, "作業"), "The open vault stays");
+    }
+
+    private static async Task CheckSecondStart(Action<bool, string> check)
+    {
+        string name = "sanukite-smoke-" + Environment.ProcessId;
+        var heard = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Running.Claim(name);
+        check(first != null && Running.Claim(name) == null, "Only one process has the settings");
+        first!.Listen(folder => heard.TrySetResult(folder));
+        bool handed = false;
+        for (int i = 0; i < 10 && !handed; ++i) handed = await Running.HandOver(name, @"C:\資料 1");
+        check(handed && await heard.Task.WaitAsync(TimeSpan.FromSeconds(5)) == @"C:\資料 1", "A second start hands its folder to the first");
+        first.Dispose();
+        using var next = Running.Claim(name);
+        check(next != null, "The next start does not wait for an app that has closed");
     }
 
     private async Task CheckUndo(Action<bool, string> check)

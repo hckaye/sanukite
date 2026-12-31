@@ -40,6 +40,8 @@ public sealed partial class Workspace : UserControl
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int SetForegroundWindow(IntPtr hwnd);
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, in int value, int size);
 
@@ -452,6 +454,29 @@ public sealed partial class Workspace : UserControl
         UpdateTitle();
         Schedule(syntax, 5);
         Guard(UpdateBacklinks);
+        Running.First?.Listen(folder => DispatcherQueue.TryEnqueue(() => StartedAgain(folder)));
+    }
+
+    private string? startedWith;
+    // The app was started once more. It has one window, so that one comes to the front.
+    private void StartedAgain(string folder)
+    {
+        if (closed) return;
+        if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        window.Activate();
+        _ = SetForegroundWindow(WindowNative.GetWindowHandle(window));
+        static string Plain(string path) => Path.TrimEndingDirectorySeparator(path);
+        if (folder.Length == 0 || Plain(folder).Equals(Plain(vault.Root), StringComparison.OrdinalIgnoreCase)) return;
+        bool waiting = startedWith != null;
+        startedWith = folder;
+        if (!waiting) Guard(async () =>
+        {
+            // An open dialog and the work in progress go first.
+            while (!closed && (!ready || composing || sourceComposing || navigating || closing || dialogOpen || syncing || savingSettings))
+                await Task.Delay(100);
+            (string next, startedWith) = (startedWith!, null);
+            await Navigate(() => Switch(next));
+        });
     }
 
     // A new note has a provisional path until its first line names it. Its draft is found by this path.

@@ -11,6 +11,7 @@ public partial class App : Application
     public App()
     {
         _ = RuntimeReady;
+        if (!Workspace.IsSmoke && Running.HandsOver()) Environment.Exit(0);
         // Read the last note and prepare the native editor concurrently. No
         // filesystem enumeration or network activity belongs on this path.
         resume = Task.Run(Resume.Prepare);

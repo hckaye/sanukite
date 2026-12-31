@@ -72,6 +72,13 @@ struct VaultTree {
         (children[(path as NSString).deletingLastPathComponent] ?? []).contains { $0.path == path }
     }
 
+    /// Whether something has this path already. Many systems see no difference between A and a.
+    func takes(_ path: String) -> Bool {
+        (children[(path as NSString).deletingLastPathComponent] ?? []).contains {
+            $0.path.compare(path, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
     /// Whether a note has this name, or this path without its ending.
     func hasNote(named name: String) -> Bool {
         func same(_ text: String) -> Bool { text.compare(name, options: .caseInsensitive) == .orderedSame }

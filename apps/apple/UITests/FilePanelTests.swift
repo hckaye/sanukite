@@ -150,7 +150,7 @@ final class FilePanelTests: XCTestCase {
 
     /// Scrolls a list to one of its buttons. A sheet only creates the cells in view.
     private func reveal(_ button: XCUIElement, in list: XCUIElement) {
-        for _ in 0..<6 {
+        for _ in 0..<12 {
             if button.waitForExistence(timeout: 2) && button.isHittable { return }
             let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
             let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))

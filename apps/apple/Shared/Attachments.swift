@@ -183,7 +183,7 @@ struct AttachItems: View {
     let desk: Desk
     var body: some View {
         #if os(iOS)
-        Button { desk.chooseAttachment(.photos) } label: { Label(tr("Choose Photos…"), systemImage: "photo.on.rectangle") }
+        Button { desk.chooseAttachment(.photos) } label: { Label(tr("Add Photo…"), systemImage: "photo.on.rectangle") }
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             Button { desk.chooseAttachment(.camera) } label: { Label(tr("Take a Photo…"), systemImage: "camera") }
         }

@@ -18,6 +18,18 @@ struct Plugin: Identifiable, Codable {
     }
 }
 
+/// The plugins that a person allowed for this vault, and the way to allow another one.
+struct PluginPanel: View {
+    @ObservedObject var desk: Desk
+    let chooseFolder: (@escaping (Result<URL, Error>) -> Void) -> Void
+    @State private var plugins: [Plugin] = []
+    var body: some View {
+        Form { Extensions(desk: desk, session: desk.panelSession, plugins: $plugins, chooseFolder: chooseFolder) }
+            .formStyle(.grouped)
+            .onAppear { plugins = Plugin.installed(for: desk.core) }
+    }
+}
+
 struct Extensions: View {
     @ObservedObject var desk: Desk
     let session: UUID
@@ -26,9 +38,9 @@ struct Extensions: View {
     let chooseFolder: (@escaping (Result<URL, Error>) -> Void) -> Void
     @State private var working = false
     @State private var review: (plugin: Plugin, directory: URL)?
-    private var current: Bool { desk.panel == .commands && desk.panelSession == session }
+    private var current: Bool { desk.panel == .plugins && desk.panelSession == session }
     var body: some View {
-        Section(tr("Community Plugins")) {
+        Section {
             ForEach(plugins) { plugin in
                 Text(verbatim: plugin.id + "  " + plugin.version).font(.headline)
                 Text(plugin.access).font(.footnote).foregroundStyle(.muted)

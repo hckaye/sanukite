@@ -410,6 +410,11 @@ struct Editor: UIViewRepresentable {
             focus()
             view.findInteraction?.presentFindNavigator(showingReplace: replace)
         }
+        func findMatch(_ step: Int) {
+            // Without its bar there is nothing yet that could be looked for.
+            guard let search = view?.findInteraction, search.isFindNavigatorVisible else { find(replace: false); return }
+            if step > 0 { search.findNext() } else { search.findPrevious() }
+        }
         func decorate(force: Bool = true) {
             guard let view, view.markedTextRange == nil, document == desk.document,
                   force || desk.annotationsReady || desk.mode == .source else { return }

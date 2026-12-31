@@ -8,6 +8,7 @@ import UIKit
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
     case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties, pdf, shortcuts, assistant
+    case newVault, openTabs, mentions, plugins, about
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -36,6 +37,11 @@ enum Panel: String, Identifiable {
         case .pdf: return tr("Export as PDF…")
         case .shortcuts: return tr("Keyboard Shortcuts")
         case .assistant: return tr("AI Panel")
+        case .newVault: return tr("New Vault")
+        case .openTabs: return tr("All Open Tabs")
+        case .mentions: return tr("Unlinked Mentions")
+        case .plugins: return tr("Plugins")
+        case .about: return tr("About Sanukite")
         }
     }
 }
@@ -117,9 +123,8 @@ private struct VaultSnapshot {
     func redo()
     func focus()
     func find(replace: Bool)
-    #if os(macOS)
-    func findNext()
-    #endif
+    /// Goes to the next match for 1 and to the one before for -1.
+    func findMatch(_ step: Int)
     /// The line at a UTF-16 offset of the text, in the visible part of the editor.
     func line(at offset: Int) -> CGRect?
 }
@@ -157,8 +162,8 @@ private struct VaultSnapshot {
     }
     /// The panel of the system that is open for an attachment.
     @Published var attachWay: AttachWay?
-    /// The same, for when the sheet over the note has closed.
-    var pendingAttach: AttachWay?
+    /// What comes over the note as soon as the sheet over it has closed.
+    private var afterPanel: (@MainActor () -> Void)?
     /// The pointer rests on the news, perhaps on the way to its button.
     var newsHeld = false
     @Published private(set) var syncPhase = SyncPhase.checking
@@ -182,19 +187,27 @@ private struct VaultSnapshot {
                 if oldValue == .app { endSource() }
                 if oldValue == .sync { scanner = false }
                 if oldValue == .changes || oldValue == .preview { countWaiting() }
+                if oldValue == .changes { approvalsFirst = false }
                 // A preview belongs to the surface that opened it.
                 closeQuickLook()
             }
         }
     }
-    @Published var mode = Editing.live
+    /// The list of the changes opens on those that were approved.
+    private(set) var approvalsFirst = false
+    @Published var mode = Editing.live {
+        didSet { if mode != .read { written = mode } }
+    }
+    /// The view that the note was written in last, for the way back from the reading view.
+    private var written = Editing.live
     @Published var focusMode = false {
         didSet { if focusMode && panel == nil && !busy { editor?.focus() } }
     }
     @Published var splitPreview = false
     /// Whether the window has room beside and below the text. An iPhone, and a narrow window of an iPad, has none.
     @Published var wide = true
-    var pendingFind: Bool?
+    /// Counts up when the sidebar is to come or to go. The window has it, not the desk.
+    @Published private(set) var sidebarTurns = 0
     @Published var tabs: [String] = []
     @Published var pinned: Set<String> = []
     /// The tabs closed last, the latest at the end.
@@ -384,8 +397,43 @@ private struct VaultSnapshot {
     func returnFocus() {
         guard panel == nil, fileAction == nil, let last = focused else { return }
         focused = nil
-        if last == document, editable, pendingAttach == nil, pendingFind == nil { editor?.focus() }
+        if last == document, editable { editor?.focus() }
     }
+    /// Closes the sheet over the note first, because nothing else can open while it is there.
+    func overNote(_ next: @escaping @MainActor () -> Void) {
+        guard panel != nil else { next(); return }
+        leaveSource {
+            self.afterPanel = next
+            self.panel = nil
+        }
+    }
+    /// The sheet over the note is gone from the screen.
+    func panelClosed() {
+        if let next = afterPanel {
+            afterPanel = nil
+            next()
+            // Who is asked for a name gets the keyboard back after that.
+            if fileAction == nil { focused = nil }
+            return
+        }
+        returnFocus()
+        if assistant.waitingForSheet { configureAssistant() }
+    }
+    /// Asks for a new name or place of an entry, or for the name of a new one.
+    func ask(_ action: FileAction) {
+        guard ready, !busy, fileAction == nil else { return }
+        overNote { self.fileAction = action }
+    }
+    /// The open note as an entry of the list, or nil while it has no file.
+    var savedEntry: VaultEntry? { note.version.isEmpty ? nil : VaultEntry(path: note.path, kind: .note) }
+    func showApprovals() {
+        leaveSource {
+            self.approvalsFirst = true
+            self.panel = .changes
+        }
+    }
+    func turnSidebar() { sidebarTurns += 1 }
+    func toggleReading() { switchMode(mode == .read ? written : .read) }
     // Menu and hardware-keyboard commands. A key equivalent can arrive during
     // composition, so each one checks the live state of the editor first.
     func switchMode(_ next: Editing) {
@@ -398,12 +446,10 @@ private struct VaultSnapshot {
         splitPreview = focusMode || !splitPreview
         focusMode = false
     }
-    #if os(macOS)
-    func findNext() {
+    func findMatch(_ step: Int) {
         guard ready, !busy, panel == nil else { return }
-        editor?.findNext()
+        editor?.findMatch(step)
     }
-    #endif
     func find(replace: Bool = false) {
         editor?.capture()
         guard ready, !busy, !composing, panel == nil else { return }
@@ -1365,9 +1411,16 @@ private struct VaultSnapshot {
         if !proposals.isEmpty { panel = .changes }
         if !skipped.isEmpty { problem = tr("Links could not be updated in {0} notes.", skipped.count) }
     }
-    func rename(_ path: String) {
-        let name = path.lowercased().hasSuffix(".md") ? path : path + ".md"
-        apply(.rename(VaultEntry(path: note.path, kind: .note)), to: name)
+    /// Makes a copy beside the note and opens it. It gets a number where the name is taken.
+    func duplicate(_ entry: VaultEntry) {
+        let entry = VaultEntry(path: settled(entry.path), kind: .note), action = FileAction.duplicate(entry)
+        let stem = (entry.parent.isEmpty ? "" : entry.parent + "/") + action.suggestedName
+        var name = stem + ".md", number = 1
+        while tree.takes(name) {
+            name = "\(stem) \(number).md"
+            number += 1
+        }
+        apply(action, to: name)
     }
     func apply(_ action: FileAction, to name: String) {
         var leaving = false
@@ -1579,7 +1632,7 @@ private struct VaultSnapshot {
     #endif
     var canRunCommand: Bool { ready && !busy && !composing && selection.length > 0 }
     func command(plugin: String? = nil, action: String = "markdownList") {
-        guard panel == .commands, canRunCommand else { return }
+        guard panel == .commands || panel == .plugins, canRunCommand else { return }
         let session = panelSession, current = core, generation = revision, region = selection
         transition {
             @MainActor func selected() -> Bool {

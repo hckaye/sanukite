@@ -27,7 +27,7 @@ struct Library: View {
             }
             .padding(.horizontal)
             if desk.searchPosition.term.isEmpty {
-                browser
+                if desk.treeRows.isEmpty && !desk.indexing && desk.ready { EmptyVault(desk: desk) } else { browser }
             } else {
                 results
                 pagination
@@ -254,8 +254,8 @@ struct NotePicker: View {
         .overlay {
             if loading { ProgressView() }
             else if files.isEmpty {
-                Text(query.isEmpty ? (panel == .templates ? tr("No templates") : tr("No bookmarks")) : tr("No results"))
-                    .foregroundStyle(.secondary)
+                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one in the menu of a note.")) : tr("No results"))
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
             }
         }
         .searchable(text: $query, prompt: Text(tr("Search Notes")))

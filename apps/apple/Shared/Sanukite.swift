@@ -484,6 +484,7 @@ struct Outline: View {
     var body: some View {
         List {
             Section(tr("Outline")) {
+                if desk.structure.headings.isEmpty { hint(tr("The headings of this note appear here.")) }
                 ForEach(desk.structure.headings, id: \.start) { heading in
                     Button(heading.title) { desk.jump(heading.start) }
                 }
@@ -494,6 +495,9 @@ struct Outline: View {
                 }
             }
             Section(tr("Links")) {
+                if desk.structure.links.isEmpty && desk.structure.web.isEmpty {
+                    hint(tr("Links that you write in this note appear here."))
+                }
                 ForEach(Array(Set(desk.structure.links.map(\.target))).sorted(), id: \.self) { link in
                     Button(link) { desk.resolve(link) }
                 }
@@ -502,6 +506,7 @@ struct Outline: View {
                 }
             }
             Section(tr("Backlinks ({0})", desk.incoming.notes)) {
+                if desk.incoming.notes == 0 { hint(tr("Notes that link to this one appear here.")) }
                 ForEach(desk.incoming.byNote) { note in
                     Button(note.path) { desk.go(note.path) }
                     ForEach(note.sentences, id: \.matchStart) { sentence in
@@ -521,6 +526,7 @@ struct Outline: View {
             }
         }
     }
+    private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary) }
 }
 
 private struct NewLinkPrompt: ViewModifier {
@@ -633,15 +639,15 @@ struct Panels: View {
         case .sync: Connection(desk: desk).id(desk.syncID)
         case .vault:
             Form {
-                Section(tr("On This Device")) {
+                Section(tr("Vaults")) {
+                    VaultList(desk: desk)
                     Button(tr("Open Scratchpad")) { desk.openScratch() }
-                    ForEach(desk.localVaults, id: \.self) { name in
-                        Button(name) { desk.local(name) }
-                    }
+                }
+                Section(tr("New Vault")) {
                     TextField(tr("Vault Name"), text: $name)
                     Button(tr("Create")) { desk.local(name) }.disabled(name.isEmpty || desk.localVaults.contains(name))
                 }
-                Section(tr("Location")) {
+                Section(tr("Folder")) {
                     if desk.canReconnect {
                         Button(tr("Reconnect Folder")) { desk.reconnect() }
                     }
@@ -649,10 +655,12 @@ struct Panels: View {
                         Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
                     }
                     #if os(macOS)
-                    Button(tr("Open Local Folder")) { choose(.vault(osSync: false)) }
+                    Button(tr("Open Folder…")) { choose(.vault(osSync: false)) }
+                    Button(tr("Open a System-Synced Folder…")) { choose(.vault(osSync: true)) }
+                    #else
+                    Button(tr("Open Folder…")) { choose(.vault(osSync: true)) }
                     #endif
-                    Button(tr("Open Synced Folder")) { choose(.vault(osSync: true)) }
-                    Button(tr("Export Vault")) { choose(.export) }
+                    Button(tr("Export Vault…")) { choose(.export) }
                     Button(tr("HTML Apps and Sources")) { desk.listSources() }
                 }
                 Section(desk.core.name) {

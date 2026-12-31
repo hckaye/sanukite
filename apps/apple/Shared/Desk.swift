@@ -123,6 +123,7 @@ private struct VaultSnapshot {
     let cloud = Official()
     @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false)
     @Published var localVaults: [String] = []
+    @Published var knownFolders: [KnownFolder] = []
     @Published var note = Note(path: "", text: "", version: "")
     @Published var dirty = false
     @Published var busy = false
@@ -267,7 +268,7 @@ private struct VaultSnapshot {
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
     private var syncAgain = false
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let restore: @Sendable (Data, Bool) throws -> Core
     init(defaults: UserDefaults = .standard,
          restore: @escaping @Sendable (Data, Bool) throws -> Core = { try Core.restore($0, osSync: $1) }) {
@@ -308,15 +309,7 @@ private struct VaultSnapshot {
         if announce { problem = tr("The folder couldn’t be opened. Using the scratchpad.") }
         show(untitled(), keepPanel: panel != nil)
         refreshLibrary()
-        loadLocalVaults()
-    }
-    private func loadLocalVaults() {
-        Task {
-            localVaults = await Task.detached {
-                let known = (try? FileManager.default.contentsOfDirectory(atPath: Core.local.path)) ?? []
-                return known.filter { !$0.hasPrefix(".") }.sorted()
-            }.value
-        }
+        loadVaults()
     }
     func perform(_ body: @escaping @MainActor () async throws -> Void) {
         Task {
@@ -463,7 +456,7 @@ private struct VaultSnapshot {
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
         if previous == nil && !automatic && next.selectedFolder { panel = .library }
         refreshLibrary()
-        loadLocalVaults()
+        loadVaults(opened: bookmark)
         if syncPhase == .checking { restoreSync() }
     }
     func choose(_ url: URL, osSync: Bool) {
@@ -475,6 +468,9 @@ private struct VaultSnapshot {
             let osSync = self.defaults.object(forKey: "lastFolderOS") as? Bool ?? true
             try await self.open { [restore = self.restore] in try restore(data, osSync) }
         }
+    }
+    func openFolder(_ folder: KnownFolder) {
+        transition { try await self.open { [restore = self.restore] in try restore(folder.bookmark, folder.osSync) } }
     }
     func openScratch() {
         transition { try await self.open(.scratch) }
@@ -683,7 +679,17 @@ private struct VaultSnapshot {
             if !from.blank || fromSearch { self.stack.append(from) }
             if replaceTab && !self.tabs.contains(destination.path) { self.forget(from.position.path) }
             self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading)
+            if path == nil { await self.beginWriting() }
         }
+    }
+    /// A blank note takes text at once, whatever the last note was shown in.
+    private func beginWriting() async {
+        if mode == .read { mode = .live }
+        #if os(iOS)
+        busy = false
+        await Task.yield()
+        editor?.focus()
+        #endif
     }
     func back() {
         guard !stack.isEmpty else { present(.library); return }
@@ -1303,10 +1309,7 @@ private struct VaultSnapshot {
     func startNote() {
         transition {
             self.show(self.untitled())
-            if self.mode == .read { self.mode = .live }
-            self.busy = false
-            await Task.yield()
-            self.editor?.focus()
+            await self.beginWriting()
         }
     }
     /// Makes one note of everything that a share handed over. A share stays in the inbox until its

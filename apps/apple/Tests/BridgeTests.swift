@@ -956,6 +956,32 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAFolderLeavesTheListOfVaultsAndReturns() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let trip = KnownFolder(path: "/Files/旅", bookmark: Data([1]), osSync: true)
+        let work = KnownFolder(path: "/Files/仕事", bookmark: Data([2]), osSync: false)
+        defaults.set(try JSONEncoder().encode([trip, work]), forKey: Desk.foldersKey)
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: URL(fileURLWithPath: work.path), external: false, selected: true)
+        desk.loadVaults()
+        XCTAssertEqual(Set(desk.vaultChoices.compactMap { $0.folder?.path }), [trip.path, work.path])
+        let choices = desk.vaultChoices
+        let open = try XCTUnwrap(choices.first { $0.name == "仕事" }), other = try XCTUnwrap(choices.first { $0.name == "旅" })
+        XCTAssertTrue(desk.isOpen(open))
+        desk.removeFromList(open)
+        XCTAssertNil(desk.news)
+        desk.removeFromList(other)
+        XCTAssertEqual(desk.knownFolders, [work])
+        try XCTUnwrap(desk.news?.undo)()
+        XCTAssertEqual(Set(desk.knownFolders.map(\.path)), [trip.path, work.path])
+        // Opening one again keeps a single line for it.
+        desk.loadVaults(opened: Data([3]))
+        XCTAssertEqual(desk.knownFolders.filter { $0.path == work.path }.map(\.bookmark), [Data([3])])
+    }
+
+    @MainActor
     func testADeletedNoteIsNotLookedForAtTheNextStart() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

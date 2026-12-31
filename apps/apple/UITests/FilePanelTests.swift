@@ -64,7 +64,7 @@ final class FilePanelTests: XCTestCase {
         launch()
         expect(app.buttons["同期フォルダ"], "the label of a folder of the system")
         tap(app.buttons["保管庫"], "the vault switcher")
-        tap(app.buttons["保管庫を書き出す"], "the button that exports the Vault")
+        tap(app.buttons["保管庫を書き出す…"], "the button that exports the Vault")
         browse(to: "Sanukite Export")
         tap(element(exactly(["Open", "開く"]), "the button that chooses the folder"), "the button Open")
         expect(app.staticTexts["フォルダを書き出しました。"], "the report of the export")
@@ -120,7 +120,7 @@ final class FilePanelTests: XCTestCase {
     /// Opens a folder in the place of the device as the Vault.
     private func choose(_ folder: String) {
         tap(app.buttons["保管庫"], "the vault switcher")
-        tap(app.buttons["同期フォルダを開く"], "the button that opens a folder")
+        tap(app.buttons["フォルダーを開く…"], "the button that opens a folder")
         browse(to: folder)
         tap(element(exactly(["Open", "開く"]), "the button that opens the folder"), "the button Open")
     }

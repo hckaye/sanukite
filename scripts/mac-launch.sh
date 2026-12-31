@@ -728,7 +728,7 @@ STAGE
 attempt 'Opening a chosen folder as a Vault, writing there, and exporting it to another folder' <<'STAGE'
 mkdir "$work/folder" "$work/exported"
 ui press AXButton '保管庫'
-await ui press AXButton 'ローカルフォルダを開く'
+await ui press AXButton 'フォルダーを開く…'
 choose "$work/folder"
 # A folder that no note of the app was opened in before opens on the list of its notes.
 await ui has AXTextField 'ノートを検索'
@@ -739,7 +739,7 @@ keys type '13 in the chosen folder'
 keys menu '保存'
 await saved '13 in the chosen folder' "$work/folder"
 ui press AXButton '保管庫'
-await ui press AXButton '保管庫を書き出す'
+await ui press AXButton '保管庫を書き出す…'
 choose "$work/exported"
 await saved '13 in the chosen folder' "$work/exported"
 await ui has AXStaticText 'フォルダを書き出しました。'

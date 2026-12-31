@@ -134,16 +134,16 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(entry.name, value))
         close()
     }
-    @Composable fun action(which: FileAction) {
+    @Composable fun action(which: FileAction, enabled: Boolean = true) {
         DropdownMenuItem(text = {
-            val color = if (which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
+            val color = if (enabled && which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
             Text(tr(which.label), color = color)
-        }, onClick = { close(); request(which) })
+        }, onClick = { close(); request(which) }, enabled = enabled)
     }
     DropdownMenu(expanded, onDismissRequest = close) {
         if (entry.folder) {
             action(FileAction.NOTE)
-            if (!d.external) action(FileAction.FOLDER)
+            action(FileAction.FOLDER, !d.external)
         } else {
             DropdownMenuItem(text = { Text(tr("Open")) }, onClick = { close(); open() })
             DropdownMenuItem(text = { Text(d.bookmarkAction(entry.path)) },
@@ -153,12 +153,13 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
                 onClick = { copy("[[./" + entry.path.dropLast(3) + "]]") })
         }
         DropdownMenuItem(text = { Text(tr("Copy path")) }, onClick = { copy(entry.path) })
-        if (!d.external) {
-            HorizontalDivider()
-            action(FileAction.RENAME)
-            action(FileAction.MOVE)
-            action(FileAction.DELETE)
-        }
+        HorizontalDivider()
+        action(FileAction.RENAME, !d.external)
+        action(FileAction.MOVE, !d.external)
+        action(FileAction.DELETE, !d.external)
+        if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
+            Modifier.widthIn(max = 260.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -264,7 +265,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     val reverse = d.preferences.reverse
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
-            Text(d.vaultName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+            Text(d.title(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
             Icon(Icons.Default.ArrowDropDown, tr("Vaults"))
         }
         Action(tr("New note"), Icons.Default.Edit) { request = root to FileAction.NOTE }

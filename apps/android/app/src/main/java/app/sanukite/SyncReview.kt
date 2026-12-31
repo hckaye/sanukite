@@ -128,7 +128,7 @@ class SyncDetails(data: JSONObject) {
                 Text(result.action)
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Volume(tr("Device · {0}", d.vaultName), result.localCount, result.localBytes)
+                        Volume(tr("Device · {0}", d.title()), result.localCount, result.localBytes)
                         Volume(tr("Destination"), result.remoteCount, result.remoteBytes)
                         if (d.provider == "official") Text(tr("Includes encrypted data and deletion records."),
                             style = MaterialTheme.typography.bodySmall)

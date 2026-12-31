@@ -415,6 +415,7 @@ public sealed partial class Workspace
         await CloseTab(moved);
         await ReopenTab();
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
+        await CheckLinks(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(6, 8);
@@ -465,6 +466,38 @@ public sealed partial class Workspace
         await DailyNote();
         check(current.Path == today && Source() == "今日の予定", "Opening today's note twice keeps the first entry");
         await CheckOrganization(check);
+    }
+
+    private async Task CheckLinks(Action<bool, string> check)
+    {
+        const string text = "🌸 [頁](https://example.com/a) と https://example.org/b\n- [ ] 切符\n\n| 表 |\n|--|\n| https://example.net/c |\n";
+        var note = await vault.Save(new("リンク.md", text, ""));
+        await Open(note.Path);
+        await Until(async () => { await Render(); return parsed != null && parsedAt == serial; }, "Parse the note with addresses");
+        check(parsed!.Web.Select(w => text[w.Start..w.End]).SequenceEqual(["[頁](https://example.com/a)", "https://example.org/b", "https://example.net/c"]) &&
+            text[parsed.Tables[0].Rows[1][0].Start..parsed.Tables[0].Rows[1][0].End].Trim() == "https://example.net/c",
+            "The addresses of a note follow the text, also behind an emoji and in a table");
+        await LinkAt(text.IndexOf('頁'))!();
+        check(launched == "https://example.com/a" && LinkAt(0) == null && LinkAt(text.IndexOf('切')) == null, "A web link opens in the browser");
+        Editor.TextDocument.Selection.SetRange(text.IndexOf("org", StringComparison.Ordinal), text.IndexOf("org", StringComparison.Ordinal));
+        check(ActivateLine() && launched == "https://example.org/b", "Ctrl+Enter opens an address without Markdown");
+        launched = null;
+        await OpenWeb("file:///C:/Windows");
+        check(launched == null, "No other kind of address leaves the note");
+
+        string mode = prefs.Mode;
+        SelectMode("read");
+        await Until(async () => { await Render(); return previewDone.Serial == serial; }, "Reading view of the tasks");
+        var links = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines)
+            .OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().ToArray();
+        var box = links.Select(l => l.Inlines[0]).OfType<Microsoft.UI.Xaml.Documents.Run>().Single(run => run.Text == TaskMark("[ ]").Text);
+        check(links.Length == 3, "The reading view has the web links and the box of the task");
+        TickPreview(box, text.IndexOf("[ ]", StringComparison.Ordinal));
+        check(Snapshot() == text.Replace("[ ]", "[x]") && dirty && box.Text == TaskMark("[x]").Text && previewState.Serial == serial,
+            "A task can be ticked in the reading view, and the page stays as it is");
+        await Save();
+        check((await vault.Read(note.Path)).Text == text.Replace("[ ]", "[x]"), "The tick is saved");
+        SelectMode(mode);
     }
 
     private void CheckFormatting(string text, Action<bool, string> check)

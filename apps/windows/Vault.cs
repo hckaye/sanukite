@@ -38,13 +38,15 @@ internal record NoteEmbed(string Target, string Path, string Text, bool Truncate
 internal record Span(string Kind, int Start, int End);
 internal record Heading(string Title, int Level, int Start);
 internal record Link(string Target, int Start, int End);
+// An address of the web or of mail, for the browser or the mail program of the system.
+internal record WebLink(string Address, int Start, int End);
 internal record Part(int Start, int End);
-internal record Cell(string Text, string? Target);
+internal record Cell(string Text, string? Target, int Start, int End);
 internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
 internal record FormulaPicture(byte[] Png, double Width, double Height, double Depth, double Whole);
 // Alone: nothing else stands on its lines. Heading: the level of the heading around it, or 0.
 internal record Formula(int Start, int End, bool Display, bool Alone, int Heading, string Tex);
-internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math)
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math, WebLink[] Web)
 {
 
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
@@ -76,7 +78,14 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
         for (int i = 0; i < Hidden.Length; ++i)
             Hidden[i] = new(map.CharAt(Hidden[i].Start), map.CharAt(Hidden[i].End));
         for (int i = 0; i < Tables.Length; ++i)
+        {
             Tables[i] = Tables[i] with { Start = map.CharAt(Tables[i].Start), End = map.CharAt(Tables[i].End) };
+            foreach (var row in Tables[i].Rows)
+                for (int x = 0; x < row.Length; ++x)
+                    row[x] = row[x] with { Start = map.CharAt(row[x].Start), End = map.CharAt(row[x].End) };
+        }
+        for (int i = 0; i < Web.Length; ++i)
+            Web[i] = Web[i] with { Start = map.CharAt(Web[i].Start), End = map.CharAt(Web[i].End) };
         for (int i = 0; i < Math.Length; ++i)
             Math[i] = Math[i] with { Start = map.CharAt(Math[i].Start), End = map.CharAt(Math[i].End) };
         return this with { Spans = ordered.Where(Inline).ToArray(), Layout = ordered };

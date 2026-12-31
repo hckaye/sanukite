@@ -76,11 +76,7 @@ public sealed partial class Workspace : UserControl
         }
         Editor.TextChanging += (_, args) =>
         {
-            if (!args.IsContentChanging || injecting || !ready || current is null) return;
-            dirty = true;
-            editSnapshot = null;
-            ++serial;
-            if (!composing) AfterEditing();
+            if (args.IsContentChanging && !injecting && ready && current != null) Edited();
         };
         Editor.TextCompositionStarted += (_, _) =>
         {
@@ -625,6 +621,13 @@ public sealed partial class Workspace : UserControl
     // TextChanging invalidates this on each native change including Undo.
     // Save and delayed Markdown rendering can share a single immutable read.
     private string Snapshot() => dirty ? editSnapshot ??= Source() : current!.Text;
+    private void Edited()
+    {
+        dirty = true;
+        editSnapshot = null;
+        ++serial;
+        if (!composing) AfterEditing();
+    }
     private void AfterEditing()
     {
         if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Needs attention");

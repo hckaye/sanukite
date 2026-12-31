@@ -81,6 +81,7 @@ public sealed partial class Workspace
         new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
+        new("Toggle task   Ctrl+Enter", () => ActivateLine()),
         new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Live preview", () => SelectMode("live")),
         new("Split preview    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E,

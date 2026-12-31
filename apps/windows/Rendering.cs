@@ -583,12 +583,36 @@ public sealed partial class Workspace
 
     private void ToggleTask(int marker, long tick)
     {
-        if (composing || navigating || Editor.IsReadOnly || tick != serial || prefs.Mode == "read") return;
+        if (composing || navigating || Editor.IsReadOnly || tick != serial) return;
         var doc = Editor.TextDocument;
         doc.GetRange(marker, marker + 3).GetText(TextGetOptions.None, out string raw);
         if (raw is not ("[x]" or "[X]" or "[ ]")) return;
         doc.GetRange(marker + 1, marker + 2).SetText(TextSetOptions.None, raw == "[ ]" ? "x" : " ");
+        // The reading view hides the text control, which may then not tell that it changed.
+        if (tick == serial) Edited();
         FocusEditor();
+    }
+    // A box of the reading view changes in place. The text keeps its length, so the rest of the
+    // page still fits, and the page does not jump.
+    private void TickPreview(Run mark, int marker)
+    {
+        long tick = serial;
+        if (previewState.Serial != tick) return;
+        bool finished = previewDone == previewState;
+        ToggleTask(marker, tick);
+        if (tick == serial || !finished) return;
+        mark.Text = TaskMark(mark.Text == TaskMark("[ ]").Text ? "[x]" : "[ ]").Text;
+        previewDone = previewState = previewState with { Serial = serial };
+    }
+    private Hyperlink TaskBox(string raw, int marker)
+    {
+        var mark = TaskMark(raw);
+        var box = new Hyperlink { Foreground = Themed("JadeBrush"), UnderlineStyle = UnderlineStyle.None };
+        box.Inlines.Add(mark);
+        void Say() => AutomationProperties.SetName(box, mark.Text == TaskMark("[ ]").Text ? Tr("Task to do") : Tr("Task done"));
+        Say();
+        box.Click += (_, _) => { TickPreview(mark, marker); Say(); };
+        return box;
     }
 
     private static string LinkLabel(string raw) =>
@@ -691,7 +715,7 @@ public sealed partial class Workspace
         }
     }
 
-    private FrameworkElement TableView(Table table)
+    private FrameworkElement TableView(Table table, WebLink[] web)
     {
         var grid = new Grid { BorderBrush = Themed("RuleBrush"), BorderThickness = new(1, 1, 0, 0) };
         var wanted = new double[Math.Max(1, table.Align.Length)];
@@ -712,13 +736,9 @@ public sealed partial class Workspace
                         "center" => TextAlignment.Center, "right" => TextAlignment.Right, _ => TextAlignment.Left
                     }
                 };
-                if (cell.Target is { } target)
-                {
-                    var link = new Hyperlink { Foreground = Themed("JadeBrush") };
-                    link.Inlines.Add(new Run { Text = cell.Text.Trim() });
-                    link.Click += (_, _) => Guard(() => Follow(target));
-                    label.Inlines.Add(link);
-                }
+                if (cell.Target is { } target) label.Inlines.Add(LinkTo(cell.Text.Trim(), () => Follow(target), default));
+                else if (web.FirstOrDefault(w => w.Start >= cell.Start && w.End <= cell.End) is { } site)
+                    label.Inlines.Add(LinkTo(cell.Text.Trim(), () => OpenWeb(site.Address), default, site.Address));
                 else label.Text = cell.Text.Trim();
                 var box = new Border
                 {
@@ -741,7 +761,7 @@ public sealed partial class Workspace
         return area;
     }
 
-    private (long Serial, ElementTheme Theme, double Size) previewState;
+    private (long Serial, ElementTheme Theme, double Size) previewState, previewDone;
     private async Task DrawPreview(string text, Parsed doc)
     {
         var state = (serial, Shell.ActualTheme, Editor.FontSize);
@@ -769,6 +789,7 @@ public sealed partial class Workspace
         var images = new List<(string path, InlineUIContainer slot)>();
         var embeds = new List<(string target, Run body)>();
         var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
+        var web = doc.Web.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Address);
         var rich = new Paragraph();
         double margin = -1;
         void Begin(double left)
@@ -833,7 +854,7 @@ public sealed partial class Workspace
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
-                Place(new InlineUIContainer { Child = TableView(found) });
+                Place(new InlineUIContainer { Child = TableView(found, doc.Web) });
                 at = found.End;
                 continue;
             }
@@ -852,7 +873,7 @@ public sealed partial class Workspace
                 at = atom.End;
                 var raw = text[atom.Start..atom.End];
                 if (atom.Kind == "bullet") Write("•", look);
-                else if (atom.Kind == "task") Place(TaskMark(raw));
+                else if (atom.Kind == "task") Place(TaskBox(raw, text.IndexOf('[', atom.Start)));
                 else if (atom.Kind == "rule")
                 {
                     var rule = new Border { Height = 1, Background = Themed("RuleBrush"), Margin = new(0, 8, 0, 8) };
@@ -866,7 +887,13 @@ public sealed partial class Workspace
                     tag.Click += (_, _) => Find("tag:" + raw);
                     Place(tag);
                 }
-                else if (!links.TryGetValue(atom.Start, out var target)) Write(raw.StartsWith('!') ? raw : Shown(atom.Start, atom.End), look);
+                else if (!links.TryGetValue(atom.Start, out var target))
+                {
+                    // A picture of the web is never loaded. Its Markdown leads to it.
+                    string shown = raw.StartsWith('!') ? raw : Shown(atom.Start, atom.End);
+                    if (web.TryGetValue(atom.Start, out var address)) Place(LinkTo(shown, () => OpenWeb(address), look, address));
+                    else Write(shown, look);
+                }
                 else if (!raw.StartsWith('!')) Place(LinkTo(Shown(atom.Start, atom.End), () => Follow(target), look));
                 else
                 {
@@ -984,14 +1011,46 @@ public sealed partial class Workspace
                 slot.Child = link;
             }
         }
+        if (!Stale()) previewDone = state;
     }
 
-    private Hyperlink LinkTo(string label, Func<Task> open, Look look)
+    private Hyperlink LinkTo(string label, Func<Task> open, Look look, string? hint = null)
     {
         var link = new Hyperlink { Foreground = Themed("JadeBrush") };
         link.Inlines.Add(Styled(label, look with { Accent = true }));
         link.Click += (_, _) => Guard(open);
+        if (hint != null) ToolTipService.SetToolTip(link, hint);
         return link;
+    }
+
+    private string? launched;
+    // The core names only addresses of the web and of mail. They open after a click and are never
+    // loaded before.
+    private async Task OpenWeb(string address)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https" or "mailto")) return;
+        launched = address;
+        if (!IsSmoke && !await Launcher.LaunchUriAsync(url)) throw new IOException(Tr("Cannot open browser."));
+    }
+
+    // What a click or Ctrl+Enter at this place opens.
+    private Func<Task>? LinkAt(int at, bool behind = false)
+    {
+        bool Here(int start, int end) => start <= at && (at < end || behind && at == end);
+        if (parsed == null || parsedAt != serial) return null;
+        if (parsed.Links.FirstOrDefault(l => Here(l.Start, l.End)) is { } link) return () => Follow(link.Target);
+        return parsed.Web.FirstOrDefault(l => Here(l.Start, l.End)) is { } site ? () => OpenWeb(site.Address) : null;
+    }
+
+    // Follows the link at the caret, or ticks the task of its line.
+    private bool ActivateLine()
+    {
+        if (!CanEdit || parsedAt != serial || parsed == null) return false;
+        if (LinkAt(Editor.TextDocument.Selection.StartPosition, behind: true) is { } open) { Guard(open); return true; }
+        var (first, last) = SelectedLines();
+        if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is not { } task) return false;
+        ToggleTask(task.Start, serial);
+        return true;
     }
 
     // Formats handed to a Windows decoder for inline display. HEIC, AVIF and WebP need
@@ -1206,9 +1265,9 @@ public sealed partial class Workspace
             Find("tag:" + Snapshot()[tag.Start..tag.End]);
             return;
         }
-        if (parsed.Links.FirstOrDefault(link => link.Start <= at && at < link.End) is not { } target) return;
+        if (LinkAt(at) is not { } open) return;
         e.Handled = true;
-        Guard(() => Follow(target.Target));
+        Guard(open);
     }
     private void EditorKeys(object sender, KeyRoutedEventArgs e)
     {
@@ -1226,21 +1285,7 @@ public sealed partial class Workspace
             { Complete(selected.Insert); e.Handled = true; }
         }
         else if (EditKey(e.Key)) e.Handled = true;
-        else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control) && parsedAt == serial && parsed != null)
-        {
-            int pos = Editor.TextDocument.Selection.StartPosition;
-            if (parsed.Links.FirstOrDefault(l => l.Start <= pos && l.End >= pos) is { } link)
-            { e.Handled = true; Guard(() => Follow(link.Target)); }
-            else
-            {
-                var (first, last) = SelectedLines();
-                if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is { } task)
-                {
-                    e.Handled = true;
-                    ToggleTask(task.Start, serial);
-                }
-            }
-        }
+        else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control)) e.Handled = ActivateLine();
     }
 
     private static bool IsKeyDown(VirtualKey key) =>

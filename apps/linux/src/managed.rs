@@ -246,8 +246,9 @@ impl Ui {
             let mut step = self
                 .call("oidcDeviceBegin", json!({"settings":settings}))
                 .await?;
-            let texture = crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320)
-                .context(t("Cannot display QR code."))?;
+            let (texture, _) =
+                crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320, 1)
+                    .context(t("Cannot display QR code."))?;
             form.prepend(&named(
                 gtk::Picture::for_paintable(&texture),
                 t("Sign-in QR code"),

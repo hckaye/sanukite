@@ -22,7 +22,7 @@ pub(crate) fn note_title(name: &str) -> &str {
     }
 }
 
-fn wiki_link(path: &str) -> String {
+pub(crate) fn wiki_link(path: &str) -> String {
     format!("[[./{}]]", note_title(path))
 }
 
@@ -160,6 +160,7 @@ impl Ui {
 
     pub fn wire_explorer(&self, factory: &gtk::SignalListItemFactory) {
         self.wire_drag();
+        self.wire_attachments();
         factory.connect_setup(|_, item| {
             let row = gtk::Box::new(Horizontal, 5);
             let arrow = icon(Icon::Note);

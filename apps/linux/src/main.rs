@@ -17,6 +17,7 @@ use std::{
 
 mod agents;
 mod apps;
+mod attach;
 mod camera;
 mod canvas;
 mod commands;

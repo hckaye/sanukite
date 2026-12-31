@@ -1,5 +1,4 @@
 use super::*;
-use base64::Engine;
 
 const COMMANDS: &[(&str, &str, &str)] = &[
     ("new", "New note", "<Ctrl>n"),
@@ -793,28 +792,7 @@ impl Ui {
             "attach" if self.mode.get() == Mode::Read => {
                 self.inform(t("Switch to edit mode to attach a file."))
             }
-            "attach" => {
-                if let Some(file) = self.choose(false).await {
-                    let filename = file
-                        .file_name()
-                        .context(t("Missing file name."))?
-                        .to_string_lossy()
-                        .to_string();
-                    let body = gio::spawn_blocking(move || -> Result<String> {
-                        ensure!(
-                            file.metadata()?.len() <= 50 * 1024 * 1024,
-                            t("Files must be 50 MiB or smaller.")
-                        );
-                        Ok(base64::engine::general_purpose::STANDARD.encode(std::fs::read(file)?))
-                    })
-                    .await
-                    .map_err(|_| anyhow::anyhow!(t("Could not read the attachment.")))??;
-                    let dest = self.config.borrow().attachment_path(&path, &filename);
-                    self.call("attach", json!({"path":dest,"base64":body}))
-                        .await?;
-                    self.replace_selection(&format!("![[{dest}]]"));
-                }
-            }
+            "attach" => self.attach_chosen().await?,
             "recovery" => self.recovery().await?,
             "missing" => {
                 let paths: Vec<String> =

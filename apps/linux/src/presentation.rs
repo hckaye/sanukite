@@ -1389,7 +1389,7 @@ impl Ui {
             .collect();
         let images: Vec<_> = embeds
             .filter(|l| loader_for(&kind_of(&l.target)).is_some())
-            .take(8)
+            .take(60)
             .cloned()
             .collect();
         if images.is_empty() && notes.is_empty() {
@@ -1430,6 +1430,13 @@ impl Ui {
                     ui.size_note_previews();
                 }
             }
+            // The pane has no width before its first layout.
+            for _ in 0..40 {
+                if ui.reader.width() > 1 || stale() {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(16)).await;
+            }
             for image in images {
                 if stale() {
                     break;
@@ -1445,9 +1452,11 @@ impl Ui {
                 let Some(kind) = data["type"].as_str().and_then(loader_for) else {
                     continue;
                 };
-                let width = (ui.reader.width() - 72).clamp(180, 500);
-                let Ok(Some(texture)) =
-                    gio::spawn_blocking(move || thumbnail(data, kind, width)).await
+                let sides = ui.reader.left_margin() + ui.reader.right_margin();
+                let width = (ui.reader.width() - sides).clamp(180, 720);
+                let scale = ui.reader.scale_factor();
+                let Ok(Some((texture, size))) =
+                    gio::spawn_blocking(move || thumbnail(data, kind, width, scale)).await
                 else {
                     // Without the gdk-pixbuf loader for this format the Markdown stays,
                     // and a click on it opens the file in the OS viewer.
@@ -1456,7 +1465,8 @@ impl Ui {
                 if stale() {
                     break;
                 }
-                image.preview(&buffer, |at| buffer.insert_paintable(at, &texture));
+                let picture = canvas::Picture::new(texture, size);
+                image.preview(&buffer, |at| buffer.insert_paintable(at, &picture));
             }
             Ok(())
         });
@@ -1488,35 +1498,59 @@ fn loader_for(kind: &str) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn thumbnail(data: Value, kind: &str, width: i32) -> Option<gdk::Texture> {
+/// The picture, small enough for a pane of this width. On a screen that draws several dots for
+/// one it has as many more, so that it stays sharp.
+pub(crate) fn thumbnail(
+    data: Value,
+    kind: &str,
+    width: i32,
+    dots: i32,
+) -> Option<(gdk::Texture, (i32, i32))> {
+    // The photo of a phone has up to 200 million dots. The JPEG loader reads a small version of
+    // it. The others hold all of them at once.
+    let most = if kind == "jpeg" {
+        200_000_000
+    } else {
+        50_000_000
+    };
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data["base64"].as_str()?)
         .ok()?;
     let loader = PixbufLoader::with_type(kind).ok()?;
-    let permitted = Rc::new(Cell::new(false));
-    let flag = permitted.clone();
+    let shown = Rc::new(Cell::new(None));
+    let size = shown.clone();
     loader.connect_size_prepared(move |loader, w, h| {
-        if !(1..=8192).contains(&w)
-            || !(1..=8192).contains(&h)
-            || i64::from(w) * i64::from(h) > 16_000_000
-        {
+        if w < 1 || h < 1 || i64::from(w) * i64::from(h) > most {
             loader.set_size(1, 1);
             return;
         }
-        let scale = (width as f64 / w as f64).min(360.0 / h as f64).min(1.0);
-        loader.set_size(
-            ((w as f64 * scale) as i32).max(1),
-            ((h as f64 * scale) as i32).max(1),
-        );
-        flag.set(true);
+        let fit = (width as f64 / w as f64).min(480.0 / h as f64).min(1.0);
+        let at = |scale: f64| {
+            (
+                ((w as f64 * scale) as i32).max(1),
+                ((h as f64 * scale) as i32).max(1),
+            )
+        };
+        let (w, h) = at((fit * dots as f64).min(1.0));
+        loader.set_size(w, h);
+        size.set(Some(at(fit)));
     });
     let decoded = loader.write(&bytes);
     loader.close().ok()?;
     decoded.ok()?;
-    if !permitted.get() {
-        return None;
-    }
-    Some(gdk::Texture::for_pixbuf(&loader.pixbuf()?))
+    let (w, h) = shown.get()?;
+    let picture = loader.pixbuf()?;
+    // A phone notes how it was held, and leaves the turning to who shows the photo.
+    let upright = picture
+        .apply_embedded_orientation()
+        .unwrap_or(picture.clone());
+    let size = if upright.width() == picture.width() {
+        (w, h)
+    } else {
+        let fit = (480.0 / w as f64).min(1.0);
+        ((h as f64 * fit) as i32, (w as f64 * fit) as i32)
+    };
+    Some((gdk::Texture::for_pixbuf(&upright), size))
 }
 
 #[cfg(test)]

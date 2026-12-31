@@ -48,12 +48,54 @@ mod imp {
         }
     }
 
+    #[derive(Default)]
+    pub struct Picture {
+        pub texture: RefCell<Option<gdk::Texture>>,
+        pub size: Cell<(i32, i32)>,
+    }
+    #[glib::object_subclass]
+    impl ObjectSubclass for Picture {
+        const NAME: &'static str = "SanukitePicture";
+        type Type = super::Picture;
+        type Interfaces = (gdk::Paintable,);
+    }
+    impl ObjectImpl for Picture {}
+    impl PaintableImpl for Picture {
+        fn flags(&self) -> gdk::PaintableFlags {
+            gdk::PaintableFlags::STATIC_SIZE | gdk::PaintableFlags::STATIC_CONTENTS
+        }
+        fn intrinsic_width(&self) -> i32 {
+            self.size.get().0
+        }
+        fn intrinsic_height(&self) -> i32 {
+            self.size.get().1
+        }
+        fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
+            if let Some(texture) = &*self.texture.borrow() {
+                texture.snapshot(snapshot, width, height);
+            }
+        }
+    }
+
     fn paint(painter: &RefCell<Option<Painter>>, layer: gtk::TextViewLayer, to: &gtk::Snapshot) {
         if layer == gtk::TextViewLayer::BelowText
             && let Some(painter) = &*painter.borrow()
         {
             painter(to);
         }
+    }
+}
+
+glib::wrapper! {
+    /// A picture of a note with as many dots as the screen has at its size.
+    pub struct Picture(ObjectSubclass<imp::Picture>) @implements gdk::Paintable;
+}
+impl Picture {
+    pub fn new(texture: gdk::Texture, size: (i32, i32)) -> Self {
+        let picture: Self = glib::Object::new();
+        picture.imp().size.set(size);
+        picture.imp().texture.replace(Some(texture));
+        picture
     }
 }
 

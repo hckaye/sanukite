@@ -11,7 +11,7 @@ impl Vault {
     /// The destination must know of the deletion first. Without its copy here, the next sync
     /// could neither send the deletion nor tell it from a new note there.
     fn erasable(&self, path: &str) -> Result<()> {
-        ensure!(note_path(path), crate::t("Select a Markdown file."));
+        ensure!(allowed(path), crate::t("Invalid path."));
         ensure!(
             !self.locate(path, false)?.try_exists()?,
             crate::t("This note is in the folder. Delete it first.")

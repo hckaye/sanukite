@@ -34,6 +34,21 @@ pub fn rev(bytes: Option<&[u8]>) -> String {
 }
 pub use sanukite_transport::note_path;
 use sanukite_transport::{allowed, safe_component};
+/// A note stays a note, and an attachment keeps what kind of file it is.
+pub(crate) fn same_kind(path: &str, to: &str) -> Result<()> {
+    if note_path(path) || note_path(to) {
+        ensure!(
+            note_path(path) && note_path(to),
+            crate::t("Select a Markdown file.")
+        );
+        return Ok(());
+    }
+    ensure!(
+        allowed(path) && allowed(to) && extension(path) == extension(to),
+        crate::t("Select an attachment.")
+    );
+    Ok(())
+}
 fn check_entry(m: &fs::Metadata) -> Result<()> {
     ensure!(!m.is_symlink(), crate::t("Cannot open symbolic links."));
     #[cfg(windows)]
@@ -470,7 +485,7 @@ impl Vault {
     }
     // The location may be empty because of a rename or an external removal. Never
     // infer a deletion to send to peers, or write a file just by listing it.
-    fn missing_notes(&self) -> Result<Value> {
+    fn missing_notes(&self, attachments: bool) -> Result<Value> {
         let mut paths = self.db.prepare(
             "SELECT path FROM history
              UNION SELECT path FROM outbox WHERE body IS NOT NULL
@@ -480,7 +495,7 @@ impl Vault {
         let mut missing = vec![];
         for row in paths.query_map([], |row| row.get::<_, String>(0))? {
             let path = row?;
-            if note_path(&path)
+            if (attachments || note_path(&path))
                 && let Ok(file) = self.locate(&path, false)
                 && matches!(file.try_exists(), Ok(false))
             {
@@ -519,7 +534,7 @@ impl Vault {
         Ok(true)
     }
     fn missing_note(&self, path: &str, restore: Option<&str>) -> Result<Value> {
-        ensure!(note_path(path), crate::t("Select a Markdown file."));
+        ensure!(allowed(path), crate::t("Invalid path."));
         let _lock = self.lock()?;
         ensure!(
             !self.locate(path, false)?.try_exists()?,
@@ -538,7 +553,7 @@ impl Vault {
                 .context(crate::t("No local version available to restore."))?,
         };
         let version = hash(&bytes);
-        let text = text_of(&bytes)?;
+        let text = note_path(path).then(|| text_of(&bytes)).transpose()?;
         if let Some(expected) = restore {
             ensure!(version == expected, crate::t("Review the version again."));
             ensure!(
@@ -547,7 +562,7 @@ impl Vault {
             );
             self.commit(path, "", Some(&bytes), true)?;
         }
-        Ok(json!({"path":path,"version":version,"text":text}))
+        Ok(json!({"path":path,"version":version,"text":text,"size":bytes.len()}))
     }
     pub fn draft(&self, path: &str, version: &str, text: &str) -> Result<()> {
         ensure!(
@@ -767,7 +782,7 @@ impl Vault {
             }
             "checkName" => Ok(json!(self.name_problem(p()?, r["from"].as_str()))),
             "movedFrom" => Ok(json!(self.from)),
-            "missingNotes" => self.missing_notes(),
+            "missingNotes" => self.missing_notes(r["includeAttachments"] == true),
             "missingNote" => self.missing_note(p()?, None),
             "restoreMissing" => self.missing_note(p()?, Some(version()?)),
             "eraseWarning" => self.erase_warning(p()?),
@@ -808,10 +823,7 @@ impl Vault {
             }
             "rename" | "duplicate" => {
                 let to = field(r, "to")?;
-                ensure!(
-                    note_path(to) && note_path(p()?),
-                    crate::t("Select a Markdown file.")
-                );
+                same_kind(p()?, to)?;
                 let suggest = op == "rename" && r["suggestLinks"] == true;
                 let preview = if suggest {
                     self.index_ops("renamePreview", r)?
@@ -832,13 +844,19 @@ impl Vault {
                     t("Check drafts or sync conflicts first.")
                 );
                 self.commit(to, "", Some(&data), true)?;
+                let answer = |vault: &Self| -> Result<Value> {
+                    if note_path(to) {
+                        return vault.note(to);
+                    }
+                    Ok(json!({"path":to,"version":hash(&data)}))
+                };
                 if op == "duplicate" {
-                    return self.note(to);
+                    return answer(self);
                 }
                 self.commit(p()?, version()?, None, true)?;
                 self.move_history(p()?, to, version()?)?;
                 self.move_shortcuts(p()?, to)?;
-                let mut renamed = self.note(to)?;
+                let mut renamed = answer(self)?;
                 if suggest {
                     self.suggest_links(&mut renamed, preview)?;
                 }
@@ -877,7 +895,15 @@ impl Vault {
                     Some(plain) if !plain.starts_with("UNC\\") => plain,
                     _ => file,
                 };
-                Ok(json!({"path":path,"type":extension(&path),"size":meta.len(),"file":file}))
+                let mut found =
+                    json!({"path":path,"type":extension(&path),"size":meta.len(),"file":file});
+                // Reading all of a large file only for its version takes time.
+                if r["version"] == true {
+                    let small = meta.len() <= MAX_FILE as u64;
+                    let bytes = if small { self.bytes(&path)? } else { None };
+                    found["version"] = json!(bytes.as_deref().map(hash));
+                }
+                Ok(found)
             }
             "attachStaged" => {
                 let path = p()?;

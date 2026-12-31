@@ -166,21 +166,41 @@ impl Flow {
         let columns = table.align.len().max(1);
         let room = self.right() - left;
         let mut size = 9.5_f32;
-        let pieces = |text: &str, head: bool, link: bool, size: f32| {
+        let pieces = |cell: &markdown::Cell, head: bool, size: f32| -> Vec<Piece> {
             let style = Style {
                 size,
                 bold: head,
-                color: if link { ACCENT } else { INK },
                 ..body()
             };
-            [Piece::Text(text.trim().to_owned(), style)]
+            if cell.pieces.is_empty() {
+                return vec![Piece::Text(cell.text.trim().to_owned(), style)];
+            }
+            let piece = |piece: &markdown::Piece| {
+                let has = |look| piece.look.contains(&look);
+                let link = piece.target.is_some() || piece.web.is_some();
+                let style = Style {
+                    bold: head || has("strong"),
+                    italic: has("italic"),
+                    strike: has("strike"),
+                    mono: has("code"),
+                    shaded: has("code"),
+                    color: if link { ACCENT } else { INK },
+                    link: piece
+                        .web
+                        .as_ref()
+                        .map(|web| Rc::new(Target::Web(web.clone()))),
+                    ..style.clone()
+                };
+                Piece::Text(piece.text.clone(), style)
+            };
+            cell.pieces.iter().map(piece).collect()
         };
         let mut wanted = vec![0_f32; columns];
         for (y, row) in table.rows.iter().enumerate() {
             for (x, cell) in row.iter().enumerate().take(columns) {
                 let line = lines(
                     &mut self.book,
-                    &pieces(&cell.text, y == 0, false, size),
+                    &pieces(cell, y == 0, size),
                     f32::MAX,
                     f32::MAX,
                 );
@@ -206,7 +226,7 @@ impl Flow {
                 .iter()
                 .zip(&widths)
                 .map(|(cell, width)| {
-                    let text = pieces(&cell.text, y == 0, cell.target.is_some(), size);
+                    let text = pieces(cell, y == 0, size);
                     let room = (width - 2. * PAD).max(size);
                     lines(&mut flow.book, &text, room, room)
                 })

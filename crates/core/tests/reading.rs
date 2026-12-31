@@ -121,6 +121,23 @@ fn tables_have_cells_without_delimiters() {
     assert!(rows.iter().all(|r| r.len() == 3));
     assert_eq!(table["rows"][2][1]["target"], "b.md");
     assert_eq!(table["rows"][2][0]["target"], Value::Null);
+    assert_eq!(
+        table["rows"][1][1]["pieces"],
+        json!([{"text":"1","look":["code"]},{"text":" ","look":[]},{"text":"2","look":["strike"]}])
+    );
+    assert_eq!(
+        table["rows"][2][1]["pieces"],
+        json!([{"text":"表","look":[],"target":"b.md"}])
+    );
+    assert_eq!(table["rows"][2][0]["pieces"], Value::Null);
+    let web = parse("| [a](https://example.com) **b *c*** |\n|--|\n");
+    assert_eq!(
+        web["tables"][0]["rows"][0][0]["pieces"],
+        json!([
+            {"text":"a","look":[],"web":"https://example.com"}, {"text":" ","look":[]},
+            {"text":"b ","look":["strong"]}, {"text":"c","look":["strong","italic"]}
+        ])
+    );
     let (start, end) = (
         table["start"].as_u64().unwrap() as usize,
         table["end"].as_u64().unwrap() as usize,

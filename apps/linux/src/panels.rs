@@ -67,6 +67,17 @@ impl Ui {
             });
             self.panels.scrims[index].add_controller(click);
         }
+        // With Tab the keyboard comes into the list of notes at the open one.
+        let focus = gtk::EventControllerFocus::new();
+        let ui = self.clone();
+        focus.connect_enter(move |_| {
+            if ui.win.gets_focus_visible()
+                && let Some(path) = ui.selected_path()
+            {
+                ui.focus_entry(&path);
+            }
+        });
+        self.list.add_controller(focus);
         let keys = gtk::EventControllerKey::new();
         let ui = self.clone();
         keys.connect_key_pressed(move |_, key, _, state| {

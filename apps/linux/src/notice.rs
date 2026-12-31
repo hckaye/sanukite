@@ -37,7 +37,7 @@ impl Bar {
         let sign = icon(if problem { Icon::Warning } else { Icon::Info });
         let text = gtk::Label::builder()
             .xalign(0.0)
-            .hexpand(problem)
+            .hexpand(true)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .lines(3)

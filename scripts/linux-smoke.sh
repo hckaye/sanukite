@@ -653,12 +653,12 @@ sleep 2
 outside() { printf '# Far heading\n\nwritten outside again\n' | cmp -s - links/again.md; }
 outside
 printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fq 'typed during the other write'
-# With unsaved text, the command for drafts offers to keep the text at hand as another note.
+# The text at hand is the first of the drafts, and the button in the middle keeps it as another note.
 palette 下書き
-await focused '^未保存のノート$'
-sleep 1
+await focused '^下書きと履歴$'
+sleep 2
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
-xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+xdotool mousemove $((X + WIDTH - 190)) $((Y + HEIGHT - 21)) click 1
 # The new note has the text of the window: what the first write left and what was typed since.
 kept() {
     for file in links/*.md; do
@@ -1026,8 +1026,9 @@ accept
 await test ! -e editor/view.md
 await focused 'Sanukite$'
 sleep 1
+# News lies over the lower edge of the page, in the middle between the list and the right edge.
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
-xdotool mousemove $((X + WIDTH - 64)) $((Y + 58)) click 1
+xdotool mousemove $((X + (WIDTH + 246) / 2 + 45)) $((Y + HEIGHT - 71)) click 1
 await cmp -s before-view.md editor/view.md
 await focused '^view\.md .*Sanukite'
 echo 'Closing with text that cannot be saved keeps it as a draft'

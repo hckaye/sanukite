@@ -968,8 +968,12 @@ impl Ui {
             return Ok(());
         }
         let root = self.root();
-        let page: Option<Page> =
-            serde_json::from_value(self.call("readCurrent", json!({"path":path})).await?)?;
+        let page: Option<Page> = match self.call("readCurrent", json!({"path":path})).await {
+            Ok(found) => serde_json::from_value(found)?,
+            // The core has never kept a version of it. The folder still tells that it is gone.
+            Err(_) if self.lacks(&path).await => None,
+            Err(error) => return Err(error),
+        };
         if self.root() != root
             || self.page.borrow().path != path
             || self.page.borrow().version != version

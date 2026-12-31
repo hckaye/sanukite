@@ -114,26 +114,55 @@ class EditingTest {
         assertEquals("image/png" to null, contentType("image/png"))
     }
 
-    @Test fun proposalDiffShowsOnlyTheReplacedLines() {
-        val before = "# 題\n[[旧名]] を参照\n末尾\n"
-        val after = "# 題\n[[新名]] を参照\n末尾\n"
-        assertEquals("Changes from line 2\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(before, after))
-        assertEquals("Changes from line 1\n\n+ 追加\n", replacement("同じ", "追加\n同じ"))
-        assertEquals("Changes from line 2\n\n− 削除\n", replacement("同じ\n削除\n", "同じ\n"))
-        val long = replacement("a\n".repeat(5_000), "b\n".repeat(5_000), limit = 200)
-        assertTrue(long.endsWith("… (truncated)") && long.length < 260)
+    @Test fun aVersionIsNamedByItsStateAndItsFirstWords() {
+        val dates = java.text.SimpleDateFormat("yyyy", java.util.Locale.ROOT)
+        assertEquals("Until 2026", Version("旅.md", "", until = 1_780_000_000).title(dates))
+        assertEquals("Earlier version", Version("旅.md", "").title(dates))
+        assertEquals("Not saved · 旅", Version("記録/旅.md", "", draft = "id").title(dates))
+        assertEquals("# 旅", Version("旅.md", "---\ntags: [a]\n---\n\n# 旅\n本文").start)
+        assertEquals("---", Version("旅.md", "---\n続き").start)
+        assertEquals("", Version("旅.md", "\n \n").start)
     }
 
-    @Test fun listMarkersKeepIndentationResetTasksAndStopOnEmptyLines() {
-        assertEquals("  - [ ] ", listContinuation("  - [x] 予約"))
-        assertEquals("10) ", listContinuation("9) 記録"))
-        assertEquals("", listContinuation("  * [ ] "))
-        assertNull(listContinuation("not a list"))
-        assertEquals("> 朝\n> 昼\n", formatLines("朝\n昼\n", LineStyle.QUOTE))
-        assertEquals("朝\n昼", formatLines("> 朝\n> 昼", LineStyle.QUOTE))
-        assertEquals("1. 朝\n2. 昼", formatLines("- 朝\n- 昼", LineStyle.NUMBER))
-        assertEquals("  - [ ] 朝", formatLines("  1. 朝", LineStyle.TASK))
-        assertEquals("朝\n昼", formatLines("\t朝\n    昼", LineStyle.OUTDENT))
+    @Test fun aCommandGetsTheWholeLinesOfTheSelection() {
+        fun parts(text: String, from: Int, to: Int) = touchedLines(text, from, to)
+        assertEquals(3 to EditLines("- 朝", "", "食"), parts("前\n\n- 朝食\n後", 6, 6))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0, 0))
+        assertEquals(0 to EditLines("a", "b\nc", "d"), parts("ab\ncd\ne", 1, 4))
+        // Whole lines that are selected do not take the one below with them.
+        assertEquals(0 to EditLines("", "ab\ncd", ""), parts("ab\ncd\ne", 0, 6))
+        assertEquals(6 to EditLines("", "", "e"), parts("ab\ncd\ne", 6, 6))
+    }
+
+    @Test fun enterAsksTheCoreOnlyInListsAndQuotes() {
+        for (line in listOf("- 牛乳", "  * a", "+ x", "9. 九", "\t10) x", "> 引用", "- ")) assertTrue(line, startsWithMarker(line))
+        for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
+    }
+
+    @Test fun wordsAndCharactersAreCountedWithoutMarksAndLineBreaks() {
+        assertEquals(0 to 0, countText(""))
+        assertEquals(3 to 15, countText("one, two\nthree 😀"))
+        assertEquals(1 to 3, countText("# a"))
+    }
+
+    @Test fun everyShortcutHasKeysOfItsOwn() {
+        val keys = Shortcut.entries.map { it.keys }
+        assertEquals(keys.distinct(), keys)
+        assertTrue(keys.none { "null" in it })
+        assertEquals("Ctrl+Alt+1", Shortcut.HEADING1.keys)
+        assertEquals("Ctrl+Shift+Tab", Shortcut.PREVIOUS_TAB.keys)
+        assertEquals("Alt+←", Shortcut.BACK.keys)
+        assertEquals("Shift+F3", Shortcut.PREVIOUS_MATCH.keys)
+        assertTrue(Shortcut.entries.none { "null" in it.keys })
+        val help = shortcutLines()
+        assertTrue("New note" to "Ctrl+N / Ctrl+T" in help)
+        assertEquals(help.size, help.map { it.first }.toSet().size)
+        val e = android.view.KeyEvent.KEYCODE_E
+        assertEquals(Shortcut.READING, Shortcut.of(e, ctrl = true, shift = false, alt = false))
+        assertNull(Shortcut.of(e, ctrl = false, shift = false, alt = false))
+        val equals = android.view.KeyEvent.KEYCODE_EQUALS
+        for (shift in listOf(true, false)) assertEquals(Shortcut.LARGER, Shortcut.of(equals, ctrl = true, shift = shift, alt = false))
+        for (entry in Shortcut.entries) assertEquals(entry, Shortcut.of(entry.code, entry.ctrl, entry.shift, entry.alt))
     }
 
     @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {
@@ -227,5 +256,17 @@ class SharedNoteTest {
         assertEquals("$stamp.pdf", sharedFileName("...pdf", "pdf", stamp))
         assertEquals("a-b- $stamp.gif", sharedFileName("a|b].gif", "gif", stamp))
         assertEquals(60, sharedFileName("長".repeat(90) + ".png", "png", "").substringBefore(' ').length)
+    }
+
+    @Test fun aPickedFileKeepsItsNameAndANumberedPictureGetsItsTime() {
+        val stamp = "2026-12-31 101112"
+        assertEquals("資料.pdf", attachmentName("資料.PDF", "pdf", stamp))
+        assertEquals("2026.pdf", attachmentName("2026.pdf", "pdf", stamp))
+        assertEquals("Picture $stamp.jpg", attachmentName("1000000033.jpg", "jpg", stamp))
+        assertEquals("Picture $stamp.png", attachmentName(null, "png", stamp))
+        assertEquals("File $stamp.mp3", attachmentName("..mp3", "mp3", stamp))
+        assertEquals("pdf", attachmentType("資料.PDF", null))
+        assertEquals("jpg", attachmentType("写真", "image/jpeg"))
+        assertEquals("heic", attachmentType(null, "image/heic"))
     }
 }

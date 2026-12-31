@@ -1,0 +1,167 @@
+import Accessibility
+import SwiftUI
+
+/// Something that happened and asks for nothing. It leaves by itself.
+struct News: Identifiable {
+    let id = UUID()
+    let text: String
+    let undo: (@MainActor () -> Void)?
+}
+
+/// Hands a message to the screen reader, which does not look at the line where it appears.
+@MainActor func announce(_ text: String) {
+    AccessibilityNotification.Announcement(AttributedString(text)).post()
+}
+
+extension Desk {
+    func inform(_ text: String, undo: (@MainActor () -> Void)? = nil) {
+        let item = News(text: text, undo: undo)
+        news = item
+        newsHeld = false
+        announce(text)
+        // Who hears the message needs longer to reach its button.
+        #if os(iOS)
+        let listening = UIAccessibility.isVoiceOverRunning
+        #else
+        let listening = NSWorkspace.shared.isVoiceOverEnabled
+        #endif
+        guard undo == nil || !listening else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(undo == nil ? 8 : 12))
+            while self?.newsHeld == true { try? await Task.sleep(for: .seconds(1)) }
+            if self?.news?.id == item.id { self?.news = nil }
+        }
+    }
+    /// Tells what was done, with a button that takes it back.
+    func offerUndo(_ text: String, _ body: @escaping @MainActor () async throws -> Void) {
+        let root = core.root
+        inform(text) { [weak self] in
+            guard let self, self.core.root == root else { return }
+            self.transition(body)
+        }
+    }
+}
+
+/// The folder of the vault gives no answer.
+struct Unresponsive: LocalizedError {
+    var errorDescription: String? { tr("This location isn’t responding.") }
+}
+
+/// Text that could not go into its file when the note was left.
+struct KeptText {
+    let title, reason: String
+    let inDrafts: Bool
+    let root: URL
+    @MainActor func tell(_ desk: Desk) {
+        desk.problem = inDrafts ? tr("“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.", title, reason)
+            : tr("“{0}” could not be saved ({1}). Your text is kept in the scratchpad.", title, reason)
+        desk.draftsWait = inDrafts && desk.core.root == root
+    }
+}
+
+#if os(macOS)
+/// Quitting waits a moment for text that is not saved yet, and never longer than that.
+@MainActor final class QuitDelegate: NSObject, NSApplicationDelegate {
+    static let desks = NSHashTable<Desk>.weakObjects()
+    private var answered = false
+    private func quit(_ app: NSApplication) {
+        guard !answered else { return }
+        answered = true
+        app.reply(toApplicationShouldTerminate: true)
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let open = Self.desks.allObjects.filter { $0.hasUnfinishedEdits }
+        guard !open.isEmpty else { return .terminateNow }
+        answered = false
+        Task {
+            for desk in open { await desk.keepBeforeClosing() }
+            self.quit(sender)
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            self.quit(sender)
+        }
+        return .terminateLater
+    }
+}
+#endif
+
+/// The line that says what happened: a problem until someone closes it, news for some seconds.
+struct Notices: View {
+    @ObservedObject var desk: Desk
+    var body: some View {
+        if let progress = desk.progress {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(progress).font(.callout)
+                Spacer()
+            }
+            .padding(.horizontal).padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.12))
+        }
+        if !desk.problem.isEmpty { Notice(desk: desk) }
+        if let news = desk.news {
+            HStack(spacing: 10) {
+                Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(news.text).font(.callout)
+                Spacer()
+                if let undo = news.undo {
+                    Button(tr("Undo")) {
+                        desk.news = nil
+                        undo()
+                    }.disabled(desk.busy)
+                }
+                Button { desk.news = nil } label: {
+                    Image(systemName: "xmark").frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("Dismiss This Message"))
+            }
+            .padding(.horizontal).padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.12))
+            .onHover { desk.newsHeld = $0 }
+        }
+    }
+}
+
+struct Notice: View {
+    @ObservedObject var desk: Desk
+    var body: some View {
+        // The buttons go below the words where both do not fit.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                words.frame(idealWidth: 280, maxWidth: .infinity, alignment: .leading)
+                buttons
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                words.frame(idealWidth: 100, maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 16) { buttons }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                words
+                buttons
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding().background(Color.orange.opacity(0.12))
+    }
+    private var words: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+            Text(desk.problem).font(.callout)
+        }
+    }
+    @ViewBuilder private var buttons: some View {
+        if desk.saveFailed && desk.dirty {
+            if !desk.note.version.isEmpty { Button(tr("Compare…")) { desk.history() } }
+            Button(tr("Save as Another Note")) { desk.recover(desk.source) }
+            if desk.core.selectedFolder { Button(tr("Save a Local Copy")) { desk.saveLocally() } }
+        } else if desk.draftsWait {
+            Button(tr("Review Drafts")) {
+                desk.problem = ""
+                desk.history()
+            }
+        }
+        Button(tr("Close")) { desk.problem = "" }
+    }
+}

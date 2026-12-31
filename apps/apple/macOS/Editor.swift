@@ -3,6 +3,63 @@ import AppKit
 
 private final class NoteTextView: NSTextView {
     var activate: ((Int, Bool) -> Bool)?
+    /// Makes the text larger or smaller by steps.
+    var resize: ((Int) -> Void)?
+    /// Takes files and pictures, at a place of the text or at the caret.
+    var receive: (([AttachmentSource], Int?) -> Void)?
+    private var travel: CGFloat = 0
+    // A view with a wheel of its own otherwise loses the smooth scrolling of the system.
+    override class var isCompatibleWithResponsiveScrolling: Bool { true }
+
+    // Command with the wheel and the gesture of two fingers change the size of the text.
+    override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
+            super.scrollWheel(with: event)
+            return
+        }
+        guard event.momentumPhase.isEmpty else { return }
+        step(event.scrollingDeltaY, by: event.hasPreciseScrollingDeltas ? 24 : 1)
+    }
+    override func magnify(with event: NSEvent) {
+        if event.phase == .began { travel = 0 }
+        step(event.magnification, by: 0.08)
+    }
+    // Plain text otherwise leaves Paste out for a picture, and writes the path of a dropped file.
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + (isEditable && receive != nil ? AttachmentSource.pasteTypes : [])
+    }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + (receive != nil ? AttachmentSource.pasteTypes : [])
+    }
+    override func paste(_ sender: Any?) {
+        let sources = isEditable && !hasMarkedText() ? AttachmentSource.from(.general) : []
+        if let receive, !sources.isEmpty { receive(sources, nil) } else { super.paste(sender) }
+    }
+    private func takes(_ drag: NSDraggingInfo) -> Bool {
+        isEditable && receive != nil && !hasMarkedText() && AttachmentSource.offered(by: drag.draggingPasteboard)
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(sender) ? .copy : super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(sender) ? .copy : super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        takes(sender) || super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let sources = takes(sender) ? AttachmentSource.from(sender.draggingPasteboard) : []
+        guard let receive, !sources.isEmpty else { return super.performDragOperation(sender) }
+        receive(sources, characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)))
+        return true
+    }
+    private func step(_ distance: CGFloat, by size: CGFloat) {
+        travel += distance
+        let steps = Int(travel / size)
+        guard steps != 0 else { return }
+        travel = 0
+        resize?(steps.signum())
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 1, let window, let text = textStorage?.mutableString {
@@ -34,6 +91,10 @@ struct Editor: NSViewRepresentable {
         editor.activate = { [weak coordinator = context.coordinator] index, command in
             coordinator?.activate(at: index, command: command) ?? false
         }
+        if !preview && reading == nil {
+            editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
+        }
+        editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
         editor.isRichText = false
         editor.isEditable = !preview && reading == nil
         editor.allowsUndo = !preview && reading == nil
@@ -47,6 +108,7 @@ struct Editor: NSViewRepresentable {
         editor.isHorizontallyResizable = false
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.drawsBackground = false
+        editor.updateDragTypeRegistration()
         editor.delegate = context.coordinator
         scroll.documentView = editor
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -159,28 +221,25 @@ struct Editor: NSViewRepresentable {
         // The keys of the open link candidates. Otherwise the text view handles them itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             guard !applying, document == desk.document, desk.editor === self, desk.editable,
-                  !textView.hasMarkedText() else { return false }
-            if commandSelector == #selector(NSStandardKeyBindingResponding.insertBacktab(_:)) {
-                desk.editLines(.outdent)
-                return true
-            }
+                  !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
             let caret = textView.selectedRange()
             switch commandSelector {
             case #selector(NSStandardKeyBindingResponding.moveDown(_:)): return desk.stepMatching(1, at: caret)
             case #selector(NSStandardKeyBindingResponding.moveUp(_:)): return desk.stepMatching(-1, at: caret)
-            case #selector(NSStandardKeyBindingResponding.insertNewline(_:)): return desk.completeChosen(at: caret)
+            case #selector(NSStandardKeyBindingResponding.insertNewline(_:)):
+                return desk.completeChosen(at: caret) || desk.format("enter", at: caret, in: text)
+            case #selector(NSStandardKeyBindingResponding.insertTab(_:)):
+                return desk.completeChosen(at: caret) || desk.format("indent", at: caret, in: text)
+            case #selector(NSStandardKeyBindingResponding.insertBacktab(_:)):
+                _ = desk.format("outdent", at: caret, in: text)
+                return true
             case #selector(NSStandardKeyBindingResponding.cancelOperation(_:)),
                  #selector(NSStandardKeyBindingResponding.complete(_:)):
                 guard desk.canChoose(at: caret) else { return false }
                 desk.dismissMatching()
                 return true
-            default: break
+            default: return false
             }
-            guard commandSelector == #selector(NSStandardKeyBindingResponding.insertTab(_:)) else { return false }
-            if desk.completeChosen(at: caret) { return true }
-            guard textView.selectedRange().length > 0 else { return false }
-            desk.editLines(.indent)
-            return true
         }
         @objc func scrolled(_ notification: Notification) {
             guard let view, !applying else { return }
@@ -259,30 +318,40 @@ struct Editor: NSViewRepresentable {
         func activate(at index: Int, command: Bool) -> Bool {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
                   desk.annotationsReady, !view.hasMarkedText() else { return false }
-            if preview || desk.mode == .read || command {
-                let parsed = reading?.markdown ?? desk.structure
-                if let storage = view.textStorage, let tag = parsed.tag(at: index, in: storage.mutableString) {
-                    desk.searchTag(tag)
-                    return true
-                }
-                guard let link = parsed.links.first(where: { $0.start <= index && index < $0.end })
-                else { return false }
-                desk.resolve(link.target)
-                return true
+            guard let text = view.textStorage?.mutableString else { return false }
+            let parsed = reading?.markdown ?? desk.structure
+            if preview || desk.mode != .source, parsed.taskAt(index, in: text) != nil {
+                return desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
             }
-            guard desk.mode == .live, view.isEditable, let storage = view.textStorage,
-                  let (range, value) = desk.structure.taskAt(index, in: storage.mutableString) else { return false }
-            let selection = view.selectedRange()
-            view.insertText(value, replacementRange: range)
-            view.setSelectedRange(selection)
-            capture()
+            guard preview || desk.mode == .read || command else { return false }
+            if let tag = parsed.tag(at: index, in: text) { desk.searchTag(tag) }
+            else if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) { desk.resolve(link.target) }
+            else if let link = parsed.webLink(at: index) { desk.open(link) }
+            else { return false }
             return true
         }
-        func find(replace: Bool) {
+        func tick(_ range: NSRange, _ value: String) -> Bool {
+            guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,
+                  !view.hasMarkedText(), NSMaxRange(range) <= storage.length else { return false }
+            let selection = view.selectedRange(), editable = view.isEditable
+            applying = true
+            if !editable { view.isEditable = true }
+            view.breakUndoCoalescing()
+            view.insertText(value, replacementRange: range)
+            view.breakUndoCoalescing()
+            view.setSelectedRange(selection)
+            if !editable { view.isEditable = false }
+            applying = false
+            desk.changed()
+            buffer.capture(desk, in: storage, marked: false)
+            return true
+        }
+        func find(replace: Bool) { search(replace ? .showReplaceInterface : .showFindInterface) }
+        func findNext() { search(.nextMatch) }
+        private func search(_ action: NSTextFinder.Action) {
             guard let view, !view.hasMarkedText() else { return }
             focus()
             let command = NSMenuItem()
-            let action: NSTextFinder.Action = replace ? .showReplaceInterface : .showFindInterface
             command.tag = Int(action.rawValue)
             NSApp.sendAction(NSSelectorFromString("performTextFinderAction:"), to: view, from: command)
         }
@@ -298,9 +367,9 @@ struct Editor: NSViewRepresentable {
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
                                                      reading: mode == .read, embeds: reading?.blocks ?? [],
-                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0) { [desk] in
-                desk.formulas.picture($0, size: $1, room: $2, core: desk.core)
-            }
+                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0,
+                                                     formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
+                                                     picture: { [desk] in desk.picture($0, room: $1) })
         }
     }
 }

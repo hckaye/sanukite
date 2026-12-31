@@ -1,2 +1,2 @@
-"NSCameraUsageDescription" = "Sanukite Server の招待 QR コードを読み取ります。";
+"NSCameraUsageDescription" = "Sanukite Server の招待 QR コードを読み取るときと、iPhone と iPad でノートに入れる写真を撮るときに使います。";
 "NSLocalNetworkUsageDescription" = "Sanukite Server とノートを同期します。";

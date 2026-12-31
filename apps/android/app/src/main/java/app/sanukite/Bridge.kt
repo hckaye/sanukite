@@ -74,10 +74,18 @@ data class NoteLink(val target: String, override val start: Int, override val en
 internal data class NoteEmbed(val link: NoteLink, val path: String, val text: String, val truncated: Boolean)
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
-                     val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList()) {
+                     val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
+                     val web: List<NoteLink> = emptyList()) {
     val styles = MarkIndex(spans)
     val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
+    val addresses = MarkIndex(web)
+    /** The box of the task in a line, as [taskAt] gives it. */
+    fun taskIn(text: CharSequence, start: Int, end: Int): Pair<Int, String>? {
+        var box = -1
+        styles.forEach(start, end) { if (box < 0 && it.kind == "task") box = it.end - 2 }
+        return if (box < 0) null else taskAt(text, box)
+    }
     fun taskAt(text: CharSequence, offset: Int): Pair<Int, String>? {
         val task = styles.at(offset) { it.kind == "task" } ?: return null
         val start = task.end - 3
@@ -90,6 +98,9 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
         }
     }
 }
+
+/** What may leave the note for the browser or the mail program. The core offers nothing else either. */
+fun webAddress(address: String) = address.substringBefore(':', "").lowercase() in setOf("http", "https", "mailto")
 
 fun JSONObject.note() = Note(getString("path"), getString("text"), getString("version"))
 fun JSONArray.objects() = List(length()) { getJSONObject(it) }
@@ -110,11 +121,15 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         directory
     }
 
-    fun run(op: String, vararg input: Pair<String, Any>): Any {
+    private fun request(op: String, vararg input: Pair<String, Any>): JSONObject {
         val request = JSONObject().put("op", op).put("stateDir", state.path).put("root", vault.path)
             .put("language", Messages.language)
         input.forEach { (key, value) -> request.put(key, value) }
-        val res = JSONObject(call(request.toString()))
+        return request
+    }
+    fun run(op: String, vararg input: Pair<String, Any>) = answer(request(op, *input).toString())
+    private fun answer(request: String): Any {
+        val res = JSONObject(call(request))
         if (res.optString("code") == "unauthorized") throw Unauthorized()
         if (res.optString("code") == "temporary") throw TemporaryFailure(res.optString("error"))
         check(res.optBoolean("ok")) { res.optString("error", tr("Couldn’t complete the operation.")) }
@@ -228,6 +243,12 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             check(saved.getString("version") == hash && saved.getString("path") == path)
         }
 
+    /** Keeps a new file and returns its path, with a number when the name is taken. */
+    fun attach(path: String, input: InputStream, length: Long = -1): String {
+        val head = request("attach", "path" to path, "number" to true).toString()
+        return (answer(withBase64(head, "base64", input, length, MAX_PICKED_ATTACHMENT)) as JSONObject).getString("path")
+    }
+
     fun parse(text: String, path: String): Structure {
         val parsed = obj("parse", "text" to text, "path" to path)
         val offsets = ByteOffsets(text)
@@ -237,6 +258,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val links = parsed.getJSONArray("links").objects().map {
             NoteLink(it.getString("target"), offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
+        val pages = parsed.getJSONArray("web").objects()
+        val web = pages.map { NoteLink(it.getString("address"), offsets[it.getInt("start")], offsets[it.getInt("end")]) }
         val headings = parsed.getJSONArray("headings").objects().map {
             it.getString("title") to offsets[it.getInt("start")]
         }
@@ -247,8 +270,10 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             val rows = table.getJSONArray("rows")
             NoteTable(offsets[table.getInt("start")], offsets[table.getInt("end")], table.getJSONArray("align").strings(),
                 List(rows.length()) { row ->
-                    rows.getJSONArray(row).objects().map {
-                        TableCell(it.getString("text"), if (it.isNull("target")) null else it.getString("target"))
+                    rows.getJSONArray(row).objects().map { cell ->
+                        val place = cell.getInt("start") until cell.getInt("end")
+                        TableCell(cell.getString("text"), if (cell.isNull("target")) null else cell.getString("target"),
+                            pages.firstOrNull { it.getInt("start") in place }?.getString("address"))
                     }
                 })
         }
@@ -257,7 +282,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
                 it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
         }
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links, tables), tables, math)
+            readingMarks(text, spans, hidden, links + web, tables), tables, math, web)
     }
 }
 

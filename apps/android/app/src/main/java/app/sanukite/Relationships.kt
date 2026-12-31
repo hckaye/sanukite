@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -68,7 +69,7 @@ internal class NoteGraph(val nodes: List<GraphNode>, val edges: List<Pair<Int, I
 @Composable
 internal fun PanelTitle(title: String, close: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Action(tr("Close"), Icons.Default.Close, close)
     }
 }
@@ -122,7 +123,7 @@ internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(sentence.name) }
                 append(sentence.tail)
             }, Modifier.fillMaxWidth().clickable { checked { d.go(path, mention = sentence.hit) } }
-                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp).heightIn(min = 32.dp),
+                .heightIn(min = 48.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
                 maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -169,7 +170,7 @@ internal fun ColumnScope.Tags(d: Desk) {
     PanelTitle(tr("Tags"), d::closePanel)
     SearchBox(tr("Search tags"), query) { query = it }
     IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
-        if (tags.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+        if (tags.isEmpty()) Hint(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No matches"))
         LazyColumn(Modifier.weight(1f)) {
             items(tags, key = { it.name }) { tag ->
                 Row(Modifier.fillMaxWidth().clickable { d.showNotes(false, "tag:#" + tag.name) }
@@ -194,7 +195,7 @@ internal fun GraphPanel(d: Desk) {
     Dialog(onDismissRequest = d::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-                PanelTitle(tr("Graph view"), d::closePanel)
+                PanelTitle(tr("Graph"), d::closePanel)
                 SearchBox(tr("Search notes"), query) { query = it }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(!local, { local = false }, label = { Text(tr("All notes")) })
@@ -205,7 +206,7 @@ internal fun GraphPanel(d: Desk) {
                         label = { Text(tr("Unlinked notes")) })
                     else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
                 }
-                if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+                Notices(d)
                 IndexResults(d, query, Triple(center, depth, orphans),
                     load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
                     if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
@@ -220,7 +221,7 @@ internal fun GraphPanel(d: Desk) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(tr("{0} notes · {1} links", graph.nodes.size, graph.edges.size),
                                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton({ list = !list }) { Text(if (list) tr("Graph view") else tr("List")) }
+                            TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                         }
                     }
                 }
@@ -249,7 +250,7 @@ private fun ColumnScope.GraphCanvas(graph: NoteGraph, current: String, open: (St
         graph.nodes.sortedWith(compareByDescending<GraphNode> { it.path == current }.thenByDescending { it.degree })
     }
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
-    val title = tr("Graph view")
+    val title = tr("Graph")
     Canvas(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(colors.surfaceContainerLow, MaterialTheme.shapes.medium)
         .semantics { contentDescription = title }.onSizeChanged { bounds = it }
         .pointerInput(graph, bounds) {

@@ -2,8 +2,11 @@ package app.sanukite
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.view.KeyEvent
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -33,9 +36,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 internal enum class FileAction(val label: String) {
-    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move to"), DELETE("Delete")
+    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move…"), DELETE("Delete")
 }
 
 @Composable
@@ -48,7 +52,7 @@ internal fun PathPicker(title: String, paths: List<String>, default: String, clo
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             SearchBox(if (notes) tr("Search notes") else tr("Search folders"), query) { query = it }
-            if (choices.isEmpty()) Text(if (notes) tr("No matches") else tr("No folders"), Modifier.padding(vertical = 16.dp))
+            if (choices.isEmpty()) Text(if (notes || paths.size > 1) tr("No matches") else tr("No folders"), Modifier.padding(vertical = 16.dp))
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
                 items(choices, key = { it }) { path ->
                     Item(path.ifEmpty { default }) { choose(path); close() }
@@ -126,18 +130,41 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
     } }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
 }
 
+private fun Context.copy(label: String, value: String) {
+    getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, value))
+}
+private fun linkTo(path: String) = "[[./" + path.dropLast(3) + "]]"
+
+/** A right click, the menu key and Shift+F10 open what a long press opens. */
+private fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent {
+    val event = it.nativeKeyEvent
+    if (event.action == KeyEvent.ACTION_DOWN && (event.keyCode == KeyEvent.KEYCODE_MENU ||
+            event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_F10)) {
+        open()
+        true
+    } else false
+}.pointerInput(key) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                event.changes.forEach { it.consume() }
+                open()
+            }
+        }
+    }
+}
+
 @Composable
 private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit, close: () -> Unit,
                      request: (FileAction) -> Unit) {
     val context = LocalContext.current
-    fun copy(value: String) {
-        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(entry.name, value))
-        close()
-    }
+    fun copy(value: String) { close(); context.copy(entry.name, value) }
     @Composable fun action(which: FileAction, enabled: Boolean = true) {
         DropdownMenuItem(text = {
             val color = if (enabled && which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
-            Text(tr(which.label), color = color)
+            // Three dots say that a dialog asks for more first.
+            Text(tr(if (which == FileAction.RENAME) "Rename…" else which.label), color = color)
         }, onClick = { close(); request(which) }, enabled = enabled)
     }
     DropdownMenu(expanded, onDismissRequest = close) {
@@ -151,7 +178,7 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
             action(FileAction.DUPLICATE)
             DropdownMenuItem(text = { Text(tr("Export as PDF…")) }, onClick = { close(); d.exportPdf(entry.path) })
             DropdownMenuItem(text = { Text(tr("Copy link")) },
-                onClick = { copy("[[./" + entry.path.dropLast(3) + "]]") })
+                onClick = { copy(linkTo(entry.path)) })
         }
         DropdownMenuItem(text = { Text(tr("Copy path")) }, onClick = { copy(entry.path) })
         HorizontalDivider()
@@ -179,25 +206,7 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
         .background(if (selected) color.primary.copy(alpha = .11f) else Color.Transparent, MaterialTheme.shapes.small)
         .heightIn(min = 48.dp).padding(start = (depth * 14).dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 48.dp)
-            .onPreviewKeyEvent {
-                val event = it.nativeKeyEvent
-                if (event.action == KeyEvent.ACTION_DOWN && (event.keyCode == KeyEvent.KEYCODE_MENU ||
-                        event.isShiftPressed && event.keyCode == KeyEvent.KEYCODE_F10)) {
-                    menu = true
-                    true
-                } else false
-            }
-            .pointerInput(entry.path) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                            event.changes.forEach { it.consume() }
-                            menu = true
-                        }
-                    }
-                }
-            }
+            .opensMenu(entry.path) { menu = true }
             .combinedClickable(onClick = click, onLongClickLabel = label, onLongClick = { menu = true })
             .semantics {
                 this.selected = selected
@@ -263,7 +272,6 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     }
     var request by remember(d.vaultName) { mutableStateOf<Pair<Entry, FileAction>?>(null) }
     val root = Entry("", folder = true)
-    val reverse = d.preferences.reverse
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
             Text(d.title(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
@@ -283,11 +291,13 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                     onClick = { expanded = false; d.panel = Panel.BOOKMARKS })
                 DropdownMenuItem(text = { Text(tr("Tags")) },
                     onClick = { expanded = false; d.showIndex(Panel.TAGS) })
-                DropdownMenuItem(text = { Text(tr("Graph view")) },
+                DropdownMenuItem(text = { Text(tr("Graph")) },
                     onClick = { expanded = false; d.showIndex(Panel.GRAPH) })
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text(if (reverse) tr("Sort A to Z") else tr("Sort Z to A")) },
-                    onClick = { expanded = false; d.preferences.descending(!reverse) })
+                for (order in SortOrder.entries) DropdownMenuItem(text = { Text(order.title) },
+                    onClick = { expanded = false; d.sortBy(order) },
+                    trailingIcon = { if (order == d.order) Icon(Icons.Default.Check, tr("Selected")) })
+                HorizontalDivider()
                 val collapse = d.collapsedFolders.isEmpty()
                 DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
                     onClick = { expanded = false; d.collapseAll(collapse) })
@@ -333,13 +343,12 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             Text(tr("No matches"), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
         }
     }
-    if (sheet && d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     val folders = d.folderPaths
     val collapsed = d.collapsedFolders
     val rows = if (searching) remember(hits) { hits.map { Entry(it.path, snippet = it.snippet) } }
     else key(d.vaultName) {
-        val library by produceState<Library?>(null, hits, folders, reverse) {
-            value = withContext(Dispatchers.Default) { Library(hits, folders, reverse) }
+        val library by produceState<Library?>(null, hits, folders) {
+            value = withContext(Dispatchers.Default) { Library(hits, folders) }
         }
         val visible by produceState<List<Entry>>(emptyList(), library, collapsed) {
             val current = library ?: return@produceState
@@ -374,6 +383,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             rows.getOrNull(selected)?.let(::choose)
         }
     }
+    if (!searching && d.emptyVault) EmptyVault(d)
     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list) {
         items(rows, key = { it.path }) { row ->
             EntryRow(d, row, searching, suggested = searching && rows.getOrNull(selected) == row,
@@ -398,12 +408,11 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     val rows = remember(paths, query) {
         if (paths.size <= 1 || query.isBlank()) paths else paths.filter { it.contains(query.trim(), ignoreCase = true) }
     }
-    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (rows.isEmpty()) Text(when {
         paths.isNotEmpty() -> tr("No matches")
-        template -> tr("No templates")
-        else -> tr("No bookmarks")
+        template -> tr("No templates yet. Notes in the folder “Templates” appear here.")
+        else -> tr("No bookmarks yet. Choose “Add bookmark” in the menu of a note.")
     })
     LazyColumn(Modifier.weight(1f)) {
         items(rows, key = { it }) { path ->
@@ -411,10 +420,51 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
             Item(entry.title, entry.parent) {
                 if (!template) d.go(path)
                 else d.insertTemplate(path) { text ->
-                    if (!editor.isAttachedToWindow || editor.composing) false
+                    if (!editor.isAttachedToWindow) false
                     else { editor.replace(text); true }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TabMenu(d: Desk, path: String, close: () -> Unit) {
+    val context = LocalContext.current
+    @Composable fun item(label: String, enabled: Boolean = true, run: () -> Unit) =
+        DropdownMenuItem(text = { Text(label) }, onClick = { close(); run() }, enabled = enabled)
+    DropdownMenu(true, onDismissRequest = close) {
+        item(tr("Close tab")) { d.closeTab(path) }
+        item(tr("Close other tabs"), d.tabs.any { it != path && it !in d.pinned }) { d.closeOtherTabs(path) }
+        item(tr("Reopen closed tab"), d.canReopen) { d.reopenTab() }
+        HorizontalDivider()
+        item(if (path in d.pinned) tr("Unpin tab") else tr("Pin tab")) { d.pinTab(path) }
+        item(tr("Copy link")) { context.copy(path, linkTo(path)) }
+        item(tr("Rename…"), !d.external) { d.asking = Entry(path) to FileAction.RENAME }
+    }
+}
+
+/** A mouse drags a tab to another place in its row. A finger scrolls the row and a long press opens the menu. */
+private fun Modifier.followsMouse(d: Desk, path: String, row: LazyListState) = pointerInput(path) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        if (down.type != PointerType.Mouse || !currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
+        var moving = false
+        while (true) {
+            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+            if (!moving && abs(change.position.x - down.position.x) > viewConfiguration.touchSlop) moving = true
+            // Whoever would take this for a click or a long press learns that it is neither.
+            if (moving) change.consume()
+            if (!change.pressed) break
+            val shown = row.layoutInfo.visibleItemsInfo
+            val own = shown.firstOrNull { it.key == path }
+            if (!moving || own == null) continue
+            // The place changes past the middle of a neighbour, so that a wide one does not jump back.
+            val x = own.offset + change.position.x
+            val next = shown.firstOrNull { it.index == own.index + 1 }
+            val last = shown.firstOrNull { it.index == own.index - 1 }
+            if (next != null && x > next.offset + next.size / 2) d.moveTab(path, next.index)
+            else if (last != null && x < last.offset + last.size / 2) d.moveTab(path, last.index)
         }
     }
 }
@@ -433,15 +483,17 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
             val color = MaterialTheme.colorScheme
             var menu by remember { mutableStateOf(false) }
             val pinned = path in d.pinned
-            Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp))
+            Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp).followsMouse(d, path, state))
                 .background(if (active) color.primary.copy(alpha = .12f) else Color.Transparent, MaterialTheme.shapes.small),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (pinned) Icon(painterResource(R.drawable.pin), tr("Pinned"),
                     Modifier.padding(start = 8.dp).size(16.dp), tint = color.primary)
-                Column(Modifier.weight(1f, fill = vertical).combinedClickable(
+                Column(Modifier.weight(1f, fill = vertical).opensMenu(path) { menu = true }.combinedClickable(
                     onLongClickLabel = tr("Options for {0}", path), onLongClick = { menu = true }, onClick = {
                     if (active) d.closePanel() else d.go(path)
-                }).semantics { selected = active }.padding(start = 12.dp, top = 12.dp, bottom = 12.dp)) {
+                }).semantics { selected = active }
+                    .heightIn(min = 48.dp).padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.Center) {
                     Text(path.substringAfterLast('/').dropLast(3), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (active) color.primary else color.onSurface, fontWeight = FontWeight.Medium)
                     if (vertical && '/' in path) Text(path.substringBeforeLast('/'),
@@ -449,16 +501,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
                 }
                 Box {
                     if (vertical) Action(tr("Options for {0}", path), Icons.Default.MoreVert) { menu = true }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem(text = { Text(if (pinned) tr("Unpin tab") else tr("Pin tab")) },
-                            onClick = { menu = false; d.pinTab(path) })
-                        if (tabs.any { it != path && it !in d.pinned }) {
-                            DropdownMenuItem(text = { Text(tr("Close other tabs")) },
-                                onClick = { menu = false; d.closeOtherTabs(path) })
-                        }
-                        if (d.canReopen) DropdownMenuItem(text = { Text(tr("Reopen closed tab")) },
-                            onClick = { menu = false; d.reopenTab() })
-                    }
+                    if (menu) TabMenu(d, path) { menu = false }
                 }
                 IconButton(onClick = { d.closeTab(path) }) {
                     Icon(Icons.Default.Close, tr("Close {0}", path), Modifier.size(18.dp))

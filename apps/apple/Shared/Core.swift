@@ -68,10 +68,12 @@ struct Version: Decodable, Identifiable {
     let until: Double?
     let compare: ConflictComparison?
 }
-/// What differs between the two versions of a conflict. The core words all of it.
+/// What differs between two versions. The core words all of it.
 struct ConflictComparison: Decodable {
     struct Row: Decodable { let kind, text: String }
-    let summary, legend: String
+    let summary: String
+    /// Which side has which mark. Only a conflict has one.
+    let legend: String?
     let rows: [Row]
 }
 struct KeptAll: Decodable {
@@ -217,12 +219,13 @@ struct Markdown: Decodable {
     var spans: [Span] = []
     var headings: [Heading] = []
     var links: [NoteLink] = []
+    var web: [WebLink] = []
     var tables: [NoteTable] = []
     var math: [NoteFormula] = []
     // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
     private struct Piece: Decodable { let start, end: Int }
-    private enum CodingKeys: String, CodingKey { case spans, headings, links, tables, math, hidden }
+    private enum CodingKeys: String, CodingKey { case spans, headings, links, web, tables, math, hidden }
     private var paintIndex: [Int: [Span]] = [:]
     private static let block = 2048
     // Keep TextKit edits close to the viewport on long notes, with a buffer
@@ -247,7 +250,7 @@ struct Markdown: Decodable {
     }
     // Decode byte offsets in one pass, even with nested spans and decomposed text.
     mutating func toUTF16(in source: String) {
-        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
+        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !web.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
         spans += hidden.map { Span(kind: "hidden", start: $0.start, end: $0.end) }
         hidden = []
         var mapping = [Int: Int]()
@@ -260,6 +263,7 @@ struct Markdown: Decodable {
         for span in spans { mapping[span.start] = -1; mapping[span.end] = -1 }
         for heading in headings { mapping[heading.start] = -1 }
         for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
+        for link in web { mapping[link.start] = -1; mapping[link.end] = -1 }
         var bytes = 0, units = 0
         for scalar in source.unicodeScalars {
             if units & 4095 == 0 && Task.isCancelled { return }
@@ -280,6 +284,10 @@ struct Markdown: Decodable {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
             return NoteLink(target: $0.target, start: a, end: b)
         }
+        web = web.compactMap {
+            guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
+            return WebLink(address: $0.address, start: a, end: b)
+        }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         buildPaintIndex(length: units)
@@ -296,6 +304,9 @@ struct Markdown: Decodable {
         for link in links {
             index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
         }
+        for link in web {
+            index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
+        }
     }
     func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
         guard window.length > 0 else { return }
@@ -309,6 +320,7 @@ struct Markdown: Decodable {
             for span in spans { draw(span) }
             if reading {
                 for link in links { draw(Span(kind: "underline", start: link.start, end: link.end)) }
+                for link in web { draw(Span(kind: "underline", start: link.start, end: link.end)) }
             }
             return
         }
@@ -415,7 +427,7 @@ struct Core {
     func followMove(_ defaults: UserDefaults) {
         guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
         for old in earlier where old != root.path {
-            for key in ["provider.", "destination.", "position."]
+            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned."]
             where defaults.object(forKey: key + root.path) == nil {
                 guard let value = defaults.object(forKey: key + old) else { continue }
                 defaults.set(value, forKey: key + root.path)
@@ -437,7 +449,7 @@ struct Core {
         }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite",
+        let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
                          "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }
         var request = fields

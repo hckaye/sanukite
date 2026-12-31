@@ -1,5 +1,7 @@
 package app.sanukite
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.graphics.fonts.SystemFonts
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -18,7 +21,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private const val DEFAULT_SIZE = 17
+internal const val DEFAULT_SIZE = 17
 private const val DEFAULT_SPACING = 15
 private val delays = listOf(250, 500, 1000, 2000, 5000)
 
@@ -54,8 +59,6 @@ class EditorPreferences(private val prefs: SharedPreferences) {
         private set
     var saveDelay by mutableIntStateOf(prefs.getInt("saveDelay", delays.first()).takeIf { it in delays } ?: delays.first())
         private set
-    var reverse by mutableStateOf(prefs.getBoolean("reverse", false))
-        private set
     var sidebar by mutableStateOf(prefs.getBoolean("sidebar", true))
         private set
     var outline by mutableStateOf(prefs.getBoolean("outline", false))
@@ -74,7 +77,6 @@ class EditorPreferences(private val prefs: SharedPreferences) {
     fun autoSave(value: Int) {
         if (value in delays) { saveDelay = value; prefs.edit().putInt("saveDelay", value).apply() }
     }
-    fun descending(value: Boolean) { reverse = value; prefs.edit().putBoolean("reverse", value).apply() }
     fun showSidebar(value: Boolean) { sidebar = value; prefs.edit().putBoolean("sidebar", value).apply() }
     fun showOutline(value: Boolean) { outline = value; prefs.edit().putBoolean("outline", value).apply() }
     fun defaultView(value: Mode) { view = value; prefs.edit().putString("view", value.name).apply() }
@@ -83,6 +85,16 @@ class EditorPreferences(private val prefs: SharedPreferences) {
         textSize(DEFAULT_SIZE)
         lineHeight(DEFAULT_SPACING)
     }
+}
+
+/** Android draws the first moment of a start by itself. It follows the theme of the app from Android 12 on. */
+internal fun startInTheme(context: Context, theme: String) {
+    if (Build.VERSION.SDK_INT < 31) return
+    context.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(when (theme) {
+        "light" -> UiModeManager.MODE_NIGHT_NO
+        "dark" -> UiModeManager.MODE_NIGHT_YES
+        else -> UiModeManager.MODE_NIGHT_AUTO
+    })
 }
 
 private class FontOption(val key: String, val name: String, val file: File? = null, val index: Int = 0) {
@@ -127,7 +139,7 @@ internal fun editorTypeface(key: String): Typeface {
 private fun Section(title: String) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Text(title, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
-        style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
+        style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp).semantics { heading() })
 }
 
 @Composable
@@ -195,68 +207,63 @@ private enum class NoteLocation(val label: String, val fallback: String) {
     TEMPLATES("Template folder", "Automatic")
 }
 
+/** Each change is kept at once. One that cannot be kept leaves what was there and says why. */
 @Composable
 private fun EditNoteOptions(d: Desk, close: () -> Unit) {
-    var original by remember { mutableStateOf<NoteOptions?>(null) }
-    var draft by remember { mutableStateOf(NoteOptions()) }
+    var options by remember { mutableStateOf<NoteOptions?>(null) }
     var location by remember { mutableStateOf<NoteLocation?>(null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(d.vaultName) {
-        try {
-            draft = d.noteOptions()
-            original = draft
-        } catch (cancel: CancellationException) { throw cancel }
+        try { options = d.noteOptions() }
+        catch (cancel: CancellationException) { throw cancel }
         catch (failure: Exception) { error = failure.forDisplay() }
     }
+    fun keep(next: NoteOptions) {
+        if (saving || next == options) return
+        saving = true
+        error = null
+        scope.launch {
+            try { options = d.noteOptions(next) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) { error = failure.forDisplay() }
+            finally { saving = false }
+        }
+    }
+    val now = options
     val pick = location
-    if (pick != null) {
+    if (pick != null && now != null) {
         val notes = pick == NoteLocation.INITIAL
         val choices = if (notes) d.notePaths else d.folderPaths
         PathPicker(tr(pick.label), listOf("") + choices, tr(pick.fallback), { location = null }, notes) { path ->
-            draft = when (pick) {
-                NoteLocation.DAILY -> draft.copy(dailyFolder = path)
-                NoteLocation.INITIAL -> draft.copy(dailyTemplate = path)
-                NoteLocation.TEMPLATES -> draft.copy(templateFolder = path)
-            }
-            error = null
+            keep(when (pick) {
+                NoteLocation.DAILY -> now.copy(dailyFolder = path)
+                NoteLocation.INITIAL -> now.copy(dailyTemplate = path)
+                NoteLocation.TEMPLATES -> now.copy(templateFolder = path)
+            })
         }
         return
     }
-    AlertDialog(onDismissRequest = { if (!saving) close() },
-        title = { Text(tr("Daily notes and templates")) }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (saving || original == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (original != null && !saving) {
-                    @Composable fun path(field: NoteLocation, value: String) {
-                        Setting(tr(field.label), value.ifEmpty { tr(field.fallback) }) { location = field }
-                    }
-                    path(NoteLocation.DAILY, draft.dailyFolder)
-                    Choice(tr("Date format"), draft.dateFormat,
-                        listOf("YYYY-MM-DD", "YYYYMMDD", "YYYY/MM/YYYY-MM-DD", "YYYY年MM月DD日").associateWith { it }) {
-                        draft = draft.copy(dateFormat = it)
-                    }
-                    path(NoteLocation.INITIAL, draft.dailyTemplate)
-                    path(NoteLocation.TEMPLATES, draft.templateFolder)
-                    if (draft != NoteOptions()) TextButton({ draft = NoteOptions(); error = null }) {
-                        Text(tr("Restore defaults"))
-                    }
+    AlertDialog(onDismissRequest = close, title = { Text(tr("Daily notes and templates")) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (saving || now == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (now != null) {
+                @Composable fun path(field: NoteLocation, value: String) {
+                    Setting(tr(field.label), value.ifEmpty { tr(field.fallback) }) { location = field }
                 }
+                path(NoteLocation.DAILY, now.dailyFolder)
+                Choice(tr("Date format"), now.dateFormat,
+                    listOf("YYYY-MM-DD", "YYYYMMDD", "YYYY/MM/YYYY-MM-DD", "YYYY年MM月DD日").associateWith { it }) {
+                    keep(now.copy(dateFormat = it))
+                }
+                path(NoteLocation.INITIAL, now.dailyTemplate)
+                path(NoteLocation.TEMPLATES, now.templateFolder)
+                if (now != NoteOptions()) TextButton({ keep(NoteOptions()) }, enabled = !saving) { Text(tr("Restore defaults")) }
             }
-        }, confirmButton = {
-            TextButton({
-                saving = true
-                error = null
-                scope.launch {
-                    try { d.noteOptions(draft); close() }
-                    catch (cancel: CancellationException) { throw cancel }
-                    catch (failure: Exception) { error = failure.forDisplay() }
-                    finally { saving = false }
-                }
-            }, enabled = original != null && original != draft && !saving) { Text(tr("Save")) }
-        }, dismissButton = { TextButton(onClick = close, enabled = !saving) { Text(tr("Cancel")) } })
+        }
+    }, confirmButton = { TextButton(onClick = close) { Text(tr("Close")) } })
 }
 
 private class Option(val name: String, val changed: Boolean, val reset: () -> Unit,
@@ -285,9 +292,11 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
     }
     fun toggle(title: String, enabled: Boolean, default: Boolean, change: (Boolean) -> Unit) {
         add("Editor", title, enabled != default, { change(default) }) { label ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // The whole line switches, and a screen reader says its name with its state.
+            Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = change)
+                .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f))
-                Switch(enabled, change, modifier = Modifier.semantics { contentDescription = label })
+                Switch(enabled, null)
             }
         }
     }
@@ -310,7 +319,10 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
         Stepper(it, prefs.spacing, 10..22, "%.1f".format(Messages.locale, prefs.spacing / 10f), prefs::lineHeight)
     }
     add("Editor", "Default view", prefs.view != Mode.LIVE, { prefs.defaultView(Mode.LIVE) }) { label ->
-        Choice(label, prefs.view.name, Mode.entries.associate { it.name to it.title }) { prefs.defaultView(Mode.valueOf(it)) }
+        Choice(label, prefs.view.name, Mode.entries.associate { it.name to it.title }) {
+            prefs.defaultView(Mode.valueOf(it))
+            d.mode = Mode.valueOf(it)
+        }
     }
     add("Editor", "Auto-save delay", prefs.saveDelay != delays.first(), { prefs.autoSave(delays.first()) }) { label ->
         Choice(label, prefs.saveDelay.toString(), delays.associate {
@@ -324,17 +336,21 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
         Choice(label, prefs.sameFolder.toString(),
             mapOf("false" to tr("Vault root"), "true" to tr("Current folder"))) { prefs.location(it.toBoolean()) }
     }
-    add("Files", "Sort by", prefs.reverse, { prefs.descending(false) }) { label ->
-        Choice(label, prefs.reverse.toString(),
-            mapOf("false" to tr("Sort A to Z"), "true" to tr("Sort Z to A"))) { prefs.descending(it.toBoolean()) }
+    add("Files", "Sort by", d.order != SortOrder.NAME, { d.sortBy(SortOrder.NAME) }) { label ->
+        Choice(label, d.order.name, SortOrder.entries.associate { it.name to it.title }) { d.sortBy(SortOrder.valueOf(it)) }
     }
     add("Files", "Daily notes and templates", aliases = NoteLocation.entries.map { it.label } + "Date format") {
         Item(it, d.title()) { noteOptions = true }
     }
-    add("Storage", "Vaults") { Item(it, d.title()) { d.panel = Panel.VAULT } }
-    add("Storage", "Sync") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
-    if (store.enabled || store.removed) add("Storage", "Remove ads") {
+    add("Save and sync", "Vaults") { Item(it, d.title()) { d.panel = Panel.VAULT } }
+    add("Save and sync", "Sync") { Item(it, tr(d.connection)) { d.panel = Panel.SYNC } }
+    if (store.enabled || store.removed) add("Save and sync", "Remove ads") {
         Item(it, if (store.removed) tr("Purchased") else null) { d.panel = Panel.AD }
+    }
+    add("Help", "Keyboard shortcuts") { Item(it) { d.panel = Panel.SHORTCUTS } }
+    add("Help", "Manual") { Item(it) { d.openManual() } }
+    add("Help", "About Sanukite", aliases = listOf("Licences of the parts")) {
+        Item(it, tr("Version {0}", BuildConfig.VERSION_NAME)) { d.panel = Panel.ABOUT }
     }
     for ((group, fields) in options) key(group) {
         Section(tr(group))
@@ -354,6 +370,4 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
         }
     }
     if (options.isEmpty()) Text(tr("No matches"))
-    if (needle.isEmpty()) Text("Sanukite " + BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

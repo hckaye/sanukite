@@ -362,7 +362,7 @@ struct OfficialView: View {
                             Text(verbatim: notice).font(.callout)
                         }
                         if let expiry = account.expires {
-                            Text(tr("Expires ") + Date(timeIntervalSince1970: expiry / 1000).formatted())
+                            Text(tr("Expires {0}", Date(timeIntervalSince1970: expiry / 1000).formatted()))
                         }
                         #if os(iOS)
                         if account.source == "apple" {
@@ -377,9 +377,9 @@ struct OfficialView: View {
                         Text(tr("3 vaults, 5 GB total, up to 30 days of history, no ads."))
                         #if os(iOS)
                         if let seller = config.seller, !seller.isEmpty {
-                            Text(seller + tr(" · Renews automatically. Cancel in the App Store. Data is deleted 30 days after expiry. Backups expire within the following 30 days."))
+                            Text(tr("{0} · Renews automatically. Cancel in the App Store. Data is deleted 30 days after expiry. Backups expire within the following 30 days.", seller))
                             ForEach(cloud.products, id: \.id) { product in
-                                Button(product.displayName + "　" + product.displayPrice) {
+                                Button(product.displayName + " · " + product.displayPrice) {
                                     Task { await cloud.buy(product, desk: desk) }
                                 }.disabled(cloud.preparing)
                             }
@@ -387,9 +387,9 @@ struct OfficialView: View {
                         #else
                         if let seller = config.seller, !seller.isEmpty,
                            let month = config.webMonthlyDisplay, let year = config.webAnnualDisplay {
-                            Text(seller + tr(" · Renews automatically. Cancel in Manage Subscription. Downloads remain available for 30 days after expiry. Backups expire within the following 30 days."))
-                            Button(tr("Monthly · ") + month) { hostedPage("month") }
-                            Button(tr("Annual · ") + year) { hostedPage("year") }
+                            Text(tr("{0} · Renews automatically. Cancel in Manage Subscription. Downloads remain available for 30 days after expiry. Backups expire within the following 30 days.", seller))
+                            Button(tr("Monthly · {0}", month)) { hostedPage("month") }
+                            Button(tr("Annual · {0}", year)) { hostedPage("year") }
                             Button(tr("Check Payment")) {
                                 desk.perform { cloud.account = try await cloud.access?.verifyCheckout(core: desk.core) }
                             }

@@ -87,13 +87,12 @@ fun ColumnScope.MissingNotes(d: Desk) {
         catch (e: Exception) { d.problem = e.forDisplay("Couldn’t load.") }
         finally { loading = false }
     }
-    Text(tr("Deleted and moved notes"), style = MaterialTheme.typography.titleLarge)
-    if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
+    Text(tr("Restore deleted notes"), style = MaterialTheme.typography.titleLarge)
     if (path == null) erased?.let { Text(it) }
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (path == null) {
-        if (names.isEmpty() && d.problem.isEmpty()) Text(tr("No notes to restore"))
+        if (names.isEmpty() && d.problem.isEmpty()) Hint(tr("No deleted notes. They stay here until you erase them for good."))
         LazyColumn(Modifier.weight(1f)) {
             items(names, key = { it }) { name ->
                 TextButton({ path = name }, Modifier.fillMaxWidth()) { Text(name) }

@@ -48,5 +48,14 @@ class OffsetTest {
         assertEquals(null, structure.taskAt(text, text.lastIndexOf('[')))
         assertEquals(null, structure.taskAt(text.replace("[ ]", "[a]"), start + 1))
         assertEquals(null, structure.taskAt(text.take(start + 1), start))
+        // A tap beside the box, or a key anywhere in the line, finds the same one.
+        val line = text.indexOf("- [ ]")
+        assertEquals(start + 1 to "x", structure.taskIn(text, line, text.indexOf('\n', line)))
+        assertEquals(null, structure.taskIn(text, 0, line))
+    }
+    @Test fun onlyWebAndMailAddressesLeaveTheNote() {
+        for (address in listOf("https://example.com/", "HTTP://example.com", "mailto:a@example.com")) assertEquals(true, webAddress(address))
+        for (address in listOf("file:///sdcard/a", "javascript:alert(1)", "intent:#Intent;end", "content://a/b", "example.com", ""))
+            assertEquals(false, webAddress(address))
     }
 }

@@ -39,7 +39,7 @@ struct GraphView: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Picker(tr("Graph View"), selection: $local) {
+                Picker(tr("Graph"), selection: $local) {
                     Text(tr("Vault")).tag(false)
                     Text(tr("Current Note")).tag(true)
                 }
@@ -56,7 +56,7 @@ struct GraphView: View {
                 }
                 .labelStyle(.iconOnly).fixedSize()
                 Button { listing.toggle() } label: {
-                    Label(listing ? tr("Graph View") : tr("List"), systemImage: listing ? "point.3.connected.trianglepath.dotted" : "list.bullet")
+                    Label(listing ? tr("Graph") : tr("List"), systemImage: listing ? "point.3.connected.trianglepath.dotted" : "list.bullet")
                 }
                 .labelStyle(.iconOnly)
             }

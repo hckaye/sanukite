@@ -141,7 +141,7 @@ fun HtmlApp(d: Desk) {
 fun Sources(d: Desk, item: @Composable (String, () -> Unit) -> Unit) {
     Text(tr("HTML apps and sources"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(vertical = 8.dp))
-    if (d.sources.isEmpty()) Text(tr("No source files"))
+    if (d.sources.isEmpty()) Hint(tr("No HTML, CSS, JavaScript or JSON files in this vault."))
     d.sources.forEach { path -> item(path) { d.openSource(path) } }
 }
 

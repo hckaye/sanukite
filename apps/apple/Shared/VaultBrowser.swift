@@ -27,7 +27,7 @@ struct Library: View {
             }
             .padding(.horizontal)
             if desk.searchPosition.term.isEmpty {
-                browser
+                if desk.treeRows.isEmpty && !desk.indexing && desk.ready { EmptyVault(desk: desk) } else { browser }
             } else {
                 results
                 pagination
@@ -107,6 +107,9 @@ struct Library: View {
         Button(Panel.tags.title) { desk.present(.tags) }
         Button(Panel.graph.title) { desk.present(.graph) }
         Divider()
+        Picker(tr("Sort By"), selection: Binding(get: { desk.sort }, set: { desk.sortList(by: $0) })) {
+            ForEach(VaultSort.allCases, id: \.self) { Text($0.title).tag($0) }
+        }.pickerStyle(.menu)
         Button(tr("Collapse All")) { desk.setFoldersCollapsed(true) }.disabled(desk.tree.folders.isEmpty)
         Button(tr("Expand All")) { desk.setFoldersCollapsed(false) }.disabled(desk.collapsed.isEmpty)
         Button(tr("Refresh")) { desk.refreshLibrary() }
@@ -254,8 +257,8 @@ struct NotePicker: View {
         .overlay {
             if loading { ProgressView() }
             else if files.isEmpty {
-                Text(query.isEmpty ? (panel == .templates ? tr("No templates") : tr("No bookmarks")) : tr("No results"))
-                    .foregroundStyle(.secondary)
+                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one in the menu of a note.")) : tr("No results"))
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
             }
         }
         .searchable(text: $query, prompt: Text(tr("Search Notes")))
@@ -290,7 +293,7 @@ private extension VaultEntry {
     }
 }
 
-private struct FileActionEditor: View {
+struct FileActionEditor: View {
     @ObservedObject var desk: Desk
     let action: FileAction
     @Environment(\.dismiss) private var dismiss

@@ -23,6 +23,15 @@ pub struct Document {
     pub folds: Vec<Fold>,
     /// Pictures, files and notes that stand in the text, in document order.
     pub embeds: Vec<Embed>,
+    /// Names of characters, such as `&amp;`, outside of code and tables, in document order.
+    pub entities: Vec<Entity>,
+}
+#[derive(Serialize)]
+pub struct Entity {
+    pub start: usize,
+    pub end: usize,
+    /// The characters that a reading view shows instead.
+    pub text: String,
 }
 #[derive(Serialize)]
 pub struct Embed {

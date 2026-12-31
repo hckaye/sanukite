@@ -113,6 +113,8 @@ pub(super) fn apart(text: &str, doc: &mut Document) {
     doc.tables.retain(|table| !inside(table.start, table.end));
     doc.math.retain(|math| !inside(math.start, math.end));
     doc.embeds.retain(|embed| !inside(embed.start, embed.end));
+    doc.entities
+        .retain(|entity| !inside(entity.start, entity.end));
     doc.folds.retain(|fold| !inside(fold.start, fold.end));
     for cell in doc.tables.iter_mut().flat_map(|t| &mut t.rows).flatten() {
         if found

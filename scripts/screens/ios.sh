@@ -33,7 +33,14 @@ for look in "$@"; do
         sh "$here/vault.sh" "$data/Library/Application Support/Sanukite/Vaults/研究ノート"
     fi
     TEST_RUNNER_SANUKITE_SCREENS="$out" TEST_RUNNER_SANUKITE_LOOK="$look" \
-        build -only-testing:SanukiteUITests/ScreensTests test-without-building | grep -vE '^\s+t = ' | tail -n 60 || failed=1
+        build -only-testing:SanukiteUITests/ScreensTests test-without-building > "$out/$kind-$look.log" 2>&1 &
+    tour=$!
+    # A step that hangs must not take the time of the other looks.
+    ( sleep 1200; echo "Stopped the look $look after 20 minutes"; kill "$tour" ) &
+    limit=$!
+    wait "$tour" || failed=1
+    kill "$limit" 2>/dev/null || true
+    grep -E '^(Step|No button|Test Case)|error:|EXECUTE' "$out/$kind-$look.log" || true
 done
 ls "$out"
 exit "$failed"

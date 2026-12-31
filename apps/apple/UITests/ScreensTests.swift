@@ -96,6 +96,7 @@ final class ScreensTests: XCTestCase {
     }
     private func pause(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
     private func picture(_ name: String) {
+        print("Step \(name) at \(Date())")
         pause(0.8)
         number += 1
         let kind = UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"

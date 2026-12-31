@@ -13,9 +13,11 @@ fn find(text: &str, doc: &Document) -> Vec<Range<usize>> {
         .chain(doc.math.iter().map(|m| m.start..m.end))
         .collect();
     taken.sort_by_key(|range| range.start);
+    let taken_ranges = taken.clone();
     let mut taken = taken.into_iter().peekable();
     let mut reach = 0;
     let mut open: Option<(usize, bool)> = None;
+    let html = markup(text, &taken_ranges);
     let mut found = vec![];
     for (at, _) in text.match_indices("%%") {
         while let Some(range) = taken.next_if(|range| range.start <= at) {
@@ -24,11 +26,41 @@ fn find(text: &str, doc: &Document) -> Vec<Range<usize>> {
         if at < reach {
             continue;
         }
+        if html.iter().any(|range: &Range<usize>| range.contains(&at)) {
+            continue;
+        }
         match open.take() {
             Some((start, block)) if block || super::layout::blank(&text[start..at]).is_none() => {
                 found.push(start..at + 2);
             }
             _ => open = Some((at, before(text, at).trim_matches(MARKS).is_empty())),
+        }
+    }
+    for range in html {
+        if !found
+            .iter()
+            .any(|c| c.start < range.end && range.start < c.end)
+        {
+            found.push(range);
+        }
+    }
+    found.sort_by_key(|range| range.start);
+    found
+}
+
+/// The comments of HTML, `<!-- like this -->`.
+fn markup(text: &str, taken: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut found = vec![];
+    let mut from = 0;
+    while let Some(at) = text[from..].find("<!--").map(|n| from + n) {
+        let Some(end) = text[at + 4..].find("-->").map(|n| at + 4 + n + 3) else {
+            break;
+        };
+        if taken.iter().any(|range| range.contains(&at)) {
+            from = at + 4;
+        } else {
+            found.push(at..end);
+            from = end;
         }
     }
     found
@@ -62,7 +94,7 @@ fn whole(text: &str, comment: &Range<usize>) -> Range<usize> {
 
 /// Tells the comments apart and takes everything out of the answer that stands in one.
 pub(super) fn apart(text: &str, doc: &mut Document) {
-    if !text.contains("%%") {
+    if !text.contains("%%") && !text.contains("<!--") {
         return;
     }
     let found = find(text, doc);
@@ -80,6 +112,7 @@ pub(super) fn apart(text: &str, doc: &mut Document) {
     doc.web.retain(|web| !inside(web.start, web.end));
     doc.tables.retain(|table| !inside(table.start, table.end));
     doc.math.retain(|math| !inside(math.start, math.end));
+    doc.embeds.retain(|embed| !inside(embed.start, embed.end));
     doc.folds.retain(|fold| !inside(fold.start, fold.end));
     for cell in doc.tables.iter_mut().flat_map(|t| &mut t.rows).flatten() {
         if found
@@ -114,10 +147,13 @@ pub(super) fn apart(text: &str, doc: &mut Document) {
 }
 
 fn without(words: &mut String) {
-    while let Some(start) = words.find("%%") {
-        let Some(end) = words[start + 2..].find("%%") else {
-            return;
-        };
-        words.replace_range(start..start + end + 4, "");
+    for (begin, close) in [("%%", "%%"), ("<!--", "-->")] {
+        while let Some(start) = words.find(begin) {
+            let inner = start + begin.len();
+            let Some(end) = words[inner..].find(close) else {
+                break;
+            };
+            words.replace_range(start..inner + end + close.len(), "");
+        }
     }
 }

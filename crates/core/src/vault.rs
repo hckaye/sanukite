@@ -91,7 +91,9 @@ pub(crate) struct Listing {
     pub unreadable: Vec<String>,
 }
 pub fn text_of(bytes: &[u8]) -> Result<String> {
-    let s = std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}');
+    let s = std::str::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!(crate::t("This file is not UTF-8 text.")))?
+        .trim_start_matches('\u{feff}');
     ensure!(!s.contains('\0'), crate::t("Binary data."));
     Ok(s.replace("\r\n", "\n").replace('\r', "\n"))
 }
@@ -577,6 +579,29 @@ impl Vault {
         self.db.execute("INSERT INTO drafts VALUES(?,?,?,?) ON CONFLICT(path,version) DO UPDATE SET body=excluded.body",params![id(),path,version,text])?;
         Ok(())
     }
+    /// Saves a text over a version that another program or device wrote meanwhile, when both
+    /// changed different lines of `base`. What the file held stays in the history.
+    fn save_merged(&self, path: &str, version: &str, base: &str, text: &str) -> Result<Value> {
+        ensure!(note_path(path), crate::t("Select a Markdown file."));
+        for _ in 0..3 {
+            let now = self.read_note(path, false)?;
+            let (theirs, found) = (field(&now, "text")?, field(&now, "version")?);
+            let merged = if found == version || theirs == base {
+                text.to_owned()
+            } else {
+                let Ok(merged) = diffy::merge(base, text, theirs) else {
+                    bail!(crate::t("The file changed. Compare the two versions."))
+                };
+                merged
+            };
+            match self.save(path, found, &merged) {
+                // Written once more in between.
+                Err(_) if self.bytes(path)?.is_some_and(|b| hash(&b) != found) => (),
+                saved => return saved,
+            }
+        }
+        bail!(crate::t("The file changed. Compare the two versions."))
+    }
     pub fn save(&self, path: &str, version: &str, text: &str) -> Result<Value> {
         ensure!(
             !text.contains('\0'),
@@ -792,6 +817,9 @@ impl Vault {
             "eraseWarning" => self.erase_warning(p()?),
             "eraseMissing" => self.erase_missing(p()?, version()?),
             "save" => self.save(p()?, version()?, field(r, "text")?),
+            "saveMerged" => {
+                self.save_merged(p()?, version()?, field(r, "base")?, field(r, "text")?)
+            }
             "saveNew" => self.save_new(p()?, field(r, "text")?, r["finished"] == true),
             "draft" => {
                 let _lock = self.lock()?;

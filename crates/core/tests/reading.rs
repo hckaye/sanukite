@@ -54,7 +54,7 @@ fn delimiters_are_left_out() {
     );
     assert_eq!(read("~~~\n閉じない\n"), "\n閉じない\n");
     assert_eq!(read("```\n```\n"), "\n\n");
-    assert_eq!(read("---\ntags: [a]\n---\n本文\n"), "\ntags: [a]\n\n本文\n");
+    assert_eq!(read("---\ntags: [a]\n---\n本文\n"), "\ntags: a\n\n本文\n");
 }
 
 #[test]
@@ -291,8 +291,35 @@ fn properties_have_names() {
     assert_eq!(spans(text, "properties").len(), 1);
     assert_eq!(
         read(text),
-        "\ntags: [海]\ndate: 2026-01-01T09:00\nlist:\n  - a: b\n# c: d\n\n本文: x\n"
+        "\ntags: 海\ndate: 2026-01-01T09:00\nlist:\n  - a: b\n# c: d\n\n本文: x\n"
     );
+    let text = "---\nup: \"[[企画|計画]]\"\nweb: https://example.com/a\nall: [\"a, b\", '[[海#潮]]', it's]\nmore:\n  - \"[[波]]\"\n# [[無視]]\n---\n";
+    assert_eq!(
+        read(text),
+        "\nup: 計画\nweb: https://example.com/a\nall: a, b, 海#潮, it's\nmore:\n  - 波\n# [[無視]]\n\n"
+    );
+    let doc = parse(text);
+    let targets: Vec<_> = doc["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["target"])
+        .collect();
+    assert_eq!(targets, ["企画", "海#潮", "波"]);
+    assert_eq!(doc["web"][0]["address"], "https://example.com/a");
+    assert_eq!(spans(text, "bullet"), ["-"]);
+}
+
+#[test]
+fn comments_of_html_are_comments_too() {
+    let text = "a <!-- b --> c\n\n<!--\n[[無い]]\n-->\n\n`<!-- d -->`\n";
+    let doc = parse(text);
+    assert_eq!(
+        spans(text, "comment"),
+        ["<!-- b -->", "<!--\n[[無い]]\n-->"]
+    );
+    assert_eq!(doc["links"], json!([]));
+    assert_eq!(doc["comments"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -340,8 +367,8 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
     let pieces = [
         "- ", "1. ", "> ", "  ", "\t", "\n", "\n\n", "#", " ", "**", "*", "~~", "`", "```", "|",
         "---", "|--|", "[[", "]]", "[^1]", "[^1]:", "[", "](a.md)", "![", "日本", "é", "🗻", "[ ]",
-        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x", "==",
-        "</b>", "<br>", "<b>", "</b>", "<br>", "%%", "> [!a]- ", "\n> ",
+        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "<!--", "-->", "$$", "[!note]",
+        "- x", "==", "</b>", "<br>", "<b>", "</b>", "<br>", "%%", "> [!a]- ", "\n> ",
     ];
     let mut seed = 7u64;
     for _ in 0..30_000 {

@@ -259,6 +259,7 @@
   "This AI service needs a computer. Choose the compatible API.": "この AI サービスはパソコンだけで使えます。互換 API を選んでください。",
   "This command is read-only.": "このコマンドは読み取り専用です。",
   "This file cannot be overwritten or merged. Choose Keep both.": "上書きや統合はできません。「両方を保持」を選択してください。",
+  "This file is not UTF-8 text.": "このファイルは UTF-8 の文章ではありません。",
   "This file is not part of the app.": "アプリの一覧にないファイルです。",
   "This note": "このノート",
   "This note is in the folder. Delete it first.": "このノートはフォルダーにあります。先に削除してください。",

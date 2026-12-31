@@ -226,3 +226,25 @@ fn a_renamed_note_keeps_its_versions_and_is_not_missing() {
         "The file is no longer in its folder."
     );
 }
+
+#[test]
+fn changes_to_different_lines_are_joined() {
+    let d = Device::new();
+    let base = "一\n二\n三\n四\n五\n";
+    let first = d.call(json!({"op":"save","path":"波.md","version":"","text":base}));
+    fs::write(d.root.join("波.md"), "一！\n二\n三\n四\n五\n").unwrap();
+    let saved = d.call(
+        json!({"op":"saveMerged","path":"波.md","version":first["version"],
+        "base":base,"text":"一\n二\n三\n四\n五\n六\n"}),
+    );
+    assert_eq!(saved["text"], "一！\n二\n三\n四\n五\n六\n");
+    let held = || fs::read_to_string(d.root.join("波.md")).unwrap();
+    assert_eq!(held(), "一！\n二\n三\n四\n五\n六\n");
+    fs::write(d.root.join("波.md"), "一？\n二\n三\n四\n五\n六\n").unwrap();
+    let clash = execute(
+        &json!({"op":"saveMerged","root":d.root,"stateDir":d.state,"path":"波.md",
+        "version":saved["version"],"base":saved["text"],"text":"一。\n二\n三\n四\n五\n六\n"}),
+    );
+    assert!(clash.is_err());
+    assert!(held().starts_with("一？"));
+}

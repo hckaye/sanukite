@@ -30,7 +30,7 @@ import java.io.IOException
 private const val PAGES = "https://github.com/hckaye/sanukite/blob/main/"
 private const val NOTICES = "THIRD-PARTY-NOTICES.txt"
 
-internal fun Desk.openManual() = openWeb(PAGES + "docs/mobile-build.md#android")
+internal fun Desk.openManual() = openWeb(PAGES + "docs/android.md")
 
 /** The keys of every command. Each line changes them, and tells when another command has them. */
 @Composable

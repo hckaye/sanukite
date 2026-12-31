@@ -213,10 +213,15 @@ class MainActivity : ComponentActivity() {
             Shortcut.READING -> desk.toggleReading()
             Shortcut.ACTIVATE -> if (!editor.hasFocus()) return false else editor.activate()
             Shortcut.SPLIT -> if (desk.wide) desk.mode = Mode.SPLIT else desk.news = Notice(tr("Not enough space for split view."))
-            Shortcut.FOCUS -> if (desk.wide) desk.focused = !desk.focused
+            Shortcut.FOCUS -> if (desk.wide) {
+                desk.focused = !desk.focused
+                // The fields of the lists leave with them.
+                if (desk.focused) editor.requestFocus()
+            }
             Shortcut.SIDEBAR -> if (desk.wide) {
                 desk.preferences.showSidebar(desk.focused || !desk.preferences.sidebar)
                 desk.focused = false
+                if (!desk.preferences.sidebar) editor.requestFocus()
             } else desk.showNotes(search = false)
             Shortcut.OUTLINE -> if (desk.wide) {
                 desk.preferences.showOutline(desk.focused || !desk.preferences.outline)
@@ -478,7 +483,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     Action(tr("Outline and links"), Icons.AutoMirrored.Filled.List) {
                         if (wide) prefs.showOutline(!prefs.outline) else panel(Panel.OUTLINE)
                     }
-                    if (wide) TextButton({ if (d.agent.shown) d.agent.shown = false else d.showAgent() },
+                    if (wide) TextButton({ if (d.agent.shown) { d.agent.shown = false; editor.requestFocus() } else d.showAgent() },
                         Modifier.semantics { contentDescription = tr("AI panel") }) { Text(tr("AI"), fontWeight = FontWeight.SemiBold) }
                     Action(tr("Settings"), Icons.Default.Settings) { panel(Panel.SETTINGS) }
                 }

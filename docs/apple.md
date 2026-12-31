@@ -1,6 +1,6 @@
 # Apple 版の使い方（Mac・iPhone・iPad）
 
-[全体計画](../PLAN.md) ｜ [ビルドと仕組み](mobile-build.md#iphone--ipad--macos) ｜ [同期](sync.md) ｜ [Linux](linux.md) ｜ [Windows](windows.md)
+[全体計画](../PLAN.md) ｜ [ビルドと仕組み](mobile-build.md#iphone--ipad--macos) ｜ [同期](sync.md) ｜ [Linux](linux.md) ｜ [Windows](windows.md) ｜ [Android](android.md)
 
 ノートは Markdown のファイルとして、保管庫のフォルダーに入る。起動するとそのまま書き始められ、最初の行がノートの名前になる。保存は自動で行う。
 

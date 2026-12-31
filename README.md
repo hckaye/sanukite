@@ -28,7 +28,7 @@ Windows では Ctrl+N で新しくノートを作り、Ctrl+O で名前や別名
 | --- | --- | --- |
 | Windows x64 | WinUI 3・RichEditBox、Rust DLL | [ビルドと操作](docs/windows.md) |
 | Linux x86_64 | GTK 4・GtkSourceView 5、Rust | [ビルドと操作](docs/linux.md) |
-| Android | Kotlin・Compose・EditText、SAF | [ビルドと外部フォルダー](docs/mobile-build.md) |
+| Android | Kotlin・Compose・EditText、SAF | [ビルドと外部フォルダー](docs/mobile-build.md)、[使い方](docs/android.md) |
 | iPhone・iPad・Mac | SwiftUI、UIKit または AppKit、Files | [Xcode プロジェクト生成](docs/mobile-build.md)、[使い方](docs/apple.md) |
 
 ## 同期を選ぶ

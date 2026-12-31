@@ -15,6 +15,9 @@ use text::{Book, Line, Object, Piece, Style, Target, lines};
 mod page;
 mod text;
 
+/// The ground of code and of `==marked==` words.
+const CODE_GROUND: (u32, f32) = (MUTED, 0.12);
+const MARKER: (u32, f32) = (0xf5c542, 0.42);
 /// Bytes of one picture.
 const LARGEST: usize = 40 * 1024 * 1024;
 const BODY: f32 = 10.5;
@@ -51,7 +54,7 @@ fn body() -> Style {
         mono: false,
         strike: false,
         underline: false,
-        shaded: false,
+        shade: None,
         rise: 0.,
         link: None,
     }
@@ -183,7 +186,11 @@ impl Flow {
                     italic: has("italic"),
                     strike: has("strike"),
                     mono: has("code"),
-                    shaded: has("code"),
+                    shade: if has("code") {
+                        Some(CODE_GROUND)
+                    } else {
+                        has("mark").then_some(MARKER)
+                    },
                     color: if link { ACCENT } else { INK },
                     link: piece
                         .web
@@ -706,8 +713,9 @@ impl Reader<'_> {
                 "strong" => style.bold = true,
                 "italic" => style.italic = true,
                 "strike" => style.strike = true,
-                "code" if !block => (style.mono, style.shaded) = (true, true),
+                "code" if !block => (style.mono, style.shade) = (true, Some(CODE_GROUND)),
                 "code" | "block" => style.mono = true,
+                "mark" => style.shade = style.shade.or(Some(MARKER)),
                 "quote" => quote = true,
                 "callout-title" => title = true,
                 "footnote" => {
@@ -779,11 +787,10 @@ impl Reader<'_> {
             .find(|l| l.start == range.start)
             .map(|l| &l.target);
         if let Some(target) = target {
-            if let Some(picture) = self
-                .extras
-                .pictures
-                .get(target)
-                .and_then(|bytes| picture(bytes.as_deref()?, self.room, self.tall))
+            if let Some(picture) =
+                self.extras.pictures.get(target).and_then(|bytes| {
+                    picture(bytes.as_deref()?, wanted(label), self.room, self.tall)
+                })
             {
                 shown.pieces.push(Piece::Object(
                     Object::Picture(Rc::new(picture)),
@@ -802,6 +809,15 @@ impl Reader<'_> {
             .pieces
             .push(Piece::Text(label.to_owned(), style.clone()));
     }
+}
+
+/// The width that the name of a picture asks for, as in `![[sea.png|300]]` or `![Sea|300x200](…)`.
+/// A pixel of the screen is three quarters of a point.
+fn wanted(label: &str) -> Option<f32> {
+    let size = label.rsplit('|').next()?;
+    let width = size.split_once('x').map_or(size, |(width, _)| width);
+    let pixels: u16 = width.trim().parse().ok()?;
+    (pixels > 0).then(|| f32::from(pixels) * 0.75)
 }
 
 /// The orientation that a camera wrote into a JPEG file, 1 when there is none.
@@ -876,12 +892,14 @@ fn drawing(bytes: &[u8]) -> Option<usvg::Tree> {
     Tree::from_str(source, &options).ok()
 }
 
-fn picture(bytes: &[u8], room: f32, tall: f32) -> Option<text::Picture> {
+fn picture(bytes: &[u8], wanted: Option<f32>, room: f32, tall: f32) -> Option<text::Picture> {
     use krilla::image::Image;
     if let Some(tree) = drawing(bytes) {
         let size = tree.size();
         let (w, h) = (size.width() * 0.75, size.height() * 0.75);
-        let scale = (room / w).min(tall / h).min(1.);
+        let scale = (room / w)
+            .min(tall / h)
+            .min(wanted.map_or(1., |wanted| wanted / w));
         return Some(text::Picture {
             image: text::Image::Drawing(Box::new(tree)),
             width: w * scale,
@@ -906,7 +924,9 @@ fn picture(bytes: &[u8], room: f32, tall: f32) -> Option<text::Picture> {
     }
     // A pixel of the screen is three quarters of a point.
     let (w, h) = (w as f32 * 0.75, h as f32 * 0.75);
-    let scale = (room / w).min(tall / h).min(1.);
+    let scale = (room / w)
+        .min(tall / h)
+        .min(wanted.map_or(1., |wanted| wanted / w));
     Some(text::Picture {
         image: text::Image::Pixels(image),
         width: w * scale,
@@ -1054,7 +1074,7 @@ fn export(r: &Value, title: &str, source: &str, doc: &Document, extras: &Extras)
         .filter(|(_, bytes)| {
             bytes
                 .as_deref()
-                .and_then(|b| picture(b, 100., 100.))
+                .and_then(|b| picture(b, None, 100., 100.))
                 .is_none()
         })
         .map(|(target, _)| target)

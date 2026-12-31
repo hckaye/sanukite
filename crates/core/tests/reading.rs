@@ -190,6 +190,34 @@ fn formulas_are_found_and_prices_are_not() {
 }
 
 #[test]
+fn words_between_equals_signs_are_marked() {
+    let text = "a ==b **c** d== e\n\n1 == 2 == 3 ==x\n\ny== `==z==` ==日本==語\n\n===\n";
+    assert_eq!(spans(text, "mark"), ["==b **c** d==", "==日本=="]);
+    assert!(read(text).starts_with("a b c d e\n\n1 == 2 == 3 ==x\n\ny== ==z== 日本語\n"));
+    assert_eq!(spans("```\n==a==\n```\n", "mark"), [""; 0]);
+    assert_eq!(spans("---\na: ==b==\n---\n", "mark"), [""; 0]);
+    let cell = parse("| ==a **b**== c | ==d |\n|--|--|\n");
+    assert_eq!(
+        cell["tables"][0]["rows"][0],
+        json!([
+            {"text":"a b c","start":1,"end":16,"target":null,"pieces":[
+                {"text":"a ","look":["mark"]}, {"text":"b","look":["mark","strong"]}, {"text":" c","look":[]}
+            ]},
+            {"text":"==d","start":17,"end":22,"target":null}
+        ])
+    );
+}
+
+#[test]
+fn a_heading_has_a_plain_title_and_a_link_in_a_table_its_target() {
+    let doc = parse("# **海**の ==[[波|音]]== と `x`\n\n| [[海\\|波]] |\n|--|\n");
+    assert_eq!(doc["headings"][0]["plain"], "海の 音 と x");
+    assert_eq!(doc["headings"][0]["title"], "**海**の ==[[波|音]]== と `x`");
+    assert_eq!(doc["links"][1]["target"], "海");
+    assert_eq!(doc["tables"][0]["rows"][0][0]["pieces"][0]["text"], "波");
+}
+
+#[test]
 fn a_footnote_is_not_a_link_to_a_note() {
     let text = "本文[^1]と[^無い]\n\n[^1]: 脚注\n";
     let doc = parse(text);
@@ -203,7 +231,7 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
     let pieces = [
         "- ", "1. ", "> ", "  ", "\t", "\n", "\n\n", "#", " ", "**", "*", "~~", "`", "```", "|",
         "---", "|--|", "[[", "]]", "[^1]", "[^1]:", "[", "](a.md)", "![", "日本", "é", "🗻", "[ ]",
-        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x",
+        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x", "==",
     ];
     let mut seed = 7u64;
     for _ in 0..30_000 {

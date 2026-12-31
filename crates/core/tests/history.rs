@@ -183,3 +183,46 @@ fn versions_of_an_earlier_release_stay_and_have_no_time() {
     let page = d.page(None);
     assert!(page[0]["until"].is_i64() && page[1]["until"].is_null());
 }
+
+#[test]
+fn a_renamed_note_keeps_its_versions_and_is_not_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("vault");
+    std::fs::create_dir(&root).unwrap();
+    let state = tmp.path().join("private");
+    let call = |mut request: Value| {
+        request["root"] = json!(root);
+        request["stateDir"] = json!(state);
+        request["language"] = json!("en");
+        execute(&request)
+    };
+    let mut version = json!("");
+    for text in ["一", "二", "三"] {
+        let saved = call(json!({"op":"save","path":"朝.md","version":version,"text":text}));
+        version = saved.unwrap()["version"].clone();
+        call(json!({"op":"history","path":"朝.md"})).unwrap();
+    }
+    let earlier = call(json!({"op":"history","path":"朝.md"})).unwrap();
+    let renamed =
+        call(json!({"op":"rename","path":"朝.md","to":"夕/夜.md","version":version})).unwrap();
+    let texts = |list: &Value| -> Vec<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|entry| entry["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let kept = call(json!({"op":"history","path":"夕/夜.md"})).unwrap();
+    assert_eq!(texts(&kept), texts(&earlier));
+    assert_eq!(call(json!({"op":"missingNotes"})).unwrap(), json!([]));
+    call(json!({"op":"delete","path":"夕/夜.md","version":renamed["version"]})).unwrap();
+    assert_eq!(
+        call(json!({"op":"missingNotes"})).unwrap(),
+        json!(["夕/夜.md"])
+    );
+
+    let gone =
+        call(json!({"op":"save","path":"夕/夜.md","version":renamed["version"],"text":"四"}));
+    assert_eq!(
+        gone.unwrap_err().to_string(),
+        "The file is no longer in its folder."
+    );
+}

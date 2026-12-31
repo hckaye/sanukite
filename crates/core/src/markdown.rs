@@ -60,7 +60,7 @@ pub struct Cell {
 #[derive(Serialize, Clone, Default)]
 pub struct Piece {
     pub text: String,
-    /// `strong`, `italic`, `code` or `strike`.
+    /// `strong`, `italic`, `code`, `strike` or `mark`.
     pub look: Vec<&'static str>,
     /// The note or the file that the piece leads to.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,7 +79,10 @@ pub struct Span {
 }
 #[derive(Serialize)]
 pub struct Heading {
+    /// As it is written, for a link to it.
     pub title: String,
+    /// Without Markdown, for a list of the headings.
+    pub plain: String,
     pub level: u8,
     pub start: usize,
 }
@@ -227,12 +230,32 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
     let mut literal = false;
     // The end of the last link. An address inside one is not a second link.
     let mut linked = 0;
+    let mut heading: Option<String> = None;
     let mut options = options();
     // The index keeps every link and tag. Only a reading view turns a formula into a picture.
     options.set(Options::ENABLE_MATH, layout.is_some());
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if let Some(layout) = &mut layout {
             layout.event(&event, &range);
+        }
+        if let Some(heading) = &mut heading {
+            match &event {
+                Event::Text(words) | Event::Code(words) | Event::InlineMath(words) => {
+                    heading.push_str(words);
+                }
+                Event::SoftBreak | Event::HardBreak => heading.push(' '),
+                Event::End(TagEnd::Heading(_)) => {
+                    if let Some(last) = doc.headings.last_mut() {
+                        last.plain = heading.replace("==", "").trim().to_owned();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if matches!(event, Event::Start(Tag::Heading { .. })) {
+            heading = Some(String::new());
+        } else if matches!(event, Event::End(TagEnd::Heading(_))) {
+            heading = None;
         }
         let start = range.start;
         let end = range.end;
@@ -250,6 +273,7 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                 let level = level as u8;
                 doc.headings.push(Heading {
                     title: heading_title(raw).to_owned(),
+                    plain: String::new(),
                     level,
                     start,
                 });
@@ -273,7 +297,9 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                 },
             ) => {
                 let wiki = matches!(link_type, LinkType::WikiLink { .. });
-                let url = dest_url.as_ref();
+                // In a table the bar before the other name of a note is written as "\\|".
+                let escaped = wiki && dest_url.ends_with('\\') && raw.contains("\\|");
+                let url = &dest_url[..dest_url.len() - usize::from(escaped)];
                 linked = end;
                 if !wiki && let Some(address) = web_address(url) {
                     doc.web.push(Web {
@@ -291,7 +317,7 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                         let begin = if raw.starts_with("![[") { 3 } else { 2 };
                         raw.get(begin..).and_then(|s| {
                             s.find(['#', '|', ']'])
-                                .map(|n| start + begin..start + begin + n)
+                                .map(|n| start + begin..start + begin + n - usize::from(escaped))
                         })
                     } else if link_type == LinkType::Inline {
                         // Only replace a literal inline destination. Never edit reference definitions,

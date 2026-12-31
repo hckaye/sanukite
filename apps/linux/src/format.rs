@@ -3,6 +3,19 @@
 use super::*;
 use sanukite::editing::{self, Lines};
 
+/// The commands for the rows and the columns of a table, and what the core calls them.
+pub(crate) const TABLE: [(&str, &str); 9] = [
+    ("row-above", "rowAbove"),
+    ("row-below", "rowBelow"),
+    ("row-delete", "rowDelete"),
+    ("column-before", "columnBefore"),
+    ("column-after", "columnAfter"),
+    ("column-delete", "columnDelete"),
+    ("align-left", "alignLeft"),
+    ("align-center", "alignCenter"),
+    ("align-right", "alignRight"),
+];
+
 /// What to replace to turn the old text at a place into the new one: where, how many characters
 /// go, and what comes instead.
 fn differences(old: &str, new: &str, place: i32, found: &mut Vec<(i32, i32, String)>) {
@@ -136,21 +149,30 @@ impl Ui {
             last.forward_to_line_end();
         }
         // Enter and Tab depend on the list or the table that the line belongs to, so the lines
-        // around it up to an empty one come along.
-        if matches!(action, "enter" | "indent" | "outdent") {
+        // around it up to an empty one come along. A table changes as a whole.
+        let table = TABLE.iter().any(|(id, _)| *id == action);
+        let step = matches!(action, "line-up" | "line-down");
+        if step {
+            first.backward_line();
+            if last.forward_line() && !last.ends_line() {
+                last.forward_to_line_end();
+            }
+        }
+        if table || matches!(action, "enter" | "indent" | "outdent") {
             const LIMIT: i32 = 20_000;
+            let near = |far: i32| table || far < LIMIT;
             let filled = |a: &gtk::TextIter, b: &gtk::TextIter| {
                 !self.text().text(a, b, true).trim().is_empty()
             };
             let mut above = first;
-            while start.offset() - first.offset() < LIMIT
+            while near(start.offset() - first.offset())
                 && above.backward_line()
                 && filled(&above, &first)
             {
                 first = above;
             }
             let mut below = last;
-            while last.offset() - stop.offset() < LIMIT && below.forward_line() {
+            while near(last.offset() - stop.offset()) && below.forward_line() {
                 let mut end = below;
                 if !end.ends_line() {
                     end.forward_to_line_end();
@@ -168,7 +190,15 @@ impl Ui {
             after: part(&stop, &last),
         };
         let tab = self.edit.tab_width() as usize;
-        let Some(next) = editing::edit(action, &lines, tab) else {
+        let name = match action {
+            "line-up" => "lineUp",
+            "line-down" => "lineDown",
+            _ => TABLE
+                .iter()
+                .find(|(id, _)| *id == action)
+                .map_or(action, |(_, name)| *name),
+        };
+        let Some(next) = editing::edit(name, &lines, tab) else {
             return false;
         };
         // Only what differs is written, line by line and from the end. The view does not jump,
@@ -177,9 +207,22 @@ impl Ui {
         let base = first.offset();
         let mut end = base;
         let mut changes = vec![];
+        let mut other = |old: String, new: String| {
+            // Lines that change places are written as such.
+            let found = self::changes(&old, &new);
+            changes.extend(
+                found
+                    .into_iter()
+                    .map(|(at, gone, new)| (base + at, gone, new)),
+            );
+        };
         let rows = |text: &str| text.matches('\n').count();
         let whole = |lines: &Lines| [&*lines.before, &lines.selected, &lines.after].concat();
-        if rows(&lines.before) == rows(&next.before) && rows(&lines.after) == rows(&next.after) {
+        if step {
+            other(whole(&lines), whole(&next));
+        } else if rows(&lines.before) == rows(&next.before)
+            && rows(&lines.after) == rows(&next.after)
+        {
             for (old, new) in [
                 (&lines.before, &next.before),
                 (&lines.selected, &next.selected),
@@ -205,39 +248,6 @@ impl Ui {
         self.hold(false, 0, Aim::Caret);
         self.edit.grab_focus();
         true
-    }
-
-    /// Moves the lines of the selection or of the caret above or below the next one. The caret and
-    /// the selection go along with their words.
-    pub fn move_lines(&self, down: bool) {
-        if !self.can_edit() {
-            return;
-        }
-        let text = self.text();
-        let caret = text.iter_at_mark(&text.get_insert());
-        let bound = text.iter_at_mark(&text.selection_bound());
-        let (first, mut last) = (caret.min(bound), caret.max(bound));
-        if last.starts_line() && last > first {
-            last.backward_char();
-        }
-        let room = if down {
-            last.line() + 1 < text.line_count()
-        } else {
-            first.line() > 0
-        };
-        if !room {
-            return;
-        }
-        let place = |at: gtk::TextIter| (at.line() + if down { 1 } else { -1 }, at.line_offset());
-        let (caret, bound) = (place(caret), place(bound));
-        self.edit.emit_by_name::<()>("move-lines", &[&down]);
-        let at = |(line, column): (i32, i32)| {
-            let mut at = text.iter_at_line(line).unwrap_or_else(|| text.end_iter());
-            at.forward_chars(column);
-            at
-        };
-        text.select_range(&at(caret), &at(bound));
-        self.hold(false, 0, Aim::Caret);
     }
 
     /// Backspace in front of the first letter of an indented line takes back one step.

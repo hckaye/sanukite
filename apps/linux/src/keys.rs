@@ -215,10 +215,8 @@ impl Ui {
     /// The keys of every command that has some, as people read them.
     pub fn key_names(&self) -> std::collections::HashMap<&'static str, String> {
         let all = chords(&self.preferences.borrow().keys);
-        let shown = all.into_iter().map(|(name, chord)| (name, chord.show()));
-        // The editor takes this one by itself, on the line of the caret.
-        shown
-            .chain([("toggle-task", "Ctrl+Enter".to_owned())])
+        all.into_iter()
+            .map(|(name, chord)| (name, chord.show()))
             .collect()
     }
 

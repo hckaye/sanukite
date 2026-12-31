@@ -1244,11 +1244,11 @@ impl Ui {
                 ui.text_menu(None);
                 return glib::Propagation::Stop;
             }
+            // The keys of these commands came first. Without them these keys do nothing, as GTK
+            // would change the places of lines and not their numbers.
             if modifiers == gdk::ModifierType::ALT_MASK
                 && matches!(key, gdk::Key::Up | gdk::Key::Down)
-                && !ui.composing.get()
             {
-                ui.move_lines(key == gdk::Key::Down);
                 return glib::Propagation::Stop;
             }
             if modifiers.is_empty() && !ui.composing.get() {
@@ -1463,6 +1463,14 @@ impl Ui {
         let index = layout.tasks.partition_point(|&(_, end)| end <= from);
         let &(marker, _) = layout.tasks.get(index)?;
         (marker < to).then_some(marker)
+    }
+
+    /// Whether the caret is in a table.
+    pub fn in_table(&self) -> bool {
+        let at = self.text().cursor_position();
+        let layout = self.display.borrow();
+        let fresh = layout.generation == self.generation.get();
+        fresh && layout.tables.iter().any(|t| t.0 <= at && at <= t.1)
     }
 
     pub fn activate_line(&self, prefer_links: bool) {

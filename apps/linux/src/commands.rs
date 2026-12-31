@@ -35,11 +35,22 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("quote", "Quote", ""),
     ("codeblock", "Code block", ""),
     ("table", "Table", ""),
+    ("row-above", "Insert row above", ""),
+    ("row-below", "Insert row below", ""),
+    ("row-delete", "Delete row", ""),
+    ("column-before", "Insert column before", ""),
+    ("column-after", "Insert column after", ""),
+    ("column-delete", "Delete column", ""),
+    ("align-left", "Align left", ""),
+    ("align-center", "Align center", ""),
+    ("align-right", "Align right", ""),
     ("rule", "Horizontal line", ""),
     ("weblink", "Web link", "<Ctrl><Shift>k"),
     ("link", "Insert link", "<Ctrl>k"),
     ("attach", "Attach file…", ""),
-    ("toggle-task", "Toggle task", ""),
+    ("toggle-task", "Toggle task", "<Ctrl>l"),
+    ("line-up", "Move line up", "<Alt>Up"),
+    ("line-down", "Move line down", "<Alt>Down"),
     ("save", "Save", "<Ctrl>s"),
     ("rename", "Rename…", "F2"),
     ("move", "Move to…", ""),
@@ -238,6 +249,13 @@ impl Ui {
             "bold" | "italic" | "strike" | "text" | "heading1" | "heading2" | "heading3"
             | "numbers" | "bullets" | "tasks" | "quote" | "codeblock" | "table" | "rule"
             | "weblink" => {
+                self.format(name);
+            }
+            // Keys that are pressed in the list of notes are not meant for the text.
+            "line-up" | "line-down" if self.in_list() => {}
+            "row-above" | "row-below" | "row-delete" | "column-before" | "column-after"
+            | "column-delete" | "align-left" | "align-center" | "align-right" | "line-up"
+            | "line-down" => {
                 self.format(name);
             }
             "inline-code" => {

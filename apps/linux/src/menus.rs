@@ -90,6 +90,9 @@ impl Ui {
             ]);
             let words = gio::Menu::new();
             words.append_submenu(Some(t("Formatting")), &formatting());
+            if writes && self.in_table() {
+                words.append_submenu(Some(t("Table")), &table());
+            }
             menu.append_section(None, &words);
             let notes = gio::Menu::new();
             for (label, action) in [
@@ -127,4 +130,19 @@ impl Ui {
         let pane: gtk::Widget = self.source_pane.clone().upcast();
         pane.ancestor(gtk::Box::static_type()).unwrap_or(pane)
     }
+}
+
+/// The rows and the columns of the table around the caret.
+fn table() -> gio::Menu {
+    let menu = gio::Menu::new();
+    for part in format::TABLE.chunks(3) {
+        let section = gio::Menu::new();
+        for (id, _) in part {
+            let command = commands::COMMANDS.iter().find(|(name, ..)| name == id);
+            let label = command.map_or("", |(_, label, _)| t(label));
+            section.append(Some(label), Some(&format!("win.{id}")));
+        }
+        menu.append_section(None, &section);
+    }
+    menu
 }

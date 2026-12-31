@@ -142,7 +142,7 @@ impl Ui {
                         let rows = differences(&rows);
                         rows.set_vexpand(true);
                         changes.append(&rows);
-                        tabs.append_page(&changes, Some(&title(t("What returning changes"))));
+                        tabs.append_page(&changes, Some(&title(t("What restoring would change"))));
                     }
                     tabs.append_page(
                         &viewer(t("Full text"), entry.text(), false),

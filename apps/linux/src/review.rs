@@ -50,7 +50,7 @@ impl Preview {
                     t("Changed since approval. Save the earlier version as a copy.")
                 }
                 Ok(page) if !history && page.version != item.version => {
-                    t("The file has changed. Request a new proposal.")
+                    t("The file has changed. Ask for a new suggestion.")
                 }
                 _ if history => t("Undo restores the earlier version."),
                 _ => "",
@@ -78,7 +78,7 @@ impl Preview {
                 if history {
                     t("Approved version")
                 } else {
-                    t("Proposal")
+                    t("Proposed")
                 },
                 &item.after,
             );
@@ -229,7 +229,7 @@ impl Ui {
         dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         dialog.add_button(
             if history {
-                t("Back to proposals")
+                t("Back to suggested changes")
             } else {
                 t("Approval history")
             },

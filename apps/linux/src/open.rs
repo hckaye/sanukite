@@ -153,7 +153,7 @@ pub(crate) fn choose_first(menu: &gtk::ListBox) {
 }
 
 pub(crate) fn steer(query: &gtk::SearchEntry, menu: &gtk::ListBox) {
-    menu.set_placeholder(Some(&caption(t("No matching items."))));
+    menu.set_placeholder(Some(&caption(t("No results"))));
     let list = menu.downgrade();
     query.connect_activate(move |_| {
         if let Some(row) = list.upgrade().and_then(|list| list.selected_row()) {

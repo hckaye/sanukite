@@ -229,7 +229,7 @@ impl GraphWindow {
                 tr!("Showing the first {0} notes", graph.nodes.len())
             } else {
                 tr!(
-                    "{0} notes · {1} links",
+                    "Notes: {0} · Links: {1}",
                     graph.nodes.len(),
                     graph.edges.len()
                 )

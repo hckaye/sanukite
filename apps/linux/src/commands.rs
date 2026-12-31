@@ -541,7 +541,7 @@ impl Ui {
         options: Vec<String>,
     ) -> Option<usize> {
         if options.is_empty() {
-            self.inform(t("No matching items."));
+            self.inform(t("No results"));
             return None;
         }
         let dialog = gtk::Dialog::builder()
@@ -1095,7 +1095,7 @@ impl Ui {
             let panel = gtk::Box::new(Vertical, 8);
             panel.append(&message(&tr!("{0} · Read-only", source)));
             if items.is_empty() {
-                panel.append(&message(t("No matching items.")));
+                panel.append(&message(t("No results")));
             } else {
                 let rows = items.iter().take(100).map(|row| {
                     (

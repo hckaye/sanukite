@@ -99,6 +99,7 @@ extension NoteTextView: NotePage {
     var pageHeight: CGFloat { bounds.height - adjustedContentInset.top - (adjustedContentInset.bottom - contentInset.bottom) }
     var lastTop: CGFloat { contentSize.height + contentInset.bottom - pageHeight }
     var textTop: CGFloat { textContainerInset.top }
+    var textLeft: CGFloat { textContainerInset.left }
     var caretPlace: Int { NSMaxRange(selectedRange) }
     var handMoves: Bool { isDragging || isDecelerating }
     func turn(to top: CGFloat) {
@@ -250,6 +251,12 @@ struct Editor: UIViewRepresentable {
         let hold = PageHold()
         private var revealed = LiveReveal.nothing
         private var revealTask: Task<Void, Never>?
+        /// The attributes of plain text.
+        private var plain: [NSAttributedString.Key: Any]?
+        /// The drawn block under the finger, as it was when the finger came down.
+        private var pressed: BlockHit?
+        /// Where a tap on a block brought the caret. The text view then puts it where it saw the finger itself.
+        private var landing: (place: Int, until: Date)?
         private var shownParts: [Bool] = []
         private var ticked: Int?
         private var spelling: Bool?
@@ -292,7 +299,12 @@ struct Editor: UIViewRepresentable {
             if below >= 0, below < before { Task { [weak self] in self?.hold.followCaret() } }
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            landing = nil
+            pressed = nil
             guard let view else { return false }
+            if mode == .live, !preview, reading == nil, desk.editor === self, document == desk.document, desk.annotationsReady {
+                pressed = hold.page?.block(at: touch.location(in: view))
+            }
             return (preview || desk.mode != .source) && view.markedTextRange == nil && view.selectedRange.length == 0 &&
                 desk.annotationsReady && !desk.busy
         }
@@ -301,11 +313,23 @@ struct Editor: UIViewRepresentable {
         @objc func tapped(_ tap: UITapGestureRecognizer) {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
                   desk.annotationsReady, view.markedTextRange == nil, view.selectedRange.length == 0 else { return }
-            let point = tap.location(in: view)
-            guard let character = view.characterRange(at: point), view.firstRect(for: character).contains(point) else { return }
-            let index = view.offset(from: view.beginningOfDocument, to: character.start)
-            let parsed = reading?.markdown ?? desk.structure
             guard preview || desk.mode != .source else { return }
+            let hit = pressed
+            pressed = nil
+            // A link in a drawn table opens, like the others. A picture or a note shows its source.
+            let index = hit?.wraps == true ? hit?.index : character(at: tap.location(in: view))
+            if hit?.table != false, let index, follow(index) { return }
+            if let hit { land(hit) }
+        }
+        private func character(at point: CGPoint) -> Int? {
+            guard let view, let character = view.characterRange(at: point),
+                  view.firstRect(for: character).contains(point) else { return nil }
+            return view.offset(from: view.beginningOfDocument, to: character.start)
+        }
+        /// Opens the link at a place, or ticks its task.
+        private func follow(_ index: Int) -> Bool {
+            guard let view else { return false }
+            let parsed = reading?.markdown ?? desk.structure
             if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
                 desk.resolve(link.target)
             } else if let link = parsed.webLink(at: index) {
@@ -314,7 +338,17 @@ struct Editor: UIViewRepresentable {
                 desk.searchTag(tag)
             } else if parsed.taskAt(index, in: view.textStorage.mutableString) != nil {
                 _ = desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
-            }
+            } else { return false }
+            return true
+        }
+        /// Brings the caret into the source of a drawn block, which opens under the finger.
+        private func land(_ hit: BlockHit) {
+            guard let view, desk.editable else { return }
+            if !view.isFirstResponder { view.becomeFirstResponder() }
+            landing = (hit.place, Date().addingTimeInterval(0.35))
+            view.selectedRange = NSRange(location: hit.place, length: 0)
+            showMarks()
+            hold.hold(hit.place, .below(hit.below), enough: 8)
         }
         func tick(_ range: NSRange, _ value: String) -> Bool {
             guard reading == nil, let view, !applying, document == desk.document, view.markedTextRange == nil,
@@ -344,7 +378,9 @@ struct Editor: UIViewRepresentable {
         }
         func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
             guard let view, let position = view.closestPosition(to: session.location(in: view)) else { return }
-            let place = view.offset(from: view.beginningOfDocument, to: position), page = desk.document
+            // Never into the source of something that is drawn.
+            let place = hold.page?.block(at: session.location(in: view))?.place
+                ?? view.offset(from: view.beginningOfDocument, to: position), page = desk.document
             AttachmentSource.load(session.items.map { $0.itemProvider }) { [weak self] sources in
                 guard let self, self.desk.document == page else { return }
                 self.desk.attach(sources, at: place)
@@ -353,6 +389,7 @@ struct Editor: UIViewRepresentable {
         // Tab accepts the chosen link candidate or indents, and Return goes on with a list. Any other
         // input passes through.
         func textView(_ editor: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            landing = nil
             guard text == "\t" || text == "\n", !applying, document == desk.document, desk.editor === self,
                   editor.markedTextRange == nil, range == editor.selectedRange else { return true }
             if text == "\t", desk.completeChosen(at: range) { return false }
@@ -365,8 +402,17 @@ struct Editor: UIViewRepresentable {
         }
         func textViewDidChangeSelection(_ editor: UITextView) {
             guard !applying, document == desk.document, desk.editor === self else { return }
+            if let landing, Date() < landing.until, editor.selectedRange.length == 0, editor.selectedRange.location != landing.place,
+               landing.place <= editor.textStorage.length {
+                // The delegate hears of this one again.
+                editor.selectedRange = NSRange(location: landing.place, length: 0)
+                return
+            }
             desk.selection = reading?.sourceRange(editor.selectedRange) ?? editor.selectedRange
             if desk.composing && editor.markedTextRange == nil { textViewDidChange(editor) }
+            // What is written beside a drawn block does not become a part of it.
+            if editor.markedTextRange == nil, mode == .live, reading == nil, let plain,
+               ReadingLayout.belongsToBlock(editor.typingAttributes) { editor.typingAttributes = plain }
             desk.caretMoved()
             if (editor as? NoteTextView)?.hasKeys == true { hold.followCaret() }
             turnMarks()
@@ -515,7 +561,7 @@ struct Editor: UIViewRepresentable {
             guard let view, !applying, view.markedTextRange == nil, !desk.composing, document == desk.document,
                   desk.annotationsReady, let next = reveal(), next != revealed else { return }
             let storage = view.textStorage
-            let parts = [NSIntersectionRange(revealed.lines, NSRange(location: 0, length: storage.length)), next.lines]
+            let parts = [NSIntersectionRange(revealed.lines, NSRange(location: 0, length: storage.length)), next.lines].map(painted.clip)
             revealed = next
             applying = true
             defer { applying = false }
@@ -547,12 +593,17 @@ struct Editor: UIViewRepresentable {
         private func paint(_ window: NSRange, in storage: NSTextStorage) {
             guard let view else { return }
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
-            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
-                                                     reading: mode == .read, live: mode == .live ? revealed : nil,
-                                                     embeds: reading?.blocks ?? [],
-                                                     width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding,
-                                                     formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
-                                                     picture: { [desk] in desk.picture($0, room: $1) })
+            // A block is drawn, or shows its source, as a whole.
+            let window = mode == .live ? markdown?.whole(window, in: storage.mutableString) ?? window : window
+            let plain = typography.apply(to: storage, in: window, markdown: markdown,
+                                         reading: mode == .read, live: mode == .live ? revealed : nil,
+                                         embeds: reading?.blocks ?? [],
+                                         width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding,
+                                         formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
+                                         picture: { [desk] in desk.picture($0, room: $1) },
+                                         note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) })
+            self.plain = plain
+            view.typingAttributes = plain
         }
     }
 }

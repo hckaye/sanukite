@@ -318,7 +318,10 @@
                     </StackPanel>
                     <Grid x:Name="Panes" Grid.Row="1" ColumnSpacing="14">
                         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SourceColumn" Width="*"/><ColumnDefinition x:Name="PreviewColumn" Width="0"/></Grid.ColumnDefinitions>
-                        <!-- What live preview draws below the letters of the line with the caret. The editor is clear. -->
+                        <!-- The grounds of callouts and code in live preview. The editor is clear. -->
+                        <Canvas x:Load="False" x:Name="LiveAreas" IsHitTestVisible="False"
+                            AutomationProperties.AccessibilityView="Raw"/>
+                        <!-- What live preview draws below the letters of the line with the caret. -->
                         <Canvas x:Load="False" x:Name="ActiveStyles" IsHitTestVisible="False"
                             AutomationProperties.AccessibilityView="Raw"/>
                         <!-- Give RichEdit one family and let DirectWrite handle fallback.

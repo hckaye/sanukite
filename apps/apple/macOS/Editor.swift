@@ -7,6 +7,10 @@ private final class NoteTextView: NSTextView {
     var resize: ((Int) -> Void)?
     /// Takes files and pictures, at a place of the text or at the caret.
     var receive: (([AttachmentSource], Int?) -> Void)?
+    /// A click on a drawn block, with or without Command. Whether it was taken.
+    var press: ((NSPoint, Bool) -> Bool)?
+    /// The keyboard came to the text or left it.
+    var focusMoved: (() -> Void)?
     /// Brings a match of the search to its place on the page.
     var showMatch: ((Int) -> Void)?
     /// The match comes from a key or a menu, while the text and not the search bar has the keyboard.
@@ -19,6 +23,16 @@ private final class NoteTextView: NSTextView {
     /// Without wrapping, a long line goes on to the right, and the view scrolls there.
     var wraps = true { didSet { if wraps != oldValue { fitLines() } } }
 
+    override func becomeFirstResponder() -> Bool {
+        let taken = super.becomeFirstResponder()
+        if taken { focusMoved?() }
+        return taken
+    }
+    override func resignFirstResponder() -> Bool {
+        let left = super.resignFirstResponder()
+        if left { focusMoved?() }
+        return left
+    }
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
         fitColumn()
@@ -86,7 +100,9 @@ private final class NoteTextView: NSTextView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let sources = takes(sender) ? AttachmentSource.from(sender.draggingPasteboard) : []
         guard let receive, !sources.isEmpty else { return super.performDragOperation(sender) }
-        receive(sources, characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)))
+        let point = convert(sender.draggingLocation, from: nil)
+        // Never into the source of something that is drawn.
+        receive(sources, block(at: point)?.place ?? characterIndexForInsertion(at: point))
         return true
     }
     private func step(_ distance: CGFloat, by size: CGFloat) {
@@ -105,6 +121,9 @@ private final class NoteTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if event.clickCount == 1, keys.isEmpty || keys == .command,
+           press?(convert(event.locationInWindow, from: nil), keys == .command) == true { return }
         if event.clickCount == 1, let window, let text = textStorage?.mutableString {
             let point = window.convertPoint(toScreen: event.locationInWindow)
             let insertion = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
@@ -126,6 +145,7 @@ extension NoteTextView: NotePage {
     var pageHeight: CGFloat { clip?.bounds.height ?? 0 }
     var lastTop: CGFloat { frame.height + (enclosingScrollView?.contentInsets.bottom ?? 0) - pageHeight }
     var textTop: CGFloat { textContainerOrigin.y }
+    var textLeft: CGFloat { textContainerOrigin.x }
     var caretPlace: Int { NSMaxRange(selectedRange()) }
     var handMoves: Bool { scrolling || Date().timeIntervalSince(lastWheel) < 0.25 }
     func turn(to top: CGFloat) {
@@ -154,6 +174,8 @@ struct Editor: NSViewRepresentable {
             coordinator?.activate(at: index, command: command) ?? false
         }
         if !preview && reading == nil {
+            editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
+            editor.focusMoved = { [weak coordinator = context.coordinator] in coordinator?.turnMarks() }
             editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
         }
         editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
@@ -289,6 +311,8 @@ struct Editor: NSViewRepresentable {
         let hold = PageHold()
         private var revealed = LiveReveal.nothing
         private var revealTask: Task<Void, Never>?
+        /// The attributes of plain text.
+        private var plain: [NSAttributedString.Key: Any]?
         private var height: CGFloat = 0
         private var shownParts: [Bool] = []
         private var ticked: Int?
@@ -318,6 +342,9 @@ struct Editor: NSViewRepresentable {
             guard let view, !applying, document == desk.document, desk.editor === self else { return }
             desk.selection = reading?.sourceRange(view.selectedRange()) ?? view.selectedRange()
             if desk.composing && !view.hasMarkedText() { textDidChange(notification) }
+            // What is written beside a drawn block does not become a part of it.
+            if !view.hasMarkedText(), mode == .live, reading == nil, let plain,
+               ReadingLayout.belongsToBlock(view.typingAttributes) { view.typingAttributes = plain }
             desk.caretMoved()
             // After a click the page stays as it is.
             if NSApp.currentEvent?.type == .keyDown { hold.followCaret() }
@@ -481,6 +508,20 @@ struct Editor: NSViewRepresentable {
             else { return false }
             return true
         }
+        /// Brings the caret into the source of a drawn block, which opens under the pointer.
+        func press(at point: NSPoint, command: Bool) -> Bool {
+            guard mode == .live, let view, !applying, document == desk.document, desk.editor === self, desk.annotationsReady,
+                  !desk.composing, !view.hasMarkedText(), let hit = hold.page?.block(at: point) else { return false }
+            if command {
+                if let index = hit.index { _ = activate(at: index, command: true) }
+                return hit.wraps
+            }
+            view.window?.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: hit.place, length: 0))
+            showMarks()
+            hold.hold(hit.place, .below(hit.below), enough: 8)
+            return true
+        }
         func tick(_ range: NSRange, _ value: String) -> Bool {
             guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,
                   !view.hasMarkedText(), NSMaxRange(range) <= storage.length else { return false }
@@ -516,9 +557,11 @@ struct Editor: NSViewRepresentable {
                 page?.searches = false
             }
         }
-        /// What live preview shows as it is written, or nil in the other views.
+        /// What live preview shows as it is written, or nil in the other views. Without the keyboard, the text has
+        /// no caret that could be seen. The search bar brings its matches to light.
         private func reveal() -> LiveReveal? {
             guard mode == .live, !preview, reading == nil, let view, let text = view.textStorage?.mutableString else { return nil }
+            guard view.window?.firstResponder === view || view.enclosingScrollView?.isFindBarVisible == true else { return .nothing }
             return settled(LiveReveal(view.selectedRange(), in: text, of: desk.structure))
         }
         /// A box that was just ticked stays a box, although the tap brought the caret to it.
@@ -532,7 +575,7 @@ struct Editor: NSViewRepresentable {
             return result
         }
         /// Shows the marks on the line with the caret, and hides those of the line that it left.
-        private func turnMarks() {
+        func turnMarks() {
             guard mode == .live, revealTask == nil else { return }
             revealTask = Task { [weak self] in
                 // The text must not move while the button of a pointer is down on it.
@@ -546,7 +589,7 @@ struct Editor: NSViewRepresentable {
             guard let view, let storage = view.textStorage, !applying, !view.hasMarkedText(), !desk.composing,
                   document == desk.document, desk.annotationsReady, let next = reveal(), next != revealed else { return }
             let all = NSRange(location: 0, length: storage.length)
-            let parts = [NSIntersectionRange(revealed.lines, all), next.lines]
+            let parts = [NSIntersectionRange(revealed.lines, all), next.lines].map(painted.clip)
             revealed = next
             applying = true
             defer { applying = false }
@@ -574,12 +617,22 @@ struct Editor: NSViewRepresentable {
         private func paint(_ window: NSRange, in storage: NSTextStorage) {
             guard let view else { return }
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
-            view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
-                                                     reading: mode == .read, live: mode == .live ? revealed : nil,
-                                                     embeds: reading?.blocks ?? [],
-                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0,
-                                                     formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
-                                                     picture: { [desk] in desk.picture($0, room: $1) })
+            // A block is drawn, or shows its source, as a whole.
+            let window = mode == .live ? markdown?.whole(window, in: storage.mutableString) ?? window : window
+            // A page whose long lines do not wrap has no width. What is drawn then takes that of the window.
+            let endless = (view as? NoteTextView)?.wraps == false
+            let room = (endless ? view.enclosingScrollView?.contentSize.width : nil).map { $0 - 2 * view.textContainerInset.width }
+                ?? view.textContainer?.size.width ?? 0
+            let padding = view.textContainer?.lineFragmentPadding ?? 0
+            let plain = typography.apply(to: storage, in: window, markdown: markdown,
+                                         reading: mode == .read, live: mode == .live ? revealed : nil,
+                                         embeds: reading?.blocks ?? [],
+                                         width: max(0, room - 2 * padding),
+                                         formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
+                                         picture: { [desk] in desk.picture($0, room: $1) },
+                                         note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) })
+            self.plain = plain
+            view.typingAttributes = plain
         }
     }
 }

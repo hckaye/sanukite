@@ -41,7 +41,9 @@ internal record Link(string Target, int Start, int End);
 // An address of the web or of mail, for the browser or the mail program of the system.
 internal record WebLink(string Address, int Start, int End);
 internal record Part(int Start, int End);
-internal record Cell(string Text, string? Target, int Start, int End);
+internal record Cell(string Text, string? Target, int Start, int End, CellPiece[]? Pieces = null);
+// A part of a cell with a look or a link of its own. Only cells with such a part have pieces.
+internal record CellPiece(string Text, string[] Look, string? Target = null, string? Web = null);
 internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
 internal record FormulaPicture(byte[] Png, double Width, double Height, double Depth, double Whole);
 // Alone: nothing else stands on its lines. Heading: the level of the heading around it, or 0.

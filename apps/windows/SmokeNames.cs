@@ -517,6 +517,7 @@ public sealed partial class Workspace
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
         await CheckLinks(check);
         await CheckPlaces(check);
+        await CheckBlocks(check);
         await CheckNaming(check);
         await CheckUndo(check);
         await CheckPast(check);
@@ -564,7 +565,7 @@ public sealed partial class Workspace
         int at = note.Text.IndexOf('\n');
         doc.Selection.SetRange(at, at);
         check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n- [ ] \n記録", "Enter continues completed tasks as unchecked tasks");
-        check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n\n記録", "Enter on an empty task ends the list");
+        check(ContinueList() && Snapshot() == "- [x] 記録 🌸\n\n\n記録", "Enter on an empty task ends the list and leaves a line empty");
         await Save();
         await ToggleBookmark(note.Path);
         check(bookmarks.Contains(note.Path) && Has(new Row(note.Path, ""), "ブックマークを解除"),
@@ -923,6 +924,89 @@ public sealed partial class Workspace
         while (doc.CanUndo()) doc.Undo();
         await Task.Yield();
         await Save();
+        SelectMode(mode);
+    }
+
+    // Blocks that live preview draws over their lines.
+    private async Task CheckBlocks(Action<bool, string> check)
+    {
+        const string text = "最初の行 $x^2$ と[^1]\n\n| 場所 | メモ |\n|:--|--:|\n| **北** | [[文書]]と `x` |\n| 南 |\n\n" +
+            "> [!warning] 注意 **人**\n>\n> 本文\n\n- 点\n\n---\n\n```js\nlet x = 1\n```\n\n$$y$$\n\n[^1]: 脚注";
+        var note = await vault.Save(new("ブロック.md", text, ""));
+        int At(string words) => text.IndexOf(words, StringComparison.Ordinal);
+        string mode = prefs.Mode;
+        // Small letters, so that the whole note can be seen in any window.
+        double size = prefs.FontSize;
+        while (prefs.FontSize > 11) ResizeText(-1);
+        Notice.IsOpen = false;
+        SelectMode("live");
+        await Open(note.Path);
+        var doc = Editor.TextDocument;
+        doc.Selection.SetRange(0, 0);
+        Grid[] Boxes() => [.. InlineStyles.Children.OfType<Grid>().Where(box => box.Tag is DrawnLine)];
+        DrawnLine? On(string words) => Boxes().Select(box => (DrawnLine)box.Tag).FirstOrDefault(line => line.Text.Contains(words));
+        await Until(async () => { await Render(); return parsedAt == serial && On("場所") is DrawnTable; }, "Live preview draws a table");
+        var piece = LivePieces(text, parsed!, At("> [!"), At("\n>\n"));
+        check(piece.Select(p => p.Text).SequenceEqual(["注意 ", "人"]) && piece.All(p => p.Look is { Tone: "callout-orange", Bold: true, Muted: false }),
+            "The title of a callout has its colour and no marks");
+        string Words(string line) => string.Concat(LivePieces(text, parsed!, At(line), At(line) + line.Length).Select(p => p.Text));
+        check(Words("- 点") == "• 点" && Words("> 本文") == "本文" && Words("```js") == "" && Words("let x = 1") == "let x = 1" &&
+            Words("最初の行 $x^2$ と[^1]") == "最初の行 $x^2$ と1", "Bullets, quotes, fences and footnotes lose their marks, and a formula without a picture stays");
+
+        var table = (DrawnTable)On("場所")!;
+        var box = Boxes().Single(b => b.Tag == table);
+        double tall = Letter(table.End - 1).Bottom - Letter(table.Start).Y;
+        check(Math.Abs(box.Height - tall) < 0.5 && Math.Abs(table.Rows.Height * 3 + 1 - tall) < 0.5 && Math.Abs(table.Top - Letter(table.Start).Y) < 0.5,
+            "A drawn table is as high as its source");
+        Windows.Foundation.Point In(int row, double x) => new(x, (row + 0.5) * table.Rows.Height + 1);
+        check(table.SourceAt(In(1, 5)) == At("**北**") + 5 && table.SourceAt(In(1, 9999)) == At("`x`") + 3 &&
+            table.SourceAt(In(2, 5)) == At("| 南") + 3 && table.SourceAt(In(2, 9999)) <= table.End, "A click in a drawn table goes to the end of the cell");
+        bool[] ways = [.. Enumerable.Range(0, 200).Select(i => WayIn(table, In(1, i * 3)) != null)];
+        check(ways.Contains(true) && !ways[0] && ways.Count(way => way) < 60 && !Enumerable.Range(0, 200).Any(i => WayIn(table, In(0, i * 3)) != null),
+            "Only the linked words of a drawn table lead somewhere");
+        check(liveFrames.Count == 2 && LiveAreas.Children.Count == 2 && On("---") != null && On("let x") != null && On("本文") != null,
+            "Live preview has the grounds of a callout and of code, and a rule");
+        await Until(async () => { await Render(); return Boxes().Any(b => b.Children.OfType<Image>().Any()); }, "Live preview draws a display formula");
+        check(InlineStyles.Children.OfType<Grid>().Any(b => b.Tag == null && b.Children.OfType<Image>().Any()),
+            "A formula in the line of the caret stays drawn until the caret touches it");
+
+        var grid = liveTables.Single().Grid;
+        DrawInline(Snapshot(), parsed!);
+        check(liveTables.Single().Grid == grid && Boxes().Count(b => b.Children.Contains(grid)) == 1, "A table that did not change is not made again");
+        doc.Selection.SetRange(0, 0);
+        Insert("字");
+        syntax.Stop();
+        FollowEdit();
+        syntax.Stop();
+        check(On("場所") is DrawnTable { Start: var moved } && moved == table.Start + 1 && Source()[moved] == '|' &&
+            liveFrames.Select(frame => Source()[frame.Start..].Split('\n')[0]).SequenceEqual(["> [!warning] 注意 **人**", "```js"]),
+            "Tables and grounds move along with the text");
+        while (doc.CanUndo()) doc.Undo();
+        await Task.Yield();
+        int cell = At("| 南") + 3;
+        doc.Selection.SetRange(cell, cell);
+        await Until(async () => { await Render(); return parsedAt == serial && On("場所") is not DrawnTable && liveTables.Count == 0; }, "A table shows its source while the caret is in it");
+        doc.Selection.SetRange(At("$x^2$") + 2, At("$x^2$") + 2);
+        await Until(async () => { await Render(); return parsedAt == serial && On("場所") is DrawnTable; }, "The table is drawn again after the caret has left it");
+        check(!InlineStyles.Children.OfType<Grid>().Any(b => b.Tag == null && b.Children.OfType<Image>().Any()), "The caret opens a formula in a sentence");
+        await Save();
+        check(Snapshot() == text && !doc.CanUndo() && (await vault.Read(note.Path)).Text == text, "Drawing blocks changes neither the note nor its history");
+        string wide = "| a | b |\n|--|--|\n| " + new string('長', 300) + " | x |\n\n文";
+        await Open((await vault.Save(new("広い表.md", wide, ""))).Path);
+        doc.Selection.SetRange(wide.Length, wide.Length);
+        await Until(async () => { await Render(); return parsedAt == serial; }, "Parse of the wide table");
+        DrawInline(Snapshot(), parsed!);
+        check(liveTables.Count == 0 && On("| a | b |") is null, "A table that is wider than the page stays source");
+
+        SelectMode("read");
+        await Open(note.Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewTables.Count == 1; }, "Reading view of the table");
+        var cells = previewTables[0].Grid.Children.OfType<Border>().Select(b => (TextBlock)b.Child).ToArray();
+        check(cells[2].Inlines is [Microsoft.UI.Xaml.Documents.Run { Text: "北", FontWeight.Weight: 700 }] &&
+            cells[3].Inlines[0] is Microsoft.UI.Xaml.Documents.Hyperlink && cells[3].Inlines[1] is Microsoft.UI.Xaml.Documents.Run { Text: "と " } &&
+            cells[3].Inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1, "In a cell only the linked words are a link, and bold words stay bold");
+        while (prefs.FontSize < size) ResizeText(1);
+        Notice.IsOpen = false;
         SelectMode(mode);
     }
 

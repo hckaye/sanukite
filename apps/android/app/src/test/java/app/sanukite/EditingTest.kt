@@ -309,12 +309,112 @@ class ReadingTest {
                 Span("hidden", link.end - 2, link.end), Span("hidden", note, note + 2), Span("hidden", note + 3, note + 4),
                 Span("hidden", callout, callout + 9), span("hidden", text, "==")), listOf(link))
         fun of(kind: String) = marks.filter { it.kind == kind }.map { text.substring(it.start, it.end) }
-        assertEquals(listOf("# **", "**", "> ", "[[旅|", "]]", "> "), of("hidden"))
+        assertEquals(listOf("# **", "**", "> ", "[[旅|", "]]", "[^", "]", "> [!tip] "), of("hidden"))
         assertEquals(listOf("- ") to listOf("[x]"), of("lead") to of("checked"))
         assertEquals(listOf("-") to listOf("[[旅|表示]]"), of("bullet") to of("underline"))
         assertEquals(listOf("> - [x] 済み", "> [!tip] 名"), of("inset"))
-        assertEquals(emptyList<String>(), of("item1") + of("footnote") + of("callout-title"))
+        assertEquals(emptyList<String>(), of("item1") + of("callout-title"))
+        // A callout keeps its ground and its title, and its words are no quotation.
+        assertEquals(listOf("> [!tip] 名") to listOf("名"), of("callout0-teal") to of("title-teal"))
+        assertEquals(listOf("[^1]") to listOf("> - [x] 済み"), of("footnote") to of("quote"))
         assertEquals(marks.sortedBy { it.start }, marks)
+    }
+
+    @Test fun livePreviewColoursTheCodeOfABlock() {
+        val text = "```rust\nlet a\n```\n"
+        val marks = liveMarks(text, listOf(span("block", text, "```rust\nlet a\n```"), span("code-keyword", text, "let")),
+            listOf(span("hidden", text, "```rust")), emptyList())
+        assertEquals(listOf("block", "hidden", "code-keyword"), marks.map { it.kind })
+    }
+
+    /** What stands between two bars: the blocks of the live preview, each with the lines or the words that open it. */
+    private fun drawn(text: String, tables: List<NoteTable> = emptyList(), math: List<Formula> = emptyList(), vararg links: Pair<String, String>) =
+        liveBlocks(text, tables, math, links.map { (source, target) -> at(text, source).let { NoteLink(target, it.first, it.second) } })
+
+    @Test fun aBlockIsDrawnUntilTheSelectionReachesItsLines() {
+        val text = "前\n![[浜.png]]\n文 ![[浜.png|40]] と \$x\$\n> ![[旅]]\n末"
+        val formula = at(text, "\$x\$").let { Formula(it.first, it.second, false, false, 0, "x") }
+        val blocks = drawn(text, math = listOf(formula), links = arrayOf("![[浜.png]]" to "浜.png", "![[浜.png|40]]" to "浜.png", "![[旅]]" to "旅"))
+        val view = Structure(emptyList(), emptyList(), emptyList(), drawable = blocks)
+        fun open(first: Int, last: Int = first) = view.touched(text, first, last).map { text.substring(it.start, it.end) }
+        assertEquals(4, blocks.size)
+        assertEquals(listOf(null, 40), blocks.filter { it.item is NoteLink && !it.note }.map { it.width })
+        assertEquals(emptyList<String>(), open(0) + open(1) + open(text.length))
+        // A picture alone on its line opens from everywhere in it.
+        assertEquals(listOf("![[浜.png]]"), open(2))
+        assertEquals(listOf("![[浜.png]]"), open(text.indexOf("\n文")))
+        // Inside a sentence, only what the caret touches opens.
+        val line = text.indexOf("文")
+        assertEquals(emptyList<String>(), open(line) + open(line + 1))
+        assertEquals(listOf("![[浜.png|40]]"), open(line + 2))
+        assertEquals(listOf("![[浜.png|40]]"), open(text.indexOf(" と")))
+        assertEquals(listOf("\$x\$"), open(formula.end))
+        // A note covers the mark of the quote around it.
+        assertEquals(listOf("> ![[旅]]"), open(text.indexOf("旅")))
+        assertEquals(4, open(0, text.length).size)
+        assertEquals(blocks[0], view.blockAt(blocks[0].start))
+        assertNull(view.blockAt(blocks[0].start + 1))
+    }
+
+    @Test fun onlyWhatCanBeDrawnIsABlock() {
+        val text = "![[旅]] の話\n![[浜.svg]]\n![[表.pdf]]\n[[浜.png]]\n![[頁.html]]\n![絵](図.jpg)"
+        val blocks = drawn(text, links = arrayOf("![[旅]]" to "旅", "![[浜.svg]]" to "浜.svg", "![[表.pdf]]" to "表.pdf",
+            "[[浜.png]]" to "浜.png", "![[頁.html]]" to "頁.html", "![絵](図.jpg)" to "図.jpg"))
+        assertEquals(listOf("![絵](図.jpg)"), blocks.map { text.substring(it.start, it.end) })
+    }
+
+    private fun table(text: String, from: String, rows: List<List<String>>): NoteTable {
+        val start = text.indexOf(from)
+        var at = start
+        val ends = rows.map { row -> row.map { cell -> at = text.indexOf(cell, at) + cell.length; at } }
+        return NoteTable(start, at + 2, listOf("left", "left"), rows.map { row -> row.map { TableCell(it) } }, ends)
+    }
+
+    @Test fun aTapOnATableGoesToTheEndOfItsCell() {
+        val text = "> | a | b |\n> |--|--|\n> | cc | d |\n後"
+        val block = drawn(text, listOf(table(text, "| a", listOf(listOf("a", "b"), listOf("cc", "d"))))).single()
+        fun tap(row: Int?, column: Int) = text.substring(0, block.start + block.caretFor(row, column))
+        assertEquals("> | a | b |\n> |--|--|\n> | cc | d |", text.substring(block.start, block.end))
+        assertTrue(tap(0, 0).endsWith("| a"))
+        assertTrue(tap(1, 0).endsWith("| cc"))
+        assertTrue(tap(1, 1).endsWith("| d"))
+        assertTrue("A short row has no such cell", tap(1, 5).endsWith("| d"))
+        assertTrue("The line under the heading", tap(null, 0).endsWith("| d |"))
+        assertEquals(listOf(true, true, false), listOf(0, text.indexOf("後") - 1, text.indexOf("後")).map { block.opens(it, it) })
+        // The same table further down keeps its drawing, one with another word gets a new one.
+        val moved = drawn("前\n$text", listOf(table("前\n$text", "| a", listOf(listOf("a", "b"), listOf("cc", "d"))))).single()
+        val other = drawn(text, listOf(table(text.replace("cc", "ce"), "| a", listOf(listOf("a", "b"), listOf("ce", "d"))))).single()
+        assertTrue(block.same(moved) && !block.same(other))
+    }
+
+    @Test fun aTableStaysSourceWhereItWouldBeTooLargeOrCrooked() {
+        val text = "- | a | b |\n  | - | - |\n  | c | d |"
+        val rows = listOf(listOf("a", "b"), listOf("c", "d"))
+        assertEquals(0, drawn(text, listOf(table(text, "| a", rows))).size)
+        val large = NoteTable(0, 9, listOf("left", "left"), List(MOST_CELLS / 2 + 1) { emptyList() })
+        assertEquals(0, drawn("| a | b |", listOf(large)).size)
+        assertEquals(1, drawn("| a | b |", listOf(NoteTable(0, 9, large.align, large.rows.drop(1)))).size)
+        // What stands in a table is a part of it.
+        val picture = "| ![[浜.png]] | b |\n|--|--|"
+        assertEquals(1, drawn(picture, listOf(NoteTable(0, picture.length, large.align, emptyList())), links = arrayOf("![[浜.png]]" to "浜.png")).size)
+    }
+
+    @Test fun aFormulaOnSeveralLinesIsOneBlock() {
+        val text = "> 前\n> \$\$\n> x\n> \$\$\n後"
+        val formula = Formula(text.indexOf('$'), text.lastIndexOf('$') + 1, true, true, 0, "x")
+        val block = drawn(text, math = listOf(formula)).single()
+        assertEquals(listOf("> \$\$", "> x", "> \$\$"), tableLines(text, block).map { text.substring(it) })
+        assertTrue(block.opens(text.indexOf('x'), text.indexOf('x')) && !block.opens(1, 1))
+        assertEquals(formula.end, block.start + block.caretFor())
+    }
+
+    @Test fun onlyTheLinkedWordsOfACellAreALink() {
+        val pieces = listOf(CellPiece("観察日誌", emptyList(), target = "観察日誌"), CellPiece("を", emptyList()),
+            CellPiece("表", listOf("strong"), web = "https://example.com/"))
+        assertEquals(listOf("観察日誌", "観察日誌", null, "https://example.com/", null),
+            listOf(0, 3, 4, 5, 6).map { at -> pieces.pieceAt(at)?.takeIf { it.leads }?.let { it.target ?: it.web } })
+        assertNull(pieces.pieceAt(-1))
+        assertEquals(listOf(4, 6, 6), listOf(endOfCell("| 場所 |  |", 1, 5), endOfCell("a |   |", 3, 6), endOfCell("|  あ い  ", 1, 8)))
     }
 
     @Test fun aMarkerShowsOnlyWhereTheCaretTouchesIt() {
@@ -353,6 +453,8 @@ class ReadingTest {
         assertEquals(50, fitted[0])
         assertEquals(true, fitted.sum() <= 300 && fitted[1] == fitted[2])
         assertEquals(true, fitColumns(List(12) { 90 }, 300, 60).sum() <= 300)
+        // Where the table becomes smaller as a whole instead, a column stays wide enough to read.
+        assertEquals(List(12) { 60 }, fitColumns(List(12) { 90 }, 300, 60, share = false))
     }
 }
 

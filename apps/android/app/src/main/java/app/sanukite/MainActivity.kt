@@ -256,6 +256,13 @@ internal const val WIDE = 800
     it.keyboard == Configuration.KEYBOARD_QWERTY && it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
 }
 
+/** While nobody writes, live preview draws the block with the caret as well. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun Writing(editor: NativeEditor) {
+    val writes = WindowInsets.isImeVisible || hasKeyboard()
+    LaunchedEffect(writes) { editor.writing = writes }
+}
+
 @Composable internal fun Action(label: String, image: ImageVector, run: () -> Unit) =
     IconButton(onClick = run) { Icon(image, label) }
 
@@ -349,6 +356,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val pictures = readingPictures(d)
     PdfReady(d)
     FadeNews(d)
+    Writing(editor)
     fun checked(run: () -> Unit) {
         editor.settle()
         editor.snapshot()

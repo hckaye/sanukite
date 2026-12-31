@@ -224,6 +224,8 @@ struct Markdown: Decodable {
     var web: [WebLink] = []
     var tables: [NoteTable] = []
     var math: [NoteFormula] = []
+    /// What live preview draws, in the order of the note.
+    var blocks: [LiveBlock] = []
     /// The targets of links that lead nowhere yet. The index of the vault knows them, not the parser.
     var missing: Set<String> = []
     // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
@@ -237,6 +239,8 @@ struct Markdown: Decodable {
     static let windowThreshold = 24_576
     struct PaintWindow {
         private var previous: NSRange?
+        /// The part of a range that has its look. Only a long note has other parts.
+        func clip(_ range: NSRange) -> NSRange { previous.map { NSIntersectionRange($0, range) } ?? range }
         mutating func update(text: NSString, force: Bool, visible: () -> (Int, Int)) -> NSRange? {
             let length = text.length
             guard length > Markdown.windowThreshold else {
@@ -295,6 +299,7 @@ struct Markdown: Decodable {
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         buildPaintIndex(length: units)
+        findBlocks(in: source as NSString)
     }
     mutating func buildPaintIndex(length: Int) {
         paintIndex.removeAll()
@@ -311,6 +316,11 @@ struct Markdown: Decodable {
         for link in web {
             index(Span(kind: "underline", start: link.start, end: link.end), into: &paintIndex)
         }
+    }
+    /// The spans that a place can touch, without those of the rest of a long note.
+    func spans(around place: Int) -> [Span] {
+        guard !paintIndex.isEmpty else { return spans }
+        return (max(0, place - 3) / Self.block...max(0, place) / Self.block).flatMap { paintIndex[$0] ?? [] }
     }
     func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
         guard window.length > 0 else { return }

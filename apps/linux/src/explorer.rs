@@ -161,6 +161,7 @@ impl Ui {
     pub fn wire_explorer(&self, factory: &gtk::SignalListItemFactory) {
         self.wire_drag();
         self.wire_attachments();
+        self.wire_tab_order();
         factory.connect_setup(|_, item| {
             let row = gtk::Box::new(Horizontal, 5);
             let arrow = icon(Icon::Note);
@@ -871,6 +872,13 @@ impl Ui {
             .map(|(mut name, p)| {
                 relocate(&mut name, path, to);
                 (name, p)
+            })
+            .collect();
+        cfg.pinned = std::mem::take(&mut cfg.pinned)
+            .into_iter()
+            .map(|mut name| {
+                relocate(&mut name, path, to);
+                name
             })
             .collect();
         cfg.collapsed = std::mem::take(&mut cfg.collapsed)

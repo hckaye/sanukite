@@ -19,6 +19,9 @@ pub(crate) struct Session {
     pub extensions: Vec<Value>,
     /// Taken off the list of vaults. The rest stays for the next time it is opened.
     pub hidden: bool,
+    pub pinned: std::collections::BTreeSet<String>,
+    /// The order of the notes, as the core names it. Empty is by name.
+    pub sort: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -256,6 +259,9 @@ impl Ui {
             hidden: false,
             ..next
         });
+        let sort = self.config.borrow().sort.clone();
+        let sort = if sort.is_empty() { "name" } else { &sort };
+        self.win.change_action_state("sort", &sort.to_variant());
         let name = root.file_name().unwrap_or_default().to_string_lossy();
         self.vault_name.set_text(&name);
         speak_as(&self.vault_button, &tr!("Vault: {0}", name));
@@ -526,6 +532,7 @@ impl Ui {
                 });
             }
             cfg.tabs.retain(|p| p != path);
+            cfg.pinned.remove(path);
             let (before, after) = cfg.tabs.split_at(i);
             after
                 .iter()
@@ -729,6 +736,7 @@ impl Ui {
         if !page.version.is_empty() && !cfg.tabs.contains(&page.path) {
             cfg.tabs.push(page.path.clone());
         }
+        Self::sort_tabs(&mut cfg);
         for path in cfg.tabs.iter().cloned() {
             let label = Path::new(&path)
                 .file_stem()
@@ -754,7 +762,14 @@ impl Ui {
                     ui.remember()
                 });
             });
-            tab.append(&close);
+            // A tab with a fixed place closes from its menu, not by a slip of the hand.
+            if cfg.pinned.contains(&path) {
+                tab.prepend(&icon(Icon::Pin));
+                tab.add_css_class("pinned");
+            } else {
+                tab.append(&close);
+            }
+            self.tab_menu(&tab, &path);
             if path == page.path {
                 tab.add_css_class("active");
                 let strip = self.strip.clone();
@@ -1047,11 +1062,12 @@ impl Ui {
                 self.dirty.set(generation != self.generation.get());
                 if first {
                     self.update_tabs();
-                    self.filenames
-                        .borrow_mut()
-                        .push(self.page.borrow().path.clone());
+                    self.list_note();
                     self.show_filenames();
                     self.remember()?;
+                } else if self.config.borrow().sort == "changed" {
+                    self.list_note();
+                    self.show_filenames();
                 }
                 if self.config.borrow().peer.is_some() {
                     *self.status.borrow_mut() = t("Pending").into();
@@ -1068,6 +1084,21 @@ impl Ui {
             }
         }
     }
+    /// Puts the open note where it belongs among the others after it was saved.
+    fn list_note(&self) {
+        let path = self.page.borrow().path.clone();
+        let mut names = self.filenames.borrow_mut();
+        let config = self.config.borrow();
+        names.retain(|name| *name != path);
+        let place = match config.sort.as_str() {
+            "changed" => 0,
+            "nameDescending" => {
+                names.partition_point(|name| sanukite::order::compare(name, &path).is_gt())
+            }
+            _ => names.partition_point(|name| sanukite::order::compare(name, &path).is_lt()),
+        };
+        names.insert(place, path);
+    }
     pub async fn refresh(&self) -> Result<()> {
         let root = self.root();
         // Before the list is read, so that a file that arrives in between is not missed.
@@ -1075,7 +1106,9 @@ impl Ui {
         if root != self.root() {
             return Ok(());
         }
-        let files = self.call("list", json!({})).await?;
+        let sort = self.config.borrow().sort.clone();
+        let sort = if sort.is_empty() { "name" } else { &sort };
+        let files = self.call("list", json!({"sort":sort})).await?;
         if root != self.root() {
             return Ok(());
         }
@@ -1083,7 +1116,7 @@ impl Ui {
         if root != self.root() {
             return Ok(());
         }
-        let directories = self.call("folders", json!({})).await?;
+        let directories = self.call("folders", json!({"sort":sort})).await?;
         if root != self.root() {
             return Ok(());
         }

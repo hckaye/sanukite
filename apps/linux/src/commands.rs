@@ -8,6 +8,8 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("bookmark", "Add bookmark", ""),
     ("template", "Insert template…", ""),
     ("properties", "Properties", "<Ctrl>semicolon"),
+    ("tab-left", "Move tab left", "<Ctrl><Shift>Page_Up"),
+    ("tab-right", "Move tab right", "<Ctrl><Shift>Page_Down"),
     ("next-tab", "Next tab", "<Ctrl>Tab"),
     ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
     ("search", "Search", "<Ctrl>o"),
@@ -81,6 +83,9 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("extensions", "JavaScript extensions", ""),
     ("settings", "Settings", "<Ctrl>comma"),
     ("commands", "Commands", "<Ctrl>p"),
+    ("shortcuts", "Keyboard shortcuts", "<Ctrl>slash"),
+    ("help", "Manual", "F1"),
+    ("about", "About Sanukite", ""),
 ];
 
 /// The keys of a command as the rest of the window writes them: Ctrl+Shift+O for
@@ -96,12 +101,34 @@ fn key_label(keys: &str) -> String {
         "semicolon" => ";".to_owned(),
         "plus" => "+".to_owned(),
         "minus" => "−".to_owned(),
+        "slash" => "/".to_owned(),
+        "Page_Up" => "Page Up".to_owned(),
+        "Page_Down" => "Page Down".to_owned(),
         "Left" => "←".to_owned(),
         "Right" => "→".to_owned(),
         key if key.chars().count() == 1 => key.to_uppercase(),
         key => key.to_owned(),
     };
     format!("{}{key}", modifiers.replace('<', "").replace('>', "+"))
+}
+
+/// Every command that has keys, and the keys that belong to no command.
+pub(crate) fn shortcuts() -> Vec<(String, String)> {
+    let commands = COMMANDS
+        .iter()
+        .filter(|(_, _, keys)| !keys.is_empty())
+        .map(|&(_, name, keys)| (t(name).to_owned(), key_label(keys)));
+    let others = [
+        (t("Open a tab by its place"), "Ctrl+1 – Ctrl+8"),
+        (t("Last tab"), "Ctrl+9"),
+        (t("Toggle a task or follow a link"), "Ctrl+Enter"),
+        (t("Indent a list item"), "Tab"),
+        (t("Outdent a list item"), "Shift+Tab"),
+        (t("Menu of a note or folder"), "Shift+F10"),
+    ];
+    commands
+        .chain(others.map(|(name, keys)| (name.to_owned(), keys.to_owned())))
+        .collect()
 }
 
 // With Shift, a digit gives another character on every layout, and GTK does not find a shortcut
@@ -152,6 +179,24 @@ impl Ui {
         });
         self.win.add_controller(tabs);
         self.wire_text_size();
+        let sort = gio::SimpleAction::new_stateful(
+            "sort",
+            Some(glib::VariantTy::STRING),
+            &"name".to_variant(),
+        );
+        let ui = self.clone();
+        sort.connect_activate(move |action, value| {
+            let Some(value) = value.and_then(|v| v.get::<String>()) else {
+                return;
+            };
+            action.set_state(&value.to_variant());
+            ui.config.borrow_mut().sort = value;
+            ui.spawn(|ui| async move {
+                ui.remember()?;
+                ui.refresh().await
+            });
+        });
+        self.win.add_action(&sort);
         for &(name, _, keys) in COMMANDS {
             let action = gio::SimpleAction::new(name, None);
             let ui = self.clone();
@@ -289,6 +334,12 @@ impl Ui {
                 self.spawn(|ui| async move { ui.preferences_dialog().await })
             }
             // Opening the queue should not commit an unrelated, unfinished edit.
+            "help" => self.open_manual(),
+            "shortcuts" => self.spawn(|ui| async move {
+                ui.show_shortcuts().await;
+                Ok(())
+            }),
+            "about" => self.spawn(|ui| async move { ui.show_about().await }),
             "changes" | "undo" => self.lock_editor(false, move |ui| async move {
                 ui.review_changes(name == "undo", None).await
             }),
@@ -787,6 +838,7 @@ impl Ui {
             "new-folder" => self.edit_entry(name, "", true, None).await?,
             "rename" | "delete" => self.edit_entry(name, &path, false, None).await?,
             "close-tab" => self.close_tab(&path, true).await?,
+            "tab-left" | "tab-right" => self.move_tab(name == "tab-right")?,
             "reopen-tab" => self.reopen_tab().await?,
             "next-tab" | "previous-tab" => self.switch_tab(name == "next-tab").await?,
             "attach" if self.mode.get() == Mode::Read => {

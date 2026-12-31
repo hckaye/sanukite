@@ -334,6 +334,11 @@ pub(crate) fn start(app: &gtk::Application) {
                 (t("Expand all"), "expand"),
                 (t("Refresh index"), "refresh"),
             ],
+            &[
+                (t("Name (A to Z)"), "sort::name"),
+                (t("Name (Z to A)"), "sort::nameDescending"),
+                (t("Latest change first"), "sort::changed"),
+            ],
             &[(t("Export vault…"), "export-vault")],
         ]),
     );

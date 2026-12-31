@@ -918,7 +918,7 @@ impl Ui {
         found.map(|web| web.2.clone())
     }
     // The core lets only addresses of the web and of mail through.
-    fn open_web(&self, address: &str) {
+    pub fn open_web(&self, address: &str) {
         if gio::AppInfo::launch_default_for_uri(address, gio::AppLaunchContext::NONE).is_err() {
             self.report(&tr!("No app can open {0}", address));
         }

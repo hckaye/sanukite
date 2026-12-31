@@ -140,3 +140,7 @@ notebook .summary { padding:8px 10px; color:@muted; }
 .versions row { border-radius:6px; padding:7px 10px; }
 .versions row:selected { background:@tint; color:@ink; }
 .versions .detail { color:@muted; font-size:12px; }
+.tab.pinned { padding-left:8px; }
+.shortcuts { background:transparent; }
+.shortcuts row { padding:6px 4px; border-bottom:1px solid @rule; }
+.shortcuts .keys { color:@muted; }

@@ -3,6 +3,38 @@
 use super::*;
 use sanukite::editing::{self, Lines};
 
+/// What to replace to turn the old text at a place into the new one: where, how many characters
+/// go, and what comes instead.
+fn differences(old: &str, new: &str, place: i32, found: &mut Vec<(i32, i32, String)>) {
+    if old.matches('\n').count() == new.matches('\n').count() && old.contains('\n') {
+        let mut place = place;
+        for (old, new) in old.split('\n').zip(new.split('\n')) {
+            differences(old, new, place, found);
+            place += old.chars().count() as i32 + 1;
+        }
+        return;
+    }
+    // Text that is only put between something stays as it is.
+    if let Some((before, after)) = new.split_once(old).filter(|_| !old.is_empty()) {
+        for (at, text) in [(0, before), (old.chars().count() as i32, after)] {
+            if !text.is_empty() {
+                found.push((place + at, 0, text.to_owned()));
+            }
+        }
+        return;
+    }
+    let same = |(a, b): &(char, char)| a == b;
+    let (length, total) = (old.chars().count(), new.chars().count());
+    let head = old.chars().zip(new.chars()).take_while(same).count();
+    let room = length.min(total) - head;
+    let ends = old.chars().rev().zip(new.chars().rev());
+    let tail = ends.take(room).take_while(same).count();
+    if head + tail < length.max(total) {
+        let written = new.chars().skip(head).take(total - head - tail).collect();
+        found.push((place + head as i32, (length - head - tail) as i32, written));
+    }
+}
+
 impl Ui {
     /// Runs one of them on the lines of the selection. False where the key keeps its own meaning.
     pub fn format(&self, action: &str) -> bool {
@@ -33,32 +65,28 @@ impl Ui {
         let Some(next) = editing::edit(action, &lines, tab) else {
             return false;
         };
-        let old = lines.before + &lines.selected + &lines.after;
-        let new = format!("{}{}{}", next.before, next.selected, next.after);
-        // Only what differs is replaced, so the view does not jump and undo stays small.
-        let same = |(a, b): &(char, char)| a == b;
-        let head = old.chars().zip(new.chars()).take_while(same).count();
-        let room = old.chars().count().min(new.chars().count()) - head;
-        let tail = old
-            .chars()
-            .rev()
-            .zip(new.chars().rev())
-            .take(room)
-            .take_while(same)
-            .count();
+        // Only what differs is written, line by line and from the end. The view does not jump,
+        // undo stays small, and the selection is never empty in between: on X11, GTK would drop
+        // it, because the clipboard of the selection answers late.
         let base = first.offset();
-        let at = |n: usize| self.text.iter_at_offset(base + n as i32);
-        let middle: String = {
-            let count = new.chars().count();
-            new.chars().skip(head).take(count - head - tail).collect()
-        };
+        let mut end = base;
+        let mut changes = vec![];
+        for (old, new) in [
+            (&lines.before, &next.before),
+            (&lines.selected, &next.selected),
+            (&lines.after, &next.after),
+        ] {
+            differences(old, new, end, &mut changes);
+            end += old.chars().count() as i32;
+        }
+        let at = |n: i32| self.text.iter_at_offset(n);
         self.text.begin_user_action();
-        let mut place = at(head);
-        self.text
-            .delete(&mut place, &mut at(old.chars().count() - tail));
-        self.text.insert(&mut place, &middle);
-        let from = next.before.chars().count();
-        let to = from + next.selected.chars().count();
+        for (place, removed, written) in changes.into_iter().rev() {
+            self.text.delete(&mut at(place), &mut at(place + removed));
+            self.text.insert(&mut at(place), &written);
+        }
+        let from = base + next.before.chars().count() as i32;
+        let to = from + next.selected.chars().count() as i32;
         self.text.select_range(&at(to), &at(from));
         self.text.end_user_action();
         self.edit.scroll_mark_onscreen(&self.text.get_insert());
@@ -101,5 +129,30 @@ impl Ui {
             });
             pane.add_controller(wheel);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_differs_is_written() {
+        let of = |old, new| {
+            let mut found = vec![];
+            differences(old, new, 10, &mut found);
+            found
+        };
+        assert!(of("海\n空", "海\n空").is_empty());
+        assert_eq!(of("", "**"), [(10, 0, "**".to_owned())]);
+        assert_eq!(
+            of("海\n空", "- 海\n- 空"),
+            [(10, 0, "- ".to_owned()), (12, 0, "- ".to_owned())]
+        );
+        assert_eq!(of("## 海", "# 海"), [(11, 1, String::new())]);
+        assert_eq!(
+            of("海", "```\n海\n```"),
+            [(10, 0, "```\n".to_owned()), (11, 0, "\n```".to_owned())]
+        );
     }
 }

@@ -150,5 +150,5 @@ public sealed partial class Workspace
 
     private void EditEndpoint(object sender, RoutedEventArgs e) => Guard(ConfigureEndpoint);
 
-    private Task ConfigureEndpoint() => ShowSettings(true);
+    private Task ConfigureEndpoint() => ShowSettings("AI");
 }

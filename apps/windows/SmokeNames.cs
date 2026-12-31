@@ -205,7 +205,16 @@ public sealed partial class Workspace
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
         var settings = Settings();
         var options = await SettingsPage();
-        CheckNames("設定", options, check, "外観", "文字サイズ", "設定フォルダーを開く", "保存");
+        CheckNames("設定", options, check, "外観", "文字サイズ", "設定フォルダーを開く", "ヘルプ");
+        await ShowSettings("Help");
+        options.UpdateLayout();
+        CheckNames("ヘルプ", options, check, "使い方", "キーボードショートカット", "使用しているソフトウェアのライセンス");
+        var manual = Inside(options).OfType<Button>().Single(button => button.Content as string == "使い方");
+        ((IInvokeProvider)new ButtonAutomationPeer(manual)).Invoke();
+        await Until(() => Task.FromResult(launched == Manual), "The manual opens in the browser");
+        await ShowSettings("Keyboard shortcuts");
+        options.UpdateLayout();
+        CheckNames("キーボードショートカット", options, check, "新規ノート");
         settingsWindow!.Close();
         await settings;
         await Dialog("名前を変更", () => { Rename(); return Task.CompletedTask; }, "ファイル名");
@@ -244,6 +253,8 @@ public sealed partial class Workspace
         keyEditor.Set(graph, shortcutButton, alternate);
         prefs.KeyBindings = keyEditor.Changes;
         ConfigureShortcuts();
+        check(new KeyChord((VirtualKey)191, VirtualKeyModifiers.Control) is { } slash && slash.CanAssign() && slash.Display() == "Ctrl+/" &&
+            shortcuts[slash].Id == "Keyboard shortcuts", "Ctrl+/ shows the shortcuts");
         check(shortcuts[alternate].Id == graph.Id && !shortcuts.ContainsKey(graph.Default) &&
             Tr("Graph view    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
         keyEditor.Reset(graph, shortcutButton);
@@ -286,10 +297,22 @@ public sealed partial class Workspace
                 Named<TextBox>("Search settings").Text = "";
             }
             font.SelectedItem = english ? "Arial" : Preferences.DefaultFont;
-            language.SelectedIndex = english ? 2 : 1;
             size.Value = english ? 22 : 17;
-            var apply = Inside(box).OfType<Button>().First(b => b.Content as string == Tr("Save"));
-            ((IInvokeProvider)new ButtonAutomationPeer(apply)).Invoke();
+            await Until(() => Task.FromResult(Editor.FontSize == (english ? 22 : 17) && !savingSettings), "Settings apply without a button");
+            if (english)
+            {
+                var background = box.Background;
+                Named<ComboBox>("Theme").SelectedIndex = Shell.ActualTheme == ElementTheme.Dark ? 1 : 2;
+                await Until(() => Task.FromResult(box.Background != background), "The settings take the colours of the new theme");
+                check(box.ActualTheme == Shell.ActualTheme, "The theme changes in both windows");
+                Named<ComboBox>("Theme").SelectedIndex = 0;
+            }
+            language.SelectedIndex = english ? 2 : 1;
+            await Until(() => Task.FromResult(settingsWindow?.Content is Grid { ActualWidth: > 0 } next && next != box), "Settings in the new language");
+            box = (Grid)settingsWindow!.Content;
+            check(settingsWindow.Title.StartsWith(english ? "Settings" : "設定") && Named<NumberBox>("Font size").Value == (english ? 22 : 17),
+                "The open settings change their language and keep the values");
+            settingsWindow.Close();
             await opening;
             var label = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(Query);
             check(label == (english ? "Search notes" : "ノートを検索") &&

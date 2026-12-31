@@ -111,6 +111,9 @@ public sealed partial class Workspace
         new("AI panel    Ctrl+`", () => Guard(ToggleAgent), (VirtualKey)192),
         new("Settings    Ctrl+,", () => Guard(Settings), (VirtualKey)188),
         new("AI settings", () => Guard(ConfigureEndpoint)),
+        new("Keyboard shortcuts    Ctrl+/", () => Guard(() => ShowSettings("Keyboard shortcuts")), (VirtualKey)191),
+        new("Manual    F1", () => Guard(() => OpenWeb(Manual)), VirtualKey.F1, VirtualKeyModifiers.None),
+        new("About Sanukite", () => Guard(() => ShowSettings("Help"))),
         new("Commands    Ctrl+P", () => Guard(Palette), VirtualKey.P)
     ];
     private void ConfigureShortcuts()
@@ -140,7 +143,7 @@ public sealed partial class Workspace
                 if (!ready || dialogOpen || composing || composingFind || composingQuery || sourceComposing || closing || navigating) return;
                 if (WritesCharacter(key.Modifiers)) return;
                 if (command.Writes && Editor.FocusState == FocusState.Unfocused) return;
-                if (Prompt != null && Prompt.FocusState != FocusState.Unfocused && (int)command.Key is not (188 or 192)) return;
+                if (Prompt != null && Prompt.FocusState != FocusState.Unfocused && (int)command.Key is not (112 or 188 or 191 or 192)) return;
                 args.Handled = true;
                 command.Run();
             };

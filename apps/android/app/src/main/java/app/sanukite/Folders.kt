@@ -316,7 +316,7 @@ class Folders(private val context: Context) {
             }
             try { receive() }
             catch (error: Exception) {
-                throw IllegalStateException(tr("Local copy saved as {0}. Compare the external file again.", copy), error)
+                throw IllegalStateException(tr("Local copy saved as {0}. Compare the external file again.", noteName(copy)), error)
             }
             return copy
         }

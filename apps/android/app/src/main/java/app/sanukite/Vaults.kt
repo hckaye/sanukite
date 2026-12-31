@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 
 /** Where an opened folder lies. Only the storage of the device tells this in the identifier of a folder. */
 internal fun folderPlace(authority: String?, id: String): String? {
@@ -112,7 +113,8 @@ private fun RowScope.VaultWords(d: Desk, name: String) {
 internal fun NewVault(d: Desk, close: () -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     val wrong = if (name.isBlank()) null else d.vaultNameProblem(name.trim())
-    AlertDialog(onDismissRequest = close, title = { Text(tr("New vault")) },
+    AlertDialog(onDismissRequest = close, properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text(tr("New vault")) },
         text = {
             OutlinedTextField(name, { name = it }, singleLine = true, label = { Text(tr("Name")) }, isError = wrong != null,
                 supportingText = { if (wrong != null) Text(wrong) })

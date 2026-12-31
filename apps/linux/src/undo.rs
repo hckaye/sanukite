@@ -90,9 +90,14 @@ impl Ui {
         let text = self.text();
         let caret = text.cursor_position();
         let bound = text.iter_at_mark(&text.selection_bound()).offset();
+        let follow = |place: i32| {
+            let first = text.iter_at_offset(place).starts_line();
+            crate::format::follow(&changes, place, first)
+        };
+        let (from, to) = (follow(caret), follow(bound));
         let places = [false, true].map(|reading| {
             let place = self.spot(reading)?;
-            Some((crate::format::follow(&changes, place.line()), place.aim()))
+            Some((follow(place.line()), place.aim()))
         });
         self.hide_suggestions();
         self.injecting.set(true);
@@ -106,8 +111,7 @@ impl Ui {
             text.insert(&mut at(*place), written);
         }
         text.end_user_action();
-        let follow = |n: i32| crate::format::follow(&changes, n);
-        text.select_range(&at(follow(caret)), &at(follow(bound)));
+        text.select_range(&at(from), &at(to));
         self.snapshot.take();
         self.generation.set(self.generation.get() + 1);
         self.dirty.set(false);

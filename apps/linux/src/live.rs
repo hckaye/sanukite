@@ -27,6 +27,8 @@ struct Item {
     art: Art,
     /// Takes the whole width, below the first line of its source.
     block: bool,
+    /// The source stays in sight above it.
+    beneath: bool,
     /// The byte offsets of the cells of a table begin here.
     cells: Vec<Vec<i32>>,
 }
@@ -72,6 +74,7 @@ pub(crate) struct Place {
     pub start: i32,
     pub end: i32,
     pub block: bool,
+    pub beneath: bool,
     pub cells: Vec<Vec<i32>>,
 }
 
@@ -377,8 +380,16 @@ impl Ui {
         // The room above and below a paragraph is that of its first character.
         let mut line = from;
         line.set_line_offset(0);
-        buffer.apply_tag(&fold, if place.block { &line } else { &from }, &to);
-        if place.block {
+        if !place.beneath {
+            buffer.apply_tag(&fold, if place.block { &line } else { &from }, &to);
+        }
+        if place.beneath {
+            let height = (above + below).ceil() as i32 + 8;
+            let room = self.live_tag(format!("room-{height}"), &[("pixels-below-lines", &height)]);
+            let mut end = line;
+            end.forward_char();
+            buffer.apply_tag(&room, &line, &end);
+        } else if place.block {
             let flat = self.live_tag("flat".into(), &[("pixels-below-lines", &0i32)]);
             buffer.apply_tag(&flat, &line, &to);
             let height = (above + below).ceil() as i32 + 8;
@@ -415,6 +426,7 @@ impl Ui {
             end: buffer.create_mark(None, &to, true),
             art,
             block: place.block,
+            beneath: place.beneath,
             cells: place.cells,
         });
     }
@@ -622,6 +634,12 @@ impl Ui {
             let item = &items[*index];
             let (width, above, below) = item.art.size();
             let height = (above + below) as f32;
+            if item.beneath {
+                let (y, whole) = view.line_yrange(&buffer.iter_at_mark(&item.mark));
+                let top = (y + whole) as f32 - height - 4.;
+                found.push((*index, Rect::new(at.x() as f32, top, width as f32, height)));
+                continue;
+            }
             if item.block {
                 // Inside a quote or a callout it begins where the text does.
                 let edge = (at.x() as f32).clamp(left, left + room / 2.);

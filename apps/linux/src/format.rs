@@ -95,8 +95,9 @@ pub(crate) fn changes(old: &str, new: &str) -> Vec<(i32, i32, String)> {
     found
 }
 
-/// Where a place of the old text is after the changes: at the same words.
-pub(crate) fn follow(changes: &[(i32, i32, String)], place: i32) -> i32 {
+/// Where a place of the old text is after the changes: at the same words. `first` is whether a line
+/// begins there.
+pub(crate) fn follow(changes: &[(i32, i32, String)], place: i32, first: bool) -> i32 {
     let mut shift = 0;
     for (at, removed, written) in changes {
         let length = written.chars().count() as i32;
@@ -104,7 +105,7 @@ pub(crate) fn follow(changes: &[(i32, i32, String)], place: i32) -> i32 {
             shift += length - removed;
         } else if *at < place {
             return at + shift + length.min(place - at);
-        } else if *at == place && *removed == 0 && written.ends_with('\n') {
+        } else if *at == place && first && *removed == 0 && written.ends_with('\n') {
             // Lines that came above this one.
             shift += length;
         } else {
@@ -351,11 +352,11 @@ mod tests {
         assert_eq!(found.len(), 3);
         for word in ["一", "二", "三", "終"] {
             let place = |text: &str| text[..text.find(word).unwrap()].chars().count() as i32;
-            assert_eq!(follow(&found, place(old)), place(new), "{word}");
+            assert_eq!(follow(&found, place(old), true), place(new), "{word}");
         }
         // The caret at the end of the last word stays there.
         let end = old.chars().count() as i32;
-        assert_eq!(follow(&found, end), new.chars().count() as i32 - 3);
+        assert_eq!(follow(&found, end, false), new.chars().count() as i32 - 3);
         for (old, new) in [
             ("", "海"),
             ("海", ""),
@@ -366,7 +367,7 @@ mod tests {
             after(old, new);
         }
         let deleted = after("a\n海と空\nb", "a\nb");
-        assert_eq!(follow(&deleted, 4), 2);
+        assert_eq!(follow(&deleted, 4, false), 2);
     }
 
     #[test]

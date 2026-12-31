@@ -526,7 +526,7 @@ impl Ui {
     pub fn restore_tab(&self, page: Page) {
         let pos = self.config.borrow().positions.get(&page.path).copied();
         self.load(page, pos.map_or(0, |p| p.caret));
-        if let Some(pos) = pos {
+        if let Some(pos) = pos.filter(|pos| pos.caret + pos.anchor > 0) {
             let endpoint = |n: i32| {
                 self.text()
                     .iter_at_offset(n.clamp(0, self.text().char_count()))
@@ -714,6 +714,12 @@ impl Ui {
         self.focus_document();
     }
     pub fn load(&self, page: Page, caret: i32) {
+        // The properties at the top are drawn as such, and the caret is in the text below them.
+        let below = if caret == 0 {
+            presentation::body(&page.text)
+        } else {
+            0
+        };
         self.hide_find();
         self.injecting.set(true);
         for timer in [self.debounce.take(), self.external_check.take()]
@@ -734,7 +740,11 @@ impl Ui {
         *self.page.borrow_mut() = page;
         self.forget_problem();
         self.update_tabs();
-        self.jump(caret);
+        self.jump(caret.max(below));
+        if below > 0 {
+            let page = self.scroll_position().page_size();
+            self.show_spot(0, Aim::Below(page));
+        }
         self.state.set_label(&self.status.borrow());
         self.watch_page();
         self.spawn(|ui| async move {

@@ -1996,6 +1996,7 @@ impl Ui {
                 start: *a,
                 end: *b,
                 block: true,
+                beneath: false,
                 cells: offsets.clone(),
             };
             self.place_block(place, self.table_art(table, source));
@@ -2028,6 +2029,7 @@ impl Ui {
                     start: *a,
                     end: *b,
                     block: math.alone,
+                    beneath: false,
                     cells: vec![],
                 };
                 self.place_block(place, art);
@@ -2044,8 +2046,11 @@ impl Ui {
                 continue;
             }
             let alone = alone(a, b);
-            // A note between other words stays a link, as there is no room for it.
-            if link.note_embed && !alone || (if alone { open(a, b) } else { touched(a, b) }) {
+            let source = if alone { open(a, b) } else { touched(a, b) };
+            // A picture stays in sight below its source while the caret is there. A note between
+            // other words stays a link, as there is no room for it.
+            let beneath = source && alone && !link.note_embed;
+            if link.note_embed && !alone || source && !beneath {
                 continue;
             }
             let art = if link.note_embed {
@@ -2058,10 +2063,13 @@ impl Ui {
                     start: a,
                     end: b,
                     block: link.note_embed,
+                    beneath,
                     cells: vec![],
                 };
                 self.place_block(place, art);
-                folded.push((a, b));
+                if !beneath {
+                    folded.push((a, b));
+                }
             }
         }
         self.load_live(wanted, look);
@@ -2639,6 +2647,21 @@ fn picture_width(raw: &str) -> Option<i32> {
         .filter(|width| (1..=4000).contains(width))
 }
 
+/// How many characters the properties at the top of a note have, with their fences.
+pub(crate) fn body(text: &str) -> i32 {
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return 0;
+    };
+    let mut place = 4;
+    for line in rest.split_inclusive('\n') {
+        place += line.chars().count() as i32;
+        if matches!(line, "---\n" | "...\n") {
+            return place;
+        }
+    }
+    0
+}
+
 /// A target as a person would say it. The core writes "./" before a path that a link gives.
 fn link_name(target: &str) -> &str {
     let name = target.strip_prefix("./").unwrap_or(target);
@@ -2843,6 +2866,13 @@ mod tests {
             view.touched(at("$x$"), at("$x$")),
             view.touched(at("![["), at("![["))
         );
+    }
+
+    #[test]
+    fn the_text_begins_below_the_properties() {
+        assert_eq!(body("---\n題: 海\n---\n# 海"), 14);
+        assert_eq!(body("---\n海\n"), 0);
+        assert_eq!(body("# 海\n---\n"), 0);
     }
 
     #[test]

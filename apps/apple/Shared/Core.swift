@@ -29,6 +29,34 @@ struct SearchPage: Decodable {
     let items: [Hit]
     let next: String?
 }
+// A sentence of another note, split around the words of its link to the open note.
+struct LinkingSentence: Decodable, Equatable {
+    let path, snippet, lead, name, tail, matchText: String
+    let matchStart, matchEnd: Int
+    var hit: Hit {
+        Hit(path: path, snippet: snippet, matchStart: matchStart, matchEnd: matchEnd, matchText: matchText)
+    }
+}
+struct LinkedMentions: Decodable, Equatable {
+    var items: [LinkingSentence] = []
+    var next: String?
+    var notes = 0
+
+    // The sentences by note, in the order of the pages.
+    var byNote: [Source] {
+        var groups: [Source] = []
+        for item in items {
+            if groups.last?.path == item.path { groups[groups.count - 1].sentences.append(item) }
+            else { groups.append(Source(path: item.path, sentences: [item])) }
+        }
+        return groups
+    }
+    struct Source: Identifiable {
+        let path: String
+        var sentences: [LinkingSentence]
+        var id: String { path }
+    }
+}
 // A completion for the text typed after "[[". Kind is "note", "alias" or "heading".
 struct LinkCandidate: Decodable, Hashable { let insert, label, detail, kind: String }
 struct Version: Decodable, Identifiable {
@@ -439,7 +467,7 @@ struct Core {
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
-        if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "noteEmbeds",
+        if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
             "tags", "graph", "status",
             "index", "history", "backlinks", "noteOptions",
             "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",

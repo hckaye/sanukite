@@ -143,13 +143,20 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     internal fun mentions(path: String, searchId: String, cursor: String = "", limit: Int = 16) =
         searchResults(obj("mentions", "path" to path, "searchId" to searchId, "cursor" to cursor, "limit" to limit))
 
-    private fun searchResults(response: JSONObject): SearchResults {
-        val items = response.getJSONArray("items").objects().map {
-            Hit(it.getString("path"), it.optString("snippet"), it.optInt("matchStart", -1),
-                it.optInt("matchEnd", -1), it.opt("matchText") as? String)
+    internal fun linkedMentions(path: String, cursor: String = "", limit: Int = 30): LinkedMentions {
+        val page = obj("linkedMentions", "path" to path, "cursor" to cursor, "limit" to limit)
+        val items = page.getJSONArray("items").objects().map {
+            LinkingSentence(hit(it), it.getString("lead"), it.getString("name"), it.getString("tail"))
         }
-        return SearchResults(items, if (response.isNull("next")) null else response.getString("next"))
+        return LinkedMentions(items, if (page.isNull("next")) null else page.getString("next"), page.getInt("notes"))
     }
+
+    private fun hit(item: JSONObject) = Hit(item.getString("path"), item.optString("snippet"),
+        item.optInt("matchStart", -1), item.optInt("matchEnd", -1), item.opt("matchText") as? String)
+
+    private fun searchResults(response: JSONObject) = SearchResults(
+        response.getJSONArray("items").objects().map(::hit),
+        if (response.isNull("next")) null else response.getString("next"))
 
     internal fun noteEmbeds(path: String, text: String, parsed: Structure): List<NoteEmbed> {
         // Use parsed ranges so an example inside code or escaped markup never becomes an embed.

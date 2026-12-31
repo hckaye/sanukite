@@ -93,6 +93,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' && inputs.only != 'iphone-files' }}
         timeout-minutes: 25
         run: bash scripts/mac-launch.sh
+      # After the step before, which wants a home folder that the app has not used yet.
+      - name: Run the scripts of an HTML app in the web view of this Mac
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' && inputs.only != 'iphone-files' }}
+        timeout-minutes: 15
+        run: |
+          xcodebuild -project apps/apple/Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug \
+            -destination "platform=macOS,arch=$(uname -m)" CODE_SIGNING_ALLOWED=NO test
       - name: Run bridge and macOS sync tests in an installed iPhone simulator
         if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.only != 'ipad-files' && inputs.only != 'iphone-files' }}
         run: |

@@ -156,7 +156,7 @@ public sealed partial class Workspace
 
     private Task OpenSheet(string path) => Navigate(async () =>
     {
-        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); return; }
+        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); LeavePanel(); return; }
         if (!await LeaveSheet()) return;
         var owner = vault;
         var file = await owner.Call<Note>("sourceRead", new() { ["path"] = path });
@@ -167,6 +167,7 @@ public sealed partial class Workspace
         if (next.Html) Guard(() => StartApp(next));
         else LoadFile(next, file);
         UpdateSheet();
+        LeavePanel();
         if (!IsSmoke) prefs.Persist();
     });
 

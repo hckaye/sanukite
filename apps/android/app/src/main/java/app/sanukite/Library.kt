@@ -43,12 +43,32 @@ internal enum class SortOrder(val id: String, private val label: String) {
     val title get() = tr(label)
 }
 
+/** The words of what was typed, which can be found in any order. A space of either width parts them. */
+internal fun typedWords(typed: String) = typed.split(' ', '\u3000').filter { it.isNotEmpty() }
+internal fun String.hasAll(words: List<String>) = words.all { contains(it, ignoreCase = true) }
+/** What has the typed text in its name, and after it what has all of its words there. */
+internal fun <T> List<T>.namedLike(typed: String, name: (T) -> String): List<T> {
+    val whole = typed.trim()
+    if (whole.isEmpty()) return this
+    val words = typedWords(whole)
+    val (first, others) = partition { name(it).contains(whole, ignoreCase = true) }
+    return first + others.filter { name(it).hasAll(words) }
+}
+
+/** The templates among what the core offers. Without a [folder] that was chosen and one of the usual name, it offers
+ *  every note. */
+internal fun templatesIn(paths: List<String>, folder: String) = if (folder.isNotEmpty()) paths else paths.filter {
+    val top = it.substringBefore('/', "")
+    top.equals("Templates", ignoreCase = true) || top == "テンプレート"
+}
+
 /** Notes for a typed name or alias. Without one the notes opened last come first, and with one the best match. */
 internal fun openChoices(typed: String, recent: List<String>, notes: List<String>, aliases: Map<String, List<String>>): List<String> {
-    val name = typed.trim()
+    val name = noteName(typed.trim())
     val known = notes.toHashSet()
     val paths = (recent.filter { it in known } + notes).distinct()
     if (name.isEmpty()) return paths.take(100)
+    val words = typedWords(name)
     fun rank(path: String): Int {
         val title = Entry(path).title
         val others = aliases[path].orEmpty()
@@ -57,11 +77,20 @@ internal fun openChoices(typed: String, recent: List<String>, notes: List<String
             title.startsWith(name, ignoreCase = true) -> 1
             others.any { it.startsWith(name, ignoreCase = true) } -> 2
             title.contains(name, ignoreCase = true) -> 3
-            path.contains(name, ignoreCase = true) || others.any { it.contains(name, ignoreCase = true) } -> 4
-            else -> 5
+            noteName(path).contains(name, ignoreCase = true) || others.any { it.contains(name, ignoreCase = true) } -> 4
+            title.hasAll(words) -> 5
+            (others + noteName(path)).joinToString(" ").hasAll(words) -> 6
+            else -> 7
         }
     }
-    return paths.map { it to rank(it) }.filter { it.second < 5 }.sortedBy { it.second }.take(100).map { it.first }
+    return paths.map { it to rank(it) }.filter { it.second < 7 }.sortedBy { it.second }.take(100).map { it.first }
+}
+
+/** The name of the note that can be made in "Open note", unless a note has this very name already. */
+internal fun nameToCreate(typed: String, notes: List<String>, aliases: Map<String, List<String>>): String? {
+    val name = newNoteName(noteName(typed.trim())) ?: return null
+    fun same(other: String) = other.equals(name, ignoreCase = true)
+    return name.takeIf { notes.none { same(Entry(it).title) || same(noteName(it)) } && aliases.values.none { it.any(::same) } }
 }
 
 /** The name of a note that can be made of what was typed. A link could not hold the other characters. */

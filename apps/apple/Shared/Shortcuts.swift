@@ -316,7 +316,7 @@ struct ShortcutList: View {
     @State private var problem: (name: String, text: String)?
 
     var body: some View {
-        let words = query.lowercased().split(separator: " ")
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace)
         let rows = Shortcuts.rows.filter { row in
             let text = (tr(row.name) + " " + row.name + " " + preferences.chord(for: row.name).label).lowercased()
             return words.allSatisfy { text.contains($0) }

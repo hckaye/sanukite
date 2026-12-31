@@ -52,7 +52,7 @@ internal fun PathPicker(title: String, paths: List<String>, default: String, clo
                         notes: Boolean = false, create: Boolean = false, choose: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     val choices = remember(paths, default, query) {
-        paths.filter { it.ifEmpty { default }.contains(query.trim(), ignoreCase = true) }
+        paths.namedLike(query) { noteName(it).ifEmpty { default } }
     }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
@@ -446,7 +446,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             navigation.launch { list.show(selected) }
         }
     }, submit = { if (d.query.isNotBlank() || selected >= 0) accept = d.query to d.searchPage },
-        escape = { if (sheet) d.closePanel() else d.search("") }) {
+        escape = d::closePanel) {
             if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
             else IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
     }
@@ -574,12 +574,13 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     val recent = remember { d.recentPaths }
     val notes = d.notePaths
     val found = remember(query, notes, aliases) { openChoices(query, recent, notes, aliases) }
-    val name = if (found.isEmpty() && d.listed) newNoteName(query) else null
+    val name = remember(query, notes, aliases, d.listed) { if (d.listed) nameToCreate(query, notes, aliases) else null }
     var selected by remember(query) { mutableIntStateOf(0) }
-    val rows = if (name != null) 1 else found.size
+    val rows = found.size + if (name != null) 1 else 0
     fun choose(at: Int) {
         if (d.busy) return
-        if (name != null) d.createNote(name) else found.getOrNull(at)?.let { d.go(it) }
+        val path = found.getOrNull(at)
+        if (path != null) d.go(path) else if (name != null) d.createNote(name)
     }
     PanelTitle(tr("Open note"), d::closePanel)
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -603,7 +604,7 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     }
     LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state = list) {
         itemsIndexed(found, key = { _, path -> path }) { at, path -> row(Entry(path).title, Entry(path).parent, at) }
-        if (name != null) item { row(tr("Create “{0}”", name), "", 0) }
+        if (name != null) item { row(tr("Create “{0}”", name), "", found.size) }
         else if (found.isEmpty() && d.listed) item {
             EmptyPlace(if (d.emptyVault) tr("No notes yet. Start writing: the first line becomes the name of the note.") else tr("No results"),
                 Modifier.fillParentMaxSize())
@@ -624,13 +625,20 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     if (paths.size > 1) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
         label = { Text(tr("Search notes")) }, leadingIcon = { Icon(Icons.Default.Search, null) })
     val rows = remember(paths, query) {
-        if (paths.size <= 1 || query.isBlank()) paths else paths.filter { it.contains(query.trim(), ignoreCase = true) }
+        if (paths.size <= 1) paths else paths.namedLike(query, ::noteName)
     }
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
-    else if (rows.isEmpty()) {
+    else if (template && d.templatesNowhere) {
+        Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
+            Text(tr("No template folder is set."), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button({ d.showSetting("Templates folder") }) { Text(tr("Choose a folder…")) }
+        }
+        return
+    } else if (rows.isEmpty()) {
         EmptyPlace(when {
             paths.isNotEmpty() -> tr("No results")
-            template -> tr("No templates yet. Notes in the folder “Templates” appear here.")
+            template -> tr("No templates.")
             else -> tr("No bookmarks yet. Choose “Add bookmark” in the menu of a note.")
         }, Modifier.weight(1f).fillMaxWidth())
         return

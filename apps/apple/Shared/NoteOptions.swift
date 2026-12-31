@@ -7,6 +7,13 @@ struct NoteOptions: Decodable, Equatable {
     var templateFolder = ""
     var dateFormat = NoteOptions.formats[0]
 
+    /// Whether these notes are templates. Without a folder for them the core returns all the notes of the vault.
+    func hasTemplates(_ paths: [String]) -> Bool {
+        !templateFolder.isEmpty || (!paths.isEmpty && paths.allSatisfy { path in
+            path.lowercased().hasPrefix("templates/") || path.hasPrefix("テンプレート/")
+        })
+    }
+
     func save(to core: Core) async throws {
         try await core.run("setNoteOptions", ["dailyFolder": dailyFolder, "dailyTemplate": dailyTemplate,
                            "templateFolder": templateFolder, "dateFormat": dateFormat])
@@ -114,18 +121,19 @@ struct NoteOptionRows: View {
     }
 }
 
-private struct NotePathPicker: View {
+/// The list of the notes or the folders of the vault, for one of them.
+struct NotePathPicker: View {
     @ObservedObject var desk: Desk
     @Binding var selection: String
     let empty: String
-    let notes: Bool
+    var notes = false
+    /// The folders that can be chosen, where these are not all of them.
+    var folders: [String]?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
     var body: some View {
-        let paths = notes ? desk.tree.rows(collapsed: []).compactMap { $0.kind == .note ? $0.path : nil }
-                          : desk.tree.folders
-        let matches = query.isEmpty ? paths : paths.filter { shown($0).localizedCaseInsensitiveContains(query) }
+        let matches = found
         List {
             if query.isEmpty { row("") }
             ForEach(matches, id: \.self) { row($0) }
@@ -135,14 +143,21 @@ private struct NotePathPicker: View {
             else if matches.isEmpty && !query.isEmpty { EmptyLine(tr("No results")) }
         }
         .searchable(text: $query, prompt: Text(tr("Search")))
+        .onSubmit(of: .search) { if !query.isEmpty, let first = found.first { choose(first) } }
+    }
+    private var found: [String] {
+        let filter = CommandFilter(query)
+        if notes { return filter.notes(desk.tree.notes, most: filter.isEmpty ? .max : 100) }
+        return filter.sorted(folders ?? desk.tree.folders) { filter.rank(($0 as NSString).lastPathComponent, $0) }
+    }
+    private func choose(_ path: String) {
+        selection = path
+        dismiss()
     }
 
     private func shown(_ path: String) -> String { VaultEntry(path: path, kind: notes ? .note : .folder).shown }
     private func row(_ path: String) -> some View {
-        Button {
-            selection = path
-            dismiss()
-        } label: {
+        Button { choose(path) } label: {
             HStack {
                 Text(verbatim: path.isEmpty ? empty : shown(path)).lineLimit(2).truncationMode(.middle)
                 Spacer()

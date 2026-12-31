@@ -673,17 +673,14 @@ STAGE
 
 attempt 'Opening the panel that asks an AI tool on a Mac without such a tool' <<'STAGE'
 ui press AXButton 'AI パネル'
-await ui has AXTextField 'メッセージ'
-ui focus AXTextField 'メッセージ'
-keys type '15 asked without a tool'
-await ui has AXPopUpButton 'Codex（未インストール）'
+await ui has AXButton 'AI 設定'
 ui dump
-if ui press AXButton '送信' > /dev/null 2>&1; then
-    echo 'The request can be sent although the tool is not installed'
+if ui has AXTextField 'メッセージ' > /dev/null 2>&1; then
+    echo 'The panel asks for a message although no tool is installed'
     exit 1
 fi
 ui press AXButton '閉じる' last
-asked() { ui has AXTextField 'メッセージ' > /dev/null 2>&1; }
+asked() { ui has AXButton 'AI 設定' > /dev/null 2>&1; }
 left() { ! asked; }
 await left
 STAGE

@@ -150,7 +150,10 @@ public sealed partial class Workspace
         }), true);
         Shell.AddHandler(KeyDownEvent, new KeyEventHandler((_, e) =>
         {
-            if (e.Key == VirtualKey.Escape) EndDrag();
+            if (e.Key != VirtualKey.Escape) return;
+            bool dragging = dragged != null;
+            EndDrag();
+            if (!e.Handled && !dragging) e.Handled = StepBack();
         }), true);
         // Native item presenters can handle routed drag events before they reach the list.
         foreach (UIElement area in new UIElement[] { FileList, TreeHeader })

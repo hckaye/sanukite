@@ -60,7 +60,7 @@ public sealed partial class Workspace
         // A selection of many pages is drawn as its source.
         if (active.end - active.start > 8000) { ForgetActive(); (liveActive, liveLength) = (active, StoryLength); return; }
         (liveActive, liveText, liveLength) = (active, Words(active.start, active.end), StoryLength);
-        liveSpans = [.. doc.Layout.Where(s => s.Start <= active.end && s.End >= active.start && (Shown(s) || IsCallout(s)))];
+        liveSpans = [.. doc.Layout.Where(s => s.Start <= active.end && s.End >= active.start && (Shown(s) || IsCallout(s)) && s.Kind is not ("properties" or "property"))];
         liveLinks = [.. doc.Links.Where(l => l.Start < active.end && l.End > active.start)];
         liveMath = [.. doc.Math.Where(m => !m.Alone && m.Start >= active.start && m.End <= active.end)];
         // The line that the caret leaves keeps its look until all are drawn again.
@@ -97,17 +97,23 @@ public sealed partial class Workspace
                 cuts.Add(Math.Clamp(span.End, start, end));
             }
             var ground = Grounds(spans)[^1].Ground;
+            // The pen goes over the equals signs too, which can be seen here.
+            foreach (var mark in styles.Where(s => s.Kind == "mark"))
+                foreach (var row in Rows(Math.Max(mark.Start, start), Math.Min(mark.End, end)))
+                    if (row.Place.Width > 0 && --room > 0) PutActive(ActiveStyles, MarkGround(row.Place), row.Place, page);
+            var pen = Marked(ground);
+            Brush Behind(int first, int last) => styles.Any(s => s.Kind == "mark" && s.Start <= first && s.End >= last) ? pen : ground;
             int at = start;
             foreach (int next in cuts.Skip(1))
             {
                 var open = styles.Where(s => Begin(s) <= at && s.End >= next).ToList();
-                if (open.Count > 0 && --room > 0) DrawPiece(at, next, [.. open, .. callouts], page, ground,
+                if (open.Count > 0 && --room > 0) DrawPiece(at, next, [.. open, .. callouts], page, Behind(at, next),
                     open.Any(s => Begin(s) <= to && s.End >= from && s.Kind is "link" or "tag" or "task" or "footnote" or "bullet")
                     || at <= to && next >= from, from == to);
                 at = next;
             }
             foreach (var formula in math)
-                if ((formula.Start > to || formula.End < from) && --room > 0) CoverFormula(formula, page, ground);
+                if ((formula.Start > to || formula.End < from) && --room > 0) CoverFormula(formula, page, Behind(formula.Start, formula.End));
         }
     }
 
@@ -147,7 +153,8 @@ public sealed partial class Workspace
             if (touched || Rows(start, end).FirstOrDefault() is not { Place.Width: > 0 } row) return;
             var box = new Grid { Width = row.Place.Width, Height = row.Place.Height, Background = ground };
             box.Children.Add(Fitted(TaskMark(text), start, row.Place, 0));
-            box.Children.Add(TaskHit(task.Start, row.Place.Height));
+            long tick = serial;
+            box.Children.Add(TaskHit(() => tick == serial ? task.Start : -1, row.Place.Height));
             Put(InlineStyles, box, row.Place);
             return;
         }

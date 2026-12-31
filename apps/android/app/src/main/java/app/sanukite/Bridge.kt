@@ -72,8 +72,17 @@ class Proposal(data: JSONObject) {
 }
 data class Span(val kind: String, override val start: Int, override val end: Int) : MarkRange
 data class NoteLink(val target: String, override val start: Int, override val end: Int) : MarkRange
-internal data class NoteEmbed(val link: NoteLink, val path: String, val text: String, val truncated: Boolean)
-data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
+internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
+    val path get() = note.path
+    val text get() = note.text
+    val truncated get() = note.truncated
+    val excerpt get() = note.excerpt
+}
+/** [title] is what a link to the heading says, and [plain] what a person reads. */
+data class Heading(val title: String, val plain: String, val start: Int)
+/** The heading of the part that a place of the text belongs to, or -1 before the first one. */
+internal fun List<Heading>.around(place: Int) = indexOfLast { it.start <= place }
+data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Heading>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
                      val web: List<NoteLink> = emptyList(), val drawn: List<Span> = emptyList(),
@@ -207,12 +216,15 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val links = parsed.targets.asSequence().filter { embedsNote(text, it) }.take(8).toList()
         if (links.isEmpty()) return emptyList()
         val found = noteTexts(path, links.map { it.target }.distinct())
-        return links.mapNotNull { link -> found[link.target]?.let { NoteEmbed(link, it.path, it.text, it.truncated) } }
+        return links.mapNotNull { link -> found[link.target]?.let { NoteEmbed(link, it) } }
     }
     /** The texts of at most eight embedded notes, by their target. */
     internal fun noteTexts(path: String, targets: List<String>): Map<String, NoteText> =
         list("noteEmbeds", "path" to path, "targets" to JSONArray(targets)).objects().associate {
-            it.getString("target") to NoteText(it.getString("path"), it.getString("text"), it.getBoolean("truncated"))
+            val note = NoteText(it.getString("path"), it.getString("text"), it.getBoolean("truncated"))
+            // Without its looks, the text is still worth reading.
+            note.excerpt = runCatching { excerpt(note.text, parse(note.text, note.path)) }.getOrNull()
+            it.getString("target") to note
         }
 
     /** Notes, aliases and headings for the text typed after "[[". Unsaved [text] supplies own headings. */
@@ -288,7 +300,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             NoteLink(it.getString("address"), offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
         val headings = parsed.getJSONArray("headings").objects().map {
-            it.getString("title") to offsets[it.getInt("start")]
+            Heading(it.getString("title"), it.getString("plain").ifEmpty { it.getString("title") }, offsets[it.getInt("start")])
         }
         val hidden = parsed.getJSONArray("hidden").objects().map {
             Span("hidden", offsets[it.getInt("start")], offsets[it.getInt("end")])

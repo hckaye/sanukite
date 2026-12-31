@@ -93,6 +93,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     var templates by mutableStateOf<List<String>>(emptyList())
         private set
+    /** Nobody chose a folder for templates, and none has the usual name. */
+    var templatesNowhere by mutableStateOf(false)
+        private set
     /** The order of the list of notes. Every vault has its own. */
     internal var order by mutableStateOf(SortOrder.NAME)
         private set
@@ -148,6 +151,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     val textReady get() = !edit.pending && !edit.composing
     private var parsedRevision = -1L
     val annotationsReady get() = parsedRevision == revision
+    /** How long the last look at the whole text took, in milliseconds. */
+    internal var parseTook = 0L
+        private set
+    /** The heading of the part of the note that is on the screen, by its place in the outline, or -1. */
+    var section by mutableIntStateOf(-1)
     private var vault = Bridge(app, prefs.getString("vault", null) ?: run {
         val initial = if (File(app.filesDir, "vaults/メモ").isDirectory) "メモ" else tr("Notes")
         prefs.edit().putString("vault", initial).apply()
@@ -193,6 +201,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var panel by mutableStateOf(Panel.CLOSED)
     var focusSearch by mutableStateOf(false)
     var focusCommands = false
+    /** The setting that the settings show first. */
+    var wantedSetting = ""
+    fun showSetting(name: String) {
+        wantedSetting = tr(name)
+        panel = Panel.SETTINGS
+    }
     fun showCommands(focus: Boolean = false) {
         focusCommands = focus
         panel = Panel.COMMANDS
@@ -564,13 +578,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun captured(rev: Long, text: String, composing: Boolean) {
         if (!edit.accept(rev, text, composing)) return
         if (findOpen && !composing) findRevision = rev
-        if (!composing) analyze()
-        else {
-            // Many keyboards compose every word. The name of a link is looked up while it is typed.
-            analysis?.cancel()
-            val offset = cursor.coerceIn(0, text.length)
-            analysis = task { suggest(text, offset, note.path, rev) }
-        }
+        // Many keyboards compose every word, so the looks and the names of links do not wait for its end.
+        analyze()
         idle?.cancel()
         idle = task {
             delay(preferences.saveDelay.toLong())
@@ -846,14 +855,19 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val offset = cursor.coerceIn(0, text.length)
         val path = note.path
         analysis = task {
-            // A running native parser cannot be interrupted. Keep only one active parse
-            // and allow pending work for superseded revisions to be cancelled.
-            if (text.length > LONG_NOTE && dirty) delay(90)
-            val parsed = parser.withLock { io { it.parse(text, path) } }
-            if (revision != rev) return@task
-            parsedRevision = rev
-            structure = parsed
-            checkLinks()
+            // The end of a word that was composed is no other text.
+            if (!annotationsReady) {
+                // A running native parser cannot be interrupted. Keep only one active parse
+                // and allow pending work for superseded revisions to be cancelled.
+                val parsed = parser.withLock {
+                    val began = System.nanoTime()
+                    io { it.parse(text, path) }.also { parseTook = (System.nanoTime() - began) / 1_000_000 }
+                }
+                if (revision != rev) return@task
+                parsedRevision = rev
+                structure = parsed
+                checkLinks()
+            }
             if (heading != null) {
                 followHeading(heading, remember = false)
                 return@task
@@ -1089,7 +1103,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
     fun search(term: String) = loadPage(term, if (term == query) searchPage else SearchPage.first)
-    internal fun showIndex(view: Panel) = transition { panel = view }
+    internal fun showIndex(view: Panel) = transition(leaving = true) { panel = view }
     internal suspend fun properties(text: String) = io { db ->
         db.list("properties", "text" to text).objects().map {
             NoteProperty(it.getString("name"), it.getString("kind"), it.getString("value"), it.getBoolean("editable"))
@@ -1163,8 +1177,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
     private fun followHeading(title: String, remember: Boolean = true) {
-        val heading = structure.outline.firstOrNull { it.first.equals(title, true) }
-        if (heading != null && annotationsReady) jump(heading.second, remember) else problem = tr("Heading not found.")
+        val heading = structure.outline.firstOrNull { it.title.equals(title, true) }
+        if (heading != null && annotationsReady) jump(heading.start, remember) else problem = tr("Heading not found.")
     }
     /** Hands an address to the browser or the mail program. Nothing of it was loaded before. */
     fun openWeb(address: String) {
@@ -1444,9 +1458,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun showTemplates() = transition {
         val generation = display
-        val paths = io { it.list("templateList").strings() }
+        val (paths, folder) = io { it.list("templateList").strings() to it.noteOptions().templateFolder }
         if (generation == display && panel == Panel.COMMANDS && mode != Mode.READ) {
-            templates = paths
+            templates = templatesIn(paths, folder)
+            templatesNowhere = folder.isEmpty() && templates.isEmpty()
             panel = Panel.TEMPLATES
         }
     }

@@ -89,6 +89,7 @@ struct NoteTypography: Equatable, Codable {
         }
         if let live, marks != nil {
             for block in markdown?.drawable(in: window) ?? [] where block.end <= storage.length && !live.opens(block) {
+                if case .properties = block.kind { continue }
                 if case .note(let index) = block.kind, let link = markdown?.links[index] {
                     guard let found = note(link) else { continue }
                     notes[block.start] = found
@@ -100,6 +101,11 @@ struct NoteTypography: Equatable, Codable {
                 }
             }
         }
+        // The properties are drawn while nobody writes in them, and stay plain text otherwise.
+        let head = markdown?.properties.flatMap { NSIntersectionRange($0, window).length > 0 && NSMaxRange($0) <= storage.length ? $0 : nil }
+        let headDrawn = head.map { reading || live?.shows($0) == false } ?? false
+        var properties: [NSRange] = []
+        let quoted = embeds.map(\.range)
         func inside(_ ranges: [NSRange], _ range: NSRange) -> Bool {
             let after = ranges.firstPlace { $0.location > range.location }
             return after > 0 && NSMaxRange(range) <= NSMaxRange(ranges[after - 1])
@@ -118,6 +124,10 @@ struct NoteTypography: Equatable, Codable {
         var rules: [NSRange] = []
         markdown?.styles(in: window, reading: reading) { kind, range in
             if inside(kept, range) { return }
+            if let head, NSLocationInRange(range.location, head) {
+                if kind == "property" { properties.append(range) }
+                return
+            }
             // A cell shows a link by its name, as the reading view does.
             if inside(tables, range) { Self.markers(kind: kind, range: range, text: text) { names.append($0) } }
             if reading {
@@ -152,6 +162,7 @@ struct NoteTypography: Equatable, Codable {
             case "quote" where marks != nil, "block" where marks != nil:
                 ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
             case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
+            case "mark": storage.addAttribute(.marked, value: true, range: range)
             case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
             case "link", "tag", "quote", "task": storage.addAttribute(.foregroundColor, value: accent, range: range)
             default: break
@@ -176,6 +187,8 @@ struct NoteTypography: Equatable, Codable {
             for range in marks.bullets { ReadingLayout.apply("bullet", at: range, to: storage, base: paragraph, accent: accent) }
             for range in marks.boxes { ReadingLayout.apply("task", at: range, to: storage, base: paragraph, accent: accent) }
         }
+        if let head, headDrawn,
+           let line = ReadingLayout.properties(head, names: properties, in: window, storage: storage, clear: hidden(foreground)) { rules.append(line) }
         // Keep the exact source offsets for selection, search, and link hit tests.
         // A switch back to editing restores the normal attributes in one pass.
         if !markers.isEmpty {
@@ -185,7 +198,11 @@ struct NoteTypography: Equatable, Codable {
         func style(at place: Int) -> NSParagraphStyle {
             storage.attribute(.paragraphStyle, at: place, effectiveRange: nil) as? NSParagraphStyle ?? paragraph
         }
-        func space(at place: Int) -> CGFloat { max(80, (width > 0 ? width : 600) - style(at: place).headIndent) }
+        // The text of another note is narrower.
+        func margin(at place: Int) -> CGFloat {
+            inside(quoted, NSRange(location: place, length: 0)) ? ReadingLayout.inset + ReadingLayout.outset : 0
+        }
+        func space(at place: Int) -> CGFloat { max(80, (width > 0 ? width : 600) - style(at: place).headIndent - margin(at: place)) }
         // How wide the picture is on the page, or nil while it is not there.
         func drawFormula(_ item: NoteFormula) -> CGFloat? {
             let scale: CGFloat = item.heading == 0 ? 1 : item.heading == 1 ? 1.65 : 1.24, room = space(at: item.start)
@@ -206,7 +223,8 @@ struct NoteTypography: Equatable, Codable {
         }
         if reading {
             for table in markdown?.tables ?? [] where NSIntersectionRange(window, NSRange(location: table.start, length: table.end - table.start)).length > 0 {
-                ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent, width: width)
+                ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent,
+                                   width: max(0, width - margin(at: table.start)))
             }
             for item in markdown?.math ?? [] where item.end <= storage.length {
                 let place = NSRange(location: item.start, length: item.end - item.start)
@@ -237,13 +255,20 @@ struct NoteTypography: Equatable, Codable {
                     guard let found = notes[block.start] else { continue }
                     // The name as a link, and below it the text as the reading view shows it.
                     let title: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: accent, .underlineStyle: 1, .paragraphStyle: paragraph]
-                    let words = NSMutableAttributedString(string: NoteEmbed.name(text.substring(with: block.range)), attributes: title)
-                    words.append(NSAttributedString(string: "\n" + found.shown, attributes: embedded(defaults, accent)))
                     let base = style(at: block.start), room = space(at: block.start)
+                    let words = NSMutableAttributedString(string: NoteEmbed.name(text.substring(with: block.range)) + "\n", attributes: title)
+                    let page = NSTextStorage(string: found.shown), all = NSRange(location: 0, length: page.length)
+                    _ = apply(to: page, in: all, markdown: found.looks, reading: true,
+                              width: room - ReadingLayout.inset - ReadingLayout.outset, formula: formula, picture: picture)
+                    ReadingLayout.embed(all, in: page, accent: accent)
+                    words.append(GlyphParagraphs.shown(page, in: all) ?? page)
+                    ReadingLayout.groundMarked(words)
                     let size = CGSize(width: room, height: LineDrawing.height(of: words, width: room))
                     let card = LineDrawing([LineDrawing.Piece(text: words, area: CGRect(origin: .zero, size: size))], size: size)
                     ReadingLayout.place(card, at: block.range, base: base, storage: storage, clear: hidden(foreground))
-                    folded = FoldedBlock(alone: true, line: line, stamp: stamp(block))
+                    // Formulas and pictures come later than the text, so a note with some is drawn again each time.
+                    folded = FoldedBlock(alone: true, line: line, stamp: found.waits ? nil : stamp(block))
+                case .properties: continue
                 }
                 guard let folded else { continue }
                 storage.addAttribute(.folded, value: folded, range: block.range)
@@ -251,8 +276,8 @@ struct NoteTypography: Equatable, Codable {
             }
         }
         if !rules.isEmpty {
-            let breadth = max(width, 120)
             for rule in rules {
+                let breadth = max(width - margin(at: rule.location), 120)
                 // A thin line of the background, as wide as the text.
                 let flat = NSMutableParagraphStyle()
                 flat.paragraphSpacingBefore = 9
@@ -265,28 +290,11 @@ struct NoteTypography: Equatable, Codable {
                 storage.addAttribute(.kern, value: breadth - 4, range: NSRange(location: rule.location, length: 1))
             }
         }
-        if !embeds.isEmpty {
-            let attributes = embedded(defaults, accent)
-            for block in embeds {
-                let body = NSRange(location: block.range.location + 1, length: block.range.length - 1)
-                let visible = NSIntersectionRange(window, body)
-                if visible.length > 0 { storage.setAttributes(attributes, range: visible) }
-            }
+        for block in embeds {
+            let visible = NSIntersectionRange(window, NSRange(location: block.range.location + 1, length: block.range.length - 1))
+            if visible.length > 0 { ReadingLayout.embed(visible, in: storage, accent: accent) }
         }
         return defaults
-    }
-
-    /// The text of another note in the open one.
-    private func embedded(_ defaults: [NSAttributedString.Key: Any], _ accent: NoteColor) -> [NSAttributedString.Key: Any] {
-        let inset = NSMutableParagraphStyle()
-        inset.lineSpacing = CGFloat(spacing)
-        inset.firstLineHeadIndent = 14
-        inset.headIndent = 14
-        inset.tailIndent = -8
-        var attributes = defaults
-        attributes[.paragraphStyle] = inset
-        attributes[.backgroundColor] = accent.withAlphaComponent(0.09)
-        return attributes
     }
 
     private func hidden(_ foreground: NoteColor) -> [NSAttributedString.Key: Any] {

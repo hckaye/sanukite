@@ -89,6 +89,8 @@ struct VaultTree {
         }
     }
 
+    var notes: [String] { rows(collapsed: []).compactMap { $0.kind == .note ? $0.path : nil } }
+
     /// Whether a note has this name, or this path without its ending.
     func hasNote(named name: String) -> Bool {
         func same(_ text: String) -> Bool { text.compare(name, options: .caseInsensitive) == .orderedSame }

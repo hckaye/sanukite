@@ -193,7 +193,7 @@ public sealed partial class Workspace
         // The core hands over 100 versions at a time, the latest first.
         async Task Load()
         {
-            older.IsEnabled = false;
+            Enable(older, false, () => list.Focus(FocusState.Programmatic));
             var rows = path == null ? [] : await owner.Call<Revision[]>("history", new() { ["path"] = path, ["before"] = before });
             if (closed || owner != vault || shown == null) return;
             foreach (var row in rows) Add(new(path!, When(row), row.Text));

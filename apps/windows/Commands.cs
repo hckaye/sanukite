@@ -244,9 +244,7 @@ public sealed partial class Workspace
     private async Task<string?> Pick(string title, string[] options, Func<string, (string Name, string Place)>? describe = null)
     {
         if (options.Length == 0) { Message(Tr("No results")); return null; }
-        bool Fits(string text, string filter) => text.Contains(filter, StringComparison.CurrentCultureIgnoreCase);
-        return await FilterList(title, Tr("Filter"), filter => options.Where(option => describe == null ? Fits(option, filter)
-            : describe(option) is var (name, place) && (Fits(name, filter) || Fits(place, filter) || Fits(JoinPath(place, name), filter))).ToArray(), describe);
+        return await FilterList(title, Tr("Filter"), filter => Typed.Find(options, describe, filter), describe);
     }
 
     private async Task<string?> FilterList(string title, string hint, Func<string,string[]> load, Func<string, (string Name, string Place)>? describe = null)

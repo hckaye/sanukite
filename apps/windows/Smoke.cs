@@ -136,7 +136,7 @@ public sealed partial class Workspace
                 "Search commit selects the right note and keeps the matching phrase in view");
             ToggleReading();
             await Render();
-            Check(Preview.Blocks.Count > 0 && Outline.Children.Count > 0, "Native preview");
+            Check(Preview.Blocks.Count > 0 && Outline.Items.Count > 0, "Native preview");
             ToggleReading();
             Check(prefs.Mode == "live" && Source() == sample, "Read toggle returns to original editing mode");
             SelectMode("source");
@@ -282,9 +282,12 @@ public sealed partial class Workspace
             previewState = default;
             var beforeQuote = Source();
             await DrawPreview(quote, await vault.Parse(quote, current.Path));
-            Check(Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>()
-                .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>()).Any(r => r.Text == "\n" + sample.Trim() + "\n")
-                && Source() == beforeQuote, "A note embed displays its section without changing the editor");
+            var quoted = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines).ToArray();
+            var quotedRuns = quoted.OfType<Microsoft.UI.Xaml.Documents.Run>().ToArray();
+            Check(quotedRuns.Any(r => r.Text.Trim() == "会議 🌸" && r.FontSize > Editor.FontSize) &&
+                quoted.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Any(l => l.Inlines is [Microsoft.UI.Xaml.Documents.Run { Text: "次回" }]) &&
+                !quotedRuns.Any(r => r.Text.Contains('#') || r.Text.Contains("[[")) && previewAreas is [{ Kind: "embed" }]
+                && Source() == beforeQuote, "A note embed displays its section in the looks of the reading view without changing the editor");
             await vault.Run("attach", new() { ["path"] = "添付/動き.gif", ["base64"] = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" });
             await vault.Run("attach", new() { ["path"] = "添付/図.svg", ["base64"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"#2a7\"/></svg>")) });

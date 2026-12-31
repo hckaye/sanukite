@@ -8,6 +8,8 @@ private final class NoteTextView: UITextView {
     weak var desk: Desk?
     /// Makes the text larger or smaller by steps, or gives it the default size for 0.
     var resize: ((Int) -> Void)?
+    /// Escape goes back one step.
+    var escape: (() -> Void)?
     /// The widest line, or nil where the lines are as wide as the view. The column stands in its middle.
     var column: CGFloat? { didSet { if column != oldValue { setNeedsLayout() } } }
     /// The keyboard or a bar takes a part of the page. It gets the height from before.
@@ -57,7 +59,13 @@ private final class NoteTextView: UITextView {
 
     override var keyCommands: [UIKeyCommand]? {
         let own = (super.keyCommands ?? []) + ownKeys
-        guard let desk, markedTextRange == nil, desk.canChoose(at: selectedRange) else { return own }
+        // An input method needs the key itself.
+        guard markedTextRange == nil else { return own }
+        guard let desk, desk.canChoose(at: selectedRange) else {
+            let back = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(goBack))
+            back.wantsPriorityOverSystemBehavior = true
+            return own + [back]
+        }
         let keys = [(UIKeyCommand.inputDownArrow, #selector(chooseNext)), (UIKeyCommand.inputUpArrow, #selector(choosePrevious)),
                     ("\r", #selector(acceptChosen)), (UIKeyCommand.inputEscape, #selector(closeCandidates))]
         return keys.map { input, action in
@@ -92,6 +100,7 @@ private final class NoteTextView: UITextView {
     @objc private func choosePrevious() { _ = desk?.stepMatching(-1, at: selectedRange) }
     @objc private func acceptChosen() { _ = desk?.completeChosen(at: selectedRange) }
     @objc private func closeCandidates() { desk?.dismissMatching() }
+    @objc private func goBack() { escape?() }
 }
 
 extension NoteTextView: NotePage {
@@ -135,7 +144,8 @@ struct Editor: UIViewRepresentable {
         editor.smartInsertDeleteType = .no
         editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 32, right: 18)
         editor.shrunk = { [weak coordinator = context.coordinator] in coordinator?.shrunk(from: $0) }
-        if !preview { desk.editor?.capture() }
+        editor.escape = { [weak coordinator = context.coordinator] in coordinator?.stepBack() }
+        if preview { desk.scrolling.preview = context.coordinator } else { desk.editor?.capture() }
         context.coordinator.view = editor
         context.coordinator.hold.page = editor
         (editor.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = context.coordinator.glyphs
@@ -155,6 +165,7 @@ struct Editor: UIViewRepresentable {
     static func dismantleUIView(_ editor: UITextView, coordinator: Coordinator) {
         coordinator.capture()
         coordinator.scrollTask?.cancel()
+        coordinator.moveTask?.cancel()
         coordinator.hold.release()
         editor.delegate = nil
     }
@@ -199,7 +210,15 @@ struct Editor: UIViewRepresentable {
         }
         coordinator.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
-        if editor.isEditable != editable { editor.isEditable = editable }
+        if editor.isEditable != editable {
+            // A command that saves first takes the keyboard for that time only.
+            if !editable && desk.busy && editor.isFirstResponder { coordinator.typedOn = desk.document }
+            editor.isEditable = editable
+            if editable { coordinator.takeKeyboardBack() }
+        }
+        // Looks that are on their way with the last key come without a page of plain text before them.
+        if !fresh && !arranged && coordinator.mode == .live && desk.mode == .live && !desk.looksReady
+            && coordinator.typography == preferences.typography { return }
         if fresh || arranged || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint ||
             coordinator.typography != preferences.typography {
             coordinator.typography = preferences.typography
@@ -248,6 +267,9 @@ struct Editor: UIViewRepresentable {
         let glyphs = GlyphParagraphs()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
+        var moveTask: Task<Void, Never>?
+        /// The text had the keyboard when something else went on for a moment. It is for this page.
+        var typedOn: Int?
         let hold = PageHold()
         private var revealed = LiveReveal.nothing
         private var revealTask: Task<Void, Never>?
@@ -279,6 +301,16 @@ struct Editor: UIViewRepresentable {
             view.column = column
             view.layoutIfNeeded()
             return true
+        }
+        /// The text gets the keyboard again that a command took from it.
+        func takeKeyboardBack() {
+            guard let page = typedOn else { return }
+            typedOn = nil
+            Task { [weak self] in
+                guard let self, page == self.document, self.desk.panel == nil, self.desk.fileAction == nil, self.desk.editable,
+                      let view = self.view, !view.isFirstResponder else { return }
+                view.becomeFirstResponder()
+            }
         }
         func textViewDidBeginEditing(_ editor: UITextView) {
             if desk.editor === self { desk.editorFocused = true }
@@ -419,6 +451,7 @@ struct Editor: UIViewRepresentable {
         }
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { hold.release() }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            pageMoved()
             guard !applying, preview || desk.editor === self else { return }
             if !preview {
                 desk.scroll = scrollView.contentOffset.y
@@ -525,6 +558,12 @@ struct Editor: UIViewRepresentable {
             focus()
             view.findInteraction?.presentFindNavigator(showingReplace: replace)
         }
+        func stepBack() {
+            if let search = view?.findInteraction, search.isFindNavigatorVisible {
+                search.dismissFindNavigator()
+                focus()
+            } else { desk.stepBack() }
+        }
         func findMatch(_ step: Int) {
             // Without its bar there is nothing yet that could be looked for.
             guard let search = view?.findInteraction, search.isFindNavigatorVisible else { find(replace: false); return }
@@ -559,7 +598,7 @@ struct Editor: UIViewRepresentable {
         }
         private func showMarks() {
             guard let view, !applying, view.markedTextRange == nil, !desk.composing, document == desk.document,
-                  desk.annotationsReady, let next = reveal(), next != revealed else { return }
+                  desk.looksReady, let next = reveal(), next != revealed else { return }
             let storage = view.textStorage
             let parts = [NSIntersectionRange(revealed.lines, NSRange(location: 0, length: storage.length)), next.lines].map(painted.clip)
             revealed = next
@@ -576,7 +615,7 @@ struct Editor: UIViewRepresentable {
         }
         func decorate(force: Bool = true, keepingCaret: Bool? = nil) {
             guard let view, view.markedTextRange == nil, document == desk.document,
-                  force || desk.annotationsReady || desk.mode == .source else { return }
+                  force || desk.looksReady || desk.mode == .source else { return }
             let storage = view.textStorage
             let target = painted.update(text: storage.mutableString, force: force) {
                 let rect = view.bounds
@@ -588,11 +627,28 @@ struct Editor: UIViewRepresentable {
             }
             guard let window = target else { return }
             revealed = reveal() ?? .nothing
+            defer { pageMoved() }
             hold.keep(withCaret: keepingCaret ?? (mode != .read && reading == nil)) { paint(window, in: storage) }
+        }
+        /// The looks follow the typing: only the lines that an edit changed are painted.
+        func restyle(_ change: LookChange?) {
+            guard let view, !applying, !preview, reading == nil, mode == .live, desk.mode == .live, document == desk.document,
+                  desk.looksReady, view.markedTextRange == nil else { return }
+            applying = true
+            defer { applying = false }
+            let storage = view.textStorage, next = reveal() ?? .nothing
+            guard lastPaint == desk.paint, let change,
+                  let parts = painted.parts(of: change, besides: [revealed.lines, next.lines], in: storage.mutableString) else {
+                lastPaint = desk.paint
+                decorate()
+                return
+            }
+            revealed = next
+            hold.keep(withCaret: true) { for part in parts { paint(part, in: storage) } }
         }
         private func paint(_ window: NSRange, in storage: NSTextStorage) {
             guard let view else { return }
-            let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
+            let markdown = mode != .source && desk.looksReady ? (reading?.markdown ?? desk.structure) : nil
             // A block is drawn, or shows its source, as a whole.
             let window = mode == .live ? markdown?.whole(window, in: storage.mutableString) ?? window : window
             let plain = typography.apply(to: storage, in: window, markdown: markdown,
@@ -603,7 +659,8 @@ struct Editor: UIViewRepresentable {
                                          picture: { [desk] in desk.picture($0, room: $1) },
                                          note: { [desk] in desk.embeds.preview($0.target, path: desk.note.path, core: desk.core) })
             self.plain = plain
-            view.typingAttributes = plain
+            // While somebody types, this comes with every key and seldom changes.
+            if !(view.typingAttributes as NSDictionary).isEqual(plain as NSDictionary) { view.typingAttributes = plain }
         }
     }
 }

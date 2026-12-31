@@ -131,9 +131,15 @@ private struct VaultSnapshot {
     func line(at offset: Int) -> CGRect?
     /// The line to come back to, or nil while the view does not show the open note yet.
     var spot: PageSpot? { get }
+    /// Goes where the view beside this one went.
+    func follow(_ spot: PageSpot)
+    /// Gives the lines that an edit changed their looks, or all of the page without one.
+    func restyle(_ change: LookChange?)
 }
 extension EditorLink {
     var spot: PageSpot? { nil }
+    func follow(_ spot: PageSpot) {}
+    func restyle(_ change: LookChange?) {}
 }
 
 @MainActor final class Desk: ObservableObject {
@@ -208,8 +214,15 @@ extension EditorLink {
     /// The view that the note was written in last, for the way back from the reading view.
     private var written = Editing.live
     @Published var focusMode = false {
-        didSet { if focusMode && panel == nil && !busy { editor?.focus() } }
+        didSet {
+            if focusMode && cover != nil { cover = nil }
+            if focusMode && panel == nil && !busy { editor?.focus() }
+        }
     }
+    /// The panel that lies over the text, in a window without room beside it.
+    @Published var cover: SidePart?
+    let part = PagePart()
+    let scrolling = SplitScroll()
     @Published var splitPreview = false
     /// Whether the window has room beside and below the text. An iPhone, and a narrow window of an iPad, has none.
     @Published var wide = true
@@ -226,7 +239,10 @@ extension EditorLink {
     let formulas = FormulaBook()
     let pictures = PictureBook()
     let embeds = EmbedBook()
-    @Published var structure = Markdown()
+    /// The looks of the text. They follow every key, so the views hear of them only with the next `paint`.
+    private(set) var structure = Markdown()
+    /// The text that they belong to.
+    private var parsedText = ""
     @Published var reading: EmbeddedReading?
     @Published private(set) var searchPosition = SearchPosition(query: "")
     @Published private(set) var searching = false
@@ -316,7 +332,16 @@ extension EditorLink {
     var journal = TextJournal("")
     var journals: [KeptJournal] = []
     private var parsedRevision = -1
-    var annotationsReady: Bool { revision == parsedRevision }
+    /// The looks belong to the text in the editor.
+    var looksReady: Bool { revision == parsedRevision }
+    /// The same, and the desk has that text too.
+    var annotationsReady: Bool { looksReady && !needsSnapshot }
+    private var parsing: Task<Reading, Error>?
+    /// How long the last text took, and its length.
+    private var pace = (time: Duration.zero, length: 0)
+    /// The live text, while its looks are not up to date.
+    private var liveText: (@MainActor () -> String?)?
+    private var following = false
     private var saving: Task<Void, Error>?
     private var saveGeneration = 0
     private var idle: Task<Void, Never>?
@@ -418,6 +443,20 @@ extension EditorLink {
             self.afterPanel = next
             self.panel = nil
         }
+    }
+    /// One step back, as Escape does it: a panel over the text closes, and then the focus mode ends. False where
+    /// there was neither. A sheet and the search bar have the key before.
+    @discardableResult
+    func stepBack() -> Bool {
+        if cover != nil { cover = nil }
+        else if focusMode { focusMode = false }
+        else { return false }
+        editor?.focus()
+        return true
+    }
+    /// The same from a panel beside the text, which stays there.
+    func backToText() {
+        if !stepBack() { editor?.focus() }
     }
     /// The sheet over the note is gone from the screen.
     func panelClosed() {
@@ -768,6 +807,10 @@ extension EditorLink {
         deletion = nil
         reading = nil
         structure = Markdown()
+        parsedText = ""
+        liveText = nil
+        part.clear()
+        if !keepPanel && cover != nil { cover = nil }
         pictures.forget()
         embeds.forget()
         saveFailed = false
@@ -920,11 +963,14 @@ extension EditorLink {
         spot = nil
         document += 1
         panel = nil
+        if cover != nil { cover = nil }
+        part.choose(offset, of: structure.headings)
     }
     func changed() {
         idle?.cancel()
         analysis?.cancel()
         if reading != nil { reading = nil }
+        part.forget()
         revision += 1
         if !dirty { dirty = true }
         if status != "Editing" { status = "Editing" }
@@ -1081,40 +1127,83 @@ extension EditorLink {
             throw error
         }
     }
+    private struct Reading {
+        let parsed: Markdown
+        let change: LookChange?
+        let time: Duration
+    }
+    /// Reads a text off the main thread. The one before ends first, so there is never more than one under way.
+    private func read(looksOf text: String, following old: (text: String, looks: Markdown)? = nil) async throws -> Reading {
+        let before = parsing, current = core, path = note.path
+        let job = Task.detached(priority: .userInitiated) { () async throws -> Reading in
+            _ = await before?.result
+            try Task.checkCancellation()
+            let start = ContinuousClock.now
+            let parsed = try current.parse(text, path: path)
+            try Task.checkCancellation()
+            let change = old.flatMap { LookChange(from: $0.looks, $0.text, to: parsed, text) }
+            return Reading(parsed: parsed, change: change, time: start.duration(to: .now))
+        }
+        parsing = job
+        let result = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+        pace = (result.time, text.utf16.count)
+        return result
+    }
+    private func take(_ parsed: Markdown, of text: String, at rev: Int) {
+        var parsed = parsed
+        parsed.missing = structure.missing
+        structure = parsed
+        parsedText = text
+        parsedRevision = rev
+    }
+    /// How long the looks of a very long note wait, so that reading it does not fill all of the time.
+    static func rest(after time: Duration, length: Int) -> Duration {
+        length > 100_000 ? min(time * 3, .seconds(1)) : .zero
+    }
+    /// Lets the looks follow the typing, without a pause in it. An answer for a text that is no longer there is dropped.
+    func followTyping(_ text: @escaping @MainActor () -> String?) {
+        guard mode == .live, !looksReady else { return }
+        liveText = text
+        guard !following else { return }
+        following = true
+        Task {
+            defer { following = false }
+            while liveText != nil {
+                let rest = Self.rest(after: pace.time, length: pace.length)
+                if rest > .zero { try? await Task.sleep(for: rest) }
+                let live = liveText?()
+                liveText = nil
+                guard let live, !composing else { return }
+                let rev = revision
+                guard let result = try? await read(looksOf: live, following: (parsedText, structure)),
+                      revision == rev, !composing else { continue }
+                take(result.parsed, of: live, at: rev)
+                sourceEditor?.restyle(result.change)
+            }
+        }
+    }
+    /// The notes and headings for the text after "[[". The core ranks them identically on every OS.
+    private func candidates(in text: String, caret: Int) async -> (found: [LinkCandidate], typed: String) {
+        guard mode != .read, let query = Markdown.completionQuery(in: text as NSString, caret: caret) else { return ([], "") }
+        var request: [String: Any] = ["query": query, "path": note.path, "limit": 8]
+        // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
+        if text.utf16.count <= 200_000 { request["text"] = text }
+        guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return ([], query) }
+        if found.isEmpty, let new = LinkCandidate(newNote: query) { return ([new], query) }
+        return (found, query)
+    }
     private func analyze(heading: String? = nil) {
         analysis?.cancel()
-        let text = source, current = core, rev = revision, caret = selection.location, path = note.path
-        let completing = mode != .read
+        let text = source, rev = revision, caret = selection.location
         analysis = Task {
             do {
                 try await Task.sleep(for: .milliseconds(70))
-                let parse = Task.detached(priority: .utility) {
-                    try Task.checkCancellation()
-                    var parsed = try current.decoded(Markdown.self, "parse", ["text": text, "path": path])
-                    try Task.checkCancellation()
-                    parsed.toUTF16(in: text)
-                    try Task.checkCancellation()
-                    var options: [LinkCandidate] = [], typed = ""
-                    // The core ranks notes, aliases and headings identically on every OS.
-                    if completing, let query = Markdown.completionQuery(in: text as NSString, caret: caret) {
-                        typed = query
-                        var request: [String: Any] = ["query": query, "path": path, "limit": 8]
-                        // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
-                        if text.utf16.count <= 200_000 { request["text"] = text }
-                        let found = try? current.decoded([LinkCandidate].self, "linkCandidates", request)
-                        options = found ?? []
-                        if found?.isEmpty == true, let new = LinkCandidate(newNote: query) { options = [new] }
-                    }
-                    return (parsed, options, typed)
-                }
-                let (result, options, typed) = try await withTaskCancellationHandler {
-                    try await parse.value
-                } onCancel: { parse.cancel() }
+                // The looks that followed the typing are here already.
+                var result: Reading?
+                if parsedRevision != rev { result = try await read(looksOf: text) }
+                let (options, typed) = await candidates(in: text, caret: caret)
                 guard !Task.isCancelled, revision == rev, !needsSnapshot, !composing else { return }
-                parsedRevision = rev
-                var parsed = result
-                parsed.missing = structure.missing
-                structure = parsed
+                if let result { take(result.parsed, of: text, at: rev) }
                 paint += 1
                 checkLinks()
                 recount()
@@ -1354,12 +1443,25 @@ extension EditorLink {
                 if let cursor = position.pages.last?.cursor { request["cursor"] = cursor }
                 let page = try await current.searchPage("searchPage", request)
                 try Task.checkCancellation()
+                let named = try await notes(named: term)
                 guard current.root == core.root, position == searchPosition else { return }
                 // Rust ranks and deduplicates names, aliases and body matches across pages.
-                hits = page.items
+                hits = Hit.joined(named: named, page: page.items, first: position.pages.isEmpty)
                 nextCursor = page.next
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
+    }
+    /// The notes whose names have all of several words. The core finds the words anywhere in a note, in no order.
+    private func notes(named term: String) async throws -> [String] {
+        let filter = CommandFilter(term)
+        guard filter.isSeveralWords else { return [] }
+        let current = core, paths = tree.notes
+        let found = await Task.detached(priority: .userInitiated) { () -> [String] in
+            let names = (try? current.decoded([NoteAlias].self, "aliases", [:])) ?? []
+            return filter.notes(paths, others: Dictionary(grouping: names, by: \.path).mapValues { $0.map(\.title) })
+        }.value
+        try Task.checkCancellation()
+        return found
     }
     private func followHeading(_ title: String, remember: Bool = true) {
         if annotationsReady, let heading = structure.headings.first(where: {
@@ -1465,7 +1567,12 @@ extension EditorLink {
     }
     func apply(_ action: FileAction, to name: String) {
         var leaving = false
-        if case .newNote = action { leaving = true }
+        switch action {
+        case .newNote: leaving = true
+        // A copy of another note takes the place of the open one too.
+        case .duplicate(let entry): leaving = entry.path != note.path
+        default: break
+        }
         transition(leaving: leaving) {
             switch action {
             case .newFolder:
@@ -1599,7 +1706,7 @@ extension EditorLink {
                     self.ahead.removeAll { $0.position.path == entry.path }
                 }
                 if !request.version.isEmpty {
-                    self.offerUndo(tr("Deleted {0}.", entry.title)) {
+                    self.offerUndo(tr("Deleted {0}.", entry.title), leaving: true) {
                         let back = try await self.core.get(Note.self, "restoreMissing",
                             ["path": entry.path, "version": request.version])
                         self.openInTab(back)

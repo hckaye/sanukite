@@ -6,8 +6,8 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Sanukite.Desktop;
 
-// The line above the note that says what happened. News leaves by itself. A problem stays until
-// someone closes it or the next message comes.
+// The line that says what happened. News lies over the lower edge of the page and leaves by itself.
+// A problem stands above the page and stays until someone closes it or the next message comes.
 public sealed partial class Workspace
 {
     private readonly DispatcherTimer leaving = new();
@@ -33,6 +33,13 @@ public sealed partial class Workspace
             button.Click += (_, _) => { notice.IsOpen = false; Guard(action); };
         }
         notice.ActionButton = button;
+        Grid.SetRow(NoticeBox, problem ? 1 : 2);
+        NoticeBox.HorizontalAlignment = problem ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+        NoticeBox.VerticalAlignment = problem ? VerticalAlignment.Stretch : VerticalAlignment.Bottom;
+        NoticeBox.MaxWidth = problem ? double.PositiveInfinity : 620;
+        NoticeBox.Margin = problem ? new(0) : new(16, 0, 16, 16);
+        NoticeBox.BorderThickness = new(problem ? 0 : 1);
+        NoticeBox.Visibility = Visibility.Visible;
         notice.IsOpen = true;
         // A bar that opens tells the screen reader by itself. One that gets other words does not.
         if (shown) Announce(notice, text, problem);
@@ -48,10 +55,18 @@ public sealed partial class Workspace
 
     private InfoBar MakeNotice()
     {
-        var notice = (InfoBar)FindName(nameof(Notice));
+        FindName(nameof(NoticeBox));
+        var notice = Notice;
         notice.PointerEntered += (_, _) => overNotice = true;
         notice.PointerExited += (_, _) => overNotice = false;
-        notice.Closed += (_, _) => { leaving.Stop(); overNotice = false; KeepFocus(); };
+        notice.Closed += (_, _) =>
+        {
+            if (notice.IsOpen) return;
+            leaving.Stop();
+            overNotice = false;
+            NoticeBox.Visibility = Visibility.Collapsed;
+            KeepFocus();
+        };
         leaving.Tick += (_, _) =>
         {
             leaving.Stop();

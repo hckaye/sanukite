@@ -230,7 +230,6 @@ public sealed partial class Workspace : UserControl
         double width = Shell.ActualWidth;
         var left = !focused && (width >= 780 ? prefs.Left : showNarrowRail);
         var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
-        if (left && right && width < 870) left = false;
         bool leaves = Rail is { Visibility: Visibility.Visible } && !left && HasFocus(Rail) ||
             Inspector is { Visibility: Visibility.Visible } && !right && HasFocus(Inspector);
         if (Rail != null) Rail.Visibility = Visible(left);
@@ -240,14 +239,29 @@ public sealed partial class Workspace : UserControl
             if (right && Mentions.IsExpanded) Guard(() => LoadMentions());
             else if (!right) mentionToken?.Cancel();
         }
-        if (leaves) FocusEditor();
-        LeftDivider.Visibility = Visible(left);
-        RightDivider.Visibility = Visible(right);
-        var space = width - MinimumPageWidth;
-        var rightWidth = right ? PanelWidth(false, prefs.RightWidth, space - (left ? MinimumLeftWidth : 0)) : 0;
-        var leftWidth = left ? PanelWidth(true, prefs.LeftWidth, space - rightWidth) : 0;
-        Left.Width = new(leftWidth);
-        Right.Width = new(rightWidth);
+        sides = Arrange(width, left, right, prefs.LeftWidth, prefs.RightWidth);
+        LeftDivider.Visibility = Visible(left && !sides.LeftOver);
+        RightDivider.Visibility = Visible(right && !sides.RightOver);
+        Left.Width = new(sides.LeftOver ? 0 : sides.Left);
+        Right.Width = new(sides.RightOver ? 0 : sides.Right);
+        RailShade.Visibility = Visible(sides.LeftOver);
+        InspectorShade.Visibility = Visible(sides.RightOver);
+        if (Rail != null)
+        {
+            Grid.SetColumnSpan(Rail, sides.LeftOver ? 2 : 1);
+            Rail.HorizontalAlignment = sides.LeftOver ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+            Rail.Width = sides.LeftOver ? sides.Left : double.NaN;
+        }
+        if (Inspector != null)
+        {
+            Grid.SetColumn(Inspector, sides.RightOver ? 0 : 1);
+            Grid.SetColumnSpan(Inspector, sides.RightOver ? 2 : 1);
+            Inspector.HorizontalAlignment = sides.RightOver ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            Inspector.Width = sides.RightOver ? sides.Right : double.NaN;
+            Inspector.BorderThickness = new(sides.RightOver ? 1 : 0, 0, 0, 0);
+            if (right) MarkHeadingSoon();
+        }
+        if (leaves) FocusText();
         var available = width - Left.Width.Value - Right.Width.Value;
         PageArea.Padding = new(available > 680 ? 36 : 12, 12, available > 680 ? 36 : 12, 10);
         var source = prefs.Mode != "read";
@@ -282,7 +296,6 @@ public sealed partial class Workspace : UserControl
         bool hidden = focused;
         focused = false;
         if (Shell.ActualWidth < 780) { showNarrowRail = hidden || !showNarrowRail; showNarrowDetails = false; }
-        else if (Shell.ActualWidth < 870 && showNarrowDetails) { showNarrowDetails = false; prefs.Left = true; }
         else prefs.Left = hidden || !prefs.Left;
         Layout();
     }
@@ -310,7 +323,7 @@ public sealed partial class Workspace : UserControl
     {
         focused = !focused;
         Layout();
-        FocusEditor();
+        FocusText();
     }
 
     private void Start(object sender, RoutedEventArgs e)
@@ -358,7 +371,7 @@ public sealed partial class Workspace : UserControl
         try
         {
             Editor.IsReadOnly = true;
-            if (!await SaveToLeave(Tr("Keep the draft and go on"))) return;
+            if (!await SaveToLeave()) return;
             Remember();
             await operation();
         }
@@ -367,6 +380,7 @@ public sealed partial class Workspace : UserControl
             navigating = false;
             // The note is still open, and so is its text that is only a draft.
             if (blockedReason != null) dirty = true;
+            TellUnsaved();
             Editor.IsReadOnly = false;
             if (focusEditor && !inTree && current != null)
             {
@@ -423,6 +437,7 @@ public sealed partial class Workspace : UserControl
         files = [];
         folders = [];
         attachments = [];
+        askedTargets = null;
         bookmarks.Clear();
         // A page and the note references it was given never follow into another Vault.
         CloseSheet();
@@ -488,6 +503,7 @@ public sealed partial class Workspace : UserControl
         ConfigureExplorer();
         ConfigureTextSize();
         ConfigureScroll();
+        ConfigureOutline();
         ConfigureTabs();
         ConfigureContrast();
         ConfigureFocus();
@@ -625,6 +641,7 @@ public sealed partial class Workspace : UserControl
             Editor.IsReadOnly = false;
             var doc = Editor.TextDocument;
             bool same = previous != null && previous.Text == note.Text;
+            if (previous == null) askedTargets = null;
             if (settled != null && previous == null) KeepPast(settled);
             // The steps of Undo come back with a tab that was open before.
             bool returned = previous == null && ReturnPast(note);
@@ -654,8 +671,12 @@ public sealed partial class Workspace : UserControl
         finally { Editor.IsReadOnly = locked; injecting = false; }
         session.Active = note.Version == "" ? null : note.Path;
         if (!session.Tabs.Contains(note.Path)) session.Tabs.Add(note.Path);
-        showNarrowRail = false;
-        if (reveal) RevealNotes();
+        // The note that was chosen in a panel over the text can be seen.
+        if (reveal)
+        {
+            if (PanelOver) showNarrowRail = showNarrowDetails = false;
+            RevealNotes();
+        }
         Layout();
         FocusEditor();
         if (!panelsReady) return;
@@ -684,7 +705,7 @@ public sealed partial class Workspace : UserControl
     {
         forward.Clear();
         if (current is { Version.Length: > 0 }) back.Push(CurrentVisit(result));
-        if (panelsReady) ForwardButton.IsEnabled = false;
+        if (panelsReady) Enable(ForwardButton, false, FocusText);
     }
     private void Remember()
     {
@@ -717,7 +738,7 @@ public sealed partial class Workspace : UserControl
     {
         if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Cannot save");
         Schedule(autosave, Math.Clamp(prefs.AutoSaveDelay, 100, 5000));
-        Schedule(syntax, 180);
+        LookSoon();
     }
 
     // The provisional path of the last note that got its name, and that name. A menu may still hold the first.
@@ -734,7 +755,7 @@ public sealed partial class Workspace : UserControl
         try
         {
             if (composing || !dirty || current == null) return;
-            var note = current with { Text = Snapshot() };
+            var (open, note) = (current, current with { Text = Snapshot() });
             long tick = serial;
             var isNew = note.Version.Length == 0;
             if (isNew || note.Text != current.Text)
@@ -742,6 +763,8 @@ public sealed partial class Workspace : UserControl
                 try
                 {
                     var saved = isNew ? await vault.SaveNew(note, finished) : await vault.Save(note);
+                    // A slow disk can answer after the note was left. That says nothing about the open one.
+                    if (!ReferenceEquals(current, open)) return;
                     if (saved.Version.Length == 0)
                     {
                         bool blank = string.IsNullOrWhiteSpace(note.Text), settled = serial == tick;
@@ -769,6 +792,7 @@ public sealed partial class Workspace : UserControl
                 }
                 catch (Exception error)
                 {
+                    if (!ReferenceEquals(current, open)) return;
                     blockedReason = error.Message;
                     State.Text = Tr("Cannot save");
                     Recovery.Visibility = Visibility.Visible;

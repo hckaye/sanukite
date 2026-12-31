@@ -284,7 +284,8 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
     val prefs = d.preferences
     val context = LocalContext.current
     val system = tr("System default")
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(d.wantedSetting) }
+    LaunchedEffect(Unit) { d.wantedSetting = "" }
     var chooseFont by remember { mutableStateOf(false) }
     var chooseCode by remember { mutableStateOf(false) }
     var chooseAttachments by remember(d.vaultName) { mutableStateOf(false) }

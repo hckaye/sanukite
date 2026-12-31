@@ -62,6 +62,7 @@ public sealed partial class Workspace
         if (!showAgent) { FocusEditor(); return; }
         Prompt.Focus(FocusState.Programmatic);
         await CheckAgents();
+        if (showAgent && AgentSetup.Visibility == Visibility.Visible) SetupButton.Focus(FocusState.Programmatic);
     }
     private void ExpandAgent(object sender, RoutedEventArgs e)
     {

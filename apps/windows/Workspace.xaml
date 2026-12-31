@@ -429,7 +429,12 @@
                 <ScrollViewer Grid.Row="1" x:Name="ThreadScroll">
                     <StackPanel x:Name="Messages" Spacing="8" Padding="4,6,14,6"/>
                 </ScrollViewer>
-                <Grid Grid.Row="2" ColumnSpacing="8">
+                <!-- Nothing answers yet: what the panel needs, and the way there. -->
+                <StackPanel Grid.Row="1" x:Name="AgentSetup" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12" MaxWidth="560">
+                    <TextBlock Text="{x:Bind local:UiText.Get('The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.')}" TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource MutedBrush}"/>
+                    <Button x:Name="SetupButton" HorizontalAlignment="Center" Click="EditEndpoint" Content="{x:Bind local:UiText.Get('AI settings')}"/>
+                </StackPanel>
+                <Grid Grid.Row="2" x:Name="AgentInput" ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBox x:Name="Prompt" PlaceholderText="{x:Bind local:UiText.Get('Message')}" MaxHeight="100" AcceptsReturn="True" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Send  Ctrl+Enter')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Message')}"/>
                     <ToggleButton x:Name="AppRequest" Grid.Column="1" VerticalAlignment="Bottom" Content="{x:Bind local:UiText.Get('Create app')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Request an HTML app')}"

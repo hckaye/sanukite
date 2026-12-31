@@ -397,6 +397,9 @@ public sealed partial class Workspace
             var availability = await vault.Call<AgentList>("agentAvailability");
             ConfigureAgent();
             Check(availability != null && AgentProvider.Items.Count == 4, "Local AI availability, no prompts sent");
+            await CheckAgents();
+            Check((AgentSetup.Visibility == Visibility.Visible) == (availability is { Codex: false, Claude: false, Gemini: false }) &&
+                AgentInput.Visibility != AgentSetup.Visibility, "Without any AI the panel says what it needs");
             var delayedApproval = new TaskCompletionSource<Token>(TaskCreationOptions.RunContinuationsAsynchronously);
             CancellationToken request = default;
             var login = await WaitForLogin("QR ログイン", Label("確認中"), (dialog, cancel) =>

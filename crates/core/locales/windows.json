@@ -611,6 +611,7 @@
   "Text": "テキスト",
   "Text font": "本文のフォント",
   "Text size: {0}": "文字の大きさ：{0}",
+  "The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.": "AI パネルは、このパソコンの Codex・Claude Code・Gemini CLI か、OpenAI 互換の API を使います。どれかをインストールするか、接続先を設定してください。",
   "The app can read selected notes and suggest edits. Saving requires your approval. Network and other files are blocked. Changes to the app require new permission.": "選択したノートの読み取りと変更の提案を許可します。保存には承認が必要です。\nネットワークや他のファイルにはアクセスできません。コードが変わると許可は失効します。",
   "The editor did not respond.": "エディターが応答しません。",
   "The file changed on disk.": "ファイルが外部で変更されました。",

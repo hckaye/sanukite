@@ -46,7 +46,31 @@ pub(crate) async fn secret(root: PathBuf, action: Secret) -> Result<String> {
     .map_err(|_| anyhow::anyhow!(t("Cannot access credentials.")))?
 }
 
+/// The credentials are stored under the path of the vault. Bring them along when the folder
+/// was renamed or moved.
+pub(crate) async fn stored_secret(root: PathBuf) -> Result<String> {
+    let found = secret(root.clone(), Secret::Load).await;
+    if found.is_err() {
+        for old in Ui::earlier_roots(&root).await {
+            if let Ok(key) = secret(old.clone(), Secret::Load).await {
+                secret(root, Secret::Store(key.clone())).await?;
+                secret(old, Secret::Clear).await?;
+                return Ok(key);
+            }
+        }
+    }
+    found
+}
+
 impl Ui {
+    /// Paths that this vault had before, the latest first.
+    pub(crate) async fn earlier_roots(root: &Path) -> Vec<PathBuf> {
+        let found = Self::call_at(root, "movedFrom", json!({})).await;
+        found
+            .ok()
+            .and_then(|paths| serde_json::from_value(paths).ok())
+            .unwrap_or_default()
+    }
     pub fn cancel_watch(&self) {
         self.waiting.set(false);
         self.subscription
@@ -74,7 +98,7 @@ impl Ui {
     }
 
     pub async fn sync_credentials(&self) -> Result<String> {
-        let credentials = secret(self.root(), Secret::Load).await?;
+        let credentials = stored_secret(self.root()).await?;
         if self.config.borrow().peer.as_deref() == Some(managed::OFFICIAL) {
             let account: Value = serde_json::from_str(&credentials)?;
             return credential(&account);
@@ -233,7 +257,7 @@ impl Ui {
                 Some(3) if peer == managed::OFFICIAL => self.refresh_managed().await?,
                 Some(3) => {
                     let root = self.root();
-                    let key = secret(root.clone(), Secret::Load).await?;
+                    let key = stored_secret(root.clone()).await?;
                     let response = self.call("refresh", json!({"credentials":key})).await?;
                     secret(root, Secret::Store(credential(&response)?)).await?;
                 }

@@ -18,6 +18,7 @@
 
 - **PC** は選択フォルダを直接開く。通常のファイル変更通知に加えて、起動・復帰時に再走査する。アクセス範囲外を指すリンク、危険な相対パス、大小文字や Unicode 正規化によるファイル名の衝突は書き込み前に検出する。他のアプリが付けた、OS によって使えない名前（`What is this?.md` など）のファイルも開いて編集できる。
 - **iOS／iPadOS** は [UIDocumentPicker のフォルダ選択](https://developer.apple.com/documentation/uikit/providing-access-to-directories) と security-scoped URL、ブックマーク、NSFileCoordinator を使う。Files から選べる範囲と権限に従う。
+- **フォルダーの改名と移動** では、下書き、履歴、未送信の変更、同期の接続を引き継ぐ。同じディスクの中なら、ファイルシステムがフォルダーに付ける番号と作成時刻で同じ保管庫と判断する。保管庫には何も書き込まない。別のディスクへの移動とコピーは別の保管庫として扱い、元の状態は端末に残す。元のパスに戻すと再び使える。
 - **Android** は [Storage Access Framework](https://developer.android.com/training/data-storage/shared/documents-files) の `ACTION_OPEN_DOCUMENT_TREE` と永続 URI 権限を使う。`content://` を通常のパスに変換せず、対応操作を問い合わせる。Android 11 以降のルート等の選択制限を尊重する。
 - **共通** で作成、更新、改名、削除の可否を確認する。権限失効、未マウント、列挙失敗、プレースホルダーは「未確認」とし、削除と解釈しない。保管庫のフォルダーを開けないか空のとき、または同期済みのファイルが 10 件以上かつ半数を超えて見つからないときは、同期を止めて再接続を案内する。それより少なければ、[そのファイルだけを保留する](#1-件の問題で全体を止めない)。
 

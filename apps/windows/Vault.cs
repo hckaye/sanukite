@@ -286,6 +286,35 @@ internal sealed class Preferences
         Vaults.Insert(0, session);
         return session;
     }
+    /// A folder that was renamed or moved keeps its tabs, settings and credentials.
+    public async Task<VaultSession?> Follow(Vault moved)
+    {
+        string[] earlier;
+        try { earlier = await moved.Call<string[]>("movedFrom").WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Exception e) when (e is IOException or TimeoutException) { return null; }
+        foreach (var path in earlier)
+        {
+            var root = Path.TrimEndingDirectorySeparator(path);
+            var session = Vaults.FirstOrDefault(v =>
+                Path.TrimEndingDirectorySeparator(v.Root).Equals(root, StringComparison.OrdinalIgnoreCase));
+            if (session == null) continue;
+            var old = new Vault(session.Root);
+            try
+            {
+                if (old.GetCredentials() is string credentials)
+                {
+                    moved.SetCredentials(credentials);
+                    old.SetCredentials(null);
+                }
+            }
+            // The connection stays visible, so that the person can disconnect and connect again.
+            catch (Exception e) when (e is CryptographicException or IOException or UnauthorizedAccessException) { }
+            session.Root = moved.Root;
+            Persist();
+            return session;
+        }
+        return null;
+    }
     public void Persist() => Replace(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(this, WireJson.Default.Preferences));
 
     internal static void Replace(string path, byte[] bytes)
@@ -303,7 +332,7 @@ internal sealed class Preferences
 
 internal sealed class VaultSession
 {
-    public required string Root { get; init; }
+    public required string Root { get; set; }
     public string? Active { get; set; }
     public List<string> Tabs { get; set; } = [];
     public Dictionary<string, Position> Positions { get; set; } = [];

@@ -335,7 +335,7 @@ public sealed partial class Workspace : UserControl
         if (savingSettings) throw new IOException(Tr("Saving settings…"));
         if (syncing) throw new IOException(Tr("Wait for sync to finish."));
         var next = new Vault(root);
-        var prev = prefs.Vaults.FirstOrDefault(v => v.Root == next.Root);
+        var prev = prefs.Vaults.FirstOrDefault(v => v.Root == next.Root) ?? await prefs.Follow(next);
         if (osFolder)
         {
             // Check the canonical vault state too, even when there is no local session entry.

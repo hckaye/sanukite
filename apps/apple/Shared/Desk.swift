@@ -84,6 +84,7 @@ private struct VaultSnapshot {
 
     init(_ core: Core, defaults: UserDefaults, automatic: Bool) throws {
         self.core = core
+        core.followMove(defaults)
         bookmark = core.selectedFolder ? try core.bookmark() : nil
         if core.external { try core.checkFolderSync() }
         let saved = defaults.data(forKey: "position." + core.root.path).flatMap {

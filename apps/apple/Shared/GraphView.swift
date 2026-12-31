@@ -47,7 +47,7 @@ struct GraphView: View {
                 Menu {
                     Toggle(tr("Include Unlinked Notes"), isOn: $orphans)
                     if local {
-                        Picker(tr("Link Depth"), selection: $depth) {
+                        Picker(tr("Depth"), selection: $depth) {
                             ForEach(1...5, id: \.self) { Text(String($0)).tag($0) }
                         }
                     }

@@ -431,7 +431,7 @@
                 </ScrollViewer>
                 <Grid Grid.Row="2" ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBox x:Name="Prompt" MaxHeight="100" AcceptsReturn="True" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Send  Ctrl+Enter')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Message')}"/>
+                    <TextBox x:Name="Prompt" PlaceholderText="{x:Bind local:UiText.Get('Message')}" MaxHeight="100" AcceptsReturn="True" TextWrapping="Wrap" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Send  Ctrl+Enter')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Message')}"/>
                     <ToggleButton x:Name="AppRequest" Grid.Column="1" VerticalAlignment="Bottom" Content="{x:Bind local:UiText.Get('Create app')}" AutomationProperties.Name="{x:Bind local:UiText.Get('Request an HTML app')}"
                                   ToolTipService.ToolTip="{x:Bind local:UiText.Get('Review suggested files before saving')}"/>
                     <Button x:Name="SendButton" Grid.Column="2" VerticalAlignment="Bottom" Click="SendOrStop" Content="{x:Bind local:UiText.Get('Send')}"/>

@@ -20,7 +20,7 @@ class SearchPage private constructor(val cursor: String, private val skipped: In
         return SearchPage(token, skipped + results.items.size, this)
     }
 
-    fun range(count: Int) = if (count == 0) tr("No matches") else tr("{0}–{1}", skipped + 1, skipped + count)
+    fun range(count: Int) = if (count == 0) tr("No results") else tr("{0}–{1}", skipped + 1, skipped + count)
 }
 
 data class SearchPosition(val query: String, val page: SearchPage, val top: Int, val offset: Int,

@@ -168,7 +168,7 @@ class DeskTest {
                 shown(tr("Settings"))
             }
             onMain { desk.listSources() }
-            try { until("the top of the next panel", 10) { shown(tr("HTML apps and sources")) && shown("$name/page-10.html") } }
+            try { until("the top of the next panel", 10) { shown(tr("HTML apps and source")) && shown("$name/page-10.html") } }
             finally { pages.deleteRecursively() }
             onMain { desk.closePanel() }
         }

@@ -250,6 +250,7 @@ public sealed partial class Workspace : UserControl
         PageArea.Padding = new(available > 680 ? 36 : 12, 12, available > 680 ? 36 : 12, 10);
         var source = prefs.Mode != "read";
         Editor.Visibility = Visible(source);
+        ShowEditingTools();
         if (!panelsReady) return;
         ModeLabel.Visibility = Visible(available > 460);
         var preview = prefs.Mode == "read" || (prefs.Mode == "split" && available > 620);
@@ -266,6 +267,13 @@ public sealed partial class Workspace : UserControl
         LayoutAgent();
     }
 
+    /// <summary>The buttons that write Markdown stay away while there is nothing to write in.</summary>
+    private void ShowEditingTools()
+    {
+        if (EditingTools == null) return;
+        // The name of the note is the first of them and stays.
+        foreach (var tool in EditingTools.Children.Skip(1)) tool.Visibility = Visible(prefs.ShowTools && prefs.Mode != "read");
+    }
     private void ToggleLeft(object? sender = null, RoutedEventArgs? e = null)
     {
         // In focus mode the panel is hidden whatever its setting says, so the button shows it.

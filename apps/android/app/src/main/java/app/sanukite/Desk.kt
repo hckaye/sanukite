@@ -645,7 +645,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                         left = error
                         dirty = false
                     }
-                    check(!dirty) { tr("Finish typing before trying again.") }
+                    check(!dirty) { tr("Finish text input first.") }
                     if (note.version.isNotEmpty()) tabPositions[note.path] = current
                     action()
                 }
@@ -2243,7 +2243,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun applySyncGate(gate: SyncGate): Boolean {
         syncGate = gate
-        check(gate != SyncGate.CHECKING) { tr("Check your connection.") }
+        check(gate != SyncGate.CHECKING) { tr("Check the connection.") }
         if (gate == SyncGate.REVIEW) connection = "Awaiting sync approval"
         return canTransfer
     }

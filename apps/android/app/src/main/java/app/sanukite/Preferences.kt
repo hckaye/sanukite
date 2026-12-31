@@ -401,7 +401,7 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface, code: Typeface)
             if (field.name == "Line spacing") Sample(prefs, face, code)
         }
     }
-    if (options.isEmpty()) Text(tr("No matches"))
+    if (options.isEmpty()) Text(tr("No results"))
 }
 
 /** Text and code in the fonts, the size and the spacing that are chosen. */

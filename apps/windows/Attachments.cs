@@ -109,7 +109,7 @@ public sealed partial class Workspace
         }
         string type = TargetType(source.Name);
         if (type == "md") throw new IOException(Tr("Copy a note into the folder of the vault to open it here."));
-        if (!types.Contains(type)) throw new IOException(Tr("This type of file cannot be attached."));
+        if (!types.Contains(type)) throw new IOException(Tr("This file type can’t be attached."));
         string body = await Task.Run(() =>
         {
             if ((source.Bytes?.LongLength ?? new FileInfo(source.Place!).Length) > LargestAttachment)

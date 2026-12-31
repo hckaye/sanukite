@@ -113,7 +113,7 @@ struct CommandPalette: View {
         add("Manage Vaults") { desk.present(.vault) }
         add("Daily Notes and Templates") { desk.present(.noteOptions) }
         add("Sync Settings") { desk.present(.sync) }
-        add("HTML Apps and Sources") { desk.listSources() }
+        add("HTML Apps and Source") { desk.listSources() }
         add("Keyboard Shortcuts") { desk.present(.shortcuts) }
         add("Manual") { if let manual = Shortcuts.manual { desk.browse(manual) } }
         add("Live Preview") { desk.switchMode(.live); desk.closePanel() }

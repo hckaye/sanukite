@@ -151,14 +151,14 @@ struct PaperHeader: View {
     }
 
     @ViewBuilder private var tools: some View {
-        if preferences.writing.showsTools {
+        if preferences.writing.showsTools && desk.mode != .read {
             Menu { FormatItems(desk: desk) } label: { BarIcon(image: "textformat") }
                 .fixedSize()
                 #if os(macOS)
                 .menuStyle(.borderlessButton)
                 #endif
                 .disabled(!desk.editable)
-                .accessibilityLabel(tr("Format")).help(tr("Format"))
+                .accessibilityLabel(tr("Formatting")).help(tr("Formatting"))
             #if os(macOS)
             BarButton("paperclip", tr("Attach File…")) { desk.chooseAttachment(.file) }.disabled(!desk.editable)
             #else

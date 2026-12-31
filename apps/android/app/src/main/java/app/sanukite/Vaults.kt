@@ -79,7 +79,7 @@ internal fun Vault(d: Desk, store: PlayStore) {
         }
     }
     HorizontalDivider()
-    Item(tr("HTML apps and sources")) { d.listSources() }
+    Item(tr("HTML apps and source")) { d.listSources() }
     Item(tr("Sync"), tr(d.connection)) { d.panel = Panel.SYNC }
     Item(tr("Settings")) { d.panel = Panel.SETTINGS }
     if (store.confirmed && !store.removed && d.official.canShowSponsor) Sponsor()

@@ -140,7 +140,7 @@ fun HtmlApp(d: Desk) {
 /** HTML, CSS, JavaScript and JSON files of the Vault, or the files a link may mean. */
 @Composable
 fun Sources(d: Desk, item: @Composable (String, () -> Unit) -> Unit) {
-    Text(tr("HTML apps and sources"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+    Text(tr("HTML apps and source"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(vertical = 8.dp))
     if (d.sources.isEmpty()) Hint(tr("No HTML, CSS, JavaScript or JSON files in this vault."))
     d.sources.forEach { path -> item(path) { d.openSource(path) } }
@@ -188,7 +188,7 @@ private fun staticPage(context: Context, d: Desk, page: HtmlPage) = WebView(cont
         // A link leads to another file of this page or nowhere.
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = !local(page, request.url)
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            d.pageFailed(page, tr("Page stopped responding."))
+            d.pageFailed(page, tr("The page stopped responding."))
             return true
         }
     }

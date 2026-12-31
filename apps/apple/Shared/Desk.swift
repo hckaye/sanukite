@@ -24,7 +24,7 @@ enum Panel: String, Identifiable {
         case .missing: return tr("Restore Deleted Notes")
         case .syncHistory: return tr("Sanukite Sync History")
         case .ads: return tr("Ads")
-        case .sources: return tr("HTML Apps and Sources")
+        case .sources: return tr("HTML Apps and Source")
         case .app: return tr("HTML App")
         case .settings: return tr("Settings")
         case .bookmarks: return tr("Bookmarks")
@@ -477,7 +477,7 @@ private struct VaultSnapshot {
             guard selected else { return }
             do { try await Task.sleep(for: automatic ? .milliseconds(1100) : .seconds(8)) }
             catch { return }
-            completion.finish(throwing: Failure(tr("This location isn’t responding.")))
+            completion.finish(throwing: Failure(tr("The storage location did not respond.")))
         }
         defer {
             timer.cancel()

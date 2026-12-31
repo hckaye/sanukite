@@ -183,7 +183,7 @@ struct Library: View {
         if entry.kind == .note || entry.kind == .folder {
             Divider()
             Button(tr("Rename")) { requested = .rename(entry) }
-            Button(tr("Move…")) { requested = .move(entry) }
+            Button(tr("Move to…")) { requested = .move(entry) }
                 .disabled(entry.parent.isEmpty && desk.tree.destinations(for: entry).isEmpty)
             if entry.kind == .note {
                 Button(tr("Duplicate")) { requested = .duplicate(entry) }
@@ -319,7 +319,7 @@ struct NotePicker: View {
         .overlay {
             if loading { ProgressView() }
             else if files.isEmpty {
-                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one in the menu of a note.")) : tr("No results"))
+                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
                     .foregroundStyle(.muted).multilineTextAlignment(.center).padding()
             }
         }

@@ -41,7 +41,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 internal enum class FileAction(val label: String) {
-    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move…"), DELETE("Delete")
+    NOTE("New note"), FOLDER("New folder"), RENAME("Rename"), DUPLICATE("Duplicate"), MOVE("Move to…"), DELETE("Delete")
 }
 
 @Composable
@@ -54,7 +54,7 @@ internal fun PathPicker(title: String, paths: List<String>, default: String, clo
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             SearchBox(if (notes) tr("Search notes") else tr("Search folders"), query) { query = it }
-            if (choices.isEmpty()) Text(if (notes || paths.size > 1) tr("No matches") else tr("No folders"), Modifier.padding(vertical = 16.dp))
+            if (choices.isEmpty()) Text(if (notes || paths.size > 1) tr("No results") else tr("No folders"), Modifier.padding(vertical = 16.dp))
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
                 val typed = query.trim().trim('/')
                 if (create && folderName(typed) && typed !in paths) item {
@@ -354,7 +354,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                 DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
                     onClick = { expanded = false; d.collapseAll(collapse) })
                 DropdownMenuItem(text = { Text(tr("Refresh")) }, onClick = { expanded = false; d.refreshLibrary() })
-                DropdownMenuItem(text = { Text(tr("HTML apps and sources")) }, onClick = { expanded = false; d.listSources() })
+                DropdownMenuItem(text = { Text(tr("HTML apps and source")) }, onClick = { expanded = false; d.listSources() })
             }
         }
     }
@@ -392,7 +392,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                 TextButton({ next?.let(d::turnPage) }, enabled = next != null) { Text(tr("Next")) }
             }
         } else if (!d.searchLoading && !d.indexing && hits.isEmpty()) {
-            Text(tr("No matches"), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
+            Text(tr("No results"), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
         }
     }
     val folders = d.folderPaths
@@ -522,7 +522,7 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state = list) {
         itemsIndexed(found, key = { _, path -> path }) { at, path -> row(Entry(path).title, Entry(path).parent, at) }
         if (name != null) item { row(tr("Create “{0}”", name), "", 0) }
-        else if (found.isEmpty() && d.listed) item { Hint(if (d.emptyVault) tr("No notes yet. Start writing: the first line becomes the name of the note.") else tr("No matches")) }
+        else if (found.isEmpty() && d.listed) item { Hint(if (d.emptyVault) tr("No notes yet. Start writing: the first line becomes the name of the note.") else tr("No results")) }
     }
 }
 
@@ -543,7 +543,7 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     }
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (rows.isEmpty()) Text(when {
-        paths.isNotEmpty() -> tr("No matches")
+        paths.isNotEmpty() -> tr("No results")
         template -> tr("No templates yet. Notes in the folder “Templates” appear here.")
         else -> tr("No bookmarks yet. Choose “Add bookmark” in the menu of a note.")
     })

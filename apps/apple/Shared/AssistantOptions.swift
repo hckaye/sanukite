@@ -185,7 +185,7 @@ struct APISettings: View {
             .keyboardType(.URL).textInputAutocapitalization(.never)
             #endif
             .help(tr("Base URL or full endpoint URL"))
-        Picker(tr("API Format"), selection: format) {
+        Picker(tr("API Type"), selection: format) {
             Text(verbatim: "Chat Completions").tag(APIEndpoint.Format.chat)
             Text(verbatim: "Responses").tag(APIEndpoint.Format.responses)
         }.disabled(endpoint.fixedFormat != nil)

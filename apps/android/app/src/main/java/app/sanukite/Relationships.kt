@@ -148,7 +148,7 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
             IndexResults(d, "", page, load = { d.mentions(path, page) }) { result ->
                 val next = page.following(result)
                 val previous = page.previous
-                if (result.items.isEmpty()) Text(tr("No matches"))
+                if (result.items.isEmpty()) Text(tr("No results"))
                 if (previous != null || next != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextButton({ previous?.let { page = it } }, enabled = previous != null) { Text(tr("Previous")) }
@@ -170,7 +170,7 @@ internal fun ColumnScope.Tags(d: Desk) {
     PanelTitle(tr("Tags"), d::closePanel)
     SearchBox(tr("Search tags"), query) { query = it }
     IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
-        if (tags.isEmpty()) Hint(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No matches"))
+        if (tags.isEmpty()) Hint(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"))
         LazyColumn(Modifier.weight(1f)) {
             items(tags, key = { it.name }) { tag ->
                 Row(Modifier.fillMaxWidth().clickable { d.showNotes(false, "tag:#" + tag.name) }
@@ -210,7 +210,7 @@ internal fun GraphPanel(d: Desk) {
                     load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
                     if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
                         style = MaterialTheme.typography.bodySmall)
-                    if (graph.nodes.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+                    if (graph.nodes.isEmpty()) Text(tr("No results"), Modifier.padding(vertical = 16.dp))
                     else {
                         if (list) LazyColumn(Modifier.weight(1f)) {
                             items(graph.nodes, key = { it.path }) { node ->

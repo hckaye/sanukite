@@ -127,7 +127,7 @@ internal fun AttachButton(pickers: Pickers) {
     DropdownMenu(open, { open = false }, properties = PopupProperties(focusable = false)) {
         fun choose(run: () -> Unit) { open = false; run() }
         DropdownMenuItem({ Text(tr("Add photo…")) }, { choose(pickers.picture) })
-        pickers.photo?.let { DropdownMenuItem({ Text(tr("Take photo…")) }, { choose(it) }) }
+        pickers.photo?.let { DropdownMenuItem({ Text(tr("Take a photo…")) }, { choose(it) }) }
         DropdownMenuItem({ Text(tr("Attach file…")) }, { choose(pickers.file) })
     }
 }

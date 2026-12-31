@@ -586,7 +586,7 @@ private fun WordCount(d: Desk) {
     }
     val (words, characters) = count ?: return
     Text(if (from == to) tr("{0} words · {1} characters", words, characters)
-        else tr("Selection: {0} words · {1} characters", words, characters),
+        else tr("Selected: {0} words · {1} characters", words, characters),
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -635,7 +635,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     command(tr("Find in note")) { find(replace = false) }
     if (d.mode != Mode.READ) command(tr("Replace")) { find(replace = true) }
     command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
-    if (d.note.version.isNotEmpty()) command(tr("Move…"), !d.external) { action = FileAction.MOVE }
+    if (d.note.version.isNotEmpty()) command(tr("Move to…"), !d.external) { action = FileAction.MOVE }
     if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
     if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
@@ -644,7 +644,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.mode != Mode.READ) {
         command(tr("Attach file…")) { d.closePanel(); pickers.file() }
         command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
-        pickers.photo?.let { command(tr("Take photo…")) { d.closePanel(); it() } }
+        pickers.photo?.let { command(tr("Take a photo…")) { d.closePanel(); it() } }
     }
     if (d.mode != Mode.READ) command(tr("Insert template…")) { d.showTemplates() }
     command(tr("Open today’s note")) { d.openDailyNote() }
@@ -735,7 +735,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
         Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (commands.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+    if (commands.isEmpty()) Text(tr("No results"), Modifier.padding(vertical = 16.dp))
     LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
             val highlight = index == i && (keyboard || query.isNotBlank())
@@ -911,7 +911,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (proposals.isEmpty()) item {
-            Text(if (history) tr("No approvals to undo") else tr("No suggested changes. Changes to links after a new name or place wait here for your approval."),
+            Text(if (history) tr("Nothing to undo. Changes that you approve appear here.") else tr("No suggested changes. They wait here for your approval."),
                 Modifier.padding(vertical = 20.dp))
         }
         items(proposals, key = { it.id }) { item ->
@@ -941,7 +941,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
         if (!history) TextButton({ d.processReview("reject") }, enabled = chosen) { Text(tr("Reject selected")) }
         TextButton({ d.selectAllProposals() }, enabled = proposals.isNotEmpty() && !d.busy) { Text(tr("Select or clear all")) }
-        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to changes") else tr("Approval history")) }
+        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to proposals") else tr("Approval history")) }
     }
 }
 
@@ -1028,7 +1028,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
             }
             AlertDialog(onDismissRequest = { saving = null }, title = { Text(title) },
                 text = { Text(if (choice != "manual" && record.isNull(choice))
-                    tr("This will delete the file.") else tr("This will replace both versions.")) },
+                    tr("This file will be deleted.") else tr("This will replace both versions.")) },
                 dismissButton = { TextButton({ saving = null }) { Text(tr("Cancel")) } },
                 confirmButton = { TextButton({ saving = null; d.resolveConflict(id, choice, merged) }) { Text(tr("Apply")) } })
         }

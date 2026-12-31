@@ -29,7 +29,7 @@ struct ProposalReview: View {
             }
             if loading { ProgressView().frame(maxHeight: .infinity) }
             else if items.isEmpty {
-                ContentUnavailableView(history ? tr("No approval history.") : tr("No pending changes."),
+                ContentUnavailableView(history ? tr("Nothing to undo. Changes that you approve appear here.") : tr("No suggested changes. They wait here for your approval."),
                                        systemImage: "checkmark.circle")
             } else {
                 #if os(macOS)

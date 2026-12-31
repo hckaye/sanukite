@@ -342,7 +342,7 @@ struct Workspace: View {
                         Button(tr("Search Notes")) { desk.searchVault() }
                     } label: {
                         Image(systemName: "textformat")
-                    }.accessibilityLabel(tr("Format"))
+                    }.accessibilityLabel(tr("Formatting"))
                     Spacer()
                     Group {
                         Button { desk.format("tasks") } label: { Image(systemName: "checklist") }
@@ -381,7 +381,7 @@ struct Outline: View {
                 }
             }
             if !desk.choices.isEmpty {
-                Section(tr("Select Destination")) {
+                Section(tr("Choose Link Destination")) {
                     ForEach(desk.choices, id: \.self) { path in Button(path) { desk.chooseLink(path) } }
                 }
             }
@@ -557,7 +557,7 @@ struct Panels: View {
                     Button(tr("Open Folder…")) { choose(.vault(osSync: true)) }
                     #endif
                     Button(tr("Export Vault…")) { choose(.export) }
-                    Button(tr("HTML Apps and Sources")) { desk.listSources() }
+                    Button(tr("HTML Apps and Source")) { desk.listSources() }
                 }
                 Section(desk.core.name) {
                     Button(tr("Daily Notes and Templates")) { desk.present(.noteOptions) }

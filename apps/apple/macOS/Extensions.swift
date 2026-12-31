@@ -38,7 +38,7 @@ struct Extensions: View {
                     } label: { Text(verbatim: action.title) }
                     .disabled(!desk.canRunCommand)
                 }
-                Button(tr("Revoke Access")) { authorize(plugin, directory: nil) }
+                Button(tr("Revoke Permission")) { authorize(plugin, directory: nil) }
             }
             Button(tr("Choose Plugin Folder")) {
                 chooseFolder { result in

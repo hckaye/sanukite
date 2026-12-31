@@ -52,7 +52,7 @@ enum AppCommand: String, CaseIterable {
     case find = "Find in Note", findNext = "Find Next", replace = "Replace"
     case daily = "Open Today’s Note", bookmarks = "Bookmarks", templates = "Insert Template…", tags = "Tags", graph = "Graph"
     case changes = "Suggested Changes", assistant = "AI Panel", sync = "Sync"
-    case link = "Insert Link", task = "Insert Task", toggle = "Toggle Task or Follow Link", attach = "Attach File…"
+    case link = "Insert Link", task = "Insert Task", toggle = "Toggle a Task or Follow a Link", attach = "Attach File…"
     case larger = "Larger Text", smaller = "Smaller Text", usualSize = "Default Text Size"
     case settings = "Settings", shortcuts = "Keyboard Shortcuts"
 

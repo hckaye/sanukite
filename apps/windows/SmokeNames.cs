@@ -522,6 +522,8 @@ public sealed partial class Workspace
         Format("bold");
         check(Snapshot() == note.Text, "A second bold command removes the markers");
         CheckFormatting(note.Text, check);
+        var (words, characters) = CountText("one, two\nthree 😀");
+        check((words, characters) == (3, 15), $"The status bar counts words and characters: {words}, {characters}");
         ShowFind(true);
         Replacement.Text = "観察";
         Locate(1);

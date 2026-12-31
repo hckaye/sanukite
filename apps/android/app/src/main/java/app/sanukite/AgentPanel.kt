@@ -106,7 +106,7 @@ internal fun ColumnScope.AgentPanel(d: Desk, docked: Boolean, close: () -> Unit)
     Chip(chat.wantsApp, { chat.wantsApp = !chat.wantsApp }, tr("Create app"),
         Modifier.semantics { contentDescription = tr("Request an HTML app") })
     if (chat.asking) AlertDialog(onDismissRequest = { chat.asking = false },
-        title = { Text(tr("Send to {0}", tr("OpenAI compatible"))) },
+        title = { Text(tr("Send to {0}", tr("OpenAI-compatible"))) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(chat.connection.endpoint)

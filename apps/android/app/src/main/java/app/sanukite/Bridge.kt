@@ -147,7 +147,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     }
 
     fun command(note: Note, command: BundledCommand, start: Int, end: Int): JSONObject {
-        check(start in 0 until end && end <= note.text.length) { tr("Select text first.") }
+        check(start in 0 until end && end <= note.text.length) { tr("Select some text.") }
         return obj("command", "path" to note.path, "version" to note.version, "command" to command.id,
             "start" to utf8Index(note.text, start), "end" to utf8Index(note.text, end))
     }

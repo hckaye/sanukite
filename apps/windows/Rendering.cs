@@ -277,7 +277,7 @@ public sealed partial class Workspace
         long tick = serial;
         var text = Snapshot();
         int caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
-        Stats.Text = Tr("Line {0}  ·  {1} characters", (text.AsSpan()[..caret].Count('\n') + 1).ToString("N0"), (text.Length).ToString("N0"));
+        CountSoon();
         if (Finding) Locate(0, select: false);
         else UpdateCompletions(text, caret);
         if (parsedAt != tick || parsed == null)
@@ -348,6 +348,7 @@ public sealed partial class Workspace
         };
         Editor.SelectionChanged += (_, _) =>
         {
+            CountSelection();
             if (prefs.Mode != "live" || injecting || composing || !ready) return;
             // Expose the original Markdown immediately on pointer/keyboard selection.
             if (InlineStyles.Children.Count > 0)
@@ -1134,7 +1135,7 @@ public sealed partial class Workspace
             await CreateLinked(target, ask: true);
             return;
         }
-        string? path = options.Length == 1 ? options[0] : await Pick(Tr("Select a link target"), options);
+        string? path = options.Length == 1 ? options[0] : await Pick(Tr("Choose link destination"), options);
         if (path is not null) await Open(path, split.ElementAtOrDefault(1));
     }
 

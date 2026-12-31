@@ -131,7 +131,7 @@ class NamesTest {
                 automation.rootInActiveWindow?.let(::openMenu) == true
             }
             look("NOTE MENU", tr("Open"), tr("Add bookmark"), tr("Duplicate"), tr("Copy path"), tr("Rename"),
-                tr("Move…"), tr("Delete"))
+                tr("Move to…"), tr("Delete"))
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             onMain { desk.search("") }
             panel(Panel.OPEN, tr("Note name or alias"), "次の例")
@@ -147,7 +147,7 @@ class NamesTest {
                 tr("Insert template"), tr("Open today’s note"), tr("Bookmarks"))
             // Other tests leave Vaults behind.
             onMain { desk.vaults = listOf(desk.vaultName) }
-            panel(Panel.VAULT, tr("New vault"), tr("Import a copy"), tr("HTML apps and sources"))
+            panel(Panel.VAULT, tr("New vault"), tr("Import a copy"), tr("HTML apps and source"))
             panel(Panel.SYNC, tr("Scan QR code"), tr("Invitation code"), tr("PIN (if required)"))
 
             // A command runs only from the panel that offers it.

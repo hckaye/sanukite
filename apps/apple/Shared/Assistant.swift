@@ -99,7 +99,7 @@ struct Assistant: View {
     }
     @ViewBuilder private var effort: some View {
         if panel.preferences.service != .gemini && panel.options?.efforts.isEmpty != true {
-            AssistantChoice(title: tr("Reasoning Effort"), prompt: tr("Default Effort"),
+            AssistantChoice(title: tr("Reasoning Effort"), prompt: tr("Effort (Default)"),
                             choices: panel.options?.efforts ?? [], value: $panel.preferences.effort)
         }
     }
@@ -180,7 +180,7 @@ struct Assistant: View {
         }
     }
     private var message: some View {
-        TextField("", text: $panel.draft, axis: .vertical)
+        TextField("", text: $panel.draft, prompt: Text(tr("Message")), axis: .vertical)
             .accessibilityLabel(tr("Message"))
             .help(tr("Message"))
             .lineLimit(1...5).textFieldStyle(.roundedBorder)

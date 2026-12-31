@@ -990,7 +990,8 @@ xdotool key Return
 await focused '^minutes\.md .*Sanukite'
 palette 'unlinked' Commands
 sleep 1
-xdotool key --delay 120 Tab Return
+# The name of the note comes first, then the sentence that selects its words.
+xdotool key --delay 120 Tab Tab Return
 await focused '^context\.md .*Sanukite'
 xdotool type --delay 60 meeting
 await grep -Fxq 'Start meeting end' editor/context.md

@@ -25,8 +25,17 @@ function Send-Text([string]$Text) {
     Set-Clipboard -Value $Text
     Send-Key '^v' 900
 }
+# Say why the app is gone. Windows writes the module and the code of a crash to its event log.
+function Assert-Running([string]$Step) {
+    if (!$script:process.HasExited) { return }
+    Start-Sleep -Seconds 3
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $script:started } -ErrorAction Ignore |
+        Where-Object ProviderName -In 'Application Error', '.NET Runtime', 'Windows Error Reporting' |
+        ForEach-Object { Write-Host "$($_.ProviderName): $($_.Message)" }
+    throw "$script:look ended with $($script:process.ExitCode) before $Step"
+}
 function Save-Picture([string]$Name) {
-    if ($script:process.HasExited) { throw "$script:look ended before $Name" }
+    Assert-Running $Name
     Start-Sleep -Milliseconds 500
     $script:number++
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -54,6 +63,7 @@ function Start-Client([string]$Look, [string]$Language, [int]$Theme) {
         $saved.Vaults = @(@{ Root = $vault; Active = $note; Tabs = @('観察日誌.md', $note) })
     }
     $saved | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $settings 'session.json') -Encoding utf8NoBOM
+    $script:started = Get-Date
     $script:process = Start-Process -FilePath $exe -PassThru
     $limit = [DateTime]::UtcNow.AddSeconds(60)
     while (!$script:process.MainWindowHandle -or $script:process.MainWindowHandle -eq [IntPtr]::Zero) {
@@ -79,43 +89,49 @@ function Invoke-Named([string]$Command, [string]$Name) {
     Save-Picture $Name
     Send-Key '{ESC}' 600
 }
-try {
-    foreach ($look in $Looks) {
-        if ($look -eq 'first-launch') {
-            Start-Client $look 'ja' 1
-            Save-Picture 'first'
-            continue
-        }
-        $language, $theme = $look -split '-'
-        Start-Client $look $language $(if ($theme -eq 'dark') { 2 } else { 1 })
-        Save-Picture 'live'
-        Send-Key '^{END}'; Save-Picture 'live-end'
-        Send-Key '^e'; Save-Picture 'read'
-        Send-Key '^e'
-        Send-Key '^+e'; Save-Picture 'split'
-        Send-Key '^+e'
-        Send-Key '^+f'; Send-Text '海'; Save-Picture 'search'
-        Send-Key '{ESC}'
-        Send-Key '^o' 1000; Save-Picture 'open-note'
-        Send-Key '{ESC}'
-        Send-Key '^f'; Send-Text '浜'; Save-Picture 'find'
-        Send-Key '{ESC}'
-        Send-Key '^h'; Save-Picture 'replace'
-        Send-Key '{ESC}'
-        Send-Key '^p' 1000; Save-Picture 'commands'
-        Send-Key '{ESC}'
-        Send-Key '^{,}' 1500; Save-Picture 'settings'
-        Send-Key '{ESC}'
-        foreach ($command in 'Graph view    Ctrl+G', 'Tags', 'Bookmarks', 'Properties', 'Sync and conflicts',
-            'Version history', 'Recover deleted notes', 'Review suggestions', 'JavaScript plugins', 'AI settings') {
-            Invoke-Named $command ((($command -split '  ')[0]).ToLowerInvariant().Replace(' ', '-'))
-        }
-        Send-Key '^n' 1200; Save-Picture 'new-note'
-        Send-Text '[['; Save-Picture 'link-suggestions'
-        Send-Key '{ESC}'
-        Set-Size 640 700; Save-Picture 'narrow'
-        Send-Key '{F11}'; Save-Picture 'focus'
+$failures = @()
+function Show-Look([string]$look) {
+    if ($look -eq 'first-launch') {
+        Start-Client $look 'ja' 1
+        Save-Picture 'first'
+        return
     }
+    $language, $theme = $look -split '-'
+    Start-Client $look $language $(if ($theme -eq 'dark') { 2 } else { 1 })
+    Save-Picture 'live'
+    Send-Key '^{END}'; Save-Picture 'live-end'
+    Send-Key '^e'; Save-Picture 'read'
+    Send-Key '^e'
+    Send-Key '^+e'; Save-Picture 'split'
+    Send-Key '^+e'
+    Send-Key '^+f'; Send-Text '海'; Save-Picture 'search'
+    Send-Key '{ESC}'
+    Send-Key '^o' 1000; Save-Picture 'open-note'
+    Send-Key '{ESC}'
+    Send-Key '^f'; Send-Text '浜'; Save-Picture 'find'
+    Send-Key '{ESC}'
+    Send-Key '^h'; Save-Picture 'replace'
+    Send-Key '{ESC}'
+    Send-Key '^p' 1000; Save-Picture 'commands'
+    Send-Key '{ESC}'
+    Send-Key '^{,}' 1500; Save-Picture 'settings'
+    Send-Key '{ESC}'
+    foreach ($command in 'Graph view    Ctrl+G', 'Tags', 'Bookmarks', 'Properties', 'Sync and conflicts',
+        'Version history', 'Recover deleted notes', 'Review suggestions', 'JavaScript plugins', 'AI settings') {
+        Invoke-Named $command ((($command -split '  ')[0]).ToLowerInvariant().Replace(' ', '-'))
+    }
+    Send-Key '^n' 1200; Save-Picture 'new-note'
+    Send-Text '[['; Save-Picture 'link-suggestions'
+    Send-Key '{ESC}'
+    Assert-Running 'the window gets narrow'
+    Set-Size 640 700; Save-Picture 'narrow'
+    Send-Key '{F11}'; Save-Picture 'focus'
 }
-finally { Stop-Client }
+# One look that ends early does not cost the pictures of the others.
+foreach ($look in $Looks) {
+    try { Show-Look $look }
+    catch { $failures += "$_"; Write-Host "$_" }
+    finally { Stop-Client }
+}
 Get-ChildItem -LiteralPath $target -Name
+if ($failures) { throw ($failures -join "`n") }

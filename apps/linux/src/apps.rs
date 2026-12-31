@@ -1555,10 +1555,7 @@ impl Ui {
             self.inform(t("No HTML apps or source files."));
             return Ok(());
         }
-        if let Some(index) = self
-            .pick(t("HTML apps and source files"), all.clone())
-            .await
-        {
+        if let Some(index) = self.pick(t("HTML apps and source"), all.clone()).await {
             self.open_sheet(all[index].clone());
         }
         Ok(())

@@ -470,7 +470,7 @@ public sealed partial class Workspace
             check(scanned == null && scanner.Status == "", "A picture without a QR code changes nothing");
             using (var other = await Code("https://example.com/"))
                 await scanner.Feed(other);
-            check(scanned == null && scanner.Status == "Sanukite Serverの招待QRコードではありません",
+            check(scanned == null && scanner.Status == "Sanukite Server の招待 QR コードではありません。",
                 "A QR code that is no invitation is refused");
             using (var code = await Code(invite, 3))
             using (var opaque = SoftwareBitmap.Convert(code, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore))

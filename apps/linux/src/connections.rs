@@ -164,7 +164,7 @@ impl Ui {
             }
             Ok(s) if s["conflicts"] != 0 => t("Needs attention"),
             Ok(s) if s["drafts"] != 0 => t("Review drafts"),
-            Ok(s) if s["pending"] != 0 || self.dirty.get() => t("Pending"),
+            Ok(s) if s["pending"] != 0 || self.dirty.get() => t("Waiting to send"),
             Ok(s) if s["held"] != 0 => t("Needs attention"),
             Ok(_) => t("Synced"),
         };
@@ -279,7 +279,7 @@ impl Ui {
         }
 
         let mut labels = vec![
-            t("This device only"),
+            t("On this device"),
             t("Open a system-synced folder"),
             "Sanukite Server",
             "Dropbox",
@@ -305,7 +305,7 @@ impl Ui {
             let os_folder = self.config.borrow().os_folder;
             if os_folder
                 && self.confirm(
-                    t("This device only"),
+                    t("On this device"),
                     t("This does not turn off OS sync. Disable it in the operating system before connecting another service."),
                     t("Continue"),
                 ).await
@@ -328,7 +328,7 @@ impl Ui {
         }
         ensure!(
             !self.config.borrow().os_folder,
-            t("Turn off OS sync and select “This device only” first.")
+            t("Turn off OS sync and select “On this device” first.")
         );
         let root = self.root();
         ensure!(
@@ -666,7 +666,7 @@ impl Ui {
                 Some("both") => t("Keep both"),
                 Some("local") => t("This device"),
                 Some("remote") => t("Sync destination"),
-                _ => t("Merge manually"),
+                _ => t("Merge by hand"),
             });
         }
         choices.set_active(Some(0));

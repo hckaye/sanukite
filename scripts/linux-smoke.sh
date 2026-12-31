@@ -175,14 +175,14 @@ xdotool type --delay 50 taskList
 sleep 1
 xdotool key Return
 # The marker inside the code fence is not a second task.
-wait_for xdotool search --onlyvisible --name '未完了タスクの一覧.*1 件'
-dialog=$(xdotool search --onlyvisible --name '未完了タスクの一覧' | head -1)
+wait_for xdotool search --onlyvisible --name '選択範囲の未完了タスク.*1 件'
+dialog=$(xdotool search --onlyvisible --name '選択範囲の未完了タスク' | head -1)
 xdotool windowfocus --sync "$dialog"
 xdotool getwindowname "$dialog"
 sleep 1
 xdotool key Escape
 sleep 1
-if xdotool search --onlyvisible --name '未完了タスクの一覧' >/dev/null; then echo 'The list is still open'; exit 1; fi
+if xdotool search --onlyvisible --name '選択範囲の未完了タスク' >/dev/null; then echo 'The list is still open'; exit 1; fi
 xdotool windowfocus --sync "$window"
 sleep 1
 cmp before-list.md notes/target.md
@@ -446,7 +446,7 @@ await shows 0000c0
 xdotool type --delay 50 card
 sleep 1
 xdotool key Return
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 cmp -s apps/card.md - <<'NOTE'
 # Card
@@ -554,14 +554,14 @@ xdotool key Return
 await focused 'destination.md'
 sleep 1
 xdotool key F2
-await focused '^名前・場所を変更$'
+await focused '^名前を変更$'
 sleep 1
 # The keyboard is on the field, with the old name selected.
 xdotool type --delay 50 moved
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 # The keyboard starts on the button that selects every proposal of the group.
 xdotool key space
@@ -581,13 +581,13 @@ pending() { printf '{"op":"proposals","root":"%s/links"}' "$work" | "$bin/sanuki
 none() { test "$(pending)" = '{"data":[],"ok":true}'; }
 await none
 xdotool key F2
-await focused '^名前・場所を変更$'
+await focused '^名前を変更$'
 sleep 1
 xdotool type --delay 50 again
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 if none; then echo 'The second rename proposed no link update'; exit 1; fi
 xdotool key space
@@ -609,7 +609,7 @@ xdotool key Escape
 echo 'Taking back the approved link updates from the list of approvals'
 sleep 1
 palette 承認
-await focused '^承認の取り消し$'
+await focused '^承認履歴$'
 sleep 1
 xdotool key space
 sleep 1

@@ -14,9 +14,9 @@ pub(crate) enum Mode {
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Source => t("Source view"),
-            Self::Live => t("Live"),
-            Self::Read => t("Read"),
+            Self::Source => t("Source"),
+            Self::Live => t("Live preview"),
+            Self::Read => t("Reading view"),
             Self::Split => t("Split view"),
         }
     }

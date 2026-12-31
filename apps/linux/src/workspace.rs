@@ -332,7 +332,7 @@ pub(crate) fn start(app: &gtk::Application) {
                 (t("Open today's note"), "daily-note"),
                 (t("Bookmarks"), "bookmarks"),
                 (t("Tags"), "tags"),
-                (t("Graph view"), "graph"),
+                (t("Graph"), "graph"),
             ],
             &[
                 (t("Collapse all"), "collapse"),
@@ -375,7 +375,7 @@ pub(crate) fn start(app: &gtk::Application) {
     palette.set_child(Some(&beside(Icon::Commands, t("Commands"))));
     palette.set_hexpand(true);
     speak_as(&palette, t("Commands"));
-    let changes = icon_button(Icon::Changes, t("Changes"));
+    let changes = icon_button(Icon::Changes, t("Suggested changes"));
     let badge = gtk::Label::new(None);
     badge.add_css_class("badge");
     badge.set_valign(gtk::Align::Center);
@@ -443,15 +443,15 @@ pub(crate) fn start(app: &gtk::Application) {
     row.add_css_class("breadcrumb");
     let path_label = caption("");
     path_label.set_ellipsize(gtk::pango::EllipsizeMode::Start);
-    let path_button = button("", t("Rename or move a note   F2"));
+    let path_button = button("", t("Rename   F2"));
     path_button.set_child(Some(&path_label));
     path_button.add_css_class("path");
     path_button.set_halign(gtk::Align::Start);
     path_button.set_hexpand(true);
     row.append(&path_button);
     let link = icon_button(Icon::Link, t("Insert link   Ctrl+K"));
-    let task = icon_button(Icon::Task, t("Task list   Ctrl+Shift+9"));
-    let attach = icon_button(Icon::Attach, t("Attach file"));
+    let task = icon_button(Icon::Task, t("Insert task   Ctrl+Shift+9"));
+    let attach = icon_button(Icon::Attach, t("Attach file…"));
     let formatting = menu(&[
         &[
             (t("Bold"), "bold"),
@@ -468,7 +468,7 @@ pub(crate) fn start(app: &gtk::Application) {
         &[
             (t("Bulleted list"), "bullets"),
             (t("Numbered list"), "numbers"),
-            (t("Task list"), "tasks"),
+            (t("Insert task"), "tasks"),
             (t("Quote"), "quote"),
         ],
         &[
@@ -514,7 +514,7 @@ pub(crate) fn start(app: &gtk::Application) {
     reader.set_top_margin(16);
     reader.set_bottom_margin(80);
     reader.add_css_class("manuscript");
-    speak_as(&reader, t("Read"));
+    speak_as(&reader, t("Reading view"));
     reader.buffer().set_enable_undo(false);
     let source_pane = scroll(&edit);
     let read_pane = scroll(&reader);
@@ -614,9 +614,9 @@ pub(crate) fn start(app: &gtk::Application) {
     main.append(&chat);
     let status_bar = gtk::Box::new(Horizontal, 8);
     status_bar.add_css_class("status");
-    let ai = button("", t("AI assistant   Ctrl+`"));
+    let ai = button("", t("AI panel   Ctrl+`"));
     ai.set_child(Some(&beside(Icon::Spark, "AI")));
-    speak_as(&ai, t("AI assistant"));
+    speak_as(&ai, t("AI panel"));
     let stats = caption("");
     stats.set_hexpand(true);
     let export_status = gtk::Box::new(Horizontal, 4);
@@ -864,10 +864,7 @@ impl Ui {
     }
     /// What the open note can have done to it. A note without a file has no place yet.
     fn note_actions(&self) -> gio::Menu {
-        let find: &[_] = &[
-            (t("Find in note"), "find"),
-            (t("Find and replace"), "replace"),
-        ];
+        let find: &[_] = &[(t("Find in note"), "find"), (t("Replace"), "replace")];
         let insert: &[_] = &[
             (t("Properties"), "properties"),
             (t("Insert template…"), "template"),

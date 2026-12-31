@@ -277,7 +277,7 @@ impl Ui {
         }
         body.append(&controls);
         let area = gtk::Box::new(Horizontal, 8);
-        let canvas = named(gtk::DrawingArea::new(), t("Graph view"));
+        let canvas = named(gtk::DrawingArea::new(), t("Graph"));
         let viewport = gtk::ScrolledWindow::builder()
             .hexpand(true)
             .vexpand(true)
@@ -293,7 +293,7 @@ impl Ui {
         body.append(&area);
         let status = caption("");
         body.append(&status);
-        let dialog = self.dialog(t("Graph view"), &body);
+        let dialog = self.dialog(t("Graph"), &body);
         commands::dismiss_filter(&dialog, &query);
         dialog.set_default_size(960, 650);
         dialog.add_button(t("Close"), gtk::ResponseType::Close);

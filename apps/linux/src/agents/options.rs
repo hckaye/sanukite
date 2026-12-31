@@ -130,7 +130,7 @@ pub(crate) struct Controls {
 impl Controls {
     pub(crate) fn new(chat: &gtk::Box, mut settings: AgentSettings) -> Self {
         let header = gtk::Box::new(Horizontal, 6);
-        let provider = choice(t("AI assistant"));
+        let provider = choice(t("AI panel"));
         for (id, title) in [
             ("codex", "Codex"),
             ("claude", "Claude Code"),
@@ -156,7 +156,7 @@ impl Controls {
         let stop = button(t("Stop"), t("Stop generation"));
         stop.set_sensitive(false);
         let reset = button(t("New"), t("New conversation"));
-        let review = button(t("Review changes"), t("Review changes"));
+        let review = button(t("Suggested changes"), t("Suggested changes"));
         header.append(&provider);
         header.append(&connection);
         header.append(&status);

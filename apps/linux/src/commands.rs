@@ -14,12 +14,12 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("next-tab", "Next tab", "<Ctrl>Tab"),
     ("previous-tab", "Previous tab", "<Ctrl><Shift>Tab"),
     ("search", "Search", "<Ctrl>o"),
-    ("search-selection", "Search vault", "<Ctrl><Shift>f"),
+    ("search-selection", "Search notes", "<Ctrl><Shift>f"),
     ("tags", "Tags", ""),
-    ("graph", "Graph view", ""),
+    ("graph", "Graph", ""),
     ("mentions", "Unlinked mentions", ""),
     ("find", "Find in note", "<Ctrl>f"),
-    ("replace", "Find and replace", "<Ctrl>h"),
+    ("replace", "Replace", "<Ctrl>h"),
     ("find-next", "Next match", "F3"),
     ("find-previous", "Previous match", "<Shift>F3"),
     ("bold", "Bold", "<Ctrl>b"),
@@ -32,7 +32,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("heading3", "Heading 3", "<Ctrl><Alt>3"),
     ("numbers", "Numbered list", "<Ctrl><Shift>7"),
     ("bullets", "Bulleted list", "<Ctrl><Shift>8"),
-    ("tasks", "Task list", "<Ctrl><Shift>9"),
+    ("tasks", "Insert task", "<Ctrl><Shift>9"),
     ("quote", "Quote", ""),
     ("codeblock", "Code block", ""),
     ("table", "Table", ""),
@@ -50,7 +50,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("new-vault", "New vault…", ""),
     ("export-pdf", "Export as PDF…", ""),
     ("export-vault", "Export vault…", ""),
-    ("rename", "Rename or move a note", "F2"),
+    ("rename", "Rename", "F2"),
     ("move", "Move to…", ""),
     ("duplicate", "Duplicate…", ""),
     ("copy-link", "Copy link", ""),
@@ -59,30 +59,30 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("delete", "Delete", ""),
     ("collapse", "Collapse all", ""),
     ("expand", "Expand all", ""),
-    ("attach", "Attach file", ""),
-    ("apps", "Open HTML app or source", ""),
+    ("attach", "Attach file…", ""),
+    ("apps", "HTML apps and source", ""),
     ("link", "Insert link", "<Ctrl>k"),
     ("toggle-task", "Toggle task   Ctrl+Enter", ""),
     ("back", "Back", "<Alt>Left"),
     ("forward", "Forward", "<Alt>Right"),
     ("focus", "Focus mode", "F11"),
     ("mode", "Toggle reading view", "<Ctrl>e"),
-    ("source", "Edit source", ""),
+    ("source", "Source", ""),
     ("live", "Live preview", ""),
-    ("split", "Split preview", "<Ctrl><Shift>e"),
+    ("split", "Split view", "<Ctrl><Shift>e"),
     ("read", "Reading view", ""),
     ("rail", "Sidebar", "<Ctrl><Shift>b"),
-    ("details", "Outline", ""),
+    ("details", "Outline and links", ""),
     ("refresh", "Refresh index", "F5"),
     ("recovery", "Drafts and history", ""),
-    ("missing", "Restore deleted or moved notes", ""),
+    ("missing", "Restore deleted notes", ""),
     ("sync", "Sync and conflicts", ""),
-    ("agent", "AI assistant", "<Ctrl>grave"),
-    ("changes", "Review changes", ""),
-    ("undo", "Undo approval", ""),
-    ("list", "Convert Japanese bullets to Markdown", ""),
-    ("task-list", "List incomplete tasks", ""),
-    ("extensions", "JavaScript extensions", ""),
+    ("agent", "AI panel", "<Ctrl>grave"),
+    ("changes", "Suggested changes", ""),
+    ("undo", "Approval history", ""),
+    ("list", "Convert bullets to a Markdown list", ""),
+    ("task-list", "Open tasks in selection", ""),
+    ("extensions", "Plugins", ""),
     ("settings", "Settings", "<Ctrl>comma"),
     ("commands", "Commands", "<Ctrl>p"),
     ("shortcuts", "Keyboard shortcuts", "<Ctrl>slash"),
@@ -953,10 +953,7 @@ impl Ui {
             "missing" => {
                 let paths: Vec<String> =
                     serde_json::from_value(self.call("missingNotes", json!({})).await?)?;
-                if let Some(i) = self
-                    .pick(t("Restore deleted or moved notes"), paths.clone())
-                    .await
-                {
+                if let Some(i) = self.pick(t("Restore deleted notes"), paths.clone()).await {
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
                     let body = gtk::Box::new(Vertical, 10);
@@ -980,7 +977,12 @@ impl Ui {
                     });
                     body.append(&erase);
                     let answer = self
-                        .ask(path, &body, t("Restore in place"), t("Save as new note"))
+                        .ask(
+                            path,
+                            &body,
+                            t("Restore to original location"),
+                            t("Save as new note"),
+                        )
                         .await;
                     if erasing.get() {
                         return self.erase_missing(path, &preview["version"]).await;
@@ -1046,11 +1048,11 @@ impl Ui {
     }
     async fn extensions(&self) -> Result<()> {
         let plugins = self.config.borrow().extensions.clone();
-        let mut items = vec![t("Add extension folder").into()];
+        let mut items = vec![t("Add plugin folder…").into()];
         for p in &plugins {
             items.push(p["id"].as_str().unwrap().to_string())
         }
-        let Some(i) = self.pick(t("Extensions"), items).await else {
+        let Some(i) = self.pick(t("Plugins"), items).await else {
             return Ok(());
         };
         if i == 0 {
@@ -1060,7 +1062,7 @@ impl Ui {
             let info = self.call("install", json!({"directory":directory})).await?;
             if self
                 .confirm(
-                    t("Extension permissions for this vault"),
+                    t("Plugin permissions for this vault"),
                     &format!(
                         "{}\n{}\n{}",
                         directory.display(),
@@ -1147,9 +1149,9 @@ impl Ui {
                 panel.append(&text_list(t("Results"), rows, 320));
             }
             let title = if plugin.is_none() && command == "taskList" {
-                t("Incomplete tasks")
+                t("Open tasks in selection")
             } else {
-                t("Extension results")
+                t("Plugin results")
             };
             let dialog = self.dialog(
                 &tr!("{0} · {1} results", title, items.len().min(100)),

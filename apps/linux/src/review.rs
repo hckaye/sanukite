@@ -194,9 +194,9 @@ impl Ui {
             .transient_for(&self.win)
             .modal(true)
             .title(if history {
-                t("Undo approval")
+                t("Approval history")
             } else {
-                t("Changes")
+                t("Suggested changes")
             })
             .default_width(940)
             .default_height(610)

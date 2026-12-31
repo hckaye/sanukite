@@ -1097,7 +1097,7 @@ impl Ui {
                     self.show_filenames();
                 }
                 if self.config.borrow().peer.is_some() {
-                    *self.status.borrow_mut() = t("Pending").into();
+                    *self.status.borrow_mut() = t("Waiting to send").into();
                     self.spawn(|ui| async move { ui.synchronize().await });
                 }
                 if !self.dirty.get() {

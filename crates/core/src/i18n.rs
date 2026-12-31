@@ -191,6 +191,30 @@ mod tests {
     }
 
     #[test]
+    fn every_client_says_the_same_thing_with_the_same_words() {
+        let mut known: HashMap<String, (&str, String)> = HashMap::new();
+        for (name, catalog) in [
+            ("core", CORE),
+            ("apple", include_str!("../locales/apple.json")),
+            ("android", include_str!("../locales/android.json")),
+            ("linux", include_str!("../locales/linux.json")),
+            ("windows", include_str!("../locales/windows.json")),
+        ] {
+            let messages: HashMap<String, String> = serde_json::from_str(catalog).unwrap();
+            for (key, translation) in messages {
+                // A sentence is one in both languages, so messages can follow each other.
+                if key.ends_with('.') && !key.ends_with("..") {
+                    assert!(translation.ends_with(['。', '…', '.']), "{name}: {key}");
+                }
+                let (other, first) = known
+                    .entry(key.clone())
+                    .or_insert_with(|| (name, translation.clone()));
+                assert_eq!(*first, translation, "{key} on {other} and {name}");
+            }
+        }
+    }
+
+    #[test]
     fn messages_do_not_need_a_vault_or_change_other_requests() {
         let call = |language: &str| {
             crate::execute(&json!({

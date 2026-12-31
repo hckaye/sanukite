@@ -522,7 +522,7 @@ japanese_input() {
     sleep 1
     shown '^コマンド$' > /dev/null
     press Return
-    await shown '^名前・場所を変更$'
+    await shown '^名前を変更$'
     sleep 1
     # The field starts with the old name selected, so the kanji replace it.
     compose nihongo space Return
@@ -1017,13 +1017,13 @@ elif [ "$mode" = names ]; then
         xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
     }
     sleep 2
-    seen 'The window' ノートを検索 '保管庫のノート' 'Markdown 本文' '表示モード: ライブ' 新規ノート 新規フォルダー サイドバー 戻る 集中モード 'アウトラインとリンク' タスクを挿入 first second 設定 書式 ノート内を検索
+    seen 'The window' ノートを検索 '保管庫のノート' 'Markdown 本文' '表示モード: ライブプレビュー' 新規ノート 新規フォルダー サイドバー 戻る 集中モード 'アウトラインとリンク' タスクを挿入 first second 設定 書式 ノート内を検索
     xdotool key ctrl+h
-    seen 'Find and replace' 検索と置換 ノート内を検索 置換後の文字列
+    seen 'Find and replace' 置換 ノート内を検索 置換後の文字列
     xdotool key Escape
     pick ctrl+comma '^設定$'
-    seen 'Appearance settings' 既定に戻す 適用
-    for label in 本文のフォント コードのフォント '文字サイズ（px）' テーマ '言語（再起動後に反映）'; do
+    seen 'Appearance settings' 既定値に戻す 適用
+    for label in 本文のフォント コードのフォント '文字サイズ' テーマ '言語（再起動後に反映）'; do
         grep -Fq "|$label" controls || { echo "Missing setting: $label"; nameless=$((nameless+1)); }
     done
     xdotool key Escape
@@ -1032,7 +1032,7 @@ elif [ "$mode" = names ]; then
     seen 'The window that shows the note for reading' '表示モード: 閲覧' 閲覧
     xdotool key ctrl+e
     xdotool key ctrl+grave
-    seen 'The window with the agent' 'AI エージェント: Codex' メッセージ 停止 送信
+    seen 'The window with the agent' 'AI パネル: Codex' メッセージ 停止 送信
     xdotool key ctrl+grave
     pick ctrl+p '^コマンド$'
     seen 'The commands' コマンドを検索 コマンド
@@ -1075,19 +1075,19 @@ elif [ "$mode" = names ]; then
     await grep -Fq later notes/second.md
     sleep 1
     pick ctrl+p '^コマンド$' 下書き
-    await focused '^下書き・履歴$'
-    seen 'The earlier versions' '下書き・履歴を検索' '下書き・履歴'
+    await focused '^下書きと履歴$'
+    seen 'The earlier versions' '下書きと履歴を検索' '下書きと履歴'
     xdotool key Return
     await focused '^別のノートを作成$'
     seen 'An earlier version' 内容
     xdotool key Escape
     await focused '·  Sanukite'
-    pick F2 '^名前・場所を変更$'
-    seen 'The form for a new name' 名前と場所
+    pick F2 '^名前を変更$'
+    seen 'The form for a new name' 名前
     xdotool type --delay 50 moved
     sleep 1
     last_button
-    await focused '^提案と変更$'
+    await focused '^変更の提案$'
     seen 'The proposals' 'first.md を選択' 変更の内容 差分
     xdotool key Escape
     await focused '·  Sanukite'

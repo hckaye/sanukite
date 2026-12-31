@@ -37,7 +37,7 @@ impl FindBar {
         area.add_css_class("find");
         area.set_visible(false);
         let row = gtk::Box::new(Horizontal, 3);
-        let expand = toggle("", t("Find and replace"));
+        let expand = toggle("", t("Replace"));
         let arrow = icon(Icon::Fold);
         expand.set_child(Some(&arrow));
         let query = named(gtk::Entry::new(), t("Find in note"));

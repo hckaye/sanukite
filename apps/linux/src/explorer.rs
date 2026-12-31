@@ -604,7 +604,7 @@ impl Ui {
                 t("Duplicate"),
             ),
             _ => (
-                t("Rename or move"),
+                t("Rename"),
                 if folder {
                     path.to_owned()
                 } else {
@@ -618,7 +618,7 @@ impl Ui {
                 .text(&initial)
                 .activates_default(true)
                 .build(),
-            t("Name and location"),
+            t("Name"),
         );
         let layout = gtk::Box::new(Vertical, 8);
         layout.append(&input);

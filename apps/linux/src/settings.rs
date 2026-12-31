@@ -400,7 +400,7 @@ impl Ui {
         setting(&fonts, t("Code font"), &code, move |w| {
             w.set_font_desc(&description(&defaults.code, defaults.size))
         });
-        setting(&fonts, t("Font size (px)"), &size, move |w| {
+        setting(&fonts, t("Font size"), &size, move |w| {
             w.set_value(f64::from(defaults.size))
         });
         let preview = group(&appearance);
@@ -426,7 +426,7 @@ impl Ui {
         setting(&layout, t("Continue lists on Enter"), &lists, move |w| {
             w.set_active(defaults.continue_lists)
         });
-        setting(&layout, t("Readable line length"), &readable, move |w| {
+        setting(&layout, t("Limit line width"), &readable, move |w| {
             w.set_active(defaults.readable)
         });
         setting(&layout, t("Tab width"), &tab, move |w| {
@@ -688,7 +688,7 @@ impl Ui {
                 ui.dispatch(name);
             });
         }
-        dialog.add_button(t("Reset defaults"), gtk::ResponseType::Apply);
+        dialog.add_button(t("Reset to defaults"), gtk::ResponseType::Apply);
         dialog.add_button(t("Close"), gtk::ResponseType::Close);
         while dialog.run_future().await == gtk::ResponseType::Apply {
             let question =

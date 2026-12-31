@@ -147,14 +147,14 @@ Sanukite Sync で初回の同期内容を承認すると、「同期と競合」
 下部の「AI」を開き、接続先、モデル、推論量を選ぶ。モデル ID は直接入力もできる。Ctrl+Enter で送信し、回答中は「停止」で中断する。会話を切り替えるには「＋」を押す。
 
 - **Codex、Claude Code、Gemini CLI**　使う CLI を事前にインストールしてログインする。CLI は現在の保管庫で動作し、メッセージや参照したノートを外部に送信することがある。Gemini CLI の場合、推論量の欄は表示しない。
-- **OpenAI互換**　Ctrl+, →「AI」、または AI パネルの「AI設定」で[接続先](images/windows-ai-settings.png)を開く。
+- **OpenAI 互換**　Ctrl+, →「AI」、または AI パネルの「AI 設定」で[接続先](images/windows-ai-settings.png)を開く。
 
-1. 「エンドポイントURL」にベース URL（例 `http://localhost:1234/v1`）を入力する。「AIサービス」は「OpenAI互換」に切り替わる。
-2. 「APIの種類」で Chat Completions か Responses を選ぶ。URL に `/chat/completions` や `/responses` まで含まれていれば自動で決まる。
+1. 「エンドポイント URL」にベース URL（例 `http://localhost:1234/v1`）を入力する。「AI サービス」は「OpenAI 互換」に切り替わる。
+2. 「API 方式」で Chat Completions か Responses を選ぶ。URL に `/chat/completions` や `/responses` まで含まれていれば自動で決まる。
 3. 認証が必要なら API キーを入力する。HTTP の場合は通信内容が暗号化されない。外部の接続先には HTTPS を使う。
 4. 「モデル一覧を取得」でモデルを選ぶか、モデル ID を入力する。「保存」を押すと AI パネルが開く。メッセージを入力し Ctrl+Enter で送信する。新しい会話の最初の送信時に接続先を確認する。
 
-「設定フォルダー」で保存先を開ける。通常は `%LOCALAPPDATA%\Sanukite\Desktop\session.json` に設定を保存する。「ファイルとリンク」の「設定ファイル」に実際のパスを表示する。API キーはこのファイルに含まれない。「APIキーをこのPCに保存」をオンにした場合だけ、Windows のユーザーアカウントと接続先にひも付けて暗号化し、同じフォルダーの `openai.key` に保存する。オフにして保存すると保存済みのキーを削除する。
+「設定フォルダー」で保存先を開ける。通常は `%LOCALAPPDATA%\Sanukite\Desktop\session.json` に設定を保存する。「ファイルとリンク」の「設定ファイル」に実際のパスを表示する。API キーはこのファイルに含まれない。「API キーをこの PC に保存」をオンにした場合だけ、Windows のユーザーアカウントと接続先にひも付けて暗号化し、同じフォルダーの `openai.key` に保存する。オフにして保存すると保存済みのキーを削除する。
 
 回答を使うには、本文の置き換えたい部分を選んで「選択範囲と比較」を押す。承認するまで本文は変わらない。外部の CLI が直接行うファイル操作にはこの承認は適用されない。
 

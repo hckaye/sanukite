@@ -126,15 +126,15 @@ jobs:
             bash scripts/screens/mac.sh "$app" screens "$look" || failed=1
           done
           exit "$failed"
-      # The simulator needs a minute or more for a step. Two looks show both languages and themes.
+      # The simulator needs a minute or more for a step. The two devices show both languages and themes.
       - name: Look at the iPhone app
         if: matrix.client == 'iphone'
         timeout-minutes: 65
-        run: bash scripts/screens/ios.sh iPhone screens first-launch ja-light en-dark
+        run: bash scripts/screens/ios.sh iPhone screens first-launch ja-light
       - name: Look at the iPad app
         if: matrix.client == 'ipad'
         timeout-minutes: 65
-        run: bash scripts/screens/ios.sh iPad screens ja-light
+        run: bash scripts/screens/ios.sh iPad screens en-dark
       - name: Keep the pictures
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

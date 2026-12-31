@@ -553,6 +553,7 @@ public sealed partial class Workspace
         UpdateTitle();
         Layout();
         RefreshTree();
+        Guard(CountSuggestions);
         previewState = default;
         Schedule(syntax, 1);
         return true;

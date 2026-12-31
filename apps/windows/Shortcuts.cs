@@ -105,7 +105,7 @@ public sealed partial class Workspace
         var choices = await owner.Call<string[]>("templateList");
         if (!Valid()) return;
         if (choices.Length == 0) { Message(Tr("No templates yet. A note in the folder “Templates” becomes one.")); return; }
-        var path = await Pick(Tr("Insert template"), choices);
+        var path = await Pick(Tr("Insert template…"), choices);
         if (path == null || !Valid()) return;
         var now = DateTime.Now;
         var template = await owner.Call<JsonElement>("templateText", new JsonObject

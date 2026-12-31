@@ -42,17 +42,24 @@ public sealed partial class Workspace
         if (sheetVisible)
         {
             if (sheet is not { Html: true } page) return;
-            Item(menu, Tr("Preview"), () => { if (page == sheet && page.ShowSource) Guard(ToggleSheet); });
-            Item(menu, Tr("Source"), () => { if (page == sheet && !page.ShowSource) Guard(ToggleSheet); });
-            menu.ShowAt(ModeButton);
-            return;
+            Choice(Tr("Preview"), !page.ShowSource, () => { if (page == sheet && page.ShowSource) Guard(ToggleSheet); });
+            Choice(Tr("Source"), page.ShowSource, () => { if (page == sheet && !page.ShowSource) Guard(ToggleSheet); });
         }
-        Item(menu, Tr("Edit"), () => SelectMode("source"));
-        Item(menu, Tr("Live preview"), () => SelectMode("live"));
-        Item(menu, Tr("Split view"), () => SelectMode("split"));
-        Item(menu, Tr("Read"), () => SelectMode("read"));
+        else foreach (string mode in new[] { "live", "source", "split", "read" })
+            Choice(ModeName(mode), prefs.Mode == mode, () => SelectMode(mode));
         menu.ShowAt(ModeButton);
+
+        void Choice(string title, bool chosen, Action run)
+        {
+            var item = new RadioMenuFlyoutItem { Text = title, IsChecked = chosen, GroupName = "mode" };
+            item.Click += (_, _) => run();
+            menu.Items.Add(item);
+        }
     }
+    private static string ModeName(string mode) => mode switch
+    {
+        "read" => Tr("Reading view"), "live" => Tr("Live preview"), "split" => Tr("Split view"), _ => Tr("Source")
+    };
     private void SelectMode(string mode)
     {
         if (composing || sheetVisible) return;

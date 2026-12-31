@@ -160,7 +160,7 @@ public sealed partial class Workspace
             MenuAction(menu, pinned ? Tr("Unpin tab") : Tr("Pin tab"), pinned ? "\uE77A" : "\uE718", () => TogglePin(path));
             menu.Items.Add(new MenuFlyoutSeparator());
             if (!IsSource(path)) MenuAction(menu, Tr("Copy link"), "\uE71B", () => Guard(() => CopyText(LinkFor(new Row(path, "")))));
-            MenuAction(menu, Tr("Copy relative path"), "\uE8C8", () => Guard(() => CopyText(path)));
+            MenuAction(menu, Tr("Copy path"), "\uE8C8", () => Guard(() => CopyText(path)));
             if (!IsSource(path)) MenuAction(menu, Tr("Rename"), "\uE8AC", () => Guard(() => RenameEntry(new Row(path, ""))), "F2");
         }
         tab.ContextFlyout = menu;

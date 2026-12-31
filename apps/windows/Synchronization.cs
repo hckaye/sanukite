@@ -56,7 +56,7 @@ public sealed partial class Workspace
         if (syncing) { Message(Tr("Syncing…")); return; }
         if (session.Peer == null)
         {
-            string[] choices = [Tr("This device only"), Tr("OS sync folder"), Tr("Connect to Sanukite Server"), ..Providers.Keys];
+            string[] choices = [Tr("On this device"), Tr("OS sync folder"), Tr("Connect to Sanukite Server"), ..Providers.Keys];
             if (OperatorFile != null) choices = [..choices, Official];
             var selected = await Pick(Tr("Choose a sync service"), choices);
             if (selected == null) return;
@@ -78,12 +78,12 @@ public sealed partial class Workspace
             }
             else if (Providers.TryGetValue(selected, out var provider))
             {
-                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select This device only."));
+                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select “On this device”."));
                 await ConnectProvider(selected, provider);
             }
             else if (selected == choices[2])
             {
-                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select This device only."));
+                if (session.OsFolder) throw new IOException(Tr("Disable OS sync and select “On this device”."));
                 var invite = new PasswordBox { Header = Tr("Invitation link") };
                 var destination = Label("");
                 destination.Visibility = Visibility.Collapsed;
@@ -146,7 +146,7 @@ public sealed partial class Workspace
         awaitingReview = status.Review;
         if (session.Provider == Official && vault.GetCredentials() is string managed)
         {
-            var actions = new List<string> { Tr("Storage and sync"), Tr("Subscription and storage") };
+            var actions = new List<string> { Tr("Sync"), Tr("Subscription and storage") };
             if (!status.Review) actions.Add(Tr("Delete older versions…"));
             var menu = await Pick(Official, [.. actions]);
             if (menu == null) return;
@@ -162,7 +162,7 @@ public sealed partial class Workspace
                 return;
             }
         }
-        var decision = await Ask(Tr("Storage and sync"), QueueView(status), status.Review ? Tr("Review") : Tr("Sync now"),
+        var decision = await Ask(Tr("Sync"), QueueView(status), status.Review ? Tr("Review") : Tr("Sync now"),
             status.Conflicts > 0 ? Tr("Resolve conflicts") : status.Missing > 0 ? Tr("Needs attention") : Tr("Disconnect"), Tr("Close"));
         if (decision == ContentDialogResult.Primary)
         {
@@ -245,7 +245,7 @@ public sealed partial class Workspace
         string number = slot.SelectedItem.ToString()!;
         var binding = await vault.Call<Pairing>("officialConnect", new() { ["endpoint"] = endpoint, ["token"] = token.Access, ["vault"] = number, ["key"] = recovery, ["review"] = true });
         vault.SetCredentials(JsonSerializer.Serialize(new Managed(binding.Credentials, endpoint,recovery,number,token.Refresh,token.Access), WireJson.Default.Managed));
-        session.Peer = $"{endpoint}  ·  Vault {number}";
+        session.Peer = Tr("{0}  ·  Vault {1}", endpoint, number);
         session.Provider = Official;
         prefs.Persist();
     }
@@ -549,7 +549,7 @@ public sealed partial class Workspace
             if (session.Provider == null && !closed) Guard(() => WatchChanges(vault, SyncKey()));
             syncLabel = result.Conflicts > 0 ? Tr("Conflicts: {0}", result.Conflicts) :
                 result.Drafts > 0 ? Tr("Drafts: {0}", result.Drafts) :
-                result.Pending > 0 ? Tr("Pending: {0}", result.Pending) :
+                result.Pending > 0 ? Tr("Waiting to send: {0}", result.Pending) :
                 result.Held > 0 ? Tr("Needs attention") : Tr("Synced");
             if (result.Received > 0) { rescan = true; ScheduleCheck(); }
         }
@@ -557,7 +557,7 @@ public sealed partial class Workspace
         {
             lastSyncError = ex.Message;
             retryHelps = ex is TemporaryException;
-            syncLabel = retryHelps ? Tr("Pending · Retrying") : Tr("Needs attention");
+            syncLabel = retryHelps ? Tr("Waiting to send") : ex is UnauthorizedAccessException ? Tr("Sign in again") : Tr("Needs attention");
         }
         finally
         {
@@ -634,10 +634,10 @@ public sealed partial class Workspace
         if (path == all) { await KeepAllConflicts(all, entries); return; }
         var item = entries.First(c => c.Path == path);
         var left = Body(Tr("This device"), item.Local ?? Tr("(deleted)"));
-        var right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)"));
+        var right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)"));
         var labels = item.Choices.Select(value => value switch
         {
-            "both" => Tr("Keep both"), "local" => Tr("Local version"), "remote" => Tr("Remote version"), _ => Tr("Merge manually")
+            "both" => Tr("Keep both"), "local" => Tr("Use this device's"), "remote" => Tr("Use the synced one"), _ => Tr("Merge by hand")
         }).ToArray();
         var choices = new ComboBox { ItemsSource = labels, SelectedIndex = 0, Header = Tr("Keep") };
         var content = item.Compare is { } compare
@@ -648,7 +648,7 @@ public sealed partial class Workspace
         if (!await Confirm(path, content, Tr("Next"))) return;
         string choice = item.Choices[choices.SelectedIndex];
         var manual = Body(Tr("Merged text"), item.Local ?? item.Remote ?? "", true);
-        if (choice == "manual" && !await Confirm(Tr("Merge manually"), Column(right = Body(Tr("Remote"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
+        if (choice == "manual" && !await Confirm(Tr("Merge by hand"), Column(right = Body(Tr("Sync destination"), item.Remote ?? Tr("(deleted)")), manual), Tr("Save"))) return;
         if (choice is "local" or "remote" && !await Confirm(Tr("Use this version?"), Label(Tr("This replaces the other version.")), Tr("Use this version"))) return;
         await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") });
         if (current?.Path == path)

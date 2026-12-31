@@ -317,7 +317,9 @@ internal sealed class Preferences
     private static readonly (string Old, string Now)[] RenamedCommands =
     [
         ("Insert checklist", "Insert task"), ("Open folder", "Open folder…"),
-        ("Version history", "Drafts and history"), ("Drafts", "Drafts and history")
+        ("Version history", "Drafts and history"), ("Drafts", "Drafts and history"),
+        ("Graph view", "Graph"), ("Insert template", "Insert template…"), ("Split preview", "Split view"),
+        ("Recover deleted notes", "Restore deleted notes"), ("Review suggestions", "Suggested changes"), ("JavaScript plugins", "Plugins")
     ];
 
     public static Preferences Load()

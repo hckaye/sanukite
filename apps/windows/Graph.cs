@@ -29,7 +29,7 @@ public sealed partial class Workspace
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new());
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        var frame = new Window { Title = Tr("Graph view") + "  ·  " + owner.Name, Content = panel };
+        var frame = new Window { Title = Tr("Graph") + "  ·  " + owner.Name, Content = panel };
         graphWindow = frame;
         var filter = new TextBox { PlaceholderText = Tr("Filter notes"), Width = 188, IsSpellCheckEnabled = false };
         AutomationProperties.SetName(filter, Tr("Filter notes"));
@@ -45,7 +45,7 @@ public sealed partial class Workspace
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Enabled,
             ZoomMode = ZoomMode.Enabled, MinZoomFactor = 0.2f, MaxZoomFactor = 4
         };
-        AutomationProperties.SetName(viewport, Tr("Graph view"));
+        AutomationProperties.SetName(viewport, Tr("Graph"));
         Grid.SetRow(viewport, 1);
         panel.Children.Add(viewport);
         var caption = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,

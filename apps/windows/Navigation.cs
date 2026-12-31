@@ -600,31 +600,32 @@ public sealed partial class Workspace
     {
         if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }
         var menu = new MenuFlyout();
-        Item(menu, Tr("New note      Ctrl+N"), () => NewNote());
-        Item(menu, Tr("Open today's note"), () => Guard(DailyNote));
-        Item(menu, Tr("Save                Ctrl+S"), () => Guard(() => SaveOrTell(finished: true)));
-        Item(menu, Tr("Insert template"), () => Guard(InsertTemplate));
-        Item(menu, Tr("Properties"), () => Guard(EditProperties));
-        Item(menu, Tr("Local graph"), () => Guard(() => ShowGraph(true)));
-        Item(menu, Tr("Rename      F2"), () => Rename());
+        void Command(string title, string glyph, Func<Task> action, string key = "") => MenuAction(menu, title, glyph, () => Guard(action), key);
+        void Line() => menu.Items.Add(new MenuFlyoutSeparator());
+        MenuAction(menu, Tr("Find in note"), "\uE721", () => ShowFind(false), "Ctrl+F");
+        MenuAction(menu, Tr("Replace"), "\uE8AB", () => ShowFind(true), "Ctrl+H");
+        Line();
+        MenuAction(menu, Tr("Rename"), "\uE8AC", () => Rename(), "F2");
         if (current is { Version.Length: > 0 } note)
         {
-            Item(menu, BookmarkLabel(note.Path), () => Guard(() => ToggleBookmark(note.Path)));
-            Item(menu, Tr("Move to…"), () => Guard(() => ChooseDestination(new Row(note.Path, ""))));
-            Item(menu, Tr("Duplicate"), () => Guard(() => Duplicate(note.Path)));
+            var row = new Row(note.Path, "");
+            Command(Tr("Move to…"), "\uE8DE", () => ChooseDestination(row));
+            Command(Tr("Duplicate"), "\uE8C8", () => Duplicate(row.Path));
+            Command(BookmarkLabel(row.Path), bookmarks.Contains(row.Path) ? "\uE735" : "\uE734", () => ToggleBookmark(row.Path));
+            Line();
+            Command(Tr("Copy link"), "\uE71B", () => CopyText(LinkFor(row)));
+            Command(Tr("Copy path"), "\uE8C8", () => CopyText(row.Path));
+            Command(Tr("Show in File Explorer"), "\uE838", () => ShowInExplorer(row));
         }
-        Item(menu, Tr("Export as PDF…"), () => Guard(() => ExportPdf()));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Find in note    Ctrl+F"), () => ShowFind(false));
-        Item(menu, Tr("Replace    Ctrl+H"), () => ShowFind(true));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Drafts and history"), () => Guard(Versions));
-        Item(menu, MissingTitle, () => Guard(MissingNotes));
-        Item(menu, Tr("Delete…"), () => Guard(Delete));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Commands      Ctrl+P"), () => Guard(Palette));
-        Item(menu, Tr("Open vault…"), () => Guard(OpenVault));
-        Item(menu, Tr("Settings"), () => Guard(Settings));
+        else Line();
+        Command(Tr("Export as PDF…"), "\uEA90", () => ExportPdf());
+        Line();
+        Command(Tr("Properties"), "\uE946", EditProperties, "Ctrl+;");
+        Command(Tr("Insert template…"), "\uE8A5", InsertTemplate);
+        Line();
+        Command(Tr("Drafts and history"), "\uE81C", Versions);
+        Line();
+        Command(Tr("Delete…"), "\uE74D", Delete);
         menu.ShowAt((FrameworkElement)sender);
     }
     private void Rename(object? sender = null, RoutedEventArgs? e = null)

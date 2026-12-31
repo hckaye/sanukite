@@ -198,8 +198,8 @@ public sealed partial class Workspace
         finally { Environment.SetEnvironmentVariable("PATH", search); }
         if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
             await CaptureFixture("ai", AgentPane);
-        CheckNames("The window with the agent", this, check, "コマンド", "変更案と履歴", "プラグイン", "設定", "ノートを検索", "保管庫のファイル",
-            "調べもの 000", "表示モード", "Markdown本文", Tr("Storage and sync"), "AIパネル", "AIサービス", "モデル", "推論量", "メッセージ", "送信");
+        CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",
+            "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AIサービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);
         await ToggleAgent();
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
@@ -220,7 +220,7 @@ public sealed partial class Workspace
         await Dialog("名前を変更", () => { Rename(); return Task.CompletedTask; }, "ファイル名");
         await Until(() => Task.FromResult(!dialogOpen && !navigating), "The form for a new name closes");
         foreach (var (name, provider) in Providers)
-            await Dialog(name, () => ConnectProvider(name, provider), "クライアントID");
+            await Dialog(name, () => ConnectProvider(name, provider), "クライアント ID");
 
         // The form of a Server opens from the list of places to synchronize with.
         var connecting = SyncPanel();
@@ -239,10 +239,18 @@ public sealed partial class Workspace
             ["path"] = item.Path, ["version"] = item.Version, ["start"] = 0,
             ["end"] = TextMap.ByteAt(item.Text, item.Text.Length), ["command"] = "markdownList" });
         await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "対象ファイル", "読み上げ.md", "表示内容");
+        await CountSuggestions();
+        int waiting = ChangesCount.Value;
+        check(waiting > 0 && ChangesCount.Visibility == Visibility.Visible &&
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(ChangesButton).Contains(waiting.ToString()),
+            "The button of the suggested changes tells how many wait");
         await vault.Run("reject", new() { ["id"] = proposal.Id });
+        await CountSuggestions();
+        check(ChangesCount.Value == waiting - 1 && ChangesCount.Visibility == (waiting > 1 ? Visibility.Visible : Visibility.Collapsed),
+            "A rejected change no longer counts");
 
         var commands = Commands();
-        var graph = commands.Single(c => c.Id == "Graph view");
+        var graph = commands.Single(c => c.Id == "Graph");
         var shortcutsError = new TextBlock();
         var keyEditor = new ShortcutEditor(commands, prefs, shortcutsError);
         var shortcutButton = keyEditor.EditorFor(graph);
@@ -256,7 +264,7 @@ public sealed partial class Workspace
         check(new KeyChord((VirtualKey)191, VirtualKeyModifiers.Control) is { } slash && slash.CanAssign() && slash.Display() == "Ctrl+/" &&
             shortcuts[slash].Id == "Keyboard shortcuts", "Ctrl+/ shows the shortcuts");
         check(shortcuts[alternate].Id == graph.Id && !shortcuts.ContainsKey(graph.Default) &&
-            Tr("Graph view    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
+            Tr("Graph    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
         keyEditor.Reset(graph, shortcutButton);
         ConfigureShortcuts();
         check(shortcuts.ContainsKey(graph.Default) && !shortcuts.ContainsKey(alternate) &&

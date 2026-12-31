@@ -26,7 +26,7 @@ public sealed partial class Workspace
             {
                 string empty = applied ? Tr("Nothing to undo. Changes that you approve appear here.")
                     : Tr("No suggested changes. Those of AI, plugins and apps wait here for your approval.");
-                if (await Ask(Tr("Changes"), Label(empty), OtherList(applied), close: Tr("Close")) != ContentDialogResult.Primary) return;
+                if (await Ask(Tr("Suggested changes"), Label(empty), OtherList(applied), close: Tr("Close")) != ContentDialogResult.Primary) return;
             }
             else if (!await Review(items, applied, true)) return;
             applied = !applied;
@@ -108,6 +108,11 @@ public sealed partial class Workspace
 
     private async Task<bool> Review(Proposal[] items, bool undo = false, bool canSwitch = false)
     {
+        try { return await Decide(items, undo, canSwitch); }
+        finally { Guard(CountSuggestions); }
+    }
+    private async Task<bool> Decide(Proposal[] items, bool undo, bool canSwitch)
+    {
         while (items.Length > 0)
         {
             var decision = await ChooseChanges(items, undo, canSwitch);
@@ -156,6 +161,22 @@ public sealed partial class Workspace
         return false;
     }
 
+    // How many wait is told beside their button. Its last number stays when the vault does not answer.
+    private async Task CountSuggestions()
+    {
+        if (!panelsReady) return;
+        var owner = vault;
+        int count;
+        try { count = (await owner.Call<Proposal[]>("proposals")).Length; }
+        catch (IOException) { return; }
+        if (closed || owner != vault) return;
+        ChangesCount.Value = count;
+        ChangesCount.Visibility = Visible(count > 0);
+        string name = count > 0 ? Tr("Suggested changes: {0}", count) : Tr("Suggested changes");
+        AutomationProperties.SetName(ChangesButton, name);
+        ToolTipService.SetToolTip(ChangesButton, name);
+    }
+
     // Show one comparison at a time even when a source proposes many notes.
     private async Task<Decision?> ChooseChanges(Proposal[] items, bool undo, bool canSwitch)
     {
@@ -188,13 +209,13 @@ public sealed partial class Workspace
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Yu Gothic UI"),
             IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap
         };
-        AutomationProperties.SetName(text, Tr("Changes"));
+        AutomationProperties.SetName(text, Tr("Differences"));
         var detail = new ScrollViewer
         {
             Content = text, Height = Math.Clamp((Shell.ActualHeight - 460) * .64, 88, 175),
             Padding = new(10, 6, 14, 6), Background = Themed("CanvasBrush"), CornerRadius = new(5)
         };
-        AutomationProperties.SetName(detail, Tr("Changes"));
+        AutomationProperties.SetName(detail, Tr("Differences"));
         var status = Label("");
         status.FontSize = 12;
         var owner = vault;

@@ -176,12 +176,22 @@
                 </StackPanel>
             </StackPanel>
             <Border Grid.Row="5" BorderBrush="#394A45" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-                <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="4">
-                    <Button Width="40" Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Commands')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Commands    Ctrl+P')}"><FontIcon Glyph="&#xE756;" FontSize="16"/></Button>
-                    <Button Width="40" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggestions and history')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggestions and history')}"><FontIcon Glyph="&#xE81C;" FontSize="16"/></Button>
-                    <Button Width="40" Style="{StaticResource Tool}" Click="PluginsClick" AutomationProperties.Name="{x:Bind local:UiText.Get('JavaScript plugins')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('JavaScript plugins')}"><FontIcon Glyph="&#xEA86;" FontSize="16"/></Button>
-                    <Button Width="40" Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Settings    Ctrl+,')}"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
-                </StackPanel>
+                <Grid ColumnSpacing="4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Button HorizontalAlignment="Left" Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Commands')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Commands    Ctrl+P')}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE756;" FontSize="16"/>
+                            <TextBlock Text="{x:Bind local:UiText.Get('Commands')}" FontSize="13"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="ChangesButton" Grid.Column="1" MinWidth="40" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggested changes')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggested changes')}">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <FontIcon Glyph="&#xE81C;" FontSize="16"/>
+                            <InfoBadge x:Name="ChangesCount" Visibility="Collapsed" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Grid.Column="2" Width="40" Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Settings    Ctrl+,')}"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
+                </Grid>
             </Border>
         </Grid>
 
@@ -210,7 +220,7 @@
                 <Button Grid.Column="2" x:Name="ModeButton" Style="{StaticResource Tool}" Click="ModeMenu" ToolTipService.ToolTip="{x:Bind local:UiText.Get('View mode  Ctrl+E')}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon x:Name="ModeIcon" Glyph="&#xE70F;" FontSize="14"/>
-                        <TextBlock x:Name="ModeLabel" Text="{x:Bind local:UiText.Get('Edit')}" FontSize="13"/>
+                        <TextBlock x:Name="ModeLabel" Text="{x:Bind local:UiText.Get('Live preview')}" FontSize="13"/>
                         <FontIcon Glyph="&#xE70D;" FontSize="10"/>
                     </StackPanel>
                 </Button>
@@ -370,7 +380,7 @@
                         <TextBlock Grid.Column="2" x:Name="Activity" VerticalAlignment="Center" Foreground="{ThemeResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
                     </Grid>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
-                        <Button x:Name="AgentChanges" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Changes')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Changes')}"><FontIcon Glyph="&#xE81C;" FontSize="15"/></Button>
+                        <Button x:Name="AgentChanges" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggested changes')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggested changes')}"><FontIcon Glyph="&#xE81C;" FontSize="15"/></Button>
                         <Button Style="{StaticResource Tool}" Click="ResetChat" AutomationProperties.Name="{x:Bind local:UiText.Get('New chat')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('New chat')}"><FontIcon Glyph="&#xE710;" FontSize="15"/></Button>
                         <Button Style="{StaticResource Tool}" Click="ExpandAgent" AutomationProperties.Name="{x:Bind local:UiText.Get('Expand AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Expand AI panel')}"><FontIcon Glyph="&#xE740;" FontSize="16"/></Button>
                         <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Close AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Close AI panel')}"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
@@ -393,7 +403,7 @@
                     <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI panel  Ctrl+`')}"><TextBlock Text="AI" FontWeight="SemiBold"/></Button>
                     <TextBlock x:Name="Stats" Grid.Column="1" FontSize="12" Foreground="{ThemeResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     <Button Grid.Column="2" Style="{StaticResource Tool}" Click="DraftsClick" x:Name="Recovery" Visibility="Collapsed" Content="{x:Bind local:UiText.Get('Drafts')}" />
-                    <Button Grid.Column="3" Style="{StaticResource Tool}" Click="SyncClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Storage and sync')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Storage and sync')}">
+                    <Button Grid.Column="3" Style="{StaticResource Tool}" Click="SyncClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Sync')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Sync')}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE72C;" FontSize="14" Foreground="{ThemeResource JadeBrush}"/>
                             <TextBlock x:Name="State" Text="{x:Bind local:UiText.Get('Starting…')}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>

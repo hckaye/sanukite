@@ -31,13 +31,13 @@ public sealed partial class Workspace
         new("Bookmarks", () => Guard(ShowBookmarks)),
         new("Tags", () => Guard(ShowTags)),
         new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon),
-        new("Graph view    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
+        new("Graph    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
         new("Local graph", () => Guard(() => ShowGraph(true))),
         new("Toggle bookmark", () =>
         {
             if (current is { Version.Length: >0 } note && !sheetVisible) Guard(() => ToggleBookmark(note.Path));
         }),
-        new("Insert template", () => Guard(InsertTemplate)),
+        new("Insert template…", () => Guard(InsertTemplate)),
         new("New folder    Ctrl+Shift+N", () => Guard(() => NewFolder("")), VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Collapse all", CollapseAll),
         new("Expand all", ExpandAll),
@@ -82,15 +82,21 @@ public sealed partial class Workspace
             if ((sheetVisible ? sheet?.Path : current?.Path) is { } path) Guard(() => CloseTab(path));
         }, VirtualKey.W),
         new("Rename    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None),
+        new("Move to…", () => WithNote(ChooseDestination)),
+        new("Duplicate", () => WithNote(row => Duplicate(row.Path))),
+        new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))),
+        new("Copy path", () => WithNote(row => CopyText(row.Path))),
+        new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))),
+        new("Delete…", () => WithNote(DeleteEntry)),
         new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
         new("Attach file…", () => Attach()),
         new("Toggle task   Ctrl+Enter", () => ActivateLine()),
-        new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Live preview", () => SelectMode("live")),
-        new("Split preview    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E,
-            VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Source", () => SelectMode("source")),
+        new("Split view    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E, CtrlShift),
+        new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Outline and links    Ctrl+Shift+O", () => ToggleRight(), VirtualKey.O, CtrlShift),
@@ -102,10 +108,10 @@ public sealed partial class Workspace
         new("Export vault…", () => Guard(ExportVault)),
         new("Sync and conflicts", () => Guard(SyncPanel)),
         new("Drafts and history", () => Guard(sheetVisible ? SourceHistory : Versions)),
-        new("Recover deleted notes", () => Guard(MissingNotes)),
-        new("Review suggestions", () => Guard(Changes)),
+        new("Restore deleted notes", () => Guard(MissingNotes)),
+        new("Suggested changes", () => Guard(Changes)),
         new("Approval history", () => Guard(UndoApproval)),
-        new("JavaScript plugins", () => Guard(Plugins)),
+        new("Plugins", () => Guard(Plugins)),
         new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
         new("Open tasks in selection", () => Guard(() => Transform("taskList"))),
         new("AI panel    Ctrl+`", () => Guard(ToggleAgent), (VirtualKey)192),
@@ -116,6 +122,14 @@ public sealed partial class Workspace
         new("About Sanukite", () => Guard(() => ShowSettings("Help"))),
         new("Commands    Ctrl+P", () => Guard(Palette), VirtualKey.P)
     ];
+    // A new note has no file yet that could be moved or copied.
+    private void WithNote(Func<Row, Task> work)
+    {
+        if (sheetVisible || current == null) return;
+        if (current.Version.Length == 0) { Message(Tr("Save the note first.")); return; }
+        var row = new Row(current.Path, "");
+        Guard(() => work(row));
+    }
     private void ConfigureShortcuts()
     {
         shortcuts.Clear();
@@ -285,7 +299,7 @@ public sealed partial class Workspace
         return null;
     }
 
-    private static string MissingTitle => Tr("Recover deleted notes");
+    private static string MissingTitle => Tr("Restore deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
         var missing = await vault.Call<string[]>("missingNotes");
@@ -353,11 +367,10 @@ public sealed partial class Workspace
     }
 
     private static string TaskListLabel => Tr("Open tasks in selection");
-    private void PluginsClick(object sender, RoutedEventArgs e) => Guard(Plugins);
     private async Task Plugins()
     {
         string[] choices = [Tr("Convert bullets in selection"), TaskListLabel, Tr("Install from folder…"), ..session.Plugins.Keys];
-        var selected = await Pick(Tr("JavaScript plugins"), choices);
+        var selected = await Pick(Tr("Plugins"), choices);
         if (selected == choices[0]) await Transform("markdownList");
         else if (selected == choices[1]) await Transform("taskList");
         else if (selected == choices[2])

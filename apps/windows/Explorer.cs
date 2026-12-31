@@ -323,7 +323,7 @@ public sealed partial class Workspace
                 Command(Tr("Open today's note"), "\uE787", DailyNote);
                 Command(Tr("Bookmarks"), "\uE734", ShowBookmarks);
                 Command(Tr("Tags"), "\uE8EC", ShowTags);
-                Command(Tr("Graph view"), "\uE8AB", () => ShowGraph(false), "Ctrl+G");
+                Command(Tr("Graph"), "\uE8AB", () => ShowGraph(false), "Ctrl+G");
                 menu.Items.Add(new MenuFlyoutSeparator());
                 AddSorting(menu);
                 MenuAction(menu, Tr("Collapse all"), "\uE70E", CollapseAll);
@@ -354,7 +354,7 @@ public sealed partial class Workspace
         menu.Items.Add(new MenuFlyoutSeparator());
         if (row != null)
         {
-            Command(Tr("Copy relative path"), "\uE8C8", () => CopyText(row.Path));
+            Command(Tr("Copy path"), "\uE8C8", () => CopyText(row.Path));
             Command(Tr("Copy full path"), "\uE943", () => CopyText(Path.GetFullPath(row.Path, vault.Root)));
         }
         Command(Tr("Show in File Explorer"), "\uE838", () => ShowInExplorer(row));

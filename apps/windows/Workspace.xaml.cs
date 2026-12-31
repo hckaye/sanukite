@@ -131,6 +131,7 @@ public sealed partial class Workspace : UserControl
             {
                 ScheduleCheck();
                 ScheduleSync();
+                Guard(CountSuggestions);
             }
         };
         AppWindow.Closing += Closing;
@@ -204,7 +205,7 @@ public sealed partial class Workspace : UserControl
             PreviewBox.BorderThickness = new(source ? 1 : 0, 0, 0, 0);
         }
         ModeLabel.Text = sheetVisible ? (sheet is { Html: true, ShowSource: false } ? Tr("Preview") : Tr("Source"))
-            : prefs.Mode switch { "read" => Tr("Read"), "live" => Tr("Live preview"), "split" when preview => Tr("Split"), _ => Tr("Edit") };
+            : ModeName(prefs.Mode == "split" && !preview ? "source" : prefs.Mode);
         AutomationProperties.SetName(ModeButton, Tr("View mode: ") + ModeLabel.Text);
         LayoutAgent();
     }
@@ -377,6 +378,7 @@ public sealed partial class Workspace : UserControl
                 await Refresh();
             });
             Guard(() => CheckDrafts(tell: true));
+            Guard(CountSuggestions);
             ScheduleSync();
         });
     }
@@ -649,7 +651,7 @@ public sealed partial class Workspace : UserControl
             }
             dirty = serial != tick;
             blockedReason = null;
-            if (session.Peer != null) { syncLabel = awaitingReview ? ReviewLabel : Tr("Pending upload"); ScheduleSync(); }
+            if (session.Peer != null) { syncLabel = awaitingReview ? ReviewLabel : Tr("Waiting to send"); ScheduleSync(); }
             State.Text = dirty ? Tr("Editing") : syncLabel;
         }
         finally { saveGate.Release(); }

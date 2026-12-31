@@ -27,6 +27,9 @@ pub(super) struct Layout<'a> {
     math: Vec<Formula>,
     level: u8,
     coloured: usize,
+    // What the text of a cell is inside of now.
+    look: Vec<&'static str>,
+    link: Option<usize>,
 }
 
 impl<'a> Layout<'a> {
@@ -44,6 +47,8 @@ impl<'a> Layout<'a> {
             math: vec![],
             level: 0,
             coloured: 0,
+            look: vec![],
+            link: None,
         }
     }
 
@@ -236,6 +241,7 @@ impl<'a> Layout<'a> {
                         start: range.start,
                         end: range.end,
                         target: None,
+                        pieces: vec![],
                     });
                 }
             }
@@ -305,10 +311,34 @@ impl<'a> Layout<'a> {
             .and_then(|row| row.last_mut())
         {
             cell.text.push_str(value);
+            match cell.pieces.last_mut() {
+                Some(last) if last.look == self.look && last.link == self.link => {
+                    last.text.push_str(value);
+                }
+                _ => cell.pieces.push(super::Piece {
+                    text: value.to_owned(),
+                    look: self.look.clone(),
+                    link: self.link,
+                    ..Default::default()
+                }),
+            }
         }
     }
 
     pub fn event(&mut self, event: &Event<'_>, range: &Range<usize>) {
+        match event {
+            Event::Start(Tag::Strong) => self.look.push("strong"),
+            Event::Start(Tag::Emphasis) => self.look.push("italic"),
+            Event::Start(Tag::Strikethrough) => self.look.push("strike"),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                self.link = self.link.or(Some(range.start));
+            }
+            Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough) => {
+                self.look.pop();
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => self.link = None,
+            _ => {}
+        }
         match event {
             Event::Start(tag) => self.open(tag, range),
             Event::End(end) => match end {
@@ -376,7 +406,9 @@ impl<'a> Layout<'a> {
                     self.hide(range.end - ticks, range.end);
                 }
                 if self.inside_table(range) {
+                    self.look.push("code");
                     self.write(value);
+                    self.look.pop();
                 }
             }
             Event::FootnoteReference(name) => {
@@ -425,6 +457,26 @@ impl<'a> Layout<'a> {
                 .get(first)
                 .filter(|link| link.end <= cell.end)
                 .map(|link| link.target.clone());
+            for piece in &mut cell.pieces {
+                let Some(at) = piece.link else { continue };
+                let place = doc.links.binary_search_by_key(&at, |link| link.start);
+                piece.target = place.ok().map(|n| doc.links[n].target.clone());
+                let place = doc.web.binary_search_by_key(&at, |web| web.start);
+                piece.web = place.ok().map(|n| doc.web[n].address.clone());
+            }
+            // Spaces around the content are no part of it.
+            if let Some(first) = cell.pieces.first_mut() {
+                first.text = first.text.trim_start().to_owned();
+            }
+            if let Some(last) = cell.pieces.last_mut() {
+                last.text.truncate(last.text.trim_end().len());
+            }
+            let plain = |piece: &super::Piece| {
+                piece.look.is_empty() && piece.target.is_none() && piece.web.is_none()
+            };
+            if cell.pieces.iter().all(plain) {
+                cell.pieces.clear();
+            }
         }
         doc.spans.append(&mut self.spans);
         doc.spans.sort_by_key(|span| span.start);

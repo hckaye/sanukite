@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -51,7 +53,9 @@ internal fun ColumnScope.AgentPanel(d: Desk, docked: Boolean, close: () -> Unit)
         }
         Action(tr("Close AI panel"), Icons.Default.Close, close)
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+    // Without an address there is nothing to choose and nothing to answer.
+    val setUp = chat.connection.endpoint.isNotEmpty() || chat.turns.isNotEmpty()
+    if (setUp) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         val model = chat.connection.model
         Pick(tr("Model"), model.ifEmpty { tr("Model ID") }, (listOf(model) + chat.models).filter { it.isNotEmpty() }.distinct(),
             { it }, !chat.busy, chat::choose)
@@ -68,7 +72,12 @@ internal fun ColumnScope.AgentPanel(d: Desk, docked: Boolean, close: () -> Unit)
         val last = chat.turns.lastIndex + if (offers) 1 else 0
         if (last >= 0) list.scrollToItem(last, 1_000_000)
     }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (!setUp) Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(tr("The AI panel uses an OpenAI-compatible API. Enter its address in the settings."),
+            textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Button({ d.panel = Panel.AI }) { Text(tr("AI settings")) }
+    } else LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(chat.turns) { turn ->
             Column {
                 Text(turn.author, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

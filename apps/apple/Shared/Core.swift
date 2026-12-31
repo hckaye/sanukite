@@ -9,6 +9,8 @@ struct Note: Decodable {
 struct Hit: Decodable, Identifiable {
     let path: String
     let snippet: String
+    /// The snippet around the words that were found.
+    let lead, name, tail: String
     let matchStart, matchEnd: Int?
     let matchText: String?
     var id: String { path }
@@ -34,7 +36,7 @@ struct LinkingSentence: Decodable, Equatable {
     let path, snippet, lead, name, tail, matchText: String
     let matchStart, matchEnd: Int
     var hit: Hit {
-        Hit(path: path, snippet: snippet, matchStart: matchStart, matchEnd: matchEnd, matchText: matchText)
+        Hit(path: path, snippet: snippet, lead: lead, name: name, tail: tail, matchStart: matchStart, matchEnd: matchEnd, matchText: matchText)
     }
 }
 struct LinkedMentions: Decodable, Equatable {
@@ -222,6 +224,8 @@ struct Markdown: Decodable {
     var web: [WebLink] = []
     var tables: [NoteTable] = []
     var math: [NoteFormula] = []
+    /// The targets of links that lead nowhere yet. The index of the vault knows them, not the parser.
+    var missing: Set<String> = []
     // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
     private struct Piece: Decodable { let start, end: Int }
@@ -486,7 +490,7 @@ struct Core {
         if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
             "tags", "graph", "status",
             "index", "history", "backlinks", "noteOptions",
-            "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
+            "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]
             .contains(operation) {

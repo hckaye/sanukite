@@ -31,7 +31,7 @@ enum class Mode(private val label: String) {
 /** What Android can pass from app to app in one piece. */
 private const val LONGEST_SHARE = 100_000
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
-                    val search: SearchPosition? = null, val blank: Boolean = false)
+                    val search: SearchPosition? = null, val blank: Boolean = false, val place: Spot? = null)
 
 class Desk(private val app: Application) : AndroidViewModel(app) {
     val official = Official(app)
@@ -82,6 +82,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var restoringTabs = false
     internal val texts = TabTexts()
     val tabs = mutableStateListOf<String>()
+    /** A note without a name has a tab as well, beside the others. */
+    val unnamedTab get() = ready && note.version.isEmpty() && tabs.isNotEmpty()
+    val tabCount get() = tabs.size + if (unnamedTab) 1 else 0
     var pinned by mutableStateOf<Set<String>>(emptySet())
         private set
     var folderPaths by mutableStateOf<List<String>>(emptyList())
@@ -291,6 +294,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var cursor by mutableIntStateOf(0)
     var cursorEnd by mutableIntStateOf(0)
     var scroll = 0
+    /** The line that the person looks at. The heights above it can differ when the note comes back. */
+    internal var place: Spot? = null
     val source get() = edit.text
     var display by mutableIntStateOf(0)
     var dirty by mutableStateOf(false)
@@ -378,7 +383,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     val canGoBack get() = stack.isNotEmpty()
     val canGoForward get() = ahead.isNotEmpty()
     val canReopen get() = recentlyClosed.isNotEmpty()
-    private val current get() = Position(note.path, cursor, scroll, cursorEnd, blank = note.version.isEmpty())
+    private val current get() = Position(note.path, cursor, scroll, cursorEnd, blank = note.version.isEmpty(), place = place)
     private fun available(bridge: Bridge) = bridge.vault.parentFile?.listFiles()?.filter { it.isDirectory && !it.name.startsWith('.') }
         ?.map { it.name }?.sorted().orEmpty()
 
@@ -401,7 +406,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         chosenFolder = prefs.getString("$name.attachments", null)
         val path = prefs.getString("$name.path", first).orEmpty()
         val cursor = prefs.getInt("$name.cursor", 0)
-        val previous = Position(path, cursor, prefs.getInt("$name.scroll", 0), prefs.getInt("$name.end", cursor))
+        val line = prefs.getInt("$name.line", -1)
+        val previous = Position(path, cursor, prefs.getInt("$name.scroll", 0), prefs.getInt("$name.end", cursor),
+            place = if (line < 0) null else Spot(line, prefs.getInt("$name.below", 0)))
         task {
             val saved = try { if (path.isEmpty()) null else read(path) }
             catch (cancel: CancellationException) { throw cancel }
@@ -475,6 +482,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         cursor = position?.offset?.coerceIn(0, source.length) ?: 0
         cursorEnd = position?.end?.coerceIn(0, source.length) ?: cursor
         scroll = position?.scroll ?: 0
+        place = position?.place
         dirty = false
         display++
         ready = true
@@ -498,7 +506,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         prefs.edit().putString("vault", vaultName).putString("$vaultName.path", note.path)
             .putInt("$vaultName.cursor", cursorEnd.coerceAtMost(cursor)).putInt("$vaultName.end", cursorEnd.coerceAtLeast(cursor))
-            .putInt("$vaultName.scroll", scroll).apply()
+            .putInt("$vaultName.scroll", scroll).putInt("$vaultName.line", place?.line ?: -1)
+            .putInt("$vaultName.below", place?.below ?: 0).apply()
     }
     private fun restoreTabs(name: String) {
         restoringTabs = false
@@ -510,7 +519,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (!path.endsWith(".md", true) || path in tabPositions ||
                 path.split('/').any { it.isEmpty() || it == ".." || it == "." }) continue
             tabs.add(path)
-            tabPositions[path] = Position(path, entry.optInt("start"), entry.optInt("scroll"), entry.optInt("end"))
+            val line = entry.optInt("line", -1)
+            tabPositions[path] = Position(path, entry.optInt("start"), entry.optInt("scroll"), entry.optInt("end"),
+                place = if (line < 0) null else Spot(line, entry.optInt("below")))
             if (entry.optBoolean("pin")) pins.add(path)
         }
         pinned = pins
@@ -521,7 +532,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         for (path in tabs) {
             val pos = if (path == note.path) current else tabPositions[path]
             entries.put(JSONObject().put("path", path).put("pin", path in pinned)
-                .put("start", pos?.offset ?: 0).put("end", pos?.end ?: 0).put("scroll", pos?.scroll ?: 0))
+                .put("start", pos?.offset ?: 0).put("end", pos?.end ?: 0).put("scroll", pos?.scroll ?: 0)
+                .put("line", pos?.place?.line ?: -1).put("below", pos?.place?.below ?: 0))
         }
         prefs.edit().putString("$vaultName.tabs", entries.toString()).apply()
     }
@@ -758,7 +770,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val path = settled(tab)
         val at = tabs.indexOf(path)
         if (path != note.path) { rememberClosed(path); saveTabs(); return@transition }
-        val candidates = tabs.drop(at + 1) + tabs.take(at.coerceAtLeast(0)).asReversed()
+        // A note without a name gives way to the one before it.
+        val candidates = if (at < 0) recentPaths.filter { it in tabs } else tabs.drop(at + 1) + tabs.take(at).asReversed()
         val next = io { db -> candidates.firstOrNull { db.vault.resolve(it).exists() } }
         val destination = next?.let { read(it) } ?: untitled()
         for (missing in candidates.takeWhile { it != next }) forgetTab(missing)
@@ -819,6 +832,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         cursor = offset.coerceIn(0, source.length)
         cursorEnd = cursor
         scroll = 0
+        place = null
         display++
         panel = Panel.CLOSED
     }
@@ -837,11 +851,35 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (revision != rev) return@task
             parsedRevision = rev
             structure = parsed
+            checkLinks()
             if (heading != null) {
                 followHeading(heading, remember = false)
                 return@task
             }
             suggest(text, offset, path, rev)
+        }
+    }
+    /** Targets of the open note that no note or file answers to yet. */
+    internal var missing by mutableStateOf<Set<String>>(emptySet())
+        private set
+    private var checkedLinks: List<String>? = null
+    private var checking: Job? = null
+    /** Asks again only when the note has other links than before, or when the vault changed. */
+    private fun checkLinks(changed: Boolean = false) {
+        if (changed) checkedLinks = null
+        if (!annotationsReady) return
+        val targets = structure.links
+        if (targets == checkedLinks) return
+        checking?.cancel()
+        val rev = revision
+        checking = viewModelScope.launch {
+            val found = try {
+                if (targets.isEmpty()) emptySet<String>() else io { it.list("missingLinks", "targets" to JSONArray(targets)).strings() }.toSet()
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { return@launch }
+            if (revision != rev) return@launch
+            checkedLinks = targets
+            if (missing != found) missing = found
         }
     }
     /** Candidates for the name after "[[". They keep their place until the next ones arrive. */
@@ -852,7 +890,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         // A very long note uses its saved copy for its own headings.
         val found = try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }) } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { emptyList() }
+            catch (_: Exception) { emptyList() }.ifEmpty { listOfNotNull(newLink(typed)) }
         if (revision != rev) return
         if (typed != matchingQuery) matchingIndex = 0
         matchingIndex = matchingIndex.coerceIn(0, found.lastIndex.coerceAtLeast(0))
@@ -913,6 +951,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
     private fun refresh() {
+        checkLinks(changed = true)
         relations?.cancel()
         val file = note.path
         if (backlinksFor != file) {
@@ -1304,9 +1343,19 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         collapse(collapsedFolders.filterNot { path.startsWith("$it/") }.toSet())
         search("")
     }
-    fun createFolder(path: String) = transition {
+    /** Why a new note or folder cannot have this path, or the one at [from] when it is renamed. Null when it can. */
+    internal suspend fun nameProblem(path: String, from: String?): String? = io {
+        (if (from == null) it.run("checkName", "path" to path)
+            else it.run("checkName", "path" to path, "from" to from)) as? String
+    }
+    /** How many notes link to this one. */
+    internal suspend fun linkingNotes(path: String): Int = try { io { it.list("backlinks", "path" to settled(path)).length() } }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { 0 }
+    fun createFolder(path: String, done: () -> Unit = {}) = transition {
         check(!external)
         io { it.run("createFolder", "path" to path) }
+        done()
         reveal(path)
         refreshLibrary(index = false)
     }
@@ -1392,8 +1441,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun createNote(path: String) = transition(leaving = true) {
-        openCreated(io { it.obj("save", "path" to notePath(path), "version" to "", "text" to "").note() }, editBlank = true)
+    fun createNote(path: String, done: () -> Unit = {}) = transition(leaving = true) {
+        val created = io { it.obj("save", "path" to notePath(path), "version" to "", "text" to "").note() }
+        done()
+        openCreated(created, editBlank = true)
     }
     /** Makes a copy beside the note and opens it. */
     fun duplicate(target: String = note.path) = transition(leaving = true) {
@@ -1414,11 +1465,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (linked) sync()
     }
     fun rename(path: String, origin: String = note.path, folder: Boolean = false,
-               undoable: Boolean = true): Unit = transition {
+               undoable: Boolean = true, done: () -> Unit = {}): Unit = transition {
         val from = if (folder) origin else settled(origin)
         check(!external) { tr("Rename the file in the original folder, then import it again.") }
         val to = if (folder) path else notePath(path)
-        if (to == from) return@transition
+        if (to == from) { done(); return@transition }
         val base = if (folder) null else if (from == note.path) note else read(from)
         val renamed = io { db ->
             when {
@@ -1427,6 +1478,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 else -> db.obj("rename", "path" to from, "version" to base.version, "to" to to, "suggestLinks" to true)
             }
         }
+        done()
         fun moved(old: String) = movedPath(old, from, to, folder)
         for (history in listOf(stack, ahead, recentlyClosed)) history.replaceAll {
             val search = it.search?.run { copy(anchor = anchor?.let(::moved)) }
@@ -1464,7 +1516,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (panel == Panel.REVIEW) closePanel()
             rename(from, to, folder, undoable = false)
         }
-        if (skipped > 0) problem = tr("Links couldn’t be updated in {0} files.", skipped)
+        if (skipped > 0) problem = if (skipped == 1) tr("Links couldn’t be updated in 1 file.")
+            else tr("Links couldn’t be updated in {0} files.", skipped)
     }
     fun trash(target: String = note.path) = transition {
         val path = settled(target)
@@ -1839,7 +1892,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     it.getString("version") == current.version && it.getString("text") == text }
                     .forEach { db.run("discard", "id" to it.getString("id")) }
             }
-            if (edit.captured(generation)) show(saved) else inform(tr("Saved as {0}", saved.path))
+            if (edit.captured(generation)) show(saved) else inform(tr("Saved as {0}", noteName(saved.path)))
             refreshLibrary(index = false)
         }
     }
@@ -1878,6 +1931,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         listed = false
         backlinksFor = null
         backlinks = LinkedMentions()
+        checking?.cancel()
+        checkedLinks = null
+        missing = emptySet()
         restoreList = null
         folderIssues = emptyList()
         vault = next
@@ -1984,7 +2040,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         connection = if (folderIssues.isEmpty()) "Both versions saved locally" else "Needs attention"
         if (path == note.path) show(read(path), current, keepPanel = true)
         refreshLibrary(index = false)
-        inform(tr("Local copy saved as {0}. Compare the entire folder to upload it.", copy))
+        inform(tr("Local copy saved as {0}. Compare the entire folder to upload it.", noteName(copy)))
     }
     fun restoreFolderFile(issue: FolderIssue) = transition {
         val missing = checkNotNull(issue.missing)

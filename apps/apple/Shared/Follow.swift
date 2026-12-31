@@ -12,6 +12,13 @@ struct WebLink: Decodable {
 }
 
 extension Markdown {
+    /// A target as a person reads it: a note without its ending, a relative path without its first step.
+    static func shownTarget(_ target: String) -> String {
+        let link = target.hasPrefix("./") ? String(target.dropFirst(2)) : target
+        let parts = link.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let file = parts.first, file.lowercased().hasSuffix(".md"), file.count > 3 else { return link }
+        return String(file.dropLast(3)) + (parts.count > 1 ? "#" + String(parts[1]) : "")
+    }
     func webLink(at offset: Int) -> WebLink? { web.first { $0.start <= offset && offset < $0.end } }
     /// The box of the task on the line of an offset.
     func box(onLineOf offset: Int, in text: NSString) -> Int? {

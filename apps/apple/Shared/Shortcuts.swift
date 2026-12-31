@@ -326,7 +326,7 @@ struct ShortcutList: View {
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 .padding(.horizontal).padding(.vertical, 8)
             List(rows) { line($0) }
-                .overlay { if rows.isEmpty { Text(tr("No results")).foregroundStyle(.muted) } }
+                .overlay { if rows.isEmpty { EmptyLine(tr("No results")) } }
         }
         .onChange(of: query) { _, _ in listen(for: nil) }
         .onDisappear { listen(for: nil) }
@@ -345,11 +345,7 @@ struct ShortcutList: View {
             VStack(alignment: .leading, spacing: 2) {
                 SettingRow(name: row.name, changed: preferences.keys[row.name] != nil,
                            reset: { assign(Shortcuts.usual(row.name), to: row.name) }) {
-                    HStack {
-                        Text(tr(row.name))
-                        Spacer()
-                        chooser(row.name, label)
-                    }
+                    chooser(row.name, label)
                 }
                 if listening == row.name {
                     Text(tr("Press a shortcut, or Backspace to clear")).font(.footnote).foregroundStyle(.muted)

@@ -53,6 +53,23 @@ pub struct Cell {
     pub end: usize,
     /// Destination of the first link in the cell.
     pub target: Option<String>,
+    /// The text in pieces where some of it has a look or a link of its own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<Piece>,
+}
+#[derive(Serialize, Clone, Default)]
+pub struct Piece {
+    pub text: String,
+    /// `strong`, `italic`, `code` or `strike`.
+    pub look: Vec<&'static str>,
+    /// The note or the file that the piece leads to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The address that the browser opens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<String>,
+    #[serde(skip)]
+    pub(crate) link: Option<usize>,
 }
 #[derive(Serialize)]
 pub struct Span {

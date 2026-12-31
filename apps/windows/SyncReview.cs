@@ -22,16 +22,16 @@ public sealed partial class Workspace
     private UIElement PreviewView(SyncPreview plan)
     {
         var body = Column(
-            Subheading(Tr("This device: {0} files  ·  {1}", (plan.LocalCount).ToString("N0"), SizeText(plan.LocalBytes))),
+            Subheading(Tr("This device  ·  Files: {0}  ·  {1}", (plan.LocalCount).ToString("N0"), SizeText(plan.LocalBytes))),
             Label(vault.Root),
-            Subheading(Tr("Sync destination: {0} files  ·  {1}", (plan.RemoteCount).ToString("N0"), SizeText(plan.RemoteBytes))),
+            Subheading(Tr("Sync destination  ·  Files: {0}  ·  {1}", (plan.RemoteCount).ToString("N0"), SizeText(plan.RemoteBytes))),
             Label(Destination));
         if (session.Provider == Official)
             body.Children.Add(Label(Tr("Storage at the sync destination includes encryption and deletion records.")));
         if (plan.Overlap > 0)
         {
             body.Children.Add(Subheading(Tr("Matching names: {0}", (plan.Overlap).ToString("N0"))));
-            body.Children.Add(Label(string.Join("\n", plan.Samples) +
+            body.Children.Add(Label(string.Join("\n", plan.Samples.Select(PlainPath)) +
                 (plan.Overlap > plan.Samples.Length ? Tr("\n{0} more", (plan.Overlap - plan.Samples.Length).ToString("N0")) : "")));
         }
         body.Children.Add(Label(Tr("Notes and attachments sync both ways, including deletions. Conflicting versions are kept for review.")));
@@ -76,14 +76,14 @@ public sealed partial class Workspace
         body.Children.Add(Subheading(Tr("Waiting to send: {0}   Conflicts: {1}", (status.Pending).ToString("N0"), (status.Conflicts).ToString("N0"))));
         foreach (var item in status.Items)
         {
-            if (item.Note != null) { body.Children.Add(Label($"{item.Path}\n{item.Note}")); continue; }
+            if (item.Note != null) { body.Children.Add(Label($"{PlainPath(item.Path)}\n{item.Note}")); continue; }
             var operation = item.Operation switch {
                 "delete" => Tr("Delete"), "download" => Tr("Download"), "create" => Tr("New"), _ => Tr("Update")
             };
             var note = item.Reason switch {
                 "draft" => Tr("Draft"), "conflict" => Tr("Conflict"), _ => Tr("Waiting to send")
             };
-            body.Children.Add(Label($"{item.Path}\n{operation}   ·   {SizeText(item.Bytes)}   ·   {note}"));
+            body.Children.Add(Label($"{PlainPath(item.Path)}\n{operation}   ·   {SizeText(item.Bytes)}   ·   {note}"));
         }
         if (status.Total > status.Items.Length)
             body.Children.Add(Label(Tr("{0} more", (status.Total - status.Items.Length).ToString("N0"))));
@@ -92,7 +92,7 @@ public sealed partial class Workspace
             body.Children.Add(Subheading(outside.Title));
             body.Children.Add(Label(outside.About));
             body.Children.Add(Label(outside.Summary));
-            foreach (var item in outside.Items) body.Children.Add(Label($"{item.Path}\n{item.Note}"));
+            foreach (var item in outside.Items) body.Children.Add(Label($"{PlainPath(item.Path)}\n{item.Note}"));
             if (outside.Total > outside.Items.Length)
                 body.Children.Add(Label(Tr("{0} more", (outside.Total - outside.Items.Length).ToString("N0"))));
         }

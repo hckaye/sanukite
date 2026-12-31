@@ -53,6 +53,7 @@ public sealed partial class Workspace
 {
     private void ApplyEditorSettings()
     {
+        var place = ready && panelsReady ? PlaceNow(prefs.Mode == "read") : null;
         Editor.FontFamily = new FontFamily(prefs.Font);
         Editor.FontSize = Math.Clamp(prefs.FontSize, 11, 44);
         Editor.MaxWidth = prefs.LimitWidth ? 880 : double.PositiveInfinity;
@@ -70,6 +71,7 @@ public sealed partial class Workspace
         ShowEditingTools();
         if (SourceEditor != null) SourceEditor.FontFamily = new FontFamily(prefs.CodeFont);
         previewState = default;
+        if (place != null) ShowPlace(place.At, Aim.Below, place.Below);
     }
 
     private Window? settingsWindow;
@@ -200,7 +202,7 @@ public sealed partial class Workspace
             Keep();
         }
 
-        var empty = new TextBlock { Text = Tr("No results") };
+        var empty = new TextBlock { Text = Tr("No results"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new(0, 150, 0, 0) };
         Paint(() => empty.Foreground = Themed("MutedBrush"));
         var groups = new List<(string Key, StackPanel Page, List<(string Name, FrameworkElement Row)> Rows)>();
         void Section(string key, string glyph)
@@ -228,9 +230,10 @@ public sealed partial class Workspace
             var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(0, 6, 0, 6), MinHeight = 44,
                 BorderThickness = new Thickness(0,0,0,1) };
             Paint(() => row.BorderBrush = Themed("RuleBrush"));
+            // The arrow stands before the control, so every control ends at the same edge.
             row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var title = new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(title);
             control.MaxWidth = 222;
@@ -238,7 +241,7 @@ public sealed partial class Workspace
             control.VerticalAlignment = VerticalAlignment.Center;
             // Text says itself. A name would hide it from a screen reader.
             if (control is not TextBlock) AutomationProperties.SetName(control, name);
-            Grid.SetColumn(control, 1);
+            Grid.SetColumn(control, 2);
             row.Children.Add(control);
             if (reset != null)
             {
@@ -255,7 +258,7 @@ public sealed partial class Workspace
                     case NumberBox input: input.ValueChanged += (_, _) => RefreshReset(); break;
                 }
                 RefreshReset();
-                Grid.SetColumn(button, 2);
+                Grid.SetColumn(button, 1);
                 row.Children.Add(button);
             }
             Block(name, row);
@@ -431,8 +434,9 @@ public sealed partial class Workspace
                 text => wanted! with { DailyFolder = text.TrimEnd('/') });
             Choice(Tr("Date format"), dates, Array.IndexOf(dates, options.DateFormat), 0,
                 index => { wanted = wanted! with { DateFormat = dates[index] }; Do(KeepOptions); });
-            PathField(Tr("Daily note template"), options.DailyTemplate, Tr("None"), () => files,
-                text => wanted! with { DailyTemplate = text });
+            // A note is called by its name here too. Its file has the ending.
+            PathField(Tr("Daily note template"), PlainPath(options.DailyTemplate), Tr("None"), () => files.Select(PlainPath).ToArray(),
+                text => wanted! with { DailyTemplate = text.Length == 0 || PlainPath(text) != text ? text : text + ".md" });
             PathField(Tr("Templates folder"), options.TemplateFolder, Tr("Automatic"), () => folders,
                 text => wanted! with { TemplateFolder = text.TrimEnd('/') });
         }

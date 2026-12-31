@@ -41,11 +41,21 @@ struct SanukiteApp: App {
 }
 
 private struct DeskKey: FocusedValueKey { typealias Value = Desk }
+/// What the page shows, for the marks in the View menu. It changes seldom, unlike the desk.
+struct ShownView: Equatable {
+    let mode: Editing
+    let split: Bool
+}
+private struct ShownViewKey: FocusedValueKey { typealias Value = ShownView }
 private struct SidebarKey: FocusedValueKey { typealias Value = Binding<NavigationSplitViewVisibility> }
 extension FocusedValues {
     var desk: Desk? {
         get { self[DeskKey.self] }
         set { self[DeskKey.self] = newValue }
+    }
+    var shownView: ShownView? {
+        get { self[ShownViewKey.self] }
+        set { self[ShownViewKey.self] = newValue }
     }
     var sidebarVisibility: Binding<NavigationSplitViewVisibility>? {
         get { self[SidebarKey.self] }
@@ -59,6 +69,7 @@ extension FocusedValues {
 struct WorkspaceCommands: Commands {
     @ObservedObject var preferences: EditorPreferences
     @FocusedValue(\.desk) private var desk: Desk?
+    @FocusedValue(\.shownView) private var shown: ShownView?
     @FocusedBinding(\.sidebarVisibility) private var sidebar: NavigationSplitViewVisibility?
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
@@ -84,10 +95,10 @@ struct WorkspaceCommands: Commands {
         }
         CommandGroup(before: .sidebar) {
             Group {
-                item(.live)
-                item(.source)
-                item(.split)
-                item(.read)
+                view(.live, on: shown?.mode == .live)
+                view(.source, on: shown?.mode == .source)
+                view(.split, on: shown?.split == true)
+                view(.read, on: shown?.mode == .read)
                 item(.toggleReading)
             }.disabled(desk == nil)
             // iPadOS has this command and its shortcut in the menu of every split view, and
@@ -175,6 +186,11 @@ struct WorkspaceCommands: Commands {
     @MainActor private func item(_ command: AppCommand) -> some View {
         Button(tr(command.menuName)) { run(command) }.keyboardShortcut(preferences.menuKey(command))
     }
+    /// A view with a mark while it is the one on the page.
+    @MainActor private func view(_ command: AppCommand, on: Bool) -> some View {
+        Toggle(tr(command.menuName), isOn: Binding(get: { on }, set: { _ in run(command) }))
+            .keyboardShortcut(preferences.menuKey(command))
+    }
     @MainActor private func run(_ command: AppCommand) {
         if command == .newWindow { openWindow(id: "notes") }
         desk?.run(command, preferences)
@@ -249,6 +265,7 @@ struct Workspace: View {
         .background { ChangedKeys(desk: desk) }
         #endif
         .focusedSceneValue(\.desk, desk)
+        .focusedSceneValue(\.shownView, ShownView(mode: desk.mode, split: desk.splitPreview && desk.wide && !desk.focusMode))
         .focusedSceneValue(\.sidebarVisibility, sidebar)
         .modifier(NewLinkPrompt(desk: desk, inPanel: false))
         .modifier(DeletionPrompt(desk: desk, inPanel: false))
@@ -374,7 +391,9 @@ struct Outline: View {
             }
             if !desk.choices.isEmpty {
                 Section(tr("Choose Link Destination")) {
-                    ForEach(desk.choices, id: \.self) { path in Button(path) { desk.chooseLink(path) } }
+                    ForEach(desk.choices, id: \.self) { path in
+                        Button { desk.chooseLink(path) } label: { EntryName(path) }
+                    }
                 }
             }
             Section(tr("Links")) {
@@ -382,7 +401,7 @@ struct Outline: View {
                     hint(tr("Links that you write in this note appear here."))
                 }
                 ForEach(Array(Set(desk.structure.links.map(\.target))).sorted(), id: \.self) { link in
-                    Button(link) { desk.resolve(link) }
+                    Button(Markdown.shownTarget(link)) { desk.resolve(link) }
                 }
                 ForEach(Array(Set(desk.structure.web.map(\.address))).sorted(), id: \.self) { address in
                     Button(address) { desk.open(WebLink(address: address, start: 0, end: 0)) }
@@ -391,11 +410,11 @@ struct Outline: View {
             Section(tr("Backlinks ({0})", desk.incoming.notes)) {
                 if desk.incoming.notes == 0 { hint(tr("Notes that link to this one appear here.")) }
                 ForEach(desk.incoming.byNote) { note in
-                    Button(note.path) { desk.go(note.path) }
+                    let entry = VaultEntry(path: note.path, kind: .note)
+                    Button(entry.title) { desk.go(note.path) }.help(entry.hint)
                     ForEach(note.sentences, id: \.matchStart) { sentence in
                         Button { desk.go(sentence.path, matching: sentence.hit) } label: {
-                            (Text(verbatim: sentence.lead) + Text(verbatim: sentence.name).bold()
-                                + Text(verbatim: sentence.tail))
+                            FoundWords(lead: sentence.lead, name: sentence.name, tail: sentence.tail)
                                 .font(.callout).lineLimit(4).padding(.leading, 12)
                                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
@@ -420,7 +439,7 @@ private struct NewLinkPrompt: ViewModifier {
         let presented = Binding(get: { path != nil }, set: { shown in
             if !shown, path == desk.missingLink { desk.missingLink = nil }
         })
-        content.alert(tr("Create note “{0}”?", path ?? ""), isPresented: presented, presenting: path) { name in
+        content.alert(tr("Create note “{0}”?", path.map { VaultEntry(path: $0, kind: .note).shown } ?? ""), isPresented: presented, presenting: path) { name in
             Button(tr("Create")) { desk.createLinkedNote(name) }
             Button(tr("Cancel"), role: .cancel) {}
         }
@@ -436,18 +455,18 @@ private struct DeletionPrompt: ViewModifier {
             if !shown, request?.id == desk.deletion?.id { desk.deletion = nil }
         })
         let untitled = request?.entry.kind == .note && request?.version.isEmpty == true
-        let title = untitled ? tr("Delete this note?") : tr("Delete “{0}”?", request?.entry.path ?? "")
+        let title = untitled ? tr("Delete this note?") : tr("Delete “{0}”?", request?.entry.title ?? "")
         content.alert(title, isPresented: presented, presenting: request) { item in
             Button(tr("Cancel"), role: .cancel) {}
-            Button(tr("Delete"), role: .destructive) { desk.remove(item) }
+            Button(tr("Delete"), role: .destructive) { desk.remove(item) }.keyboardShortcut(.defaultAction)
         } message: { item in
             if item.entry.kind == .folder {
                 Text(tr("Only empty folders can be deleted."))
             } else if item.entry.kind == .attachment {
                 Text((desk.linked || desk.core.external ? tr("This file will also be deleted on synced devices.") + " " : "")
                     + tr("It can be brought back only while the notice about it is there."))
-            } else if !item.version.isEmpty && (desk.linked || desk.core.external) {
-                Text(tr("This note will also be deleted on synced devices."))
+            } else if !item.version.isEmpty {
+                Text(verbatim: item.consequences(synced: desk.linked || desk.core.external))
             }
         }
     }
@@ -555,7 +574,7 @@ struct Panels: View {
                         Text(verbatim: list.source).font(.caption).textSelection(.enabled)
                     }
                     Section(tr("Results ({0})", list.items.count)) {
-                        if list.items.isEmpty { Text(tr("No results in the selection")) }
+                        if list.items.isEmpty { Text(tr("No results in the selection")).foregroundStyle(.muted) }
                         ForEach(list.items.indices, id: \.self) { index in
                             let item = list.items[index]
                             VStack(alignment: .leading, spacing: 4) {
@@ -585,7 +604,7 @@ struct Panels: View {
             List {
                 if desk.records.count > 1 { KeepAllButton(desk: desk) }
                 ForEach(desk.records) { record in
-                    Section(record.path ?? desk.note.path) { Conflict(desk: desk, record: record) }
+                    Section(VaultEntry(file: record.path ?? desk.note.path).shown) { Conflict(desk: desk, record: record) }
                 }
             }
         case .ads:

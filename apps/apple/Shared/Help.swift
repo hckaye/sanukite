@@ -35,7 +35,7 @@ private struct Licences: View {
                         .listRowSeparator(.hidden)
                 }
                 .overlay {
-                    if lines.isEmpty { Text(tr("This build has no list. Packages of Sanukite contain it.")).padding() }
+                    if lines.isEmpty { EmptyLine(tr("This build has no list. Packages of Sanukite contain it.")) }
                 }
             } else { ProgressView() }
         }

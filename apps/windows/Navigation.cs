@@ -125,23 +125,30 @@ public sealed partial class Workspace
         return NeedsLookup() ? Search() : activeLookup;
     }
 
-    private static Row SearchRow(Match match, string query)
+    private static Row SearchRow(Match match)
     {
-        var title = Path.GetFileNameWithoutExtension(match.Path);
-        int slash = match.Path.LastIndexOf('/');
-        if (slash > 0) title += "  ·  " + match.Path[..slash];
-        string detail = match.Snippet.ReplaceLineEndings(" ");
-        int at = detail.IndexOf(match.MatchText ?? query, StringComparison.OrdinalIgnoreCase);
+        string folder = ParentPath(match.Path), lead = match.Lead.ReplaceLineEndings(" ");
+        string found = match.Name.ReplaceLineEndings(" "), tail = match.Tail.ReplaceLineEndings(" ");
         // Keep the match visible even in a narrow rail. Cut at a text element
         // boundary so an emoji or a combining sequence cannot be split in two.
-        if (at > 6)
+        if (found.Length > 0 && lead.Length > 6)
         {
-            int[] starts = System.Globalization.StringInfo.ParseCombiningCharacters(detail);
-            int hit = Array.BinarySearch(starts, at);
-            if (hit < 0) hit = ~hit - 1;
-            if (hit > 4) detail = "…" + detail[starts[hit - 4]..];
+            int[] starts = System.Globalization.StringInfo.ParseCombiningCharacters(lead);
+            if (starts.Length > 4) lead = "…" + lead[starts[^4]..];
         }
-        return new Row(match.Path, title, detail) { SearchMatch = match };
+        return new Row(match.Path, NoteTitle(match.Path), lead + found + tail)
+        {
+            SearchMatch = match, Place = folder == "" ? "" : "   " + folder, Lead = lead, Found = found, Tail = tail
+        };
+    }
+    // The words around a match, with the match itself in bold.
+    private static TextBlock Sentence(string lead, string found, string tail, int lines)
+    {
+        var words = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = lines, TextTrimming = TextTrimming.CharacterEllipsis };
+        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = lead });
+        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = found, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+        words.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = tail });
+        return words;
     }
 
     private async Task<MatchPage> ReadMatches(Vault owner, string op, string value, string cursor, int limit, CancellationToken cancel)
@@ -170,14 +177,14 @@ public sealed partial class Workspace
         {
             var page = await ReadMatches(owner, "searchPage", q, starts[^1], PageSize, cancel.Token);
             if (closed || owner != vault || q != Query.Text.Trim() || cancel.IsCancellationRequested) return;
-            var found = page.Items.Select(m => SearchRow(m, q)).ToArray();
+            var found = page.Items.Select(SearchRow).ToArray();
             bool newPage = displayedQuery != q || !starts.SequenceEqual(pageStarts);
             if (displayedQuery == "") treeScroll = Scroller(FileList)?.VerticalOffset;
             pageStarts = starts;
             nextStart = page.Next;
             int first = (starts.Length - 1) * PageSize;
             bool paged = first > 0 || nextStart != null;
-            TreeTitle.Text = found.Length == 0 ? Tr("No results") : paged ? Tr("{0}–{1}", (first+1).ToString("N0"), (first+found.Length).ToString("N0")) : Tr("Results   {0}", found.Length);
+            TreeTitle.Text = Tr("Results ({0})", (first + found.Length).ToString("N0") + (nextStart == null ? "" : "+"));
             RefreshFiles.Visibility = Visible(!paged);
             SearchPages.Visibility = Visible(paged);
             TreeButtons.Visibility = Visibility.Collapsed;
@@ -243,7 +250,7 @@ public sealed partial class Workspace
         ShowEmpty(rows.Count == 0 && listed ? Tr("Write on the right to make the first note of this vault.") : null, start: true);
         bool returning = displayedQuery.Length > 0;
         displayedQuery = "";
-        bool keepSelection = !returning && treeDocument == ActiveTab;
+        bool moved = treeDocument != ActiveTab, keepSelection = !returning && !moved;
         treeDocument = ActiveTab;
         if (keepSelection && select == null) select = (FileList.SelectedItem as Row)?.Path;
         bool changed = UpdateRows(rows, keepScroll: !returning && !reveal);
@@ -251,7 +258,7 @@ public sealed partial class Workspace
         int index = visibleRows.IndexOfPath(select);
         if (index < 0) index = visibleRows.IndexOfPath(treeDocument);
         if (FileList.SelectedIndex != index) FileList.SelectedIndex = index;
-        if (reveal && index >= 0)
+        if ((reveal || moved) && index >= 0)
         {
             listRevision++; // A pending search scroll must not undo the explicit reveal.
             FileList.ScrollIntoView(visibleRows[index]);
@@ -262,7 +269,9 @@ public sealed partial class Workspace
     {
         if (displayedQuery.Length > 0 || Query.Text.Trim().Length > 0 || treeDocument == ActiveTab) return;
         treeDocument = ActiveTab;
-        FileList.SelectedIndex = visibleRows.IndexOfPath(treeDocument);
+        int index = visibleRows.IndexOfPath(treeDocument);
+        FileList.SelectedIndex = index;
+        if (index >= 0) FileList.ScrollIntoView(visibleRows[index]);
     }
     private void SelectRow(Row row)
     {
@@ -294,13 +303,23 @@ public sealed partial class Workspace
                 if (!composingQuery && query == Query.Text.Trim() && FileList.SelectedItem is Row row) SelectRow(row);
             });
         }
-        if (e.Key == VirtualKey.Down)
+        // The keyboard stays in the field, and Enter opens the row that the arrows chose.
+        if (e.Key is VirtualKey.Down or VirtualKey.Up && PressedKey(e.Key).Modifiers == VirtualKeyModifiers.None)
         {
-            if (FileList.SelectedIndex < 0 && FileList.Items.Count > 0) FileList.SelectedIndex = 0;
-            FileList.Focus(FocusState.Keyboard);
-            justDeleted = false;
+            StepResult(e.Key == VirtualKey.Down ? 1 : -1);
             e.Handled = true;
         }
+    }
+    private void StepResult(int direction)
+    {
+        int count = FileList.Items.Count, now = FileList.SelectedIndex;
+        if (count == 0) return;
+        FileList.SelectedIndex = now < 0 ? (direction > 0 ? 0 : count - 1) : Math.Clamp(now + direction, 0, count - 1);
+        justDeleted = false;
+        if (FileList.SelectedItem is not Row row) return;
+        FileList.ScrollIntoView(row);
+        // The keyboard is not on the row, so a screen reader is told.
+        Announce(FileList, row.ToString());
     }
     private void ListKey(object sender, KeyRoutedEventArgs e)
     {
@@ -490,7 +509,7 @@ public sealed partial class Workspace
     {
         if (current == null) return;
         string? front = sheetVisible ? sheet?.Path : null;
-        string display = front ?? (current.Version == "" ? Tr("Untitled") : current.Path);
+        string display = front ?? (current.Version == "" ? Tr("Untitled") : PlainPath(current.Path));
         window.Title = $"{display}   ·   {vault.Name}   /   Sanukite";
         Breadcrumb.Text = display.Replace("/", "  /  ");
         BackButton.IsEnabled = back.Count > 0;
@@ -515,7 +534,7 @@ public sealed partial class Workspace
                 FontSize = 13, MaxWidth = 154, TextTrimming = TextTrimming.CharacterEllipsis,
                 FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
             };
-            var open = ToolButton(label, path, () => OpenTab(path));
+            var open = ToolButton(label, page || !active || current.Version != "" ? PlainPath(path) : label.Text, () => OpenTab(path));
             // The colours and the pin also stand in the name for a screen reader.
             string name = label.Text;
             if (session.Pinned.Contains(path)) name = Tr("{0}, pinned", name);
@@ -527,7 +546,9 @@ public sealed partial class Workspace
             tab.Children.Add(open);
             tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close {0}", label.Text), () => CloseTab(path)));
             Tabs.Children.Add(tab);
-            if (active) tab.Loaded += (_, _) => tab.StartBringIntoView();
+            if (!active) continue;
+            shownTab = tab;
+            tab.Loaded += (_, _) => ShowActiveTab();
         }
     }
     private Button ToolButton(object content, string hint, Func<Task> action)

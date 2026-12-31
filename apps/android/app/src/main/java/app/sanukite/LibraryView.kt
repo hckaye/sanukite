@@ -35,6 +35,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,14 +57,14 @@ internal fun PathPicker(title: String, paths: List<String>, default: String, clo
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             SearchBox(if (notes) tr("Search notes") else tr("Search folders"), query) { query = it }
-            if (choices.isEmpty()) Text(if (notes || paths.size > 1) tr("No results") else tr("No folders"), Modifier.padding(vertical = 16.dp))
+            if (choices.isEmpty()) EmptyPlace(if (notes || paths.size > 1) tr("No results") else tr("No folders"))
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
                 val typed = query.trim().trim('/')
                 if (create && folderName(typed) && typed !in paths) item {
                     Item(typed, tr("New folder")) { choose(typed); close() }
                 }
                 items(choices, key = { it }) { path ->
-                    Item(path.ifEmpty { default }) { choose(path); close() }
+                    Item(noteName(path).ifEmpty { default }) { choose(path); close() }
                 }
             }
         }
@@ -74,24 +76,14 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
     val creating = action == FileAction.NOTE || action == FileAction.FOLDER
     val parent = if (creating) entry.path else entry.parent
     if (action == FileAction.DELETE) {
-        AlertDialog(onDismissRequest = close, title = { Text(tr("Delete “{0}”?", entry.name)) },
-            text = {
-                Text(if (entry.folder) tr("Only empty folders can be deleted.")
-                    else if (d.linked) tr("This note will also be deleted on synced devices.") else entry.path)
-            },
-            confirmButton = {
-                TextButton({
-                    if (entry.folder) d.deleteFolder(entry.path) else d.trash(entry.path)
-                    close()
-                }, enabled = !d.busy) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
-            }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+        DeleteDialog(d, entry, close)
         return
     }
     if (action == FileAction.MOVE) {
         val choices = remember(d.folderPaths, entry) {
             (listOf("") + d.folderPaths).filter { movable(entry, it) }
         }
-        PathPicker(tr("Move “{0}”", entry.name), choices, tr("Vault root"), close) { folder ->
+        PathPicker(tr("Move “{0}”", entry.title), choices, tr("Vault root"), close) { folder ->
             d.rename(childPath(folder, entry.name), entry.path, entry.folder)
         }
         return
@@ -106,31 +98,91 @@ internal fun FileDialog(d: Desk, entry: Entry, action: FileAction, close: () -> 
     val field = remember { FocusRequester() }
     LaunchedEffect(Unit) { field.requestFocus() }
     val name = input.text.trim()
-    val valid = name.isNotEmpty() && name !in listOf(".", "..") && '/' !in name && '\\' !in name &&
-        !d.busy && (action != FileAction.RENAME || name != entry.title)
-    fun submit() {
-        if (!valid) return
-        val path = childPath(parent, name)
-        when (action) {
-            FileAction.NOTE -> d.createNote(path)
-            FileAction.FOLDER -> d.createFolder(path)
-            FileAction.RENAME -> d.rename(path, entry.path, entry.folder)
-            else -> return
-        }
-        close()
+    val folder = if (creating) action == FileAction.FOLDER else entry.folder
+    val path = childPath(parent, name).let { if (folder) it else notePath(it) }
+    // The answer of the core belongs to the path that it was asked for.
+    var answer by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    LaunchedEffect(path) {
+        if (name.isEmpty()) return@LaunchedEffect
+        answer = path to try { d.nameProblem(path, if (creating) null else entry.path) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { null }
     }
-    AlertDialog(onDismissRequest = close, title = { Text(tr(action.label)) }, text = {
-        Column {
-            if (parent.isNotEmpty()) Text(parent, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(field),
-                label = { Text(tr("Name")) }, singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }))
+    val now = answer
+    var failure by remember(path) { mutableStateOf("") }
+    var sent by remember { mutableStateOf(false) }
+    val problem = if (name.isEmpty()) "" else now?.second ?: failure
+    val valid = name.isNotEmpty() && now != null && now.first == path && now.second == null && !d.busy && !sent &&
+        (creating || name != entry.title)
+    // Enter can come before the answer.
+    var waiting by remember { mutableStateOf<String?>(null) }
+    fun submit() {
+        if (!valid) { waiting = path; return }
+        waiting = null
+        failure = ""
+        sent = true
+        when (action) {
+            FileAction.NOTE -> d.createNote(path, close)
+            FileAction.FOLDER -> d.createFolder(path, close)
+            else -> d.rename(path, entry.path, entry.folder, done = close)
         }
-    }, confirmButton = { TextButton(onClick = ::submit, enabled = valid) {
-        Text(if (creating) tr("Create") else tr(action.label))
-    } }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+    }
+    LaunchedEffect(valid, waiting) { if (valid && waiting == path) submit() }
+    // The dialog closes once it is done. Until then the name that was typed stays.
+    LaunchedEffect(sent, d.busy) {
+        if (!sent || d.busy) return@LaunchedEffect
+        sent = false
+        failure = d.problem
+    }
+    AlertDialog(onDismissRequest = close, properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text(tr(action.label)) }, text = {
+            Column {
+                if (parent.isNotEmpty()) Text(parent, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(field),
+                    label = { Text(tr("Name")) }, singleLine = true, isError = problem.isNotEmpty(),
+                    supportingText = {
+                        if (problem.isNotEmpty()) Text(problem, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }))
+            }
+        }, confirmButton = { TextButton(onClick = ::submit, enabled = valid) {
+            Text(if (creating) tr("Create") else tr(action.label))
+        } }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+}
+
+/** Says what else a deletion touches and how the note comes back. */
+@Composable
+private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
+    var links by remember(entry.path) { mutableIntStateOf(0) }
+    LaunchedEffect(entry.path) { if (!entry.folder) links = d.linkingNotes(entry.path) }
+    AlertDialog(onDismissRequest = close, title = { Text(tr("Delete “{0}”?", entry.title)) }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (entry.parent.isNotEmpty()) Text(entry.parent, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+            if (entry.folder) Text(tr("Only empty folders can be deleted."))
+            else {
+                if (links == 1) Text(tr("1 note links to it."))
+                else if (links > 1) Text(tr("{0} notes link to it.", links))
+                if (d.linked) Text(tr("This note will also be deleted on synced devices."))
+                Text(tr("“Restore deleted notes” brings it back."))
+            }
+        }
+    }, confirmButton = {
+        TextButton({
+            if (entry.folder) d.deleteFolder(entry.path) else d.trash(entry.path)
+            close()
+        }, Modifier.takesEnter(), enabled = !d.busy) { Text(tr("Delete"), color = MaterialTheme.colorScheme.error) }
+    }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
+}
+
+/** The button of a question that Enter presses on a keyboard. */
+@Composable
+internal fun Modifier.takesEnter(): Modifier {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    return focusRequester(focus)
 }
 
 internal fun Context.copyText(label: String, value: String) {
@@ -162,7 +214,7 @@ internal fun Modifier.opensMenu(key: Any, open: () -> Unit) = onPreviewKeyEvent 
 private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit, close: () -> Unit,
                      request: (FileAction) -> Unit) {
     val context = LocalContext.current
-    fun copy(value: String) { close(); context.copyText(entry.name, value) }
+    fun copy(value: String) { close(); context.copyText(entry.title, value) }
     @Composable fun action(which: FileAction, enabled: Boolean = true) {
         DropdownMenuItem(text = {
             val color = if (enabled && which == FileAction.DELETE) MaterialTheme.colorScheme.error else LocalContentColor.current
@@ -199,13 +251,13 @@ private fun FileMenu(d: Desk, entry: Entry, expanded: Boolean, open: () -> Unit,
 private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boolean, moving: Boolean, target: Boolean,
                      open: () -> Unit, request: (FileAction) -> Unit) {
     val color = MaterialTheme.colorScheme
-    val selected = if (searching) suggested else !entry.folder && d.note.path == entry.path
+    val selected = suggested || !searching && !entry.folder && d.note.path == entry.path
     val collapsed = entry.path in d.collapsedFolders
     val depth = if (searching) 0 else entry.path.count { it == '/' }.coerceAtMost(5)
     var menu by remember(entry.path) { mutableStateOf(false) }
     // The finger that opened the menu went on to move something.
     LaunchedEffect(moving) { if (moving) menu = false }
-    val label = tr("Options for {0}", entry.name)
+    val label = tr("Options for {0}", entry.title)
     val state = if (collapsed) tr("Collapsed") else tr("Expanded")
     val click = if (entry.folder) ({ d.toggleFolder(entry.path) }) else open
     Row(Modifier.fillMaxWidth()
@@ -229,8 +281,9 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
                     fontWeight = if (entry.folder || selected) FontWeight.SemiBold else FontWeight.Normal)
                 if (searching && entry.parent.isNotEmpty()) Text(entry.parent, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = color.primary)
-                if (entry.snippet.isNotBlank()) Text(entry.snippet, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
+                val hit = entry.hit
+                if (hit != null && hit.snippet.isNotBlank()) Text(sentence(hit.lead, hit.name, hit.tail), maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
             }
         }
         Box {
@@ -282,6 +335,14 @@ private fun Modifier.movesRows(list: LazyListState, take: (Int) -> Boolean, move
             }
         } finally { if (moving) drop(dropped) }
     }
+}
+/** Brings the whole of a row into view, and moves the list no further than that. */
+internal suspend fun LazyListState.show(at: Int) {
+    if (layoutInfo.visibleItemsInfo.none { it.index == at }) scrollToItem(at)
+    val row = layoutInfo.visibleItemsInfo.firstOrNull { it.index == at } ?: return
+    val before = row.offset - layoutInfo.viewportStartOffset
+    val after = row.offset + row.size - layoutInfo.viewportEndOffset
+    if (before < 0) scrollBy(before.toFloat()) else if (after > 0) scrollBy(after.toFloat())
 }
 private fun LazyListState.rowAt(y: Float) =
     layoutInfo.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.index
@@ -361,41 +422,9 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     val hits = d.hits
     val next = d.nextPage
     val searching = query.isNotBlank()
-    var selected by remember(query, page) { mutableIntStateOf(0) }
-    var accept by remember(d.vaultName) { mutableStateOf<Pair<String, SearchPage>?>(null) }
-    val navigation = rememberCoroutineScope()
-    ResultField(tr("Search notes"), query, d::search, focus, step = { direction ->
-        if (searching && hits.isNotEmpty()) {
-            selected = (selected + direction).mod(hits.size)
-            if (list.layoutInfo.visibleItemsInfo.none { it.index == selected }) {
-                navigation.launch { list.scrollToItem(selected) }
-            }
-        }
-    }, submit = { if (d.query.isNotBlank()) accept = d.query to d.searchPage },
-        escape = { if (sheet) d.closePanel() else d.search("") }) {
-            if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
-            else IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
-    }
-    if (d.indexing || d.searchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (searching) {
-        val error = d.searchError
-        if (error != null) {
-            Text(error, color = MaterialTheme.colorScheme.error)
-            TextButton({ d.search(query) }) { Text(tr("Retry")) }
-        } else if (page.previous != null || next != null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ page.previous?.let(d::turnPage) }, enabled = page.previous != null) { Text(tr("Previous")) }
-                Text(if (d.searchLoading && hits.isEmpty()) tr("Searching…") else page.range(hits.size),
-                    Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                TextButton({ next?.let(d::turnPage) }, enabled = next != null) { Text(tr("Next")) }
-            }
-        } else if (!d.searchLoading && !d.indexing && hits.isEmpty()) {
-            Text(tr("No results"), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
-        }
-    }
     val folders = d.folderPaths
     val collapsed = d.collapsedFolders
-    val rows = if (searching) remember(hits) { hits.map { Entry(it.path, snippet = it.snippet) } }
+    val rows = if (searching) remember(hits) { hits.map { Entry(it.path, hit = it) } }
     else key(d.vaultName) {
         val library by produceState<Library?>(null, hits, folders) {
             value = withContext(Dispatchers.Default) { Library(hits, folders) }
@@ -406,18 +435,71 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         }
         visible
     }
+    // The first result is chosen at once. In the whole list the arrows choose, beginning at the open note.
+    var selected by remember(d.vaultName, query, page) { mutableIntStateOf(if (searching) 0 else -1) }
+    var accept by remember(d.vaultName) { mutableStateOf<Pair<String, SearchPage>?>(null) }
+    val navigation = rememberCoroutineScope()
+    ResultField(tr("Search notes"), query, d::search, focus, step = { direction ->
+        if (rows.isNotEmpty()) {
+            val from = if (selected in rows.indices) selected else rows.indexOfFirst { it.path == d.note.path }
+            selected = if (from < 0) (if (direction > 0) 0 else rows.lastIndex) else (from + direction).mod(rows.size)
+            navigation.launch { list.show(selected) }
+        }
+    }, submit = { if (d.query.isNotBlank() || selected >= 0) accept = d.query to d.searchPage },
+        escape = { if (sheet) d.closePanel() else d.search("") }) {
+            if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
+            else IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
+    }
+    if (d.indexing || d.searchLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (searching) {
+        val error = d.searchError
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+            TextButton({ d.search(query) }) { Text(tr("Retry")) }
+        } else if (hits.isNotEmpty()) Text(page.found(hits.size, next != null),
+            Modifier.padding(top = 10.dp).semantics { heading(); liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (error == null && (page.previous != null || next != null)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ page.previous?.let(d::turnPage) }, enabled = page.previous != null) { Text(tr("Previous")) }
+                Text(if (d.searchLoading && hits.isEmpty()) tr("Searching…") else page.range(hits.size),
+                    Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                TextButton({ next?.let(d::turnPage) }, enabled = next != null) { Text(tr("Next")) }
+            }
+        }
+    }
     var previous by remember { mutableStateOf(query to page) }
-    LaunchedEffect(query, page, d.restoreList, rows) {
+    var revealed by remember(d.vaultName) { mutableStateOf("") }
+    LaunchedEffect(query, page, d.restoreList, rows, d.note.path) {
         if (rows.isEmpty()) return@LaunchedEffect
         val restore = d.restoreList
+        val path = d.note.path
         if (restore?.sheet == sheet && query == restore.query && page === restore.page) {
             val anchor = rows.indexOfFirst { it.path == restore.anchor }
             list.scrollToItem(if (anchor >= 0) anchor else restore.top.coerceIn(rows.indices), restore.offset)
+            revealed = path
             if (d.restoreList === restore) d.restoreList = null
-        } else if (previous.first != query || previous.second !== page) list.scrollToItem(0)
+        } else {
+            if (previous.first != query || previous.second !== page) {
+                revealed = ""
+                list.scrollToItem(0)
+            }
+            // The whole list shows the row of the note that is open. One in a closed folder has none.
+            if (!searching && restore == null && revealed != path) {
+                val at = rows.indexOfFirst { it.path == path }
+                if (at >= 0 || d.collapsedFolders.any { path.startsWith("$it/") }) revealed = path
+                withFrameNanos { }
+                if (at >= 0) {
+                    if (list.layoutInfo.visibleItemsInfo.none { it.index == at }) list.scrollToItem((at - 3).coerceAtLeast(0))
+                    list.show(at)
+                }
+            }
+        }
         previous = query to page
     }
     fun choose(row: Entry) {
+        if (!searching) selected = -1
+        if (row.folder) { d.toggleFolder(row.path); return }
         val top = list.firstVisibleItemIndex
         if (d.query == query && d.searchPage === page) {
             open(row.path, SearchPosition(query, page, top, list.firstVisibleItemScrollOffset, sheet,
@@ -434,6 +516,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
         }
     }
     if (!searching && d.emptyVault) EmptyVault(d)
+    val nothing = searching && d.searchError == null && !d.searchLoading && !d.indexing && hits.isEmpty()
     // The gesture below keeps its first look at this, so it stays the same one for every vault.
     var moving by remember { mutableStateOf<Moving?>(null) }
     val shown by rememberUpdatedState(rows)
@@ -465,11 +548,12 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             if (dropped && folder != null) d.rename(childPath(folder, load.entry.name), load.entry.path, load.entry.folder)
         }), state = list) {
             items(rows, key = { it.path }) { row ->
-                EntryRow(d, row, searching, suggested = searching && rows.getOrNull(selected) == row,
+                EntryRow(d, row, searching, suggested = rows.getOrNull(selected) == row,
                     moving = moving != null, target = row.folder && moving?.folder == row.path,
                     open = { choose(row) }, request = { d.asking = row to it })
             }
         }
+        if (nothing) EmptyPlace(tr("No results"), Modifier.fillMaxSize())
         moving?.let { load ->
             val folder = load.folder
             Surface(Modifier.align(Alignment.BottomCenter).padding(8.dp), shape = MaterialTheme.shapes.medium,
@@ -501,7 +585,7 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     LaunchedEffect(Unit) { focus.requestFocus() }
     val list = rememberLazyListState()
     LaunchedEffect(selected, query) {
-        if (rows > 0 && list.layoutInfo.visibleItemsInfo.none { it.index == selected }) list.scrollToItem(selected)
+        if (rows > 0) list.show(selected)
     }
     ResultField(tr("Note name or alias"), query, { query = it }, focus,
         step = { if (rows > 0) selected = (selected + it).mod(rows) }, submit = { choose(selected) }, escape = d::closePanel) {
@@ -520,7 +604,10 @@ internal fun ColumnScope.OpenNote(d: Desk) {
     LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state = list) {
         itemsIndexed(found, key = { _, path -> path }) { at, path -> row(Entry(path).title, Entry(path).parent, at) }
         if (name != null) item { row(tr("Create “{0}”", name), "", 0) }
-        else if (found.isEmpty() && d.listed) item { Hint(if (d.emptyVault) tr("No notes yet. Start writing: the first line becomes the name of the note.") else tr("No results")) }
+        else if (found.isEmpty() && d.listed) item {
+            EmptyPlace(if (d.emptyVault) tr("No notes yet. Start writing: the first line becomes the name of the note.") else tr("No results"),
+                Modifier.fillParentMaxSize())
+        }
     }
 }
 
@@ -540,11 +627,14 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
         if (paths.size <= 1 || query.isBlank()) paths else paths.filter { it.contains(query.trim(), ignoreCase = true) }
     }
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
-    else if (rows.isEmpty()) Text(when {
-        paths.isNotEmpty() -> tr("No results")
-        template -> tr("No templates yet. Notes in the folder “Templates” appear here.")
-        else -> tr("No bookmarks yet. Choose “Add bookmark” in the menu of a note.")
-    })
+    else if (rows.isEmpty()) {
+        EmptyPlace(when {
+            paths.isNotEmpty() -> tr("No results")
+            template -> tr("No templates yet. Notes in the folder “Templates” appear here.")
+            else -> tr("No bookmarks yet. Choose “Add bookmark” in the menu of a note.")
+        }, Modifier.weight(1f).fillMaxWidth())
+        return
+    }
     LazyColumn(Modifier.weight(1f)) {
         items(rows, key = { it }) { path ->
             val entry = Entry(path)
@@ -570,7 +660,7 @@ private fun TabMenu(d: Desk, path: String, close: () -> Unit) {
         item(tr("Reopen closed tab"), d.canReopen) { d.reopenTab() }
         HorizontalDivider()
         item(if (path in d.pinned) tr("Unpin tab") else tr("Pin tab")) { d.pinTab(path) }
-        item(tr("Copy link")) { context.copyText(path, linkTo(path)) }
+        item(tr("Copy link")) { context.copyText(noteName(path), linkTo(path)) }
         item(tr("Rename…"), !d.external) { d.asking = Entry(path) to FileAction.RENAME }
     }
 }
@@ -604,9 +694,12 @@ private fun Modifier.followsMouse(d: Desk, path: String, row: LazyListState) = p
 internal fun Tabs(d: Desk, vertical: Boolean) {
     val tabs = d.tabs.toList()
     val state = rememberLazyListState()
-    LaunchedEffect(tabs, d.note.path) {
-        val at = tabs.indexOf(d.note.path)
-        if (at >= 0 && state.layoutInfo.visibleItemsInfo.none { it.index == at }) state.scrollToItem(at)
+    val unnamed = d.unnamedTab
+    LaunchedEffect(tabs, d.note.path, unnamed) {
+        val at = if (unnamed) tabs.size else tabs.indexOf(d.note.path)
+        // The row knows its tabs only after it was laid out with them.
+        withFrameNanos { }
+        if (at >= 0) state.show(at)
     }
     val content: LazyListScope.() -> Unit = {
         items(tabs, key = { it }) { path ->
@@ -620,7 +713,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
                 if (pinned) Icon(painterResource(R.drawable.pin), tr("Pinned"),
                     Modifier.padding(start = 8.dp).size(16.dp), tint = color.primary)
                 Column(Modifier.weight(1f, fill = vertical).opensMenu(path) { menu = true }.combinedClickable(
-                    onLongClickLabel = tr("Options for {0}", path), onLongClick = { menu = true }, onClick = {
+                    onLongClickLabel = tr("Options for {0}", noteName(path)), onLongClick = { menu = true }, onClick = {
                     if (active) d.closePanel() else d.go(path)
                 }).semantics { selected = active }
                     .heightIn(min = 48.dp).padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
@@ -631,11 +724,26 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
                         style = MaterialTheme.typography.bodySmall, color = color.onSurfaceVariant)
                 }
                 Box {
-                    if (vertical) Action(tr("Options for {0}", path), Icons.Default.MoreVert) { menu = true }
+                    if (vertical) Action(tr("Options for {0}", noteName(path)), Icons.Default.MoreVert) { menu = true }
                     if (menu) TabMenu(d, path) { menu = false }
                 }
                 IconButton(onClick = { d.closeTab(path) }) {
-                    Icon(Icons.Default.Close, tr("Close {0}", path), Modifier.size(18.dp))
+                    Icon(Icons.Default.Close, tr("Close {0}", noteName(path)), Modifier.size(18.dp))
+                }
+            }
+        }
+        if (unnamed) item {
+            val color = MaterialTheme.colorScheme
+            val title = tr("New note")
+            Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp))
+                .background(color.primaryContainer, MaterialTheme.shapes.small),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f, fill = vertical).clickable { d.closePanel() }.semantics { selected = true }
+                    .heightIn(min = 48.dp).padding(start = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = color.primary, fontWeight = FontWeight.Medium)
+                }
+                IconButton(onClick = { d.closeTab() }) {
+                    Icon(Icons.Default.Close, tr("Close {0}", title), Modifier.size(18.dp))
                 }
             }
         }

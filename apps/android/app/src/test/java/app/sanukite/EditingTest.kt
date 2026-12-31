@@ -293,6 +293,38 @@ class ReadingTest {
         assertEquals(false, inlineStyle("callout-teal"))
     }
 
+    @Test fun livePreviewLeavesOutTheMarksButNotWhatTheySay() {
+        val text = "# **題**\n\n> - [x] 済み\n  - 項目\n\n[[旅|表示]] [^1]\n\n> [!tip] 名\n\n題\n==\n"
+        val quote = text.indexOf("> - ")
+        val callout = text.indexOf("> [!tip]")
+        val note = text.indexOf("[^1]")
+        val link = at(text, "[[旅|表示]]").let { NoteLink("旅", it.first, it.second) }
+        val marks = liveMarks(text,
+            listOf(span("heading1", text, "# **題**"), span("strong", text, "**題**"), Span("quote", quote, text.indexOf("\n  - ")),
+                span("task", text, "[x]"), span("item1", text, "  - 項目"), Span("bullet", text.indexOf("- 項目"), text.indexOf("- 項目") + 1),
+                Span("link", link.start, link.end), Span("footnote", note, note + 4), Span("quote", callout, callout + 10),
+                Span("callout-teal", callout, callout + 10), Span("callout-title", callout + 9, callout + 10), span("heading1", text, "題\n==")),
+            listOf(Span("hidden", 0, 4), Span("hidden", 5, 7), Span("hidden", quote, quote + 4),
+                Span("hidden", text.indexOf("  - "), text.indexOf("- 項目")), Span("hidden", link.start, link.start + 4),
+                Span("hidden", link.end - 2, link.end), Span("hidden", note, note + 2), Span("hidden", note + 3, note + 4),
+                Span("hidden", callout, callout + 9), span("hidden", text, "==")), listOf(link))
+        fun of(kind: String) = marks.filter { it.kind == kind }.map { text.substring(it.start, it.end) }
+        assertEquals(listOf("# **", "**", "> ", "[[旅|", "]]", "> "), of("hidden"))
+        assertEquals(listOf("- ") to listOf("[x]"), of("lead") to of("checked"))
+        assertEquals(listOf("-") to listOf("[[旅|表示]]"), of("bullet") to of("underline"))
+        assertEquals(listOf("> - [x] 済み", "> [!tip] 名"), of("inset"))
+        assertEquals(emptyList<String>(), of("item1") + of("footnote") + of("callout-title"))
+        assertEquals(marks.sortedBy { it.start }, marks)
+    }
+
+    @Test fun aMarkerShowsOnlyWhereTheCaretTouchesIt() {
+        val text = "- a\n- [ ] b\n"
+        val view = Structure(emptyList(), emptyList(), emptyList(), drawn = listOf(Span("bullet", 0, 1), Span("lead", 4, 6), Span("unchecked", 6, 9)))
+        assertEquals(listOf(0, 0, -1, -1), (0..3).map(view::markerAt))
+        assertEquals(listOf(6, 6, 6, 6, 6, 6, -1), (4..10).map(view::markerAt))
+        assertEquals("b", text.substring(10, 11))
+    }
+
     @Test fun aPictureTakesTheWidthThatItsLinkNames() {
         assertEquals(200, pictureWidth("![[添付/図.png|200]]"))
         assertEquals(200, pictureWidth("![[図.png|200x100]]"))

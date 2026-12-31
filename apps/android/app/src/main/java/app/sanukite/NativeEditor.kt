@@ -18,6 +18,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -55,6 +56,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var paintMode: Mode? = null
     private var accent = 0
     private var paintedAccent = 0
+    /** The colour of links that lead nowhere yet. */
+    private var muted = 0
+    private var paintedMuted = 0
+    private var paintedMissing = emptySet<String>()
     private var codeFace = Typeface.MONOSPACE
     private var paintedCode = codeFace
     private var spelling = true
@@ -77,13 +82,27 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private val input by lazy { keyListener }
     private val capture = Runnable { snapshot(immediate = false) }
     private var restyleQueued = false
-    private val restyle = Runnable { restyleQueued = false; decorate() }
+    private val restyle = Runnable { restyleQueued = false; steadily { decorate() } }
     private fun scheduleRestyle() {
         if (!restyleQueued && length() > LONG_NOTE) {
             restyleQueued = true
             postDelayed(restyle, 40)
         }
     }
+    /** Where the text beside this view took it last. Someone who scrolled on by hand is left alone. */
+    private var followed = 0
+    private var held: Hold? = null
+    private val steady = Runnable { step() }
+    private val pageHeight get() = height - totalPaddingTop - totalPaddingBottom
+    /** A finger is on the text, so the page is its own. */
+    private var finger = false
+    /** The finger leaves the text just now. The caret goes to where it was. */
+    private var lifting = false
+    /** Since the last frame a person or a command moved the caret. */
+    private var caretMoved = false
+    /** What live preview shows of the source: the lines of the selection, and the marker that the caret touches. */
+    private data class Revealed(val start: Int, val end: Int, val marker: Int)
+    private var revealed: Revealed? = null
     val composing get() = BaseInputConnection.getComposingSpanStart(text) >= 0
     /** Many keyboards compose every word. A button or a shortcut takes the word as it stands and goes on. */
     fun settle() {
@@ -115,11 +134,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             val x = event.x - totalPaddingLeft + scrollX
             val start = lines.getLineStart(line)
             val end = lines.getLineEnd(line)
-            val task = parsed.taskIn(text, start, end)
-            if (task != null && boxAt(lines, task.first, x)) {
-                tick(task)
-                return true
-            }
+            boxUnder(event, parsed)?.let { tick(it); return true }
             if (x !in lines.getLineLeft(line)..lines.getLineRight(line)) return false
             val offset = getOffsetForPosition(event.x, event.y)
             if (mode != Mode.READ)
@@ -138,6 +153,22 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             return true
         }
     })
+    /** The box of a task at the place of a tap. */
+    private fun boxUnder(event: MotionEvent, parsed: Structure): Pair<Int, String>? {
+        val lines = layout ?: return null
+        val vertical = event.y.toInt() - totalPaddingTop + scrollY
+        if (vertical !in 0 until lines.height) return null
+        val line = lines.getLineForVertical(vertical)
+        val task = parsed.taskIn(text, lines.getLineStart(line), lines.getLineEnd(line)) ?: return null
+        return task.takeIf { boxAt(lines, it.first, event.x - totalPaddingLeft + scrollX) }
+    }
+    /** The same where live preview draws the box. A tap on it does not bring the caret there. */
+    private fun drawnBoxUnder(event: MotionEvent): Int? {
+        val parsed = structure ?: return null
+        if (paintMode != Mode.LIVE || !isEnabled || hasSelection() || !desk.annotationsReady || parsed !== desk.structure) return null
+        val box = boxUnder(event, parsed)?.first ?: return null
+        return box.takeIf { text.getSpans(it, it + 1, GlyphSpan::class.java).isNotEmpty() }
+    }
     /** A finger needs more room than the three characters of a box have. */
     private fun boxAt(lines: Layout, mark: Int, x: Float): Boolean {
         val one = lines.getPrimaryHorizontal(mark - 1)
@@ -184,7 +215,22 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
     }).apply { isQuickScaleEnabled = false }
     private var pinching = false
+    /** The drawn box that the finger went down on. */
+    private var pressedBox: Int? = null
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val leaves = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            finger = true
+            held = null
+            pressedBox = drawnBoxUnder(event)
+        }
+        if (leaves) {
+            finger = false
+            lifting = true
+        }
+        try { return touch(event) } finally { lifting = false }
+    }
+    private fun touch(event: MotionEvent): Boolean {
         pinch.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) pinching = false
         else if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN && !pinching) {
@@ -198,6 +244,16 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
         if (pinching) return true
         taps.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP && pressedBox != null && drawnBoxUnder(event) == pressedBox &&
+            event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout()) {
+            // The word that the keyboard still composes would hold the tap back.
+            settle()
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+            return true
+        }
         return super.onTouchEvent(event)
     }
     /** Android underlines words only while this is true. What the keyboard offers does not depend on it. */
@@ -208,6 +264,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         val turn = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        // The person scrolls, so the page is theirs.
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) held = null
         if (event.actionMasked != MotionEvent.ACTION_SCROLL || event.metaState and KeyEvent.META_CTRL_ON == 0 || turn == 0f)
             return super.onGenericMotionEvent(event)
         desk.resizeText(if (turn > 0) 1 else -1)
@@ -240,12 +298,20 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             }
         }
         setOnScrollChangeListener { _, _, y, _, _ ->
-            if (!loading && writer == null) desk.scroll = y
+            if (!loading && writer == null) {
+                desk.scroll = y
+                rememberPlace()
+            }
             reader?.follow()
             scheduleRestyle()
             if (linkSpot != null) locateLink()
         }
         addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (writer == null && shown == desk.display && (r - l != oldR - oldL || b - t != oldB - oldT)) {
+                // The keyboard, a bar or another window size. What could be seen before still can.
+                val before = if (r - l != oldR - oldL) desk.place else spot(pageHeight + (oldB - oldT) - (b - t))
+                held?.again() ?: before?.let { hold(Hold(it)) }
+            }
             if (r - l != oldR - oldL) {
                 if (embedded.isNotEmpty()) applyEmbeds(embedded)
                 if (pictured.isNotEmpty()) applyPictures(pictured)
@@ -253,6 +319,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 applyFormulas()
             }
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                if (writer != null) post(::follow)
                 scheduleRestyle()
                 if (linkSpot != null) post(::locateLink)
             }
@@ -306,6 +373,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             desk.cursorEnd = selectionEnd
         }
         desk.scroll = scrollY
+        rememberPlace()
         if (desk.dirty) desk.snapshot(length(), composing, immediate) { start, end ->
             if (start == 0 && end == length()) text.toString() else TextUtils.substring(text, start, end)
         }
@@ -316,6 +384,17 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (shown > 0 && writer == null && !loading && start >= 0 && end >= 0) {
             desk.cursor = start
             desk.cursorEnd = end
+            caretMoved = true
+            if (paintMode != Mode.READ && !hasSelection()) {
+                // After a tap the line stays under the finger. Otherwise the page goes along with the caret.
+                if (!finger && !lifting) hold(Hold(end, Aim.Caret), soon = true)
+                else spot()?.takeIf { it.line == end }?.let { hold(Hold(it), soon = true) }
+            }
+            if (paintMode == Mode.LIVE && desk.annotationsReady && bufferRevision == desk.revision && !restyleQueued &&
+                lookedAt() != revealed) {
+                restyleQueued = true
+                post(restyle)
+            }
             // A caret that moves without an edit leaves the link that the candidates are for.
             // An edit moves the caret first and reports its change right after.
             if (desk.matching.isNotEmpty()) post {
@@ -325,8 +404,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         }
     }
     internal fun update(foreground: Int, primary: Int, face: Typeface, code: Typeface, embeds: Drawn<NoteEmbed>,
-                        images: Drawn<NotePicture>) {
+                        images: Drawn<NotePicture>, faded: Int = foreground) {
         val preferences = desk.preferences
+        val along = scrollY == followed
+        // Another view, size or look keeps the place on the page.
+        val place = if (writer == null && shown == desk.display && held == null) spot() else null
         val repaint = currentTextColor != foreground || accent != primary || typeface != face ||
             paintedSize != preferences.size || paintedSpacing != preferences.spacing
         if (currentTextColor != foreground) setTextColor(foreground)
@@ -340,6 +422,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 textSelectHandleRight?.mutate()?.let { it.setTint(primary); setTextSelectHandleRight(it) }
             }
         }
+        muted = faded
         if (typeface != face) typeface = face
         codeFace = code
         if (spelling != preferences.spelling) checkSpelling(preferences.spelling)
@@ -351,12 +434,15 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             paintedSpacing = preferences.spacing
             setLineSpacing(0f, paintedSpacing / 10f)
         }
+        // Below the last line there is room for two more, also with large letters.
+        maxOf(4 * paddingTop, 2 * lineHeight).let { if (paddingBottom != it) setPadding(paddingLeft, paddingTop, paddingRight, it) }
         if (repaint) measured.clear()
         if (writer != null) mirror()
         else if (shown != desk.display) {
             val index = desk.cursor
             val end = desk.cursorEnd
             val y = desk.scroll
+            val target = desk.place
             loading = true
             removeCallbacks(capture)
             removeCallbacks(restyle)
@@ -386,14 +472,20 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             shown = desk.display
             val generation = shown
             loading = false
+            // Where the person was, or a jump: near the top, so that what follows can be read.
+            hold(if (target != null) Hold(target) else Hold(index, Aim.At(.12f)))
             post {
                 if (shown != generation || desk.display != generation) return@post
-                if (y != 0) scrollTo(0, y)
-                else bringPointIntoView(selectionStart.coerceAtLeast(0))
+                // An earlier version of the app kept only the distance from the start of the note.
+                if (target == null && y != 0) {
+                    scrollTo(0, y)
+                    spot()?.let { hold(Hold(it)) }
+                }
                 scheduleRestyle()
             }
         }
-        val changed = structure !== desk.structure || paintMode != showing || accent != paintedAccent || codeFace !== paintedCode
+        val changed = structure !== desk.structure || paintMode != showing || accent != paintedAccent ||
+            codeFace !== paintedCode || muted != paintedMuted || desk.missing != paintedMissing
         if (changed) {
             structure = desk.structure
             if (paintMode != showing) {
@@ -409,10 +501,86 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             applyFormulas()
         }
         // What belongs to an earlier text stays where it is until the new one is ready.
-        if (embeds.revision == desk.revision && (embedded != embeds.items || repaint && embedded.isNotEmpty())) applyEmbeds(embeds.items)
-        if (images.revision == desk.revision && (pictured !== images.items || repaint && pictured.isNotEmpty())) applyPictures(images.items)
+        val cardsChange = embeds.revision == desk.revision && (embedded != embeds.items || repaint && embedded.isNotEmpty())
+        val picturesChange = images.revision == desk.revision && (pictured !== images.items || repaint && pictured.isNotEmpty())
+        if (cardsChange) applyEmbeds(embeds.items)
+        if (picturesChange) applyPictures(images.items)
+        if (changed || repaint || cardsChange || picturesChange) {
+            if (writer == null) held?.again() ?: place?.let { hold(Hold(it)) }
+            else if (along) post(::follow)
+        }
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
+    }
+    /** The line to come back to: the one with the caret when it can be seen on a page of this height, or else the top one. */
+    private fun spot(page: Int = pageHeight): Spot? {
+        val lines = layout ?: return null
+        if (page <= 1 || lines.lineCount == 0) return null
+        if (paintMode != Mode.READ && selectionEnd >= 0) {
+            val line = lines.getLineForOffset(selectionEnd)
+            val below = lines.getLineTop(line) - scrollY
+            if (below >= 0 && lines.getLineBottom(line) - scrollY <= page) return Spot(selectionEnd, below)
+        }
+        var top = lines.getLineForVertical(scrollY)
+        // A line that is cut at the edge is not the one that is being read.
+        if (lines.getLineTop(top) < scrollY && top < lines.lineCount - 1) top++
+        return Spot(lines.getLineStart(top), lines.getLineTop(top) - scrollY)
+    }
+    /** What another view of the same tab, or the next start, goes back to. */
+    private fun rememberPlace() {
+        val hold = held
+        val aim = hold?.aim
+        val now = if (hold != null && aim is Aim.Below) Spot(hold.line, aim.distance) else spot()
+        if (now != null) desk.place = now
+    }
+    /** Keeps a line at its place while the heights around it change. With [soon], the first look waits for the next
+     *  frame, since the text may be about to change. */
+    private fun hold(next: Hold, soon: Boolean = false) {
+        held = next
+        removeCallbacks(steady)
+        if (soon) postOnAnimation(steady) else step()
+        // The page belongs to the finger that is on it.
+        if (finger) held = null
+    }
+    private fun step() {
+        val hold = held ?: return
+        val lines = layout
+        val page = pageHeight
+        var moved = false
+        if (lines != null && page > 1) {
+            val follows = hold.aim == Aim.Caret
+            val line = lines.getLineForOffset((if (follows) selectionEnd else hold.line).coerceIn(0, length()))
+            val top = lines.getLineTop(line)
+            val place = hold.aim.place(top - scrollY, lines.getLineBottom(line) - top, page, totalPaddingBottom)
+            if (!follows) hold.aim = Aim.Below(place)
+            val goal = (top - place).coerceIn(0, (lines.height - page).coerceAtLeast(0))
+            moved = goal != scrollY
+            if (moved) scrollTo(scrollX, goal)
+        }
+        if (hold.goesOn(moved)) postOnAnimation(steady)
+        else {
+            held = null
+            rememberPlace()
+        }
+    }
+    /** Changes how the text looks without moving the line that is being read. */
+    private fun steadily(change: () -> Unit) {
+        val place = if (writer == null && held == null && shown == desk.display) spot() else null
+        val along = scrollY == followed
+        change()
+        if (writer == null) held?.again() ?: place?.let { hold(Hold(it)) }
+        else if (along) follow()
+    }
+    /** Android calls this after every change of the text, also after one of its styles, and before a frame.
+     *  Only a caret that moved takes the page along. */
+    override fun bringPointIntoView(offset: Int): Boolean {
+        val aim = held?.aim
+        return caretMoved && (aim == null || aim == Aim.Caret) && super.bringPointIntoView(offset)
+    }
+    override fun onPreDraw(): Boolean {
+        val drawn = super.onPreDraw()
+        caretMoved = false
+        return drawn
     }
     /** Takes the text of the note once it was read, and only the part of it that differs. */
     private fun mirror() {
@@ -433,18 +601,19 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val top = lines.getLineForVertical((writer.scrollY - writer.totalPaddingTop).coerceAtLeast(0))
         val line = own.getLineForOffset(lines.getLineStart(top))
         val last = (own.height + totalPaddingTop + totalPaddingBottom - height).coerceAtLeast(0)
-        scrollTo(0, if (writer.scrollY == 0) 0 else (own.getLineTop(line) + totalPaddingTop).coerceAtMost(last))
+        followed = if (writer.scrollY == 0) 0 else (own.getLineTop(line) + totalPaddingTop).coerceAtMost(last)
+        scrollTo(0, followed)
     }
     /** The text of a tab as this view held it. [drawn] are the pictures and tables that the text carries along. */
     private class Kept(val hash: Int, val state: Parcelable, val owned: MutableMap<Span, List<Any>>,
-                       val accent: Int, val code: Typeface, val drawn: List<Any>)
+                       val accent: Int, val muted: Int, val code: Typeface, val drawn: List<Any>)
     /** Puts the text of a tab away before another one takes its place. */
     private fun keepText() {
         val path = desk.texts.shown
         if (path !in desk.tabs) return
         clearMatch()
         val state = runCatching { onSaveInstanceState() }.getOrNull() ?: return
-        desk.texts.keep(path, length(), Kept(text.toString().hashCode(), state, owned, paintedAccent, paintedCode,
+        desk.texts.keep(path, length(), Kept(text.toString().hashCode(), state, owned, paintedAccent, paintedMuted, paintedCode,
             cards + pictures + rows + formulas.values.flatten()))
     }
     /** Shows the text of a tab with its undo history. False when the note says something else by now. */
@@ -456,6 +625,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         kept.drawn.forEach { text.removeSpan(it) }
         owned = kept.owned
         paintedAccent = kept.accent
+        paintedMuted = kept.muted
         paintedCode = kept.code
         return true
     }
@@ -495,6 +665,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (room <= 0 || paintMode != Mode.READ || parsed.tables.isEmpty() || !desk.annotationsReady ||
             parsed !== desk.structure || bufferRevision != desk.revision) return
         var cells = 0
+        val missing = desk.missing
+        val (found, faded) = accent to muted
+        val ink: (TableCell) -> Int = { cell -> if (cell.target != null && cell.target in missing) faded else found }
         for (table in parsed.tables) {
             cells += table.rows.size * table.align.size
             // The rest of a very large note keeps its source.
@@ -505,7 +678,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             measured[look] = drawn
             for ((line, range) in tableLines(text, table).withIndex()) {
                 val row = when { line == 0 -> 0; line == 1 -> null; line - 1 < table.rows.size -> line - 1; else -> break }
-                val span = TableRowSpan(drawn, row, accent, lineSpacingMultiplier)
+                val span = TableRowSpan(drawn, row, ink, lineSpacingMultiplier)
                 text.setSpan(span, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 rows.add(span)
             }
@@ -518,7 +691,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (paintMode != Mode.READ && !drawsFormulas) return
         drawsFormulas = paintMode == Mode.READ
         val waiting = if (drawsFormulas) placeFormulas() else emptyList()
-        desk.drawFormulas(waiting) { placeFormulas() }
+        desk.drawFormulas(waiting) { steadily { placeFormulas() } }
     }
     /** Shows the pictures that are ready and returns the others, each with the width it has. */
     private fun placeFormulas(): List<Pair<FormulaLook, Int>> {
@@ -553,8 +726,23 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         forEach(at, at + 1) { total += when { it.kind.startsWith("item") -> 20; it.kind == "inset" -> 16; else -> 0 } }
         return total
     }
+    /** The lines of the selection, whose marks live preview shows. */
+    private fun lookedAt(): Revealed? {
+        val from = minOf(selectionStart, selectionEnd)
+        if (paintMode != Mode.LIVE || from < 0) return null
+        val end = text.indexOf('\n', maxOf(selectionStart, selectionEnd)).let { if (it < 0) length() else it }
+        return Revealed(text.lastIndexOf('\n', from - 1) + 1, end, structure?.markerAt(selectionEnd) ?: -1)
+    }
+    /** The rest of a line keeps its look while the caret is on it. A bullet or a box stays until the caret touches it. */
+    private fun Revealed.hides(mark: Span) = when (mark.kind) {
+        "hidden", "rule" -> mark.end <= start || mark.start >= end
+        "bullet", "checked", "unchecked" -> mark.start != marker
+        "lead" -> mark.end != marker
+        else -> true
+    }
     private fun decorate() {
-        if (composing || !desk.ready || bufferRevision != desk.revision) return
+        // Many keyboards compose a word as soon as the caret is in it. Styles do not disturb that.
+        if (composing && !desk.annotationsReady || !desk.ready || bufferRevision != desk.revision) return
         val buffer = text ?: return
         val wanted = linkedSetOf<Span>()
         if (paintMode != Mode.RAW) {
@@ -567,13 +755,18 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 first = view.getLineStart(view.getLineForVertical((scrollY - height).coerceAtLeast(0)))
                 last = min(last, view.getLineEnd(view.getLineForVertical(scrollY + 2 * height)))
             }
-            fun want(kind: String, range: MarkRange) {
-                val start = maxOf(first, range.start)
-                val end = minOf(last, range.end)
-                if (start < end) wanted.add(Span(kind, start, end))
+            val now = lookedAt()
+            revealed = now
+            val missing = desk.missing
+            val links = structure?.destinations
+            fun lost(at: Int) = missing.isNotEmpty() && links?.at(at)?.target.let { it != null && it in missing }
+            val marks = if (paintMode == Mode.READ) structure?.read else structure?.live
+            marks?.forEach(first, last) { mark ->
+                val start = maxOf(first, mark.start)
+                val end = minOf(last, mark.end)
+                if (start < end && (now == null || now.hides(mark)))
+                    wanted.add(Span(if (mark.kind == "link" && lost(mark.start)) "missing" else mark.kind, start, end))
             }
-            val marks = if (paintMode == Mode.READ) structure?.read else structure?.styles
-            marks?.forEach(first, last) { want(it.kind, it) }
         }
         // Android moves spans with the text. Keep every style already in the right place,
         // and only touch spans installed here, never an IME, selection or accessibility span.
@@ -583,7 +776,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         beginBatchEdit()
         for ((old, styles) in owned) {
             val actual = Span(old.kind, buffer.getSpanStart(styles.first()), buffer.getSpanEnd(styles.first()))
-            if (paintedAccent == accent && (old.kind != "code" || paintedCode === codeFace) && wanted.remove(actual)) retained[actual] = styles
+            if (paintedAccent == accent && paintedMuted == muted && (old.kind != "code" || paintedCode === codeFace) && wanted.remove(actual)) retained[actual] = styles
             else styles.forEach { buffer.removeSpan(it) }
         }
         for (span in wanted) {
@@ -596,8 +789,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 "strike" -> listOf(StrikethroughSpan())
                 "code" -> listOf(TypefaceSpan(codeFace), BackgroundColorSpan(0x2283A595))
                 "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
+                "missing" -> listOf(ForegroundColorSpan(muted))
                 "underline" -> listOf(UnderlineSpan())
-                else -> readingSpans(kind, accent, dark, resources.displayMetrics.density) { room } ?: continue
+                else -> readingSpans(kind, accent, dark, resources.displayMetrics.density, paintMode == Mode.LIVE) { room } ?: continue
             }
             styles.forEach { buffer.setSpan(it, span.start, span.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
             retained[span] = styles
@@ -605,6 +799,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         endBatchEdit()
         owned = retained
         paintedAccent = accent
+        paintedMuted = muted
+        paintedMissing = desk.missing
         paintedCode = codeFace
     }
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
@@ -646,6 +842,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             format(if (event.isShiftPressed) "outdent" else "indent")
             return true
         }
+        if (showing == Mode.READ && !KeyEvent.isModifierKey(keyCode)) held = null
         if (!KeyEvent.isModifierKey(keyCode)) tabLeaves = keyCode == KeyEvent.KEYCODE_ESCAPE
         if (keyCode == KeyEvent.KEYCODE_ENTER && event.hasNoModifiers() && continueList()) return true
         // Android would take an Esc that nothing used for Back.
@@ -701,7 +898,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         // An expression can match a place without a character.
         if (start < end) text.setSpan(searchHighlight, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         setSelection(start, end)
-        bringPointIntoView(start)
+        hold(Hold(start, Aim.Show(.25f)))
     }
     internal fun applyProperty(source: PropertySource, change: PropertyEdit): Boolean {
         if (!source.matches(desk) || shown != desk.display || bufferRevision != source.revision ||

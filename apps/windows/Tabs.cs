@@ -99,9 +99,21 @@ public sealed partial class Workspace
         }), true);
         // The width of the strip holds the button too, so showing it does not change the answer.
         void Fit() => TabList.Visibility = Visible(Tabs.ActualWidth > TabStrip.ActualWidth + 1);
-        Tabs.SizeChanged += (_, _) => Fit();
+        Tabs.SizeChanged += (_, _) => { Fit(); ShowActiveTab(); };
         TabStrip.SizeChanged += (_, _) => Fit();
+        TabScroller.SizeChanged += (_, _) => ShowActiveTab();
     }
+
+    private FrameworkElement? shownTab;
+    // Scrolls the strip to the open tab once the tabs have their places.
+    private void ShowActiveTab() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    {
+        if (closed || shownTab is not { ActualWidth: > 0 } tab || !Tabs.Children.Contains(tab)) return;
+        double left = tab.TransformToVisual(Tabs).TransformPoint(default).X, right = left + tab.ActualWidth;
+        double shown = TabScroller.HorizontalOffset, width = TabScroller.ViewportWidth;
+        double wanted = left < shown || tab.ActualWidth > width ? left : right > shown + width ? right - width : shown;
+        if (Math.Abs(wanted - shown) >= 1) TabScroller.ChangeView(wanted, null, null, true);
+    });
 
     private void TabListClick(object sender, RoutedEventArgs e) => ListTabs();
     private MenuFlyout ListTabs()

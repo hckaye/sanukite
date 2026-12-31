@@ -102,6 +102,7 @@ public sealed partial class Workspace
         var folder = new Button { Content = shown, HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left };
         var problem = Label("");
+        problem.Foreground = Themed("WarningBrush");
         problem.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(problem, AutomationLiveSetting.Polite);
         void Show()
@@ -122,7 +123,13 @@ public sealed partial class Workspace
             dialog.DefaultButton = ContentDialogButton.Primary;
             dialog.IsPrimaryButtonEnabled = false;
             dialog.Opened += (_, _) => name.Focus(FocusState.Keyboard);
-            name.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = IsValidName(name.Text.Trim());
+            name.TextChanged += (_, _) =>
+            {
+                string wanted = name.Text.Trim();
+                dialog.IsPrimaryButtonEnabled = IsValidName(wanted);
+                problem.Text = wanted.Length == 0 || IsValidName(wanted) ? "" : Tr("Invalid folder name");
+                problem.Visibility = Visible(problem.Text.Length > 0);
+            };
             dialog.PrimaryButtonClick += async (_, args) =>
             {
                 var deferral = args.GetDeferral();
@@ -161,6 +168,7 @@ public sealed partial class Workspace
     }
     private TextBlock EmptyHint(string text) => new()
     {
-        Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Themed("MutedBrush"), Margin = new(8, 0, 8, 0)
+        Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Themed("MutedBrush"), Margin = new(8, 6, 8, 6),
+        TextAlignment = TextAlignment.Center
     };
 }

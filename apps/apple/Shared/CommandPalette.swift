@@ -43,14 +43,14 @@ struct CommandPalette: View {
 
     private var items: [CommandItem] {
         #if os(macOS)
-        var list = CommandList(desk: desk, preferences: preferences, choose: choose) {
+        var list = PaletteCommands(desk: desk, preferences: preferences, choose: choose) {
             desk.closePanel()
             openSettings()
         }
         list.addPlugins(plugins)
         return list.items
         #else
-        return CommandList(desk: desk, preferences: preferences, choose: choose) { desk.present(.settings) }.items
+        return PaletteCommands(desk: desk, preferences: preferences, choose: choose) { desk.present(.settings) }.items
         #endif
     }
 
@@ -87,13 +87,12 @@ struct CommandPalette: View {
                 Form {
                     if filter.isEmpty {
                         sections(all)
-                    } else if results.isEmpty {
-                        Text(tr("No results")).foregroundStyle(.muted)
                     } else {
                         ForEach(results) { row($0, chosen: $0.id == selection) }
                     }
                 }
                 .formStyle(.grouped)
+                .overlay { if !filter.isEmpty && results.isEmpty { EmptyLine(tr("No results")) } }
                 .disabled(!desk.ready || desk.busy)
                 .onChange(of: selection) { _, id in if let id { proxy.scrollTo(id) } }
             }

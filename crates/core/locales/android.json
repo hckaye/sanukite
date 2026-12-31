@@ -1,6 +1,7 @@
 {
   "(deleted)": "（削除済み）",
   "(empty note)": "（空のノート）",
+  "1 note links to it.": "1件のノートがリンクしています。",
   "1 version ({0} bytes)": "1件（{0} バイト）",
   "A vault with this name already exists.": "同名の保管庫があります。",
   "AI": "AI",
@@ -264,7 +265,9 @@
   "Limit line width": "行の幅を制限",
   "Line spacing": "行間",
   "Link suggestions": "リンク候補",
+  "Link to a new note: {0}": "新しいノートへのリンク：{0}",
   "Links": "リンク",
+  "Links couldn’t be updated in 1 file.": "リンクを更新できなかったファイルが1件あります。",
   "Links couldn’t be updated in {0} files.": "リンクを更新できなかったファイルが{0}件あります。",
   "Links of the note appear here.": "ノートのリンクがここに並びます。",
   "List": "リスト",
@@ -455,6 +458,7 @@
   "Restore to original location": "元の場所に復元",
   "Restore “{0}” in the external folder?": "「{0}」を外部フォルダーに復元しますか？",
   "Restore “{0}” on this device?": "「{0}」をこの端末に復元しますか？",
+  "Results ({0})": "検索結果（{0}件）",
   "Retry": "再試行",
   "Retrying store verification": "ストアに再確認中",
   "Return to this version": "この版に戻す",
@@ -563,6 +567,7 @@
   "Text": "テキスト",
   "Text font": "本文のフォント",
   "Text size: {0}": "文字の大きさ：{0}",
+  "The AI panel uses an OpenAI-compatible API. Enter its address in the settings.": "AI パネルは OpenAI 互換の API を使います。設定で接続先を入力してください。",
   "The destination changed the file name or contents.": "同期先でファイル名または内容が変更されました。",
   "The destination is still loading. Try again later.": "同期先を読み込み中です。後でもう一度お試しください。",
   "The local copy will be renamed. The external file will keep its name.": "端末のコピーを別名で残し、外部ファイルを元の名前で取り込みます。",
@@ -648,9 +653,11 @@
   "{0} copy": "{0} のコピー",
   "{0} more": "ほか{0}件",
   "{0} ms": "{0}ミリ秒",
+  "{0} notes link to it.": "{0}件のノートがリンクしています。",
   "{0} s": "{0}秒",
   "{0} · 5 GB across 3 vaults, up to 30 days of history, no ads.": "{0}　保管庫3つで合計5 GB、履歴は最長30日、広告なし。",
   "{0} · {1}": "{0}件 · {1}",
   "{0}: {1}": "{0}　{1}",
-  "{0}–{1}": "{0}–{1}件"
+  "{0}–{1}": "{0}–{1}件",
+  "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。"
 }

@@ -48,6 +48,15 @@ struct AgentReply: Decodable {
     private var request: Task<Void, Never>?
 
     var usesAPI: Bool { preferences.service == .openai }
+    /// Nothing answers here yet: no program of this computer, and no address of an API.
+    var hasNobody: Bool {
+        guard loaded, preferences.endpoint.components == nil else { return false }
+        #if os(macOS)
+        return !available.isEmpty && !available.values.contains(true)
+        #else
+        return true
+        #endif
+    }
     var canSend: Bool {
         guard !editingAPI, !working, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if usesAPI { return preferences.endpoint.components != nil && !preferences.modelID.isEmpty }

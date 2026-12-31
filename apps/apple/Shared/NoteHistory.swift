@@ -114,9 +114,6 @@ struct NoteHistory: View {
             if desk.hasSyncHistory {
                 Button(tr("History on Sanukite Sync…")) { desk.panel = .syncHistory }
             }
-            if desk.records.isEmpty {
-                Text(tr("No earlier versions yet. They are kept as you write.")).foregroundStyle(.muted)
-            }
             ForEach(desk.records) { record in
                 Button { chosen = record } label: {
                     VStack(alignment: .leading, spacing: 3) {
@@ -131,6 +128,7 @@ struct NoteHistory: View {
                 Button(tr("Show Older Versions")) { desk.olderHistory() }
             }
         }
+        .overlay { if desk.records.isEmpty { EmptyLine(tr("No earlier versions yet. They are kept as you write.")).allowsHitTesting(false) } }
     }
 
     private func detail(_ record: Version) -> some View {

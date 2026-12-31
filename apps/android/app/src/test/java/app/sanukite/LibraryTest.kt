@@ -43,6 +43,17 @@ class LibraryTest {
         for (typed in listOf(" ", "a#b", "[[a", "a|b")) assertEquals(null, newNoteName(typed))
     }
 
+    @Test fun namesOfNotesNeverEndInTheirExtension() {
+        assertEquals(listOf("A/朝", "朝", "図.png", "A.md/b"), listOf("A/朝.md", "朝.MD", "図.png", "A.md/b").map(::noteName))
+        assertEquals(listOf("A/朝#昼", "朝", "#昼", "図.png", "朝|今日"),
+            listOf("./A/朝.md#昼", "朝.md", "#昼", "図.png", "朝|今日").map(::linkName))
+    }
+
+    @Test fun aLinkCanComeBeforeItsNote() {
+        assertEquals(Candidate("旅の予定", "Link to a new note: 旅の予定", ""), newLink(" 旅の予定 "))
+        for (typed in listOf("", " ", "旅#宿", "図.png")) assertEquals(typed, null, newLink(typed))
+    }
+
     @Test fun nothingMovesToWhereItIsOrIntoItself() {
         val note = Entry("A/朝.md")
         assertEquals(listOf("", "B", "A/C"), listOf("", "A", "B", "A/C").filter { movable(note, it) })

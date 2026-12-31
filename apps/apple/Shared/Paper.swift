@@ -149,11 +149,17 @@ struct PaperHeader: View {
         let large = textSize.isAccessibilitySize
         return VStack(alignment: .leading, spacing: 3) {
             let named = !desk.note.version.isEmpty
-            let name = Text(desk.note.path.isEmpty ? "Sanukite" : named ? desk.note.path : tr("New Note"))
+            let entry = VaultEntry(path: desk.note.path, kind: .note)
+            let name = Text(verbatim: desk.note.path.isEmpty ? "Sanukite" : named ? entry.title : tr("New Note"))
                 .font(.headline).lineLimit(large ? 3 : 1).truncationMode(.middle)
             if named {
-                Button { desk.fileAction = .rename(VaultEntry(path: desk.note.path, kind: .note)) } label: { name.contentShape(Rectangle().inset(by: -8)) }
-                    .help(tr("Rename…")).accessibilityHint(tr("Rename…"))
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Button { desk.fileAction = .rename(entry) } label: { name.contentShape(Rectangle().inset(by: -8)) }
+                        .help(tr("Rename…")).accessibilityHint(tr("Rename…")).layoutPriority(1)
+                    if !entry.parent.isEmpty {
+                        Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).lineLimit(1).truncationMode(.middle)
+                    }
+                }
             } else { name }
             state(large)
         }

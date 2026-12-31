@@ -72,7 +72,7 @@ internal fun ColumnScope.PropertiesPanel(d: Desk, editor: NativeEditor) {
             Icon(Icons.Default.Add, null)
             Text(tr("Add property"))
         }
-        if (fields.orEmpty().isEmpty() && !writable) Text(tr("No properties"))
+        if (fields.orEmpty().isEmpty() && !writable) EmptyPlace(tr("No properties"))
         LazyColumn(Modifier.weight(1f)) {
             items(fields.orEmpty()) { field ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)

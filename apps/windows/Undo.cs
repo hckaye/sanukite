@@ -108,6 +108,7 @@ public sealed partial class Workspace
                 Editor.TextDocument.ClearUndoRedoHistory();
             }
             Editor.TextDocument.Selection.SetRange(place.Caret, place.Caret);
+            if (place.Place is { } spot) ShowPlace(spot.At, Aim.Below, spot.Below);
         }
         finally { Editor.IsReadOnly = locked; injecting = false; }
     }

@@ -137,7 +137,7 @@ public sealed partial class Workspace
         var selection = Editor.TextDocument.Selection;
         selection.SetText(TextSetOptions.None, text);
         selection.StartPosition = selection.EndPosition;
-        selection.ScrollIntoView(PointOptions.None);
+        Keep(false, new(0, Aim.Caret));
     }
 
     private void DropFiles(DragEventArgs e)

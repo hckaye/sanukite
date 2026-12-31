@@ -277,9 +277,7 @@ public sealed partial class Workspace
             if (injecting || composing) { Invalidate(false); return; }
             // Rows above the insertion point remain stable during uninterrupted typing.
             int cursor = Editor.TextDocument.Selection.StartPosition;
-            foreach (FrameworkElement child in InlineStyles.Children)
-                if (child.Tag is Span s && s.End >= Math.Min(inlineCaret, cursor))
-                    child.Visibility = Visibility.Collapsed;
+            Reveal(Math.Min(inlineCaret, cursor), int.MaxValue);
         };
         Editor.SelectionChanged += (_, _) =>
         {
@@ -289,12 +287,63 @@ public sealed partial class Workspace
             {
                 var active = SelectedLines();
                 inlineCaret = active.start;
-                foreach (FrameworkElement child in InlineStyles.Children)
-                    if (child.Tag is Span s && s.Start <= active.end && s.End >= active.start)
-                        child.Visibility = Visibility.Collapsed;
+                Reveal(active.start, active.end);
             }
             if (parsedAt == serial) Schedule(syntax, 65);
         };
+        // The text under a click moves once its line shows the source, so the caret goes to
+        // the character that was drawn there. A drag or a double click selects as usual.
+        Editor.Tapped += (_, _) =>
+        {
+            if (landing is not { } at || prefs.Mode != "live" || composing || at.Serial != serial) return;
+            landing = null;
+            Editor.TextDocument.Selection.SetRange(at.Position, at.Position);
+        };
+    }
+    private (int Position, long Serial)? landing;
+
+    // A line that is drawn over its source, and where the text of each run comes from.
+    private sealed class DrawnLine(int start, int end, RichTextBlock view)
+    {
+        public readonly int Start = start, End = end;
+        public readonly RichTextBlock View = view;
+        public readonly List<(Run Run, int Start)> Runs = [];
+        public int SourceAt(Windows.Foundation.Point point)
+        {
+            int offset = View.GetPositionFromPoint(point)?.Offset ?? 0;
+            foreach (var (run, from) in Runs)
+            {
+                int first = run.ContentStart.Offset;
+                if (offset <= run.ContentEnd.Offset)
+                    return from + Math.Clamp(offset - first, 0, run.Text.Length);
+            }
+            return End;
+        }
+    }
+
+    // Hidden lines keep their layout until the next drawing: a click still has to find its character.
+    private void Reveal(int start, int end)
+    {
+        foreach (var child in InlineStyles.Children)
+            if (child is Grid { Tag: DrawnLine line } && line.Start <= end && line.End >= start)
+            {
+                child.Opacity = 0;
+                child.IsHitTestVisible = false;
+            }
+    }
+
+    private int? DrawnCharacterAt(Windows.Foundation.Point point)
+    {
+        if (prefs.Mode != "live" || InlineStyles == null) return null;
+        foreach (var child in InlineStyles.Children)
+        {
+            if (child is not Grid { Tag: DrawnLine line } box) continue;
+            double top = Canvas.GetTop(box);
+            var at = Editor.TransformToVisual(InlineStyles).TransformPoint(point);
+            if (at.Y >= top && at.Y < top + box.Height)
+                return line.SourceAt(new(at.X - Canvas.GetLeft(box), at.Y - top));
+        }
+        return null;
     }
 
     private (int start, int end) SelectedLines()
@@ -327,50 +376,145 @@ public sealed partial class Workspace
         int last = Math.Min(text.Length, doc.GetRangeFromPoint(new(width, scroll + height), client).EndPosition);
         if (last <= first || first < 0) return;
         var canvas = Themed("CanvasBrush");
-        var accent = Themed("JadeBrush");
-        int through = -1;
-        foreach (var item in parsed.Within(first, last).Take(120))
+        const PointOptions anywhere = PointOptions.ClientCoordinates | PointOptions.AllowOffClient;
+        InlineStyles.Clip = new() { Rect = new(origin.X - Editor.Padding.Left, origin.Y - Editor.Padding.Top, Editor.ActualWidth, Editor.ActualHeight) };
+        first = first == 0 ? 0 : text.LastIndexOf('\n', first - 1) + 1;
+        var near = parsed with
         {
-            int start = item.Start, end = item.End;
-            if (start < through || start >= end || start <= active.end && end >= active.start) continue;
-            if (end - start > 512 || text.AsSpan(start, end - start).Contains('\n')) continue;
-            string raw = text[start..end];
-            start = MarkerStart(text, item.Kind, start);
-            doc.GetRange(start, end).GetRect(client, out var rect, out _);
-            // Keep wrapped runs, clipped lines and very large spans as editable source.
-            if (rect.Width <= 0 || rect.X < 0 || rect.Right > width || rect.Y < scroll ||
-                rect.Bottom > scroll + height || rect.Height > Editor.FontSize * 1.95) continue;
-            bool heading = item.Kind.StartsWith("heading");
-            var label = new TextBlock
+            Layout = parsed.Layout.Where(s => s.Start < last && s.End > first).ToArray(),
+            Hidden = parsed.Hidden.Where(h => h.Start < last && h.End > first).ToArray(),
+            Tables = parsed.Tables.Where(t => t.Start < last && t.End > first).ToArray()
+        };
+        for (int start = first, end; start < last && InlineStyles.Children.Count < 120; start = end + 1)
+        {
+            end = text.IndexOf('\n', start);
+            if (end < 0) end = text.Length;
+            if (end == start || end - start > 8000 || start <= active.end && end >= active.start) continue;
+            var pieces = LivePieces(text, near, start, end);
+            if (pieces.Count == 0) continue;
+            doc.GetRange(start, start + 1).GetRect(anywhere, out var top, out _);
+            doc.GetRange(end - 1, end).GetRect(anywhere, out var bottom, out _);
+            doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(anywhere, out var head, out _);
+            double tall = bottom.Bottom - top.Y;
+            if (top.Height <= 0 || tall < top.Height - 1 || Math.Abs(head.Y - top.Y) > top.Height / 2) continue;
+            // The whole line is drawn as one text, so nothing is left where a delimiter was.
+            var view = new RichTextBlock
             {
-                FontFamily = Editor.FontFamily, FontSize = Editor.FontSize,
-                VerticalAlignment = VerticalAlignment.Center, Foreground = Editor.Foreground
+                FontFamily = Editor.FontFamily, FontSize = Editor.FontSize, Foreground = Editor.Foreground,
+                IsTextSelectionEnabled = false, IsHitTestVisible = false, TextWrapping = TextWrapping.Wrap, Width = width
             };
-            var run = MarkdownRun(item.Kind, raw, accent);
-            label.Inlines.Add(run);
-            label.HorizontalAlignment = heading ? HorizontalAlignment.Left : HorizontalAlignment.Center;
-            double boxWidth = heading ? width - rect.X : rect.Width;
-            label.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-            if (run.Text.Length == 0 || label.DesiredSize.Width > boxWidth) continue;
-            AutomationProperties.SetAccessibilityView(label, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-            var box = new Border
+            var line = new DrawnLine(start, end, view);
+            var rich = new Paragraph
             {
-                Child = label, Background = canvas, Width = boxWidth, Height = rect.Height,
-                IsHitTestVisible = item.Kind == "task",
-                Tag = new Span(item.Kind, start, end)
+                TextIndent = Math.Max(0, head.X), LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                LineHeight = tall / Math.Max(1, Math.Round(tall / top.Height))
             };
-            if (item.Kind == "task")
+            foreach (var piece in pieces)
+            {
+                var run = piece.Task ? TaskMark(piece.Text) : LiveRun(piece);
+                line.Runs.Add((run, piece.Start));
+                rich.Inlines.Add(run);
+            }
+            view.Blocks.Add(rich);
+            // Bold and code can be wider than their source. Close up the letters a little before
+            // giving up. A line that needs more rows than its source stays as it is written.
+            foreach (int spacing in (int[])[0, -15, -30])
+            {
+                view.CharacterSpacing = spacing;
+                view.Measure(new(width, double.PositiveInfinity));
+                if (view.DesiredSize.Height <= tall + 1) break;
+            }
+            if (view.DesiredSize.Height > tall + 1) continue;
+            AutomationProperties.SetAccessibilityView(view, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            var box = new Grid { Width = width, Height = tall, Tag = line };
+            box.Children.Add(new Border { Child = view, Background = canvas, IsHitTestVisible = false });
+            if (pieces.FirstOrDefault(p => p.Task) is { } task)
             {
                 var tick = serial;
-                int marker = end - raw.Length;
-                box.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
-                ToolTipService.SetToolTip(box, Tr("Toggle task   Ctrl+Enter"));
+                var hit = new Border
+                {
+                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new(Math.Max(0, head.X), 0, 0, 0), Width = Editor.FontSize * 1.5, Height = rich.LineHeight
+                };
+                int marker = text.IndexOf('[', task.Start);
+                hit.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
+                ToolTipService.SetToolTip(hit, Tr("Toggle task   Ctrl+Enter"));
+                box.Children.Add(hit);
             }
-            Canvas.SetLeft(box, origin.X + rect.X);
-            Canvas.SetTop(box, origin.Y + rect.Y - scroll);
+            Canvas.SetLeft(box, origin.X);
+            Canvas.SetTop(box, origin.Y + top.Y - scroll);
             InlineStyles.Children.Add(box);
-            through = end;
         }
+    }
+
+    private sealed record Piece(int Start, string Text, Look Look, bool Link, bool Task);
+
+    // What live preview draws for one line. Empty when the line looks the same as its source.
+    // Code blocks, the properties of a note and the delimiters of a table stay visible.
+    private static List<Piece> LivePieces(string text, Parsed parsed, int start, int end)
+    {
+        var pieces = new List<Piece>();
+        var spans = parsed.Layout.Where(s => s.Start < end && s.End > start).ToList();
+        var styles = spans.Where(Parsed.Inline).ToList();
+        if (styles.Count == 0 || spans.Any(s => s.Kind == "block")) return pieces;
+        int at = start;
+        while (at < end && " \t>".Contains(text[at])) ++at;
+        if (styles.Any(s => s.Kind == "quote"))
+        {
+            // The space that the marks took stays free and sets the quote off.
+            int marks = text.AsSpan(start, at - start).LastIndexOf('>') + 1;
+            if (marks > 0) at = Math.Min(at, start + marks + 1);
+        }
+        bool table = parsed.Tables.Any(t => t.Start < end && t.End > start);
+        var hidden = table ? [] : parsed.Hidden.Where(h => h.Start < end && h.End > at &&
+            styles.Any(s => s.Kind is not ("quote" or "task") && s.Start <= h.Start && h.End <= s.End)).ToArray();
+        while (at < end)
+        {
+            if (hidden.FirstOrDefault(h => h.Start <= at && h.End > at) is { } gone) { at = gone.End; continue; }
+            var open = styles.Where(s => s.Start <= at && s.End > at).ToList();
+            var task = styles.FirstOrDefault(s => s.Kind == "task" && MarkerStart(text, s.Start) == at);
+            if (task != null)
+            {
+                pieces.Add(new(at, text[task.Start..task.End], default, false, true));
+                at = task.End;
+                continue;
+            }
+            var look = Look.Of(open);
+            bool link = open.Any(s => s.Kind == "link");
+            if (link || open.Any(s => s.Kind == "tag")) look = look with { Accent = true };
+            // An embedded note or picture is named by its label.
+            if (!table && open.FirstOrDefault(s => s.Kind == "link" && s.Start == at && s.End <= end) is { } embed && text[at] == '!')
+            {
+                pieces.Add(new(at, LinkLabel(text[at..embed.End]), look, true, false));
+                at = embed.End;
+                continue;
+            }
+            int next = end;
+            foreach (var span in styles)
+            {
+                int from = span.Kind == "task" ? MarkerStart(text, span.Start) : span.Start;
+                if (from > at) next = Math.Min(next, from);
+                if (span.End > at) next = Math.Min(next, span.End);
+            }
+            foreach (var part in hidden) if (part.Start > at) next = Math.Min(next, part.Start);
+            pieces.Add(new(at, text[at..next], look, link, false));
+            at = next;
+        }
+        return pieces;
+    }
+
+    private Run LiveRun(Piece piece)
+    {
+        var run = Styled(piece.Text, piece.Look);
+        // A heading has to fit the height of its source line.
+        if (piece.Look.Heading > 0)
+        {
+            run.FontSize = Editor.FontSize * (piece.Look.Heading == 1 ? 1.13 : 1.04);
+            run.FontWeight = FontWeights.Bold;
+        }
+        if (piece.Link) run.TextDecorations |= Windows.UI.Text.TextDecorations.Underline;
+        return run;
     }
 
     private void ToggleTask(int marker, long tick)
@@ -386,46 +530,14 @@ public sealed partial class Workspace
     private static string LinkLabel(string raw) =>
         raw.TrimStart('!').Trim('[', ']').Split('|').Last().Split("](").First();
 
-    private static int MarkerStart(string text, string kind, int start) =>
-        kind == "task" && start >= 2 && text[start-1] == ' ' && "-*+".Contains(text[start-2])
-            ? start - 2 : start;
+    // The box of a task takes the place of the list marker too.
+    private static int MarkerStart(string text, int start) =>
+        start >= 2 && text[start-1] == ' ' && "-*+".Contains(text[start-2]) ? start - 2 : start;
 
-    private Run MarkdownRun(string kind, string raw, Brush accent)
+    private Run TaskMark(string raw) => new()
     {
-        var run = new Run { Text = raw };
-        switch (kind)
-        {
-            case "strong": run.Text = raw.Trim('*', '_'); run.FontWeight = FontWeights.Bold; break;
-            case "italic": run.Text = raw.Trim('*', '_'); run.FontStyle = Windows.UI.Text.FontStyle.Italic; break;
-            case "strike": run.Text = raw.Trim('~'); run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough; break;
-            case "code":
-                run.Text = raw.Trim((char)96);
-                run.FontFamily = new FontFamily(prefs.CodeFont);
-                run.Foreground = accent;
-                break;
-            case "task":
-                run.Text = raw.Contains(' ') ? "☐" : "☑\uFE0E";
-                run.FontFamily = new FontFamily("Segoe UI Symbol");
-                run.Foreground = accent;
-                break;
-            case "tag": run.Foreground = accent; break;
-            case "quote": run.Text = raw.TrimStart('>'); run.Foreground = Themed("MutedBrush"); break;
-            case "link":
-                run.Text = LinkLabel(raw);
-                run.Foreground = accent;
-                run.TextDecorations = Windows.UI.Text.TextDecorations.Underline;
-                break;
-            default:
-                if (kind.StartsWith("heading"))
-                {
-                    run.Text = raw.TrimStart('#').Trim();
-                    run.FontSize = Editor.FontSize * (kind == "heading1" ? 1.13 : 1.04);
-                    run.FontWeight = FontWeights.Bold;
-                }
-                break;
-        }
-        return run;
-    }
+        Text = raw.Contains(' ') ? "☐" : "☑\uFE0E", FontFamily = new FontFamily("Segoe UI Symbol"), Foreground = Themed("JadeBrush")
+    };
 
     // How a piece of text looks when every span around it is taken together.
     private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small)
@@ -641,7 +753,7 @@ public sealed partial class Workspace
                 at = atom.End;
                 var raw = text[atom.Start..atom.End];
                 if (atom.Kind == "bullet") Write("•", look);
-                else if (atom.Kind == "task") Place(MarkdownRun("task", raw, accent));
+                else if (atom.Kind == "task") Place(TaskMark(raw));
                 else if (atom.Kind == "rule")
                 {
                     var rule = new Border { Height = 1, Background = Themed("RuleBrush"), Margin = new(0, 8, 0, 8) };
@@ -922,6 +1034,7 @@ public sealed partial class Workspace
     }
     private int CharacterAt(Windows.Foundation.Point point)
     {
+        if (DrawnCharacterAt(point) is { } drawn) return Math.Min(drawn, Snapshot().Length);
         var position = new Windows.Foundation.Point(point.X - Editor.Padding.Left,
             point.Y + (Scroller(Editor)?.VerticalOffset ?? 0) - Editor.Padding.Top);
         return Math.Clamp(Editor.TextDocument.GetRangeFromPoint(position, PointOptions.ClientCoordinates).StartPosition, 0, Snapshot().Length);
@@ -929,9 +1042,15 @@ public sealed partial class Workspace
 
     private void EditorPointer(object sender, PointerRoutedEventArgs e)
     {
-        if (!CanEdit || !IsKeyDown(VirtualKey.Control) || parsedAt != serial || parsed == null) return;
+        landing = null;
+        if (!CanEdit || parsedAt != serial || parsed == null) return;
         var point = e.GetCurrentPoint(Editor);
         if (!point.Properties.IsLeftButtonPressed) return;
+        if (!IsKeyDown(VirtualKey.Control))
+        {
+            if (!IsKeyDown(VirtualKey.Shift) && DrawnCharacterAt(point.Position) is { } drawn) landing = (drawn, serial);
+            return;
+        }
         int at = CharacterAt(point.Position);
         if (parsed.Spans.FirstOrDefault(s => s.Kind == "tag" && s.Start <= at && at < s.End) is { } tag)
         {

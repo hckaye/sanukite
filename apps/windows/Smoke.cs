@@ -207,6 +207,13 @@ public sealed partial class Workspace
             await Render();
             Check(InlineStyles.Children.Count == 0 && !document.CanUndo() && !dirty && serial == beforeStyle,
                 "Live cursor reveals source without history or dirty state");
+            const string flowing = "# 次回\n潮位は[[観察日誌|日誌]]と**足元**を確認\n- [x] 済み";
+            var flow = await vault.Parse(flowing, "");
+            string Drawn(int from, int to) => string.Concat(LivePieces(flowing, flow, from, to).Select(p => p.Task ? "☑" : p.Text));
+            int linkLine = flowing.IndexOf("潮位"), taskLine = flowing.IndexOf("- [x]");
+            Check(Drawn(linkLine, taskLine - 1) == "潮位は日誌と足元を確認" && Drawn(taskLine, flowing.Length) == "☑ 済み" &&
+                LivePieces(flowing, flow, linkLine, taskLine - 1).All(p => flowing.AsSpan(p.Start).StartsWith(p.Text)),
+                "Live preview leaves no gap around links and bold text");
             document.Selection.SetRange(4, 4);
             Insert("\n\n- [x] 記録 🌸\n\n");
             await Task.Delay(90);

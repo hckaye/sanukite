@@ -11,20 +11,17 @@ const DATE_FORMATS: [&str; 4] = [
 
 impl Vault {
     // Older vaults already have a private state database. No metadata is added to Markdown.
-    pub(super) fn upgrade_state(db: &Connection) -> Result<()> {
-        if db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 3 {
+    pub(super) fn upgrade_state(db: &Connection, found: i32) -> rusqlite::Result<()> {
+        if found < 1 {
+            db.execute_batch(include_str!("../state.sql"))?;
+        }
+        if found < 3 {
             db.execute_batch(
-                "BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS bookmarks(path TEXT PRIMARY KEY);
-                 CREATE TABLE IF NOT EXISTS note_options(name TEXT PRIMARY KEY,value TEXT NOT NULL);
-                 PRAGMA user_version=3;
-                 COMMIT;",
+                "CREATE TABLE IF NOT EXISTS bookmarks(path TEXT PRIMARY KEY);
+                 CREATE TABLE IF NOT EXISTS note_options(name TEXT PRIMARY KEY,value TEXT NOT NULL);",
             )?;
         }
-        if db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 4 {
-            db.execute_batch(include_str!("typing.sql"))?;
-        }
-        Ok(())
+        db.execute_batch(include_str!("typing.sql"))
     }
 
     pub(crate) fn move_shortcuts(&self, from: &str, to: &str) -> Result<()> {

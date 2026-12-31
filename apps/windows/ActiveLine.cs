@@ -20,6 +20,7 @@ public sealed partial class Workspace
     private string liveText = "";
     private Span[] liveSpans = [];
     private Link[] liveLinks = [];
+    private Formula[] liveMath = [];
     private int liveLength;
     private readonly List<(FrameworkElement View, double Top)> activeViews = [];
 
@@ -29,11 +30,12 @@ public sealed partial class Workspace
         Editor.TextDocument.GetRange(start, end).GetText(TextGetOptions.None, out string text);
         return text.Replace('\r', '\n');
     }
-    private (Point Origin, double Scroll, double Aside) LivePage()
+    private LiveSheet LivePage()
     {
-        var view = Scroller(Editor);
-        return (Editor.TransformToVisual(InlineStyles).TransformPoint(new(Editor.Padding.Left, Editor.Padding.Top)),
-            view?.VerticalOffset ?? 0, view?.HorizontalOffset ?? 0);
+        var (view, padding) = (Scroller(Editor), Editor.Padding);
+        return new(Editor.TransformToVisual(InlineStyles).TransformPoint(new(padding.Left, padding.Top)),
+            view?.VerticalOffset ?? 0, view?.HorizontalOffset ?? 0,
+            Editor.ActualWidth - padding.Left - padding.Right, Editor.ActualHeight - padding.Top - padding.Bottom);
     }
 
     private void ClearActive()
@@ -48,6 +50,7 @@ public sealed partial class Workspace
         liveText = "";
         liveSpans = [];
         liveLinks = [];
+        liveMath = [];
     }
 
     // Shows the lines of the caret. The parse has to belong to the text.
@@ -57,8 +60,9 @@ public sealed partial class Workspace
         // A selection of many pages is drawn as its source.
         if (active.end - active.start > 8000) { ForgetActive(); (liveActive, liveLength) = (active, StoryLength); return; }
         (liveActive, liveText, liveLength) = (active, Words(active.start, active.end), StoryLength);
-        liveSpans = [.. doc.Layout.Where(s => s.Start <= active.end && s.End >= active.start && (Parsed.Inline(s) || s.Kind == "block"))];
+        liveSpans = [.. doc.Layout.Where(s => s.Start <= active.end && s.End >= active.start && (Shown(s) || IsCallout(s)))];
         liveLinks = [.. doc.Links.Where(l => l.Start < active.end && l.End > active.start)];
+        liveMath = [.. doc.Math.Where(m => !m.Alone && m.Start >= active.start && m.End <= active.end)];
         // The line that the caret leaves keeps its look until all are drawn again.
         DrawActive(clear: same || activeViews.Count + (ActiveStyles?.Children.Count ?? 0) > 200);
     }
@@ -66,7 +70,7 @@ public sealed partial class Workspace
     private void DrawActive(bool clear = true)
     {
         if (clear) ClearActive();
-        if (liveSpans.Length == 0 || Editor.ActualWidth < 40 || Editor.Visibility != Visibility.Visible) return;
+        if (liveSpans.Length == 0 && liveMath.Length == 0 || Editor.ActualWidth < 40 || Editor.Visibility != Visibility.Visible) return;
         if (ActiveStyles == null) FindName(nameof(ActiveStyles));
         var selection = Editor.TextDocument.Selection;
         int from = selection.StartPosition, to = selection.EndPosition, room = 200;
@@ -77,8 +81,12 @@ public sealed partial class Workspace
             end = liveText.IndexOf('\n', start - liveActive.Start) is int stop && stop >= 0 ? liveActive.Start + stop : liveActive.End;
             if (end == start) continue;
             var spans = liveSpans.Where(s => s.Start < end && s.End > start).ToList();
-            var styles = spans.Where(Parsed.Inline).ToList();
-            if (styles.Count == 0 || styles.Count < spans.Count) continue;
+            var callouts = spans.Where(IsCallout).ToList();
+            // Of code only the colours, in the font of the source.
+            bool code = spans.Any(s => s.Kind == "block");
+            var styles = spans.Where(s => code ? s.Kind.StartsWith("code-") : !IsCallout(s)).ToList();
+            Formula[] math = code ? [] : [.. liveMath.Where(m => m.Start >= start && m.End <= end)];
+            if (styles.Count == 0 && math.Length == 0) continue;
             if (Letter(end - 1).Bottom < page.Scroll) continue;
             if (Letter(start).Y > page.Scroll + Editor.ActualHeight) break;
             int Begin(Span span) => span.Kind == "task" ? liveActive.Start + MarkerStart(liveText, span.Start - liveActive.Start) : span.Start;
@@ -88,52 +96,86 @@ public sealed partial class Workspace
                 cuts.Add(Math.Clamp(Begin(span), start, end));
                 cuts.Add(Math.Clamp(span.End, start, end));
             }
+            var ground = Grounds(spans)[^1].Ground;
             int at = start;
             foreach (int next in cuts.Skip(1))
             {
                 var open = styles.Where(s => Begin(s) <= at && s.End >= next).ToList();
-                if (open.Count > 0 && --room > 0) DrawPiece(at, next, open, page, open.Any(s => Begin(s) <= to && s.End >= from && s.Kind is "link" or "tag" or "task")
-                    || at <= to && next >= from);
+                if (open.Count > 0 && --room > 0) DrawPiece(at, next, [.. open, .. callouts], page, ground,
+                    open.Any(s => Begin(s) <= to && s.End >= from && s.Kind is "link" or "tag" or "task" or "footnote" or "bullet")
+                    || at <= to && next >= from, from == to);
                 at = next;
             }
+            foreach (var formula in math)
+                if ((formula.Start > to || formula.End < from) && --room > 0) CoverFormula(formula, page, ground);
         }
     }
 
-    private void DrawPiece(int start, int end, List<Span> open, (Point Origin, double Scroll, double Aside) page, bool touched)
+    private void PutActive(Canvas area, FrameworkElement view, Rect place, LiveSheet page)
+    {
+        Canvas.SetLeft(view, page.Origin.X + place.X - page.Aside);
+        Canvas.SetTop(view, page.Origin.Y + place.Y - page.Scroll);
+        area.Children.Add(view);
+        activeViews.Add((view, place.Y));
+    }
+
+    // A formula stands over its source until the caret touches it. The words after it stay where
+    // their source is.
+    private void CoverFormula(Formula formula, LiveSheet page, Brush ground)
+    {
+        if (Rows(formula.Start, formula.End) is not [{ Place.Width: > 0 } row]) return;
+        if (FittingFormula(formula, row.Place.Width, page) is not var (drawn, scale, above)) return;
+        var picture = FormulaImage(drawn, scale);
+        (picture.HorizontalAlignment, picture.VerticalAlignment) = (HorizontalAlignment.Left, VerticalAlignment.Top);
+        picture.Margin = new(0, above - (drawn.Height - drawn.Depth) * scale, 0, 0);
+        AutomationProperties.SetAccessibilityView(picture, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        var box = new Grid { Width = row.Place.Width, Height = row.Place.Height, Background = ground, IsHitTestVisible = false };
+        box.Children.Add(picture);
+        PutActive(InlineStyles, box, row.Place, page);
+    }
+
+    private void DrawPiece(int start, int end, List<Span> open, LiveSheet page, Brush ground, bool touched, bool caret)
     {
         string text = liveText[(start - liveActive.Start)..(end - liveActive.Start)];
-        void Put(Canvas area, FrameworkElement view, Rect place)
+        void Put(Canvas area, FrameworkElement view, Rect place) => PutActive(area, view, place, page);
+        Border Over(Rect place, FrameworkElement view) => new()
         {
-            Canvas.SetLeft(view, page.Origin.X + place.X - page.Aside);
-            Canvas.SetTop(view, page.Origin.Y + place.Y - page.Scroll);
-            area.Children.Add(view);
-            activeViews.Add((view, place.Y));
-        }
+            Width = place.Width, Height = place.Height, Background = ground, IsHitTestVisible = false, Child = view
+        };
         if (open.FirstOrDefault(s => s.Kind == "task") is { } task)
         {
             if (touched || Rows(start, end).FirstOrDefault() is not { Place.Width: > 0 } row) return;
-            var box = new Grid { Width = row.Place.Width, Height = row.Place.Height, Background = Themed("CanvasBrush") };
+            var box = new Grid { Width = row.Place.Width, Height = row.Place.Height, Background = ground };
             box.Children.Add(Fitted(TaskMark(text), start, row.Place, 0));
             box.Children.Add(TaskHit(task.Start, row.Place.Height));
             Put(InlineStyles, box, row.Place);
             return;
         }
-        var look = Look.Of(open) with { Muted = false };
+        if (open.Any(s => s.Kind == "bullet"))
+        {
+            if (!touched && Rows(start, end) is [{ Place.Width: > 0 } mark])
+                Put(InlineStyles, Over(mark.Place, Fitted(new Run { Text = "•" }, start, mark.Place, 0)), mark.Place);
+            return;
+        }
+        // The number of a footnote has the size of its source here.
+        var look = Look.Of(open) with { Muted = false, Small = false };
         bool link = open.Any(s => s.Kind == "link");
         if (link || open.Any(s => s.Kind == "tag")) look = look with { Accent = true };
         if (look == default) return;
         Run Words(string part, Look style) => LiveRun(new(start, part, style, link, false), liveLinks);
-        if (!touched && (look.Accent || look.Italic || look.Code))
+        if (!touched && (look.Accent || look.Italic || look.Code || look.Tone != null))
         {
             foreach (var row in Rows(start, end))
             {
                 string part = text[(row.Start - start)..(row.End - start)];
-                Put(InlineStyles, new Border { Width = row.Place.Width, Height = row.Place.Height, Background = Themed("CanvasBrush"),
-                    IsHitTestVisible = false, Child = Fitted(Words(part, look), row.Start, row.Place, part.Length) }, row.Place);
+                Put(InlineStyles, Over(row.Place, Fitted(Words(part, look), row.Start, row.Place, part.Length)), row.Place);
             }
             return;
         }
         // The plain letters stand on these, so only what goes beyond them can be seen.
+        // Only the title of a callout has its colour also while the caret is in it: the same letters
+        // again above the plain ones, without a ground that would hide the caret.
+        bool title = caret && open.Any(s => s.Kind == "callout-title");
         if (look is not ({ Bold: true } or { Strike: true } or { Heading: > 0 }) && !link) return;
         var below = look with { Italic = false, Code = false, Accent = link };
         // Bold letters can be wider. Each word begins where its source does.
@@ -145,6 +187,7 @@ public sealed partial class Workspace
             {
                 string part = text[(row.Start - start)..(row.End - start)];
                 Put(ActiveStyles, Fitted(Words(part, below), row.Start, row.Place, part.Length), row.Place);
+                if (title) Put(InlineStyles, Fitted(Words(part, below with { Bold = false }), row.Start, row.Place, part.Length), row.Place);
             }
         }
     }
@@ -220,11 +263,7 @@ public sealed partial class Workspace
             following = false;
             if (closed || injecting || !ready || prefs.Mode != "live" || InlineStyles == null) return;
             try { FollowEdit(); }
-            catch (COMException)
-            {
-                ForgetActive();
-                InlineStyles.Children.Clear();
-            }
+            catch (COMException) { ClearLive(); }
         });
     }
     private void FollowEdit()
@@ -238,21 +277,28 @@ public sealed partial class Workspace
             var line = (DrawnLine)box.Tag;
             if (line.Start > last) line.Start += change;
             bool written = line.Start <= active.end && line.End >= active.start || line.End >= first && line.Start <= last;
-            if (written || Words(line.Start, line.End) != line.Text) { InlineStyles.Children.Remove(box); continue; }
+            var (from, count) = line.Seen;
+            if (written || !line.Text.AsSpan(from, count).SequenceEqual(Words(line.Start + from, line.Start + from + count)))
+            {
+                InlineStyles.Children.Remove(box);
+                continue;
+            }
             Editor.TextDocument.GetRange(line.Start, line.Start + 1).GetRect(OnPage, out var place, out _);
             line.Top = place.Y;
             Canvas.SetTop(box, page.Origin.Y + line.Top - page.Scroll);
         }
+        MoveFrames(liveActive.Start, last, change, page);
         if (active.start == liveActive.Start && !liveText.Contains('\n') && active.end - active.start <= 8000)
         {
             string now = Words(active.start, active.end);
             liveSpans = MoveSpans(liveSpans, active.start, liveText, now);
             var (start, end, next) = ChangedRange(liveText, now);
             liveLinks = [.. liveLinks.Select(l => l with { Start = MoveStart(l.Start), End = MoveStart(l.End) })];
+            liveMath = [.. liveMath.Select(m => m with { Start = MoveStart(m.Start), End = MoveStart(m.End) }).Where(m => m.End > m.Start)];
             liveText = now;
             int MoveStart(int at) => at - active.start is int inside && inside < end ? Math.Min(at, active.start + start) : at + next - end;
         }
-        else (liveText, liveSpans, liveLinks) = ("", [], []);
+        else (liveText, liveSpans, liveLinks, liveMath) = ("", [], [], []);
         (liveActive, liveLength) = (active, length);
         DrawActive();
     }
@@ -266,7 +312,7 @@ public sealed partial class Workspace
         int Finish(Span span)
         {
             int at = span.End - line;
-            if (at >= before.Length && (span.Kind == "quote" || span.Kind == "block" || span.Kind.StartsWith("heading"))) return span.End + after.Length - before.Length;
+            if (at >= before.Length && (span.Kind is "quote" or "block" || span.Kind.StartsWith("heading") || span.Kind.StartsWith("callout-"))) return span.End + after.Length - before.Length;
             return at <= start ? span.End : at >= end ? span.End + next - end : line + next;
         }
         return [.. spans.Select(s => s with { Start = Begin(s.Start), End = Finish(s) }).Where(s => s.End > s.Start)];
@@ -278,6 +324,7 @@ public sealed partial class Workspace
         var page = LivePage();
         foreach (var child in InlineStyles.Children)
             if (child is Grid { Tag: DrawnLine line }) Canvas.SetTop((Grid)child, page.Origin.Y + line.Top - page.Scroll);
+        foreach (var frame in liveFrames) Canvas.SetTop(frame.View, page.Origin.Y + frame.Top - page.Scroll);
         foreach (var (view, top) in activeViews) Canvas.SetTop(view, page.Origin.Y + top - page.Scroll);
     }
 }

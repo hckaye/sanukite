@@ -721,6 +721,10 @@ struct Panels: View {
                     Section(record.path ?? desk.note.path) {
                         if panel == .conflicts { Conflict(desk: desk, record: record) }
                         else if let text = record.text {
+                            if let until = record.until {
+                                Text(tr("Until {0}", Date(timeIntervalSince1970: until).formatted(date: .abbreviated, time: .shortened)))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             Text(text).textSelection(.enabled)
                             // Only a draft carries its path. The history of a note is kept.
                             Button(tr("Restore as New Note")) {
@@ -728,6 +732,9 @@ struct Panels: View {
                             }
                         }
                     }
+                }
+                if panel == .history && desk.olderThan != nil {
+                    Button(tr("Load Older Versions")) { desk.olderHistory() }
                 }
             }
         case .ads:

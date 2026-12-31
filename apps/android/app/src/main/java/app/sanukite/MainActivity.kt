@@ -864,6 +864,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     Header(if (conflict) tr("Sync conflicts") else tr("Drafts and versions"))
     if (!conflict && d.hasSyncHistory) Item(tr("Sanukite Sync history")) { d.panel = Panel.SYNC_HISTORY }
     if (d.records.isEmpty()) Text(tr("No versions"))
+    val dates = remember(Messages.language) {
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, Messages.locale)
+    }
     for (record in d.records) {
         val id = record.getString("id")
         Text(record.optString("path", d.note.path))
@@ -904,9 +907,14 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
             }
         } else {
             val text = record.getString("text")
+            if (record.optLong("until") > 0) Text(tr("Until {0}", dates.format(java.util.Date(record.getLong("until") * 1000))),
+                style = MaterialTheme.typography.bodySmall)
             Compare(tr("Saved text"), text)
             // Only a draft carries its path. A restored draft is discarded, history is kept.
             TextButton({ d.copyRecovery(text, id.takeIf { record.has("path") }) }) { Text(tr("Restore as a new note")) }
         }
+    }
+    if (!conflict) d.olderThan?.let { last ->
+        TextButton({ d.recoveries(last) }) { Text(tr("Load earlier versions")) }
     }
 }

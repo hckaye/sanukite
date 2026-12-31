@@ -747,61 +747,90 @@ impl Ui {
 
     pub async fn recovery(&self) -> Result<()> {
         let page = self.page.borrow().clone();
-        let mut options = Vec::new();
-        for kind in ["drafts", "history"] {
-            let data = self.call(kind, json!({"path":page.path})).await?;
-            for d in data.as_array().unwrap() {
-                options.push((kind, d.clone()));
+        let drafts = self.call("drafts", json!({})).await?;
+        let drafts = drafts.as_array().unwrap();
+        let mut before = None;
+        let (kind, value) = loop {
+            let (mut options, more) = self.earlier(&page.path, before.as_ref()).await?;
+            // Drafts and the synced versions belong to the first page.
+            if before.is_none() {
+                options.splice(0..0, drafts.iter().map(|d| ("drafts", d.clone())));
             }
-        }
-        let mut titles: Vec<String> = options
-            .iter()
-            .map(|(k, d)| {
-                format!(
-                    "{}   {}   {:.32}",
-                    if *k == "drafts" {
-                        t("Drafts")
-                    } else {
-                        t("History")
-                    },
-                    d["path"].as_str().unwrap_or(&page.path),
-                    d["text"].as_str().unwrap().replace('\n', " ")
-                )
-            })
-            .collect();
-        if self.config.borrow().peer.as_deref() == Some(managed::OFFICIAL) && !page.path.is_empty()
-        {
-            titles.push(tr!("Sanukite Sync · Version history for {0}", page.path));
-        }
-        if let Some(i) = self.pick(t("Drafts and history"), titles).await {
-            let (kind, value) = if i == options.len() {
-                let Some(revision) = self.managed_revision(&page.path).await? else {
-                    return Ok(());
-                };
-                ("official", revision)
-            } else {
-                options.swap_remove(i)
-            };
-            let body = viewer(t("Content"), value["text"].as_str().unwrap(), false);
-            if self
-                .ask(t("Create a separate note"), &body, t("Restore"), "")
-                .await
-                == gtk::ResponseType::Accept
-            {
-                let saved = self
-                    .call(
-                        "save",
-                        json!({"path":Page::blank().path,"version":"","text":value["text"]}),
+            let mut titles: Vec<String> = options
+                .iter()
+                .map(|(k, d)| {
+                    format!(
+                        "{}   {}   {:.32}",
+                        if *k == "drafts" {
+                            t("Drafts")
+                        } else {
+                            t("History")
+                        },
+                        d["path"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| until(d))
+                            .unwrap_or_else(|| page.path.clone()),
+                        d["text"].as_str().unwrap().replace('\n', " ")
                     )
-                    .await?;
-                if kind == "drafts" {
-                    self.call("discard", json!({"id":value["id"]})).await?;
-                }
-                self.load(serde_json::from_value(saved)?, 0);
-                self.spawn(|ui| async move { ui.refresh().await });
+                })
+                .collect();
+            if more {
+                titles.push(t("Show older versions").into());
             }
+            let synced = before.is_none()
+                && self.config.borrow().peer.as_deref() == Some(managed::OFFICIAL)
+                && !page.path.is_empty();
+            if synced {
+                titles.push(tr!("Sanukite Sync · Version history for {0}", page.path));
+            }
+            let Some(i) = self.pick(t("Drafts and history"), titles).await else {
+                return Ok(());
+            };
+            if i < options.len() {
+                break options.swap_remove(i);
+            }
+            if more && i == options.len() {
+                before = options.last().map(|(_, d)| d["id"].clone());
+                continue;
+            }
+            let Some(revision) = self.managed_revision(&page.path).await? else {
+                return Ok(());
+            };
+            break ("official", revision);
+        };
+        let body = viewer(t("Content"), value["text"].as_str().unwrap(), false);
+        if self
+            .ask(t("Create a separate note"), &body, t("Restore"), "")
+            .await
+            == gtk::ResponseType::Accept
+        {
+            let saved = self
+                .call(
+                    "save",
+                    json!({"path":Page::blank().path,"version":"","text":value["text"]}),
+                )
+                .await?;
+            if kind == "drafts" {
+                self.call("discard", json!({"id":value["id"]})).await?;
+            }
+            self.load(serde_json::from_value(saved)?, 0);
+            self.spawn(|ui| async move { ui.refresh().await });
         }
         Ok(())
+    }
+    /// One page of the versions kept on this device, and whether an older page can follow.
+    pub async fn earlier(
+        &self,
+        path: &str,
+        before: Option<&Value>,
+    ) -> Result<(Vec<(&'static str, Value)>, bool)> {
+        let data = self
+            .call("history", json!({"path":path,"before":before}))
+            .await?;
+        let page = data.as_array().unwrap();
+        let more = page.len() == 100;
+        Ok((page.iter().map(|d| ("history", d.clone())).collect(), more))
     }
     async fn extensions(&self) -> Result<()> {
         let plugins = self.config.borrow().extensions.clone();
@@ -973,6 +1002,12 @@ pub(crate) fn message(text: &str) -> gtk::Label {
         .max_width_chars(62)
         .build()
 }
+/// When a version of the history was replaced. Versions of earlier releases have no time.
+pub fn until(version: &Value) -> Option<String> {
+    let time = glib::DateTime::from_unix_local(version["until"].as_i64()?).ok()?;
+    Some(tr!("Until {0}", time.format("%Y-%m-%d %H:%M").ok()?))
+}
+
 pub(crate) fn viewer(name: &str, text: &str, edit: bool) -> gtk::ScrolledWindow {
     let v = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)

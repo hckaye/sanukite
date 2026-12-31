@@ -36,6 +36,8 @@ struct Version: Decodable, Identifiable {
     let path, version: String?
     let text, local, remote: String?
     let choices: [String]?
+    /// When a version of the history was replaced. Versions of earlier releases have no time.
+    let until: Double?
 }
 struct Proposal: Decodable, Identifiable {
     let id: String

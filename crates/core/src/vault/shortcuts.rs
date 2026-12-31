@@ -21,6 +21,9 @@ impl Vault {
                  COMMIT;",
             )?;
         }
+        if db.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 4 {
+            db.execute_batch(include_str!("typing.sql"))?;
+        }
         Ok(())
     }
 

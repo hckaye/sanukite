@@ -200,6 +200,7 @@ private struct VaultSnapshot {
     var sourceVault: Core?
     private var quickLookScope: URL?
     @Published var records: [Version] = []
+    @Published private(set) var olderThan: String?
     @Published var proposal: Proposal?
     @Published private(set) var commandList: CommandList?
     @Published var lastApproval: String?
@@ -1305,7 +1306,20 @@ private struct VaultSnapshot {
             let history = try await current.get([Version].self, "history", ["path": file])
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
             self.records = drafts + history
+            self.olderThan = history.count == 100 ? history.last?.id : nil
             self.panel = .history
+        }
+    }
+    /// The core hands over 100 versions at a time, the latest first.
+    func olderHistory() {
+        guard let before = olderThan else { return }
+        olderThan = nil
+        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
+        perform {
+            let page = try await current.get([Version].self, "history", ["path": file, "before": before])
+            guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
+            self.records += page
+            self.olderThan = page.count == 100 ? page.last?.id : nil
         }
     }
     func restoreMissing(_ preview: Note) {

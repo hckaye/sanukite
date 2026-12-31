@@ -223,7 +223,16 @@ impl<'a> Layout<'a> {
             }
             Tag::MetadataBlock(_) => {
                 self.span("block", range.start, self.trimmed_end(range));
+                self.span("properties", range.start, self.trimmed_end(range));
                 self.fences(range);
+                let mut at = range.start;
+                for line in self.text[range.clone()].split_inclusive('\n') {
+                    let name = line.find(':').unwrap_or(0);
+                    if !line.starts_with([' ', '\t', '-', '#']) {
+                        self.span("property", at, at + name);
+                    }
+                    at += line.len();
+                }
             }
             Tag::FootnoteDefinition(name) => {
                 let end = range.start + name.len() + "[^]:".len();

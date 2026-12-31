@@ -218,6 +218,17 @@ fn a_heading_has_a_plain_title_and_a_link_in_a_table_its_target() {
 }
 
 #[test]
+fn properties_have_names() {
+    let text = "---\ntags: [海]\ndate: 2026-01-01T09:00\nlist:\n  - a: b\n# c: d\n---\n本文: x\n";
+    assert_eq!(spans(text, "property"), ["tags", "date", "list"]);
+    assert_eq!(spans(text, "properties").len(), 1);
+    assert_eq!(
+        read(text),
+        "\ntags: [海]\ndate: 2026-01-01T09:00\nlist:\n  - a: b\n# c: d\n\n本文: x\n"
+    );
+}
+
+#[test]
 fn a_footnote_is_not_a_link_to_a_note() {
     let text = "本文[^1]と[^無い]\n\n[^1]: 脚注\n";
     let doc = parse(text);

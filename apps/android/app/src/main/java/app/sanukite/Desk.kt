@@ -1144,6 +1144,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(!external)
         io { it.run("deleteFolder", "path" to path) }
         if (note.version.isEmpty() && note.path.startsWith("$path/")) show(untitled(), keepPanel = true)
+        inform(tr("Deleted {0}.", path), tr("Undo")) { createFolder(path) }
         refreshLibrary(index = false)
     }
     fun bookmarkAction(path: String) = if (path in bookmarks) tr("Remove bookmark") else tr("Add bookmark")
@@ -1239,7 +1240,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         refreshLibrary(index = false)
         if (linked) sync()
     }
-    fun rename(path: String, origin: String = note.path, folder: Boolean = false) = transition {
+    fun rename(path: String, origin: String = note.path, folder: Boolean = false,
+               undoable: Boolean = true): Unit = transition {
         val from = if (folder) origin else settled(origin)
         check(!external) { tr("Rename the file in the original folder, then import it again.") }
         val to = if (folder) path else notePath(path)
@@ -1286,17 +1288,43 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             reviewDone = emptySet()
             panel = Panel.REVIEW
         }
+        if (undoable && base?.version?.isEmpty() != true) inform(when (val parent = Entry(to).parent) {
+            Entry(from).parent -> tr("Renamed to {0}.", Entry(to, folder).title)
+            "" -> tr("Moved to the top of the vault.")
+            else -> tr("Moved to {0}.", parent)
+        }, tr("Undo")) {
+            // The changes to links that wait for approval belong to the new name.
+            if (panel == Panel.REVIEW) closePanel()
+            rename(from, to, folder, undoable = false)
+        }
         if (skipped > 0) problem = tr("Links couldn’t be updated in {0} files.", skipped)
     }
     fun trash(target: String = note.path) = transition {
         val path = settled(target)
         check(!external) { tr("Delete the file in the original folder.") }
-        val base = if (note.path == path) note else read(path)
-        if (base.version.isNotEmpty()) io { it.run("delete", "path" to base.path, "version" to base.version) }
-        if (note.path == path) closeDeleted(keepPanel = panel == Panel.NOTES)
-        else {
-            forgetDeleted(path)
+        val open = note.path == path
+        val base = if (open) note else read(path)
+        val marked = path in bookmarks
+        if (base.version.isNotEmpty()) {
+            io { it.run("delete", "path" to base.path, "version" to base.version) }
+            inform(tr("Deleted {0}.", Entry(path).title), tr("Undo")) { undelete(base, open, marked) }
         }
+        if (open) closeDeleted(keepPanel = panel == Panel.NOTES) else forgetDeleted(path)
+        refreshLibrary(index = false)
+        if (linked) sync()
+    }
+    /** Brings a note back as it was: its text and history, its bookmark, and on the screen when it was there. */
+    private fun undelete(gone: Note, open: Boolean, marked: Boolean) = transition {
+        val back = io {
+            val saved = it.obj("restoreMissing", "path" to gone.path, "version" to gone.version).note()
+            if (marked) it.run("setBookmark", "path" to gone.path, "enabled" to true)
+            saved
+        }
+        if (open) {
+            rememberVisit()
+            show(back, keepPanel = panel == Panel.NOTES)
+        }
+        reveal(back.path)
         refreshLibrary(index = false)
         if (linked) sync()
     }

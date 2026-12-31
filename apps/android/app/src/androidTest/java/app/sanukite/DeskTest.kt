@@ -185,6 +185,45 @@ class DeskTest {
         }
     }
 
+    @Test fun deletingMovingAndRenamingCanBeTakenBack() {
+        val folder = "取消-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            action { desk.createFolder(folder) }
+            File(files, "$folder/朝.md").writeText("# 朝\n")
+            action { desk.go("$folder/朝.md") }
+            onMain { desk.toggleBookmark("$folder/朝.md") }
+            until("the bookmark") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            action { desk.rename("$folder/昼") }
+            assertTrue(File(files, "$folder/昼.md").isFile)
+            undo()
+            assertEquals("$folder/朝.md", onMain { desk.note.path })
+            assertTrue(File(files, "$folder/朝.md").isFile && !File(files, "$folder/昼.md").exists())
+            assertEquals("Taking back offers nothing more", null, onMain { desk.news })
+            action { desk.rename("朝-$folder") }
+            undo()
+            assertEquals("$folder/朝.md", onMain { desk.note.path })
+            action { desk.trash() }
+            assertTrue(!File(files, "$folder/朝.md").exists())
+            undo()
+            assertEquals("$folder/朝.md", onMain { desk.note.path })
+            assertEquals("# 朝\n", File(files, "$folder/朝.md").readText())
+            until("the bookmark again") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            action { desk.trash() }
+            action { desk.deleteFolder(folder) }
+            assertTrue(!File(files, folder).exists())
+            undo()
+            assertTrue(File(files, folder).isDirectory)
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
     @Test fun openTabsAndPinsSurviveARestart() {
         val first = "固定-" + UUID.randomUUID() + ".md"
         val second = "作業-" + UUID.randomUUID() + ".md"

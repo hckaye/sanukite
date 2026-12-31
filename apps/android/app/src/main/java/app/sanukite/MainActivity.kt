@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
                         reportFullyDrawn()
                         store.restore()
                         desk.sync()
+                        desk.lookAtFolder()
                     }
                 }
                 LaunchedEffect(desk.ready, desk.preferences.theme) {
@@ -157,7 +158,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         foreground = true
-        if (desk.ready) { store.restore(); desk.sync(); desk.checkSource() }
+        if (desk.ready) { store.restore(); desk.sync(); desk.lookAtFolder(); desk.checkSource() }
     }
     override fun onPause() {
         foreground = false

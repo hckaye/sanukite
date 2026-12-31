@@ -39,9 +39,12 @@ class Folders(private val context: Context) {
             throw SecurityException()
         return tree
     }
+    /** How the files of the folder looked when they were last read, by path. */
+    private fun stamps(name: String) = context.getSharedPreferences("stamps-$name", Context.MODE_PRIVATE)
     fun detach(name: String) {
         check(trees.edit().remove("folder/$name").commit())
         baseline(name).edit().clear().apply()
+        stamps(name).edit().clear().apply()
     }
     private fun flags(doc: DocumentFile): Int {
         val column = DocumentsContract.Document.COLUMN_FLAGS
@@ -82,7 +85,8 @@ class Folders(private val context: Context) {
         remember(uri, live = true)
         check(trees.edit().putString("folder/$name", uri.toString()).commit())
     }
-    private data class Remote(val uri: Uri, val path: String, val length: Long, val directory: Boolean)
+    class Remote internal constructor(internal val uri: Uri, val path: String, internal val length: Long,
+                                      internal val directory: Boolean, internal val stamp: String?)
 
     private fun children(folder: Uri, columns: Array<String>, visit: (android.database.Cursor) -> Unit) {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(folder))
@@ -111,7 +115,7 @@ class Folders(private val context: Context) {
         val files = mutableListOf<Remote>()
         val seen = mutableSetOf<String>()
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
+            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
         fun visit(id: String, parent: String, depth: Int) {
             check(depth <= 64 && seen.add(id)) { tr("Check the folder structure.") }
             val directories = mutableListOf<Pair<String, String>>()
@@ -124,8 +128,9 @@ class Folders(private val context: Context) {
                 val child = checkNotNull(cursor.getString(0))
                 val directory = checkNotNull(cursor.getString(2)) == Document.MIME_TYPE_DIR
                 val path = parent + name
-                files += Remote(DocumentsContract.buildDocumentUriUsingTree(tree, child), path,
-                    if (cursor.isNull(3)) -1 else cursor.getLong(3), directory)
+                val length = if (cursor.isNull(3)) -1 else cursor.getLong(3)
+                files += Remote(DocumentsContract.buildDocumentUriUsingTree(tree, child), path, length, directory,
+                    folderStamp(length, if (cursor.isNull(4)) 0 else cursor.getLong(4)))
                 if (directory) directories += child to "$path/"
             }
             for ((child, path) in directories) visit(child, path, depth + 1)
@@ -162,6 +167,7 @@ class Folders(private val context: Context) {
         val files = inventory(uri)
         importVault(target) { stage ->
             val versions = if (live) baseline(name).edit().clear() else null
+            val seen = if (live) stamps(name).edit().clear() else null
             for (file in files) {
                 val dest = File(stage, file.path)
                 check(dest.canonicalFile == dest.absoluteFile && !dest.exists())
@@ -171,12 +177,14 @@ class Folders(private val context: Context) {
                     val hex = verifiedCopy(file.length, { checkNotNull(resolver.openInputStream(file.uri)) },
                         dest::outputStream, dest::inputStream)
                     versions?.putString(file.path, "$hex|$hex")
+                    seen?.putString(file.path, file.stamp)
                 }
             }
             remember(uri, live)
             val prefs = trees.edit().putString("last", uri.toString()).putString("title/$name", title)
             if (versions != null) {
                 check(versions.commit())
+                seen?.apply()
                 prefs.putString("folder/$name", uri.toString())
             }
             check(prefs.commit())
@@ -228,6 +236,46 @@ class Folders(private val context: Context) {
         remember(bridge, path, localHash, remoteHash)
     }
 
+    private fun local(bridge: Bridge, path: String): File {
+        val file = File(bridge.vault, path)
+        check(file.canonicalFile == file.absoluteFile && file.toPath().startsWith(bridge.vault.toPath()))
+        return file
+    }
+    /** What looks new or changed in the folder. Every folder in it is asked once, and no file is read. */
+    fun outside(bridge: Bridge): List<Remote> {
+        val tree = linkedTree(bridge.name)
+        selected(tree)
+        val types = bridge.list("attachmentTypes").strings().toSet()
+        val versions = baseline(bridge.name)
+        val seen = stamps(bridge.name)
+        val found = inventory(tree).filter { !it.directory && managedPath(it.path, types) &&
+            worthReading(versions.contains(it.path), seen.getString(it.path, null), it.stamp) }
+        if (found.all { versions.contains(it.path) }) return found
+        // A name that differs from one here only by case waits for the full comparison, which says so.
+        val names = bridge.list("list", "includeAttachments" to true).strings().associateBy { it.lowercase() }
+        return found.filter { (names[it.path.lowercase()] ?: it.path) == it.path }
+    }
+    /** Takes over a file that another program added or changed. One that is missing on either side stays as it is. */
+    suspend fun take(bridge: Bridge, file: Remote, skip: suspend (String) -> Boolean): FolderChange {
+        linkedTree(bridge.name)
+        val path = file.path
+        val here = local(bridge, path).let { if (it.exists()) digest(it) else null }
+        val there = digest(file.uri, file.length)
+        val last = baseline(bridge.name).getString(path, null)
+        val change = folderChange(last, here, there)
+        when (change) {
+            FolderChange.CONFLICT -> return change
+            FolderChange.PULL -> {
+                if (path.endsWith(".md", true) && skip(path)) return FolderChange.SAME
+                pull(bridge, path, here.orEmpty(), file.uri, file.length, there)
+            }
+            FolderChange.SAME -> if (here == there && last != "$here|$there") remember(bridge, path, there, there)
+            FolderChange.PUSH, FolderChange.MISSING -> Unit
+        }
+        stamps(bridge.name).edit().putString(path, file.stamp).apply()
+        return change
+    }
+
     /** A user-initiated scan. Missing entries are never interpreted as deletions. */
     suspend fun scan(bridge: Bridge, skip: suspend (String) -> Boolean): List<FolderIssue> {
         val tree = linkedTree(bridge.name)
@@ -238,13 +286,12 @@ class Folders(private val context: Context) {
         paths += remote.keys
         check(paths.map { it.lowercase() }.toSet().size == paths.size) { tr("File names differ only by case.") }
         val versions = baseline(bridge.name)
+        val seen = stamps(bridge.name).edit()
         val issues = mutableListOf<FolderIssue>()
         for (path in paths) {
             currentCoroutineContext().ensureActive()
             try {
-                val file = File(bridge.vault, path)
-                check(file.canonicalFile == file.absoluteFile && file.toPath().startsWith(bridge.vault.toPath()))
-                val here = if (file.exists()) digest(file) else null
+                val here = local(bridge, path).let { if (it.exists()) digest(it) else null }
                 val entry = remote[path]
                 val there = entry?.let { digest(it.uri, it.length) }
                 val last = versions.getString(path, null)
@@ -252,6 +299,7 @@ class Folders(private val context: Context) {
                 when {
                     change == FolderChange.SAME -> {
                         if (here == there && last != "$here|$there") remember(bridge, path, checkNotNull(here), checkNotNull(there))
+                        seen.putString(path, entry?.stamp)
                     }
                     change == FolderChange.CONFLICT -> issues += FolderIssue(path, true)
                     change == FolderChange.MISSING -> {
@@ -262,6 +310,7 @@ class Folders(private val context: Context) {
                     change == FolderChange.PULL -> {
                         checkNotNull(entry)
                         pull(bridge, path, here.orEmpty(), entry.uri, entry.length, checkNotNull(there))
+                        seen.putString(path, entry.stamp)
                     }
                     else -> reconcile(bridge, path, skip = skip)
                 }
@@ -271,6 +320,7 @@ class Folders(private val context: Context) {
             catch (_: FolderConflict) { issues += FolderIssue(path, true) }
             catch (_: Exception) { issues += FolderIssue(path, false) }
         }
+        seen.apply()
         return issues
     }
 

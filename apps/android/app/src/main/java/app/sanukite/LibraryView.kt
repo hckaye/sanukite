@@ -436,7 +436,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                 val collapse = d.collapsedFolders.isEmpty()
                 DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
                     onClick = { expanded = false; d.collapseAll(collapse) })
-                DropdownMenuItem(text = { Text(tr("Refresh")) }, onClick = { expanded = false; d.refreshLibrary() })
+                DropdownMenuItem(text = { Text(tr("Refresh")) }, onClick = { expanded = false; d.refreshFiles() })
                 DropdownMenuItem(text = { Text(tr("HTML apps and source")) }, onClick = { expanded = false; d.listSources() })
             }
         }
@@ -475,7 +475,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     }, submit = { if (d.query.isNotBlank() || selected >= 0) accept = d.query to d.searchPage },
         escape = d::closePanel, chosen = rows.getOrNull(selected)?.let { it.title + "\n" + it.parent }.orEmpty().trim()) {
             if (d.query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { d.search("") }
-            else IconButton({ d.refreshLibrary() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
+            else IconButton({ d.refreshFiles() }, enabled = !d.indexing) { Icon(Icons.Default.Refresh, tr("Refresh")) }
     }
     Waiting(d.indexing || d.searchLoading)
     if (searching) {

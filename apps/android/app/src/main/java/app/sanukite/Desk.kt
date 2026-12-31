@@ -148,6 +148,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var syncing: Job? = null
     private var exporting = false
     private var scanning: Job? = null
+    private var looking: Job? = null
     private var syncAgain = false
     private val edit = EditBuffer()
     val revision get() = edit.revision
@@ -2099,7 +2100,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (create) vaultNameProblem(name)?.let { error(it) }
         switch(Bridge(app, name))
     }
-    private fun switch(next: Bridge, first: String? = null) {
+    private suspend fun switch(next: Bridge, first: String? = null) {
+        looking?.cancelAndJoin()
         check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         if (ready) { persist(); saveTabs() }
         agent.leave()
@@ -2180,6 +2182,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         switch(next.first, next.second)
     }
     fun detachTree() = transition {
+        looking?.cancelAndJoin()
         check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         io { folders.detach(it.name) }
         external = false
@@ -2218,11 +2221,58 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    /** Finds what other programs added to an opened folder or changed there. Only files whose size or time is another than
+     *  before are read. [asked] when the person wants to know, who then also learns why it did not work. */
+    fun lookAtFolder(asked: Boolean = false) {
+        if (!external || scanningFolder || looking?.isActive == true) return
+        val selected = vault
+        var taken = 0
+        looking = task {
+            try {
+                for (file in io { folders.outside(it) }) {
+                    // A note that is being saved comes in between.
+                    val issue = folderLock.withLock {
+                        if (selected !== vault || !external) return@task
+                        try {
+                            when (io { folders.take(it, file, ::editing) }) {
+                                FolderChange.PULL -> { taken++; null }
+                                FolderChange.CONFLICT -> FolderIssue(file.path, true)
+                                else -> null
+                            }
+                        } catch (error: FolderSizeException) { FolderIssue(file.path, false, error.message) }
+                        catch (error: Exception) {
+                            if (error is CancellationException || error is SecurityException) throw error
+                            // The next look tries this file again.
+                            null
+                        }
+                    }
+                    if (issue != null) {
+                        folderIssues = folderIssues.filterNot { it.path == issue.path } + issue
+                        connection = "Needs attention"
+                    }
+                }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) {
+                if (e is SecurityException) connection = "Reconnect folder"
+                if (asked) problem = if (e is SecurityException) tr("Select the same folder again.") else e.forDisplay("Check the destination.")
+            } finally {
+                if (selected === vault && taken > 0) {
+                    refreshLibrary(index = false)
+                    if (!dirty && note.version.isNotEmpty()) refreshCurrent(note.path)
+                }
+            }
+        }
+    }
+    /** The command of the list. */
+    fun refreshFiles() {
+        lookAtFolder(asked = true)
+        refreshLibrary()
+    }
     private fun refreshCurrent(path: String) = task {
         val rev = revision
         val latest = read(path)
         if (!dirty && revision == rev && path == note.path && latest.version != note.version)
-            show(latest, current, keepPanel = panel == Panel.SYNC)
+            show(latest, current, keepPanel = panel == Panel.SYNC || panel == Panel.NOTES)
     }
     fun keepBoth(path: String) = transition {
         check(external && !scanningFolder)

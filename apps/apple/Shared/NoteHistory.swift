@@ -15,7 +15,7 @@ struct Differences: View {
                         let row = compare.rows[index]
                         Text(verbatim: mark(row.kind) + row.text)
                             .font(row.kind == "gap" ? .footnote : .body)
-                            .foregroundStyle(row.kind == "gap" ? .secondary : .primary)
+                            .foregroundStyle(row.kind == "gap" ? Color.muted : Color.primary)
                             .textSelection(.enabled)
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -115,13 +115,13 @@ struct NoteHistory: View {
                 Button(tr("History on Sanukite Sync…")) { desk.panel = .syncHistory }
             }
             if desk.records.isEmpty {
-                Text(tr("No earlier versions yet. They are kept as you write.")).foregroundStyle(.secondary)
+                Text(tr("No earlier versions yet. They are kept as you write.")).foregroundStyle(.muted)
             }
             ForEach(desk.records) { record in
                 Button { chosen = record } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: record.title)
-                        Text(verbatim: record.beginning).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        Text(verbatim: record.beginning).font(.callout).foregroundStyle(.muted).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
@@ -183,10 +183,9 @@ struct NoteHistory: View {
 
     @ViewBuilder private func actions(_ record: Version, _ text: String) -> some View {
         Button(tr("Save as Another Note")) { desk.recover(text, draft: record.isDraft ? record.id : nil) }
-        Button(tr("Return to This Version")) {
+        MainButton(tr("Return to This Version")) {
             if let now { desk.returnTo(record, instead: now) }
         }
-        .buttonStyle(.borderedProminent)
         .disabled(now == nil || now?.text == text)
     }
 }

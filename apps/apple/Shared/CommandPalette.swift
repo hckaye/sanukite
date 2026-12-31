@@ -173,7 +173,7 @@ struct CommandPalette: View {
                     if filter.isEmpty {
                         sections(all)
                     } else if results.isEmpty {
-                        Text(tr("No results")).foregroundStyle(.secondary)
+                        Text(tr("No results")).foregroundStyle(.muted)
                     } else {
                         ForEach(results) { item in
                             Button(action: item.perform) {
@@ -181,7 +181,7 @@ struct CommandPalette: View {
                                     Text(verbatim: item.title)
                                     Spacer()
                                     #if os(macOS)
-                                    if let keys = Shortcuts.keys(for: item.id) { Text(verbatim: keys).foregroundStyle(.secondary) }
+                                    if let keys = Shortcuts.keys(for: item.id) { Text(verbatim: keys).foregroundStyle(.muted) }
                                     #endif
                                     if item.id == selection {
                                         Image(systemName: "return").foregroundStyle(.tint).accessibilityHidden(true)
@@ -192,7 +192,7 @@ struct CommandPalette: View {
                             .buttonStyle(.plain)
                             .disabled(!item.enabled)
                             .accessibilityAddTraits(item.id == selection ? .isSelected : [])
-                            .listRowBackground(item.id == selection ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .listRowBackground(item.id == selection ? Color.jade.opacity(0.18) : Color.clear)
                         }
                     }
                 }

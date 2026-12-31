@@ -87,7 +87,7 @@ struct VaultList: View {
                         Image(systemName: "checkmark").opacity(open ? 1 : 0)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: choice.name).lineLimit(1).truncationMode(.middle)
-                            Text(verbatim: choice.place).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim: choice.place).font(.caption).foregroundStyle(.muted)
                                 .lineLimit(1).truncationMode(.middle)
                         }
                     }
@@ -118,7 +118,7 @@ struct EmptyVault: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(tr("This vault has no notes yet. Start writing, or open a folder that has some."))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.muted)
             Button(tr("New Note")) { desk.go() }
             Button(tr("Open Another Folder…")) { desk.present(.vault) }
             if !desk.core.external && !desk.core.isScratch && !desk.linked {

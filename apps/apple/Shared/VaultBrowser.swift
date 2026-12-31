@@ -86,7 +86,7 @@ struct Library: View {
                 }
                 Image(systemName: entry.symbol)
                     .frame(width: 18)
-                    .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(active ? Color.jade : Color.muted)
                 Text(verbatim: entry.title).lineLimit(1).truncationMode(.middle)
             }
             .padding(.leading, CGFloat(entry.depth) * 14)
@@ -98,7 +98,7 @@ struct Library: View {
         .accessibilityLabel(Text(verbatim: entry.name))
         .accessibilityValue(entry.kind == .folder ? (closed ? tr("Collapsed") : tr("Expanded")) : "")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .listRowBackground(active ? Color.accentColor.opacity(0.12) : Color.clear)
+        .listRowBackground(active ? Color.jade.opacity(0.12) : Color.clear)
     }
 
     @ViewBuilder private var rootActions: some View {
@@ -182,8 +182,8 @@ struct Library: View {
                     SearchHitLabel(hit: hit)
                 }
                 .buttonStyle(.plain)
-                .listRowBackground(result == hit.path ? Color.accentColor.opacity(0.2) :
-                                    desk.note.path == hit.path ? Color.teal.opacity(0.1) : Color.clear)
+                .listRowBackground(result == hit.path ? Color.jade.opacity(0.2) :
+                                    desk.note.path == hit.path ? Color.jade.opacity(0.1) : Color.clear)
                 .contextMenu { actions(entry, fromSearch: true) }
                 .vaultDrag(entry, in: desk)
             }
@@ -258,7 +258,7 @@ struct NotePicker: View {
             if loading { ProgressView() }
             else if files.isEmpty {
                 Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one in the menu of a note.")) : tr("No results"))
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+                    .foregroundStyle(.muted).multilineTextAlignment(.center).padding()
             }
         }
         .searchable(text: $query, prompt: Text(tr("Search Notes")))

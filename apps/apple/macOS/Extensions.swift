@@ -31,7 +31,7 @@ struct Extensions: View {
         Section(tr("Community Plugins")) {
             ForEach(plugins) { plugin in
                 Text(verbatim: plugin.id + "  " + plugin.version).font(.headline)
-                Text(plugin.access).font(.footnote).foregroundStyle(.secondary)
+                Text(plugin.access).font(.footnote).foregroundStyle(.muted)
                 ForEach(plugin.commands) { action in
                     Button {
                         if current { desk.command(plugin: plugin.id, action: action.id) }

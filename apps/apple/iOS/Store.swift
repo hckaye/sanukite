@@ -95,7 +95,7 @@ struct Advertising: View {
                         .disabled(!store.confirmed || store.purchasing)
                 } else { Text(tr("Purchases unavailable.")) }
                 Button(tr("Restore Purchases")) { Task { await store.restore() } }
-                if !store.message.isEmpty { Text(store.message).foregroundStyle(.secondary) }
+                if !store.message.isEmpty { Text(store.message).foregroundStyle(.muted) }
             }
         }
     }

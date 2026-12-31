@@ -545,6 +545,27 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(QuickEntry(url: page))
     }
 
+    func testTheSharedColoursAreReadableOnBothPages() {
+        func light(_ colour: UIColor, _ style: UIUserInterfaceStyle) -> CGFloat {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            colour.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).getRed(&red, green: &green, blue: &blue, alpha: nil)
+            let linear = [red, green, blue].map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        func contrast(_ one: UIColor, _ other: UIColor, _ style: UIUserInterfaceStyle) -> CGFloat {
+            let found = [light(one, style), light(other, style)].sorted()
+            return (found[1] + 0.05) / (found[0] + 0.05)
+        }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for page in [UIColor.systemBackground, .secondarySystemBackground] {
+                for text in [Look.jade, Look.muted, Look.danger, Look.warning] {
+                    XCTAssertGreaterThanOrEqual(contrast(text, page, style), 4.5)
+                }
+            }
+            XCTAssertGreaterThanOrEqual(contrast(Look.ink, Look.fill, style), 4.5)
+        }
+    }
+
     @MainActor
     func testReadingViewColoursCode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

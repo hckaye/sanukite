@@ -20,6 +20,7 @@ struct SanukiteApp: App {
                 .environmentObject(preferences)
                 .environment(\.locale, preferences.locale)
                 .preferredColorScheme(preferences.theme.scheme)
+                .tint(Color.jade)
                 #if os(macOS)
                 .frame(minWidth: 760, minHeight: 480)
                 #endif
@@ -31,6 +32,7 @@ struct SanukiteApp: App {
                 .environmentObject(preferences)
                 .environment(\.locale, preferences.locale)
                 .preferredColorScheme(preferences.theme.scheme)
+                .tint(Color.jade)
                 .frame(width: 490, height: 570)
         }
         #endif
@@ -243,7 +245,7 @@ struct Workspace: View {
                     VStack(alignment: .leading) {
                         Button { desk.present(.vault) } label: {
                             HStack {
-                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.teal)
+                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.jade)
                                 Text(desk.core.name).font(.headline).lineLimit(1)
                                 Image(systemName: "chevron.down").font(.caption)
                             }
@@ -261,7 +263,6 @@ struct Workspace: View {
                 }
             }
         }
-        .tint(.teal)
         #if os(macOS)
         .onAppear {
             desk.splitPreview = splitPreview
@@ -361,7 +362,7 @@ struct Workspace: View {
                         if desk.status != "New Note" { Text(tr(desk.status)).layoutPriority(1) }
                         if let counts = desk.counts, counts.characters > 0 { Text(verbatim: counts.label) }
                     }
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.caption).foregroundStyle(.muted).lineLimit(1)
                 }
                 .sheet(item: $desk.fileAction) { FileActionEditor(desk: desk, action: $0) }
                 Spacer()
@@ -439,8 +440,8 @@ struct Workspace: View {
                 icon("magnifyingglass", tr("Search")) { desk.present(.library) }
                 Spacer()
                 Button { desk.go() } label: {
-                    Image(systemName: "plus").font(.headline).foregroundStyle(.white)
-                        .frame(width: 42, height: 36).background(Color.teal, in: Capsule())
+                    Image(systemName: "plus").font(.headline).foregroundStyle(.jadeInk)
+                        .frame(width: 42, height: 36).background(Color.jadeFill, in: Capsule())
                 }.accessibilityLabel(tr("New Note"))
                 Spacer()
                 icon("list.bullet.indent", tr("Outline and Links")) {
@@ -576,7 +577,7 @@ struct Outline: View {
             }
         }
     }
-    private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.secondary) }
+    private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.muted) }
 }
 
 private struct NewLinkPrompt: ViewModifier {
@@ -743,7 +744,7 @@ struct Panels: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: item.title).font(.body.weight(.medium))
                                 if let description = item.description, !description.isEmpty {
-                                    Text(verbatim: description).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(verbatim: description).font(.subheadline).foregroundStyle(.muted)
                                 }
                             }
                             .textSelection(.enabled)
@@ -861,7 +862,7 @@ struct Connection: View {
         Form {
             Section(desk.core.name) {
                 Text(tr(desk.connection))
-                if desk.linked, let failure = desk.syncFailure { Text(failure).foregroundStyle(.secondary) }
+                if desk.linked, let failure = desk.syncFailure { Text(failure).foregroundStyle(.muted) }
             }
             if desk.core.isScratch {
                 if desk.canReconnect { Button(tr("Reconnect Folder")) { desk.reconnect() } }
@@ -900,7 +901,7 @@ struct Connection: View {
                     if let origin {
                         Text(tr("Server: {0}", origin)).textSelection(.enabled)
                     } else if invalidInvite {
-                        Text(tr("Invalid invitation link.")).foregroundStyle(.red)
+                        Text(tr("Invalid invitation link.")).foregroundStyle(.danger)
                     }
                     SecureField(tr("PIN (if required)"), text: $desk.pairingPin)
                         #if os(iOS)

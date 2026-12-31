@@ -66,7 +66,7 @@ struct Assistant: View {
             modelControls
             conversation
             if !error.isEmpty {
-                Text(verbatim: error).foregroundStyle(.red).lineLimit(2).help(error).textSelection(.enabled)
+                Text(verbatim: error).foregroundStyle(.danger).lineLimit(2).help(error).textSelection(.enabled)
             }
             composer
         }
@@ -135,7 +135,7 @@ struct Assistant: View {
                 .accessibilityLabel(tr("API Settings"))
                 .help(preferences.endpoint.address.isEmpty ? tr("API Settings") : preferences.endpoint.address)
             } else {
-                Text(core.name).foregroundStyle(.secondary).lineLimit(1)
+                Text(core.name).foregroundStyle(.muted).lineLimit(1)
             }
             Spacer(minLength: 0)
             Button { resetChat() } label: {
@@ -183,7 +183,7 @@ struct Assistant: View {
                     ForEach(turns) { turn in
                         Text(verbatim: turn.question).font(.body.weight(.semibold)).textSelection(.enabled)
                         Text(verbatim: turn.response.isEmpty ? tr("Waiting…") : turn.response)
-                            .foregroundStyle(turn.failed ? Color.red : Color.primary)
+                            .foregroundStyle(turn.failed ? Color.danger : Color.primary)
                             .textSelection(.enabled)
                     }
                     if let finished {

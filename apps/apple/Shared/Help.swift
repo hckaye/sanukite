@@ -64,11 +64,11 @@ struct ShortcutList: View {
                 HStack {
                     Text(tr(row.name))
                     Spacer()
-                    Text(verbatim: row.keys).foregroundStyle(.secondary)
+                    Text(verbatim: row.keys).foregroundStyle(.muted)
                 }
                 .accessibilityElement(children: .combine)
             }
-            .overlay { if rows.isEmpty { Text(tr("No results")).foregroundStyle(.secondary) } }
+            .overlay { if rows.isEmpty { Text(tr("No results")).foregroundStyle(.muted) } }
         }
     }
 }
@@ -104,7 +104,7 @@ struct HelpSection: View {
             Button(tr("Licences of the Parts")) { page = .licences }
             LabeledContent(tr("Version"), value: version)
             Text(tr("Notes stay on your devices as Markdown files. Sync and AI are used only when you set them up."))
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(.muted)
         }
     }
 }

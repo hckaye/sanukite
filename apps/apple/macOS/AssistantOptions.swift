@@ -249,10 +249,10 @@ struct APISettings: View {
             }
             if !editingAddress && !endpoint.address.isEmpty && endpoint.components == nil {
                 Text(tr("Enter an HTTP or HTTPS URL without credentials, query parameters or a fragment."))
-                    .foregroundStyle(.red).font(.callout)
+                    .foregroundStyle(.danger).font(.callout)
             } else if endpoint.components?.scheme?.lowercased() == "http" && !key.isEmpty {
                 Label(tr("HTTP sends the API key and messages without encryption."), systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange).font(.callout)
+                    .foregroundStyle(.warning).font(.callout)
             }
             HStack {
                 Spacer()

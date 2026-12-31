@@ -102,7 +102,7 @@ struct Notices: View {
         if !desk.problem.isEmpty { Notice(desk: desk) }
         if let news = desk.news {
             HStack(spacing: 10) {
-                Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "info.circle").foregroundStyle(.muted).accessibilityHidden(true)
                 Text(news.text).font(.callout)
                 Spacer()
                 if let undo = news.undo {

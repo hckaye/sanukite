@@ -42,13 +42,13 @@ struct LinkSuggestions: View {
                                 Spacer(minLength: 0)
                                 // The folder or the note tells candidates of the same name apart.
                                 if !item.detail.isEmpty {
-                                    Text(verbatim: item.detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(verbatim: item.detail).font(.caption).foregroundStyle(.muted)
                                         .lineLimit(1).truncationMode(.middle)
                                 }
                             }
                             .padding(.horizontal, 10)
                             .frame(maxWidth: .infinity, minHeight: row, maxHeight: row)
-                            .background(active ? Color.accentColor.opacity(0.18) : .clear,
+                            .background(active ? Color.jade.opacity(0.18) : .clear,
                                         in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                         }

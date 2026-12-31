@@ -102,7 +102,7 @@ private struct NotePathPicker: View {
         }
         .overlay {
             if matches.isEmpty && desk.indexing { ProgressView() }
-            else if matches.isEmpty && !query.isEmpty { Text(tr("No results")).foregroundStyle(.secondary) }
+            else if matches.isEmpty && !query.isEmpty { Text(tr("No results")).foregroundStyle(.muted) }
         }
         .searchable(text: $query, prompt: Text(tr("Search")))
     }
@@ -115,7 +115,7 @@ private struct NotePathPicker: View {
             HStack {
                 Text(verbatim: path.isEmpty ? empty : path).lineLimit(2).truncationMode(.middle)
                 Spacer()
-                if selection == path { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                if selection == path { Image(systemName: "checkmark").foregroundStyle(Color.jade) }
             }
             .contentShape(Rectangle())
         }

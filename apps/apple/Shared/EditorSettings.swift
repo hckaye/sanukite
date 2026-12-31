@@ -69,9 +69,9 @@ struct NoteTypography: Equatable, Codable {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
         #if os(iOS)
-        let foreground = UIColor.label, accent = UIColor.systemTeal
+        let foreground = UIColor.label, accent = Look.jade
         #else
-        let foreground = NSColor.textColor, accent = NSColor.systemTeal
+        let foreground = NSColor.textColor, accent = Look.jade
         #endif
         let defaults: [NSAttributedString.Key: Any] = [
             .font: body, .paragraphStyle: paragraph, .foregroundColor: foreground
@@ -323,7 +323,7 @@ struct EditorSettings: View {
                 }
                 #endif
                 if help { HelpSection() }
-                if !general && !editor && !other && !help { Text(tr("No results")).foregroundStyle(.secondary) }
+                if !general && !editor && !other && !help { Text(tr("No results")).foregroundStyle(.muted) }
             }.formStyle(.grouped)
         }
         .sheet(item: $fontRole) { role in

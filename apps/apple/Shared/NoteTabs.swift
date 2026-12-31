@@ -94,7 +94,7 @@ struct NoteTabs: View {
                 if !selected { desk.go(path) }
             } label: {
                 HStack(spacing: 5) {
-                    if pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true) }
+                    if pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.muted).accessibilityHidden(true) }
                     Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 165)
                 }
                 .frame(maxHeight: .infinity).contentShape(Rectangle())
@@ -111,8 +111,8 @@ struct NoteTabs: View {
         .padding(.leading, 10)
         .padding(.trailing, pinned ? 10 : 0)
         .buttonStyle(.plain)
-        .background(selected ? Color.accentColor.opacity(0.12) : Color.clear)
-        .overlay(alignment: .bottom) { if selected { Color.accentColor.frame(height: 2) } }
+        .background(selected ? Color.jade.opacity(0.12) : Color.clear)
+        .overlay(alignment: .bottom) { if selected { Color.jade.frame(height: 2) } }
         .help(path)
         .contextMenu {
             Button(tr("Close Tab")) { desk.closeTab(path) }
@@ -141,7 +141,7 @@ private struct TabDrag: ViewModifier {
     func body(content: Content) -> some View {
         if VaultDrag.available && desk.tabs.contains(path) {
             content
-                .overlay(alignment: .leading) { if targeted { Color.accentColor.frame(width: 3) } }
+                .overlay(alignment: .leading) { if targeted { Color.jade.frame(width: 3) } }
                 .draggable(VaultDrag(session: desk.syncID, path: path))
                 .dropDestination(for: VaultDrag.self) { items, _ in
                     guard let item = items.first, items.count == 1, item.session == desk.syncID else { return false }

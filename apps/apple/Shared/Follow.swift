@@ -1,0 +1,54 @@
+import SwiftUI
+
+/// A web or mail address of the note.
+struct WebLink: Decodable {
+    let address: String
+    let start, end: Int
+    /// Only addresses that a click may hand to the system.
+    var url: URL? {
+        guard let url = URL(string: address), ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
+}
+
+extension Markdown {
+    func webLink(at offset: Int) -> WebLink? { web.first { $0.start <= offset && offset < $0.end } }
+    /// The box of the task on the line of an offset.
+    func box(onLineOf offset: Int, in text: NSString) -> Int? {
+        guard offset <= text.length else { return nil }
+        let line = text.lineRange(for: NSRange(location: offset, length: 0))
+        return spans.first { $0.kind == "task" && $0.start >= line.location && $0.end <= NSMaxRange(line) && $0.end >= $0.start + 3 }
+            .map { $0.end - 3 }
+    }
+}
+
+extension Desk {
+    /// Opens an address in the browser or the mail program of the system, after a click only.
+    func open(_ link: WebLink) {
+        guard let url = link.url else { return }
+        browse(url)
+    }
+    static func openInSystem(_ url: URL) {
+        #if os(iOS)
+        UIApplication.shared.open(url)
+        #else
+        NSWorkspace.shared.open(url)
+        #endif
+    }
+    /// Ticks a task or takes the tick away, in every view. The editor keeps the text and its undo
+    /// also while the note is only read.
+    func toggleTask(at offset: Int) -> Bool {
+        guard ready, !busy, !composing, annotationsReady, let sourceEditor,
+              let (range, value) = structure.taskAt(offset, in: source as NSString) else { return false }
+        return sourceEditor.tick(range, value)
+    }
+    /// The link at the caret, or the task of its line.
+    func toggleOrFollow() {
+        editor?.capture()
+        guard ready, !busy, !composing, panel == nil, annotationsReady else { return }
+        let caret = selection.location
+        if let link = structure.links.first(where: { $0.start <= caret && caret <= $0.end }) { resolve(link.target) }
+        else if let link = structure.web.first(where: { $0.start <= caret && caret <= $0.end }) { open(link) }
+        else if let box = structure.box(onLineOf: caret, in: source as NSString) { _ = toggleTask(at: box) }
+    }
+}

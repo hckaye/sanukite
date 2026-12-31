@@ -145,6 +145,10 @@ struct WorkspaceCommands: Commands {
             Group {
                 Button(tr("Back")) { desk?.back() }.keyboardShortcut("[")
                 Button(tr("Insert Link")) { desk?.insertLink() }.keyboardShortcut("k")
+                Button(tr("Toggle Task or Follow Link")) { desk?.toggleOrFollow() }
+                    #if os(macOS)
+                    .keyboardShortcut(.return)
+                    #endif
                 Button(tr("Insert Task")) { desk?.format("tasks") }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
@@ -505,6 +509,9 @@ struct Outline: View {
             Section(tr("Links")) {
                 ForEach(Array(Set(desk.structure.links.map(\.target))).sorted(), id: \.self) { link in
                     Button(link) { desk.resolve(link) }
+                }
+                ForEach(Array(Set(desk.structure.web.map(\.address))).sorted(), id: \.self) { address in
+                    Button(address) { desk.open(WebLink(address: address, start: 0, end: 0)) }
                 }
             }
             Section(tr("Backlinks ({0})", desk.incoming.notes)) {

@@ -18,7 +18,8 @@ private final class NoteTextView: UITextView {
         if key.more.contains(.shift) { flags.insert(.shift) }
         if key.more.contains(.option) { flags.insert(.alternate) }
         return own(String(key.input), flags, tr(style.name), #selector(applyFormat(_:)), style.rawValue)
-    } + [own("\t", .shift, tr("Outdent"), #selector(applyFormat(_:)), "outdent")]
+    } + [own("\t", .shift, tr("Outdent"), #selector(applyFormat(_:)), "outdent"),
+         own("\r", .command, tr("Toggle Task or Follow Link"), #selector(followOrTick), "")]
 
     private func own(_ input: String, _ flags: UIKeyModifierFlags, _ title: String, _ action: Selector, _ value: Any) -> UIKeyCommand {
         let command = UIKeyCommand(title: title, action: action, input: input, modifierFlags: flags, propertyList: value)
@@ -41,6 +42,7 @@ private final class NoteTextView: UITextView {
         guard let action = command.propertyList as? String, markedTextRange == nil else { return }
         _ = desk?.format(action, at: selectedRange, in: textStorage.mutableString)
     }
+    @objc private func followOrTick() { desk?.toggleOrFollow() }
     @objc private func changeSize(_ command: UIKeyCommand) {
         if let steps = command.propertyList as? Int { resize?(steps) }
     }
@@ -180,19 +182,31 @@ struct Editor: UIViewRepresentable {
             guard let character = view.characterRange(at: point), view.firstRect(for: character).contains(point) else { return }
             let index = view.offset(from: view.beginningOfDocument, to: character.start)
             let parsed = reading?.markdown ?? desk.structure
-            if desk.mode != .source,
-               let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
+            guard desk.mode != .source else { return }
+            if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
                 desk.resolve(link.target)
+            } else if let link = parsed.webLink(at: index) {
+                desk.open(link)
             } else if desk.mode == .read, let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
                 desk.searchTag(tag)
-            } else if desk.mode == .live, view.isEditable,
-                      let (range, value) = desk.structure.taskAt(index, in: view.textStorage.mutableString) {
-                let selection = view.selectedRange
-                view.selectedRange = range
-                view.insertText(value)
-                view.selectedRange = selection
-                capture()
+            } else if parsed.taskAt(index, in: view.textStorage.mutableString) != nil {
+                _ = desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
             }
+        }
+        func tick(_ range: NSRange, _ value: String) -> Bool {
+            guard reading == nil, let view, !applying, document == desk.document, view.markedTextRange == nil,
+                  NSMaxRange(range) <= view.textStorage.length else { return false }
+            let selection = view.selectedRange, editable = view.isEditable
+            applying = true
+            if !editable { view.isEditable = true }
+            view.selectedRange = range
+            view.insertText(value)
+            view.selectedRange = selection
+            if !editable { view.isEditable = false }
+            applying = false
+            desk.changed()
+            buffer.capture(desk, in: view.textStorage, marked: false)
+            return true
         }
         // Tab accepts the chosen link candidate or indents, and Return goes on with a list. Any other
         // input passes through.

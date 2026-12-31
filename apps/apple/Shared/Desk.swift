@@ -108,6 +108,8 @@ private struct VaultSnapshot {
     func capture()
     func insert(_ value: String, completion: Bool)
     @discardableResult func replace(_ edit: NoteEdit) -> Bool
+    /// Writes into the box of a task and moves neither the caret nor the page.
+    func tick(_ range: NSRange, _ value: String) -> Bool
     func undo()
     func redo()
     func focus()
@@ -227,7 +229,9 @@ private struct VaultSnapshot {
     #if os(iOS)
     @Published var editorFocused = false
     #endif
-    private weak var sourceEditor: EditorLink?
+    private(set) weak var sourceEditor: EditorLink?
+    /// What a click on a web address does. The tests look at the address instead.
+    var browse: @MainActor (URL) -> Void = Desk.openInSystem
     weak var reader: EditorLink?
     var editor: EditorLink? {
         get {

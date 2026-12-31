@@ -283,23 +283,32 @@ struct Editor: NSViewRepresentable {
         func activate(at index: Int, command: Bool) -> Bool {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,
                   desk.annotationsReady, !view.hasMarkedText() else { return false }
-            if preview || desk.mode == .read || command {
-                let parsed = reading?.markdown ?? desk.structure
-                if let storage = view.textStorage, let tag = parsed.tag(at: index, in: storage.mutableString) {
-                    desk.searchTag(tag)
-                    return true
-                }
-                guard let link = parsed.links.first(where: { $0.start <= index && index < $0.end })
-                else { return false }
-                desk.resolve(link.target)
-                return true
+            guard let text = view.textStorage?.mutableString else { return false }
+            let parsed = reading?.markdown ?? desk.structure
+            if preview || desk.mode != .source, parsed.taskAt(index, in: text) != nil {
+                return desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
             }
-            guard desk.mode == .live, view.isEditable, let storage = view.textStorage,
-                  let (range, value) = desk.structure.taskAt(index, in: storage.mutableString) else { return false }
-            let selection = view.selectedRange()
+            guard preview || desk.mode == .read || command else { return false }
+            if let tag = parsed.tag(at: index, in: text) { desk.searchTag(tag) }
+            else if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) { desk.resolve(link.target) }
+            else if let link = parsed.webLink(at: index) { desk.open(link) }
+            else { return false }
+            return true
+        }
+        func tick(_ range: NSRange, _ value: String) -> Bool {
+            guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,
+                  !view.hasMarkedText(), NSMaxRange(range) <= storage.length else { return false }
+            let selection = view.selectedRange(), editable = view.isEditable
+            applying = true
+            if !editable { view.isEditable = true }
+            view.breakUndoCoalescing()
             view.insertText(value, replacementRange: range)
+            view.breakUndoCoalescing()
             view.setSelectedRange(selection)
-            capture()
+            if !editable { view.isEditable = false }
+            applying = false
+            desk.changed()
+            buffer.capture(desk, in: storage, marked: false)
             return true
         }
         func find(replace: Bool) {

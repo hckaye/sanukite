@@ -998,6 +998,51 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testWebAddressesOpenInTheSystemAndTasksAreTickedInEveryView() async throws {
+        let source = "[海](https://example.com/海) と mailto:a@example.com\n- [ ] https://example.org/a\n[悪](javascript:alert(1))\n"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = Desk()
+        desk.core = Core(root: root, external: false)
+        var parsed = try await desk.core.get(Markdown.self, "parse", ["text": source, "path": "a.md"])
+        parsed.toUTF16(in: source)
+        let text = source as NSString
+        XCTAssertEqual(parsed.web.map { text.substring(with: NSRange(location: $0.start, length: $0.end - $0.start)) }.last, "https://example.org/a")
+        XCTAssertNil(WebLink(address: "javascript:alert(1)", start: 0, end: 1).url)
+        XCTAssertNil(WebLink(address: "file:///etc/hosts", start: 0, end: 1).url)
+        XCTAssertNotNil(WebLink(address: "mailto:a@example.com", start: 0, end: 1).url)
+        let opened = Mark()
+        desk.browse = { opened.address = $0 }
+        desk.ready = true
+        desk.mode = .read
+        desk.note = Note(path: "a.md", text: "", version: "")
+        let view = UITextView(usingTextLayoutManager: true)
+        let editor = Editor.Coordinator(desk)
+        editor.view = view
+        editor.document = desk.document
+        editor.buffer.observe(view.textStorage)
+        view.text = source
+        view.isEditable = false
+        desk.editor = editor
+        desk.source = source
+        desk.changed()
+        desk.snapshot(source, marked: false)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !desk.annotationsReady && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        desk.open(try XCTUnwrap(desk.structure.webLink(at: 1)))
+        XCTAssertEqual(opened.address?.host(), "example.com")
+        // The note is only read, and its box is ticked all the same.
+        let box = try XCTUnwrap(desk.structure.box(onLineOf: text.range(of: "example.org").location, in: text))
+        XCTAssertEqual(text.substring(with: NSRange(location: box, length: 3)), "[ ]")
+        XCTAssertTrue(desk.toggleTask(at: box))
+        XCTAssertEqual(desk.source, source.replacingOccurrences(of: "[ ]", with: "[x]"))
+        XCTAssertFalse(view.isEditable)
+        XCTAssertTrue(desk.dirty)
+        XCTAssertTrue(desk.sourceEditor === editor)
+        desk.changed()
+    }
+
+    @MainActor
     func testTaskListUsesOnlySelectedTextAndClosesWithoutChangingNote() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1444,6 +1489,7 @@ final class BridgeTests: XCTestCase {
 @MainActor
 private final class Mark {
     var done = false
+    var address: URL?
 }
 
 @MainActor
@@ -1452,6 +1498,7 @@ private final class InsertRecorder: EditorLink {
     var snippets: [String] = []
     var edits: [NoteEdit] = []
     func replace(_ edit: NoteEdit) -> Bool { edits.append(edit); return true }
+    func tick(_ range: NSRange, _ value: String) -> Bool { false }
     func capture() {}
     func insert(_ value: String, completion: Bool) {
         if completion { inserted.append(value) } else { snippets.append(value) }

@@ -42,7 +42,7 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
     [System.Text.Json.Serialization.JsonIgnore]
     public Span[] Layout { get; init; } = [];
-    private static bool Inline(Span span) => span.Kind is not
+    internal static bool Inline(Span span) => span.Kind is not
         ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") && !span.Kind.StartsWith("item");
 
     // One stable conversion per parse, before the result reaches the dispatcher.

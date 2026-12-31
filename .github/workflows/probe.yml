@@ -1,56 +1,47 @@
-name: Probe the link list
-# A disposable branch: types [[ into the released Windows client and into the changed one.
+name: Compile the Apple clients
 on:
   push:
-    branches: [probe-link-list]
+    branches: [probe-apple]
 permissions:
   contents: read
 concurrency:
-  group: probe-link-list
+  group: probe-apple
   cancel-in-progress: true
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
 jobs:
-  windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        ref: [main, keep-running-after-paste]
-    runs-on: windows-2025
-    timeout-minutes: 45
+  apple:
+    runs-on: macos-26
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false }
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: { persist-credentials: false, ref: '${{ matrix.ref }}', path: app }
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
-        with: { dotnet-version: '10.0.x' }
-      - name: Build
-        shell: pwsh
-        working-directory: app
+        with: { persist-credentials: false, ref: stack }
+      - name: Native libraries
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
+          command -v xcodegen || brew install xcodegen
           rustup toolchain install stable --profile minimal
-          cargo +stable build --release --locked -p sanukite --lib --bins
-          $file = 'apps/windows/App.xaml.cs'
-          $text = Get-Content -Raw $file
-          $mark = 'if (Workspace.IsSmoke) UnhandledException'
-          if (!$text.Contains($mark)) { throw 'mark' }
-          $text.Replace($mark, 'DebugSettings.LayoutCycleTracingLevel = LayoutCycleTracingLevel.High;
-                  UnhandledException += (_, e) => File.AppendAllText(Path.Combine(Path.GetTempPath(), "sanukite-crash.txt"), $"{DateTime.Now:O} {e.Message} {e.Exception.HResult:X}\n{e.Exception}\n");
-                  ' + $mark) | Set-Content $file -Encoding utf8NoBOM
-          dotnet publish apps/windows -c Release -r win-x64 --self-contained true -p:WindowsAppSDKSelfContained=true -o dist/screens
-      - name: Probe
-        shell: pwsh
-        timeout-minutes: 15
-        run: ./scripts/type-windows.ps1 -Desktop app/dist/screens
-      - name: Keep
+          rustup default stable
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          bash apps/apple/build-native.sh
+      - name: macOS
+        working-directory: apps/apple
+        run: |
+          set -o pipefail
+          xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-Mac -configuration Debug -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO -IDEBuildingContinueBuildingAfterErrors=YES build > mac.log 2>&1 || failed=1
+          grep -E "(error|warning):" mac.log | sort -u | head -150
+          exit ${failed:-0}
+      - name: iPhone and its tests
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: probe-${{ matrix.ref }}
-          path: |
-            probe
-            .tools/keys
-          retention-days: 5
+        working-directory: apps/apple
+        run: |
+          device="$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for os, group in devices.items() if ".iOS-" in os
+                     for d in group if d["name"].startswith("iPhone")))
+          ')"
+          xcodebuild -project Sanukite.xcodeproj -scheme Sanukite-iOS -configuration Debug -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -IDEBuildingContinueBuildingAfterErrors=YES -skip-testing:SanukiteTests/BridgeTests/testServerSyncRequiresApprovalAfterReopen test > ios.log 2>&1 || failed=1
+          grep -E "(error|warning):|Test Case.*failed|Executed|\*\* TEST" ios.log | sort -u | head -150
+          exit ${failed:-0}

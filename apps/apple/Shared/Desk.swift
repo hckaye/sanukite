@@ -1450,7 +1450,6 @@ extension EditorLink {
         return try await core.get(Note.self, "read", ["path": path])
     }
     private func reviewLinks(_ proposals: [Proposal], skipped: [String]) {
-        if !proposals.isEmpty { panel = .changes }
     /// The notes whose names have all of several words. The core finds the words anywhere in a note, in no order.
     private func notes(named term: String) async throws -> [String] {
         let filter = CommandFilter(term)
@@ -1463,6 +1462,7 @@ extension EditorLink {
         try Task.checkCancellation()
         return found
     }
+        if !proposals.isEmpty { panel = .changes }
         if !skipped.isEmpty { problem = tr("Notes whose links could not be updated: {0}", skipped.count) }
     }
     /// Makes a copy beside the note and opens it. It gets a number where the name is taken.

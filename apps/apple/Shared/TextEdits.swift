@@ -104,6 +104,7 @@ struct TextEdits {
         desk.composing = marked
         desk.changed()
         job?.cancel()
+        if !marked { desk.followTyping { [weak storage] in storage?.string } }
         guard let owner = desk.editor else { return }
         let large = storage.length > Markdown.windowThreshold, document = desk.document
         job = Task { [weak self, weak desk, weak storage, weak owner] in
@@ -126,6 +127,8 @@ struct TextEdits {
         guard desk.needsSnapshot || marked != desk.composing else { return }
         reset(length: storage.length)
         desk.snapshot(storage.string, marked: marked)
-        if !marked { keepStep(desk, in: storage) }
+        guard !marked else { return }
+        keepStep(desk, in: storage)
+        desk.followTyping { [weak storage] in storage?.string }
     }
 }

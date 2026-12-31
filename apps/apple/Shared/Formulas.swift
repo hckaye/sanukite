@@ -161,9 +161,11 @@ final class CalloutMarks: NSObject {
     }
 }
 
-/// A paragraph with the areas and the bars of the callouts around it, or with what is drawn in its place.
+/// A paragraph with the areas and the bars of the callouts around it, the grounds of its marked words, or with
+/// what is drawn in its place.
 final class BlockFragment: NSTextLayoutFragment {
     var marks = CalloutMarks([])
+    var marked: [NSRange] = []
     var drawing: (place: Int, picture: LineDrawing)?
     private var breadth: CGFloat {
         let page = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
@@ -189,6 +191,7 @@ final class BlockFragment: NSTextLayoutFragment {
             context.setFillColor(color.cgColor)
             context.fill(CGRect(x: area.minX, y: area.minY, width: 3, height: area.height))
         }
+        for range in marked { ground(range, at: point, in: context) }
         context.restoreGState()
         if let drawing, let line = textLineFragments.first(where: { NSLocationInRange(drawing.place, $0.characterRange) }) {
             let bounds = line.typographicBounds
@@ -196,6 +199,21 @@ final class BlockFragment: NSTextLayoutFragment {
                                              y: point.y + bounds.minY), in: context)
         }
         super.draw(at: point, in: context)
+    }
+    /// The words can go on in the next line, and each line has a ground of its own.
+    private func ground(_ range: NSRange, at point: CGPoint, in context: CGContext) {
+        context.setFillColor(Look.marker.cgColor)
+        for line in textLineFragments {
+            let part = NSIntersectionRange(range, line.characterRange), bounds = line.typographicBounds
+            guard part.length > 0 else { continue }
+            let from = line.locationForCharacter(at: part.location).x
+            let to = NSMaxRange(part) < NSMaxRange(line.characterRange) ? line.locationForCharacter(at: NSMaxRange(part)).x : bounds.width
+            let area = CGRect(x: point.x + bounds.minX + min(from, to), y: point.y + bounds.minY, width: abs(to - from), height: bounds.height)
+            let corner = min(3, area.width / 2, area.height / 2)
+            guard corner > 0 else { continue }
+            context.addPath(CGPath(roundedRect: area, cornerWidth: corner, cornerHeight: corner, transform: nil))
+            context.fillPath()
+        }
     }
 }
 
@@ -211,10 +229,15 @@ extension GlyphParagraphs: NSTextLayoutManagerDelegate {
             drawing = (place.location, value)
             stop.pointee = true
         }
-        guard marks != nil || drawing != nil else { return plain() }
+        var marked: [NSRange] = []
+        text.enumerateAttribute(.marked, in: NSRange(location: 0, length: text.length)) { value, place, _ in
+            if value != nil { marked.append(place) }
+        }
+        guard marks != nil || drawing != nil || !marked.isEmpty else { return plain() }
         let fragment = BlockFragment(textElement: textElement, range: textElement.elementRange)
         if let marks { fragment.marks = marks }
         fragment.drawing = drawing
+        fragment.marked = marked
         return fragment
     }
 }

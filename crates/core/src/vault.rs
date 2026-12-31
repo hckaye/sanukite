@@ -377,6 +377,22 @@ impl Vault {
     }
     // Resolve a link target to an attachment. "./" marks an exact Vault path, as produced
     // for Markdown links. A bare wiki name may live in any folder and has to be unique.
+    /// Where a new attachment goes. The same file is not stored twice, and another file of that
+    /// name keeps it: the new one gets a number.
+    fn attachment_name(&self, path: &str, bytes: &[u8]) -> Result<String> {
+        let (stem, ending) = path.rsplit_once('.').unwrap_or((path, ""));
+        for number in 1..1000 {
+            let name = match (number, ending) {
+                (1, _) => path.to_owned(),
+                (_, "") => format!("{stem} {number}"),
+                _ => format!("{stem} {number}.{ending}"),
+            };
+            if self.bytes(&name)?.is_none_or(|old| old == bytes) {
+                return Ok(name);
+            }
+        }
+        bail!(crate::t("That name is already in use."))
+    }
     pub(crate) fn attachment(&self, target: &str) -> Result<String> {
         let whole = target.trim();
         let name = if allowed(whole) {
@@ -873,8 +889,15 @@ impl Vault {
                 ensure!(!note_path(p()?), crate::t("Select an attachment."));
                 let bytes =
                     base64::engine::general_purpose::STANDARD.decode(field(r, "base64")?)?;
-                self.commit(p()?, "", Some(&bytes), true)?;
-                Ok(json!({"path":p()?}))
+                let path = if r["number"] == true {
+                    self.attachment_name(p()?, &bytes)?
+                } else {
+                    p()?.to_owned()
+                };
+                if self.bytes(&path)?.as_deref() != Some(&bytes) {
+                    self.commit(&path, "", Some(&bytes), true)?;
+                }
+                Ok(json!({"path":path}))
             }
             _ => bail!(crate::tr!("Unsupported action: {0}", op)),
         }

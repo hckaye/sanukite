@@ -332,6 +332,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         // Android moves spans with the text. Keep every style already in the right place,
         // and only touch spans installed here, never an IME, selection or accessibility span.
         val retained = mutableMapOf<Span, List<Any>>()
+        // Light text means a dark page.
+        val dark = android.graphics.Color.luminance(currentTextColor) > .5f
         beginBatchEdit()
         for ((old, styles) in owned) {
             val actual = Span(old.kind, buffer.getSpanStart(styles.first()), buffer.getSpanEnd(styles.first()))
@@ -349,7 +351,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
                 "code" -> listOf(TypefaceSpan("monospace"), BackgroundColorSpan(0x2283A595))
                 "link", "tag", "quote", "task" -> listOf(ForegroundColorSpan(accent))
                 "underline" -> listOf(UnderlineSpan())
-                else -> readingSpans(kind, accent, resources.displayMetrics.density) { room } ?: continue
+                else -> readingSpans(kind, accent, dark, resources.displayMetrics.density) { room } ?: continue
             }
             styles.forEach { buffer.setSpan(it, span.start, span.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
             retained[span] = styles

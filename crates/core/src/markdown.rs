@@ -63,6 +63,7 @@ pub fn target_key(value: &str) -> String {
     s.strip_suffix(".md").unwrap_or(&s).to_owned()
 }
 
+mod code;
 mod layout;
 pub mod metadata;
 mod references;

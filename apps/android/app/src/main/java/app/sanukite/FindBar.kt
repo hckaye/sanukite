@@ -41,6 +41,9 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
     val replacing = d.replaceOpen && d.mode != Mode.READ
     val revision = d.revision
     var match by remember(wanted, from, revision) { mutableStateOf<TextMatch?>(null) }
+    // The buttons stay while the next match is looked up. One that goes and comes back has lost the keyboard.
+    var known by remember(wanted) { mutableStateOf<TextMatch?>(null) }
+    var replaced by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
     DisposableEffect(editor) {
         onDispose {
@@ -52,6 +55,7 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
     LaunchedEffect(wanted, from, d.findRevision, d.display) {
         editor.clearMatch()
         failure = ""
+        if (query.isEmpty()) known = null
         if (query.isEmpty() || editor.composing || !d.textReady) return@LaunchedEffect
         val source = d.source
         val start = from
@@ -60,6 +64,10 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
         val hit = found.value
         if (revision != d.revision || !d.textReady) return@LaunchedEffect
         match = hit
+        known = hit
+        // Nothing is left to replace, so the buttons go. The keys belong to the text again.
+        if (hit == null && replaced) editor.requestFocus()
+        replaced = false
         if (hit != null) editor.showMatch(revision, hit.start, hit.end)
     }
     var taken by remember(wanted) { mutableIntStateOf(d.findSteps) }
@@ -71,7 +79,7 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
         from = if (step > 0) found.next else found.previous
     }
     val selected = match
-    val count = selected?.count ?: 0
+    val count = known?.count ?: 0
     Column(Modifier.padding(start = 10.dp, end = 6.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it; from = 0 },
@@ -79,7 +87,7 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                 label = { Text(tr("Find in note")) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { selected?.let { from = it.next } }))
-            if (query.isNotEmpty()) Text((selected?.number ?: 0).toString() + "/" + count,
+            if (query.isNotEmpty()) Text((known?.number ?: 0).toString() + "/" + count,
                 Modifier.padding(start = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall)
             IconButton({ selected?.let { from = it.previous } }, enabled = count > 0) {
                 Icon(Icons.Default.KeyboardArrowUp, tr("Previous match"))
@@ -112,7 +120,10 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                     val value = replacement
                     scope.launch {
                         val inserted = searchText { replacementAt(source, wanted, at.start, value) }.value ?: return@launch
-                        if (editor.replaceMatch(revision, at.start, at.end, inserted)) from = at.start + inserted.length
+                        if (editor.replaceMatch(revision, at.start, at.end, inserted)) {
+                            replaced = true
+                            from = at.start + inserted.length
+                        }
                     }
                 }, enabled = count > 0) { Text(tr("Replace")) }
                 TextButton({ confirmAll = true }, enabled = count > 0) { Text(tr("Replace all")) }
@@ -137,7 +148,10 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
                         val updated = all.value
                         if (all.problem.isNotEmpty()) d.problem = all.problem
                         else if (updated == null) d.problem = tr("The updated note exceeds 50 MiB.")
-                        else if (editor.replaceMatch(revision, 0, source.length, updated)) from = 0
+                        else if (editor.replaceMatch(revision, 0, source.length, updated)) {
+                            from = 0
+                            editor.requestFocus()
+                        }
                     }
                 }) { Text(tr("Replace all")) }
             })

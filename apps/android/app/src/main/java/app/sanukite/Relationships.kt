@@ -220,36 +220,39 @@ internal fun GraphPanel(d: Desk) {
     // The graph owns vertical pan gestures, which would otherwise dismiss a bottom sheet.
     Dialog(onDismissRequest = d::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-                PanelTitle(tr("Graph"), d::closePanel)
-                SearchBox(tr("Search notes"), query) { query = it }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip(!local, { local = false }, tr("All notes"))
-                    if (d.note.version.isNotEmpty()) {
-                        Chip(local, { local = true }, tr("Current note"))
+            Box(Modifier.safeDrawingPadding()) {
+                Column(Modifier.imePadding().padding(horizontal = 16.dp)) {
+                    PanelTitle(tr("Graph"), d::closePanel)
+                    SearchBox(tr("Search notes"), query) { query = it }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip(!local, { local = false }, tr("All notes"))
+                        if (d.note.version.isNotEmpty()) {
+                            Chip(local, { local = true }, tr("Current note"))
+                        }
+                        if (center == null) Chip(orphans, { orphans = !orphans }, tr("Unlinked notes"))
+                        else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
                     }
-                    if (center == null) Chip(orphans, { orphans = !orphans }, tr("Unlinked notes"))
-                    else TextButton({ depth = depth % 3 + 1 }) { Text(tr("Depth {0}", depth)) }
-                }
-                Notices(d)
-                IndexResults(d, query, Triple(center, depth, orphans),
-                    load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
-                    if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
-                        style = MaterialTheme.typography.bodySmall)
-                    if (graph.nodes.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
-                    else {
-                        if (list) LazyColumn(Modifier.weight(1f)) {
-                            items(graph.nodes, key = { it.path }) { node ->
-                                Item(node.title, Entry(node.path).parent) { d.go(node.path) }
+                    Problems(d)
+                    IndexResults(d, query, Triple(center, depth, orphans),
+                        load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
+                        if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
+                            style = MaterialTheme.typography.bodySmall)
+                        if (graph.nodes.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
+                        else {
+                            if (list) LazyColumn(Modifier.weight(1f)) {
+                                items(graph.nodes, key = { it.path }) { node ->
+                                    Item(node.title, Entry(node.path).parent) { d.go(node.path) }
+                                }
+                            } else GraphCanvas(graph, d.note.path) { d.go(it) }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(tr("Notes: {0} · Links: {1}", graph.nodes.size, graph.edges.size),
+                                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                             }
-                        } else GraphCanvas(graph, d.note.path) { d.go(it) }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(tr("Notes: {0} · Links: {1}", graph.nodes.size, graph.edges.size),
-                                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton({ list = !list }) { Text(if (list) tr("Graph") else tr("List")) }
                         }
                     }
                 }
+                PassingNotices(d)
             }
         }
     }

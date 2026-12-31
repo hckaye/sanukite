@@ -9,8 +9,10 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.graphics.Typeface
 import android.util.TypedValue
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
@@ -369,6 +371,8 @@ class DeskTest {
                 val cards = previews().map { it.note }.sortedBy { it.link.start }
                 assertEquals("# 概要\n要点", cards[1].text)
                 assertTrue(cards[0].text.contains("![[本文$id]]"))
+                assertEquals("概要\n要点", cards[1].excerpt?.text)
+                assertEquals("概要\n要点\n続き\n本文$id", cards[0].excerpt?.text)
                 assertEquals(original, editor.text.toString())
                 assertTrue(!desk.dirty)
                 desk.mode = Mode.RAW
@@ -673,6 +677,104 @@ class DeskTest {
                 Thread.sleep(1500)
                 assertTrue("The same place in the tab", near())
             } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun theSourceAndTheReadingViewBesideItLeadEachOther() {
+        val text = (1..200).joinToString("\n") { if (it % 9 == 0) "## 見出し $it" else "本文 $it の **太字**" }
+        withNote(text) { desk, editor, _ ->
+            lateinit var reader: NativeEditor
+            // A phone has no room for both, so the second view only gets a size.
+            onMain {
+                reader = NativeEditor(editor.context, desk, editor)
+                reader.measure(View.MeasureSpec.makeMeasureSpec(editor.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(editor.height, View.MeasureSpec.EXACTLY))
+                reader.layout(0, 0, editor.width, editor.height)
+            }
+            fun update() = reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+            try {
+                until("the reading view") { onMain { update(); reader.text.toString() == text && reader.layout != null } }
+                onMain {
+                    reader.measure(View.MeasureSpec.makeMeasureSpec(editor.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(editor.height, View.MeasureSpec.EXACTLY))
+                    reader.layout(0, 0, editor.width, editor.height)
+                    editor.reader = reader
+                }
+                fun NativeEditor.top() = layout.getLineForVertical(scrollY)
+                // Until then the editor holds the place where the note was opened.
+                Thread.sleep(1500)
+                onMain {
+                    editor.scrollTo(0, editor.layout.getLineTop(60))
+                    assertEquals("The source leads", reader.layout.getLineForOffset(editor.layout.getLineStart(60)), reader.top())
+                    val before = editor.scrollY
+                    val finger = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE }
+                    val place = MotionEvent.PointerCoords().apply { x = 50f; y = 50f; setAxisValue(MotionEvent.AXIS_VSCROLL, -9f) }
+                    val now = SystemClock.uptimeMillis()
+                    val wheel = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, arrayOf(finger), arrayOf(place), 0, 0, 1f, 1f, 0, 0,
+                        InputDevice.SOURCE_MOUSE, 0)
+                    reader.onGenericMotionEvent(wheel)
+                    wheel.recycle()
+                    assertTrue("The reading view scrolled", reader.top() > reader.layout.getLineForOffset(editor.layout.getLineStart(60)))
+                    assertTrue("The source went along", editor.scrollY > before)
+                    assertEquals("The reading view leads", editor.layout.getLineForOffset(reader.layout.getLineStart(reader.top())), editor.top())
+                }
+            } finally { onMain { editor.reader = null } }
+        }
+    }
+
+    @Test fun markedWordsAndPropertiesHaveTheirLooks() {
+        val text = "---\ntitle: 朝\n---\n\n文 ==印== だ\n\n終わり\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun <T : Any> drawn(at: Int, kind: Class<T>) = onMain { editor.text.getSpans(at, at + 1, kind).isNotEmpty() }
+            try {
+                for (view in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = view; editor.setSelection(text.indexOf("終")) }
+                    until("the marked word in $view", 10) { drawn(text.indexOf("印"), MarkSpan::class.java) }
+                    assertTrue("Its signs are gone", drawn(text.indexOf("=="), HiddenSpan::class.java))
+                    assertFalse("No block of code", drawn(5, BlockSpan::class.java))
+                    assertTrue("A line below the properties", drawn(text.indexOf("---\n\n"), RuleSpan::class.java))
+                }
+                onMain { desk.mode = Mode.RAW }
+                until("the source", 10) { !drawn(text.indexOf("印"), MarkSpan::class.java) }
+                assertEquals(text, onMain { editor.text.toString() })
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun aHeadingLooksLikeOneWhileItIsWritten() {
+        withNote("前\n") { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun large(at: Int) = onMain { editor.text.getSpans(at, at + 1, android.text.style.RelativeSizeSpan::class.java).isNotEmpty() }
+            try {
+                onMain { desk.mode = Mode.LIVE; editor.append("# 題") }
+                until("its look", 10) { large(4) }
+                onMain {
+                    editor.append("名")
+                    assertTrue("The next letter has it at once", editor.text.getSpans(5, 6, android.text.style.RelativeSizeSpan::class.java).isNotEmpty())
+                    editor.append("\n次")
+                }
+                until("the line below", 10) { onMain { desk.annotationsReady } && !large(7) }
+                assertTrue(large(5))
+                until("the saved note", 20) { onMain { !desk.dirty } }
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
+    @Test fun escapeGoesBackOneStepAndNeverToTheNoteBefore() {
+        withNote("# 題\n") { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun escape() = onMain { editor.rootView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE)) }
+            try {
+                val path = onMain { desk.note.path }
+                onMain { desk.mode = Mode.READ; desk.findOpen = true }
+                assertTrue(escape())
+                assertFalse("The find bar is closed", onMain { desk.findOpen })
+                // The keys go back to the text, and then nothing is left to go back from.
+                repeat(3) { assertTrue(escape()) }
+                until("the keys in the text", 10) { onMain { editor.hasFocus() } }
+                assertEquals(path to Mode.READ, onMain { desk.note.path to desk.mode })
+            } finally { onMain { desk.findOpen = false; desk.mode = mode } }
         }
     }
 

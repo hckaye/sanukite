@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     commands::message,
-    connections::{Secret, secret},
+    connections::{Secret, secret, stored_secret},
 };
 
 pub const OFFICIAL: &str = "Sanukite Sync";
@@ -282,7 +282,7 @@ impl Ui {
     }
     pub async fn refresh_managed(&self) -> Result<()> {
         let root = self.root();
-        let data: Value = serde_json::from_str(&secret(root.clone(), Secret::Load).await?)?;
+        let data: Value = serde_json::from_str(&stored_secret(root.clone()).await?)?;
         let next = self
             .call("oidcRefresh", json!({"refresh":data["refresh"]}))
             .await?;
@@ -291,7 +291,7 @@ impl Ui {
         Ok(())
     }
     pub async fn manage_existing(&self) -> Result<()> {
-        let data: Value = serde_json::from_str(&secret(self.root(), Secret::Load).await?)?;
+        let data: Value = serde_json::from_str(&stored_secret(self.root()).await?)?;
         self.account(&data, true).await?;
         Ok(())
     }

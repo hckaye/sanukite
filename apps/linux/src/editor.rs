@@ -142,6 +142,24 @@ impl Session {
                 ..Self::default()
             })
     }
+    /// A folder that was renamed or moved keeps its tabs, settings and sync connection.
+    async fn follow(root: PathBuf) -> Result<Self> {
+        if !Self::sessions().by_path.contains_key(&root) {
+            for old in Ui::earlier_roots(&root).await {
+                let mut saved = Self::sessions();
+                if let Some(session) = saved.by_path.remove(&old) {
+                    let session = Self {
+                        root: root.clone(),
+                        ..session
+                    };
+                    saved.by_path.insert(root.clone(), session);
+                    saved.persist()?;
+                    break;
+                }
+            }
+        }
+        Ok(Self::select(root))
+    }
     fn store(&self, sidebar_widths: [i32; 2]) -> Result<()> {
         let mut saved = Self::sessions();
         saved.preferences.sidebar_widths = sidebar_widths;
@@ -186,7 +204,7 @@ impl Ui {
         let next = if root == self.root() {
             self.config.borrow().clone()
         } else {
-            Session::select(root.clone())
+            Session::follow(root.clone()).await?
         };
         // Check the local sync record before tearing down the current session.
         if os_folder {

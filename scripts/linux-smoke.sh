@@ -1207,6 +1207,22 @@ cmp notes/pixel.png paired/pixel.png
 arrives() { sync_call replica sync > /dev/null && cmp -s "$1" "replica/${1##*/}"; }
 await arrives paired/first.md
 /usr/bin/secret-tool lookup application org.sanukite.Desktop vault "$work/paired" | grep -q .
+echo 'Keeping the connection and its credentials after another program renames the folder, and back'
+moves_to() {
+    kill "$client"
+    wait "$client" 2>/dev/null || :
+    client=
+    mv "$1" "$2"
+    printf 'written after the move to %s\n' "$2" > "replica/$2.md"
+    sync_call replica sync | grep -q '"sent":1'
+    "$desktop/sanukite-desktop" "$work/$2" &
+    client=$!
+    await cmp -s "replica/$2.md" "$2/$2.md"
+    /usr/bin/secret-tool lookup application org.sanukite.Desktop vault "$work/$2" | grep -q .
+    if /usr/bin/secret-tool lookup application org.sanukite.Desktop vault "$work/$1" 2>/dev/null; then exit 1; fi
+}
+moves_to paired archive
+moves_to archive paired
 echo 'Receiving a later change after a restart, with the credentials the client kept'
 kill "$client"
 wait "$client" 2>/dev/null || :

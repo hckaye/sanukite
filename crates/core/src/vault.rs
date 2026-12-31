@@ -12,12 +12,15 @@ use std::{
 use walkdir::WalkDir;
 mod export;
 mod folders;
+mod place;
 mod shortcuts;
 
 pub struct Vault {
     pub root: PathBuf,
     pub state: PathBuf,
     pub db: Connection,
+    /// Paths that this vault had on this device before, the latest first.
+    pub from: Vec<String>,
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -162,9 +165,7 @@ impl Vault {
             !home.starts_with(&root),
             crate::t("A vault cannot contain app storage.")
         );
-        let state = home
-            .join("vaults")
-            .join(hash(root.as_os_str().as_encoded_bytes()));
+        let (state, from) = place::locate(&home, &root, field(r, "root")?)?;
         fs::create_dir_all(&state)?;
         #[cfg(unix)]
         {
@@ -173,7 +174,12 @@ impl Vault {
         }
         let db = db(&state.join("state.sqlite"), include_str!("state.sql"))?;
         Self::upgrade_state(&db)?;
-        let v = Self { root, state, db };
+        let v = Self {
+            root,
+            state,
+            db,
+            from,
+        };
         if v.db.prepare("SELECT 1 FROM staged")?.exists([])? {
             let _lock = v.lock()?;
             v.recover()?;
@@ -672,6 +678,7 @@ impl Vault {
                 let _guard = self.lock()?;
                 self.read_note(p()?, true)
             }
+            "movedFrom" => Ok(json!(self.from)),
             "missingNotes" => self.missing_notes(),
             "missingNote" => self.missing_note(p()?, None),
             "restoreMissing" => self.missing_note(p()?, Some(version()?)),

@@ -308,6 +308,27 @@ struct Core {
         #endif
         if !selectedFolder { try fs.createDirectory(at: root, withIntermediateDirectories: true) }
     }
+    /// Settings and credentials are stored under the path of the vault. Bring them along when
+    /// the folder was renamed or moved, or when iOS gave the app another container.
+    func followMove(_ defaults: UserDefaults) {
+        guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
+        for old in earlier where old != root.path {
+            for key in ["provider.", "destination.", "position."]
+            where defaults.object(forKey: key + root.path) == nil {
+                guard let value = defaults.object(forKey: key + old) else { continue }
+                defaults.set(value, forKey: key + root.path)
+                defaults.removeObject(forKey: key + old)
+            }
+            for prefix in ["", "official-vault-"] {
+                do {
+                    guard try Secret.get(prefix + root.path) == nil,
+                          let secret = try Secret.get(prefix + old) else { continue }
+                    try Secret.put(prefix + root.path, secret)
+                    try Secret.put(prefix + old, nil)
+                } catch { continue }
+            }
+        }
+    }
     func checkFolderSync() throws {
         if try decoded(SyncStatus.self, "status", [:]).linked {
             throw Failure(tr("Open this folder as a local folder and disconnect sync first."))

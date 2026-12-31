@@ -87,6 +87,8 @@ pub(crate) struct Desktop {
     pub return_result: RefCell<Option<String>>,
     pub activate_query: Cell<bool>,
     pub filenames: RefCell<Vec<String>>,
+    /// The notes and the attachments together, in the order of the list.
+    pub entries: RefCell<Vec<String>>,
     pub directories: RefCell<std::collections::BTreeSet<String>>,
     pub bookmarks: RefCell<Vec<String>>,
     pub sources: RefCell<Vec<String>>,
@@ -440,6 +442,7 @@ pub(crate) fn start(app: &gtk::Application) {
                 (t("Name (Z to A)"), "sort::nameDescending"),
                 (t("Latest change first"), "sort::changed"),
             ],
+            &[(t("Show attachments"), "attachments")],
             &[(t("Export vault…"), "export-vault")],
         ]),
     );
@@ -809,6 +812,7 @@ pub(crate) fn start(app: &gtk::Application) {
         return_result: Default::default(),
         activate_query: Default::default(),
         filenames: Default::default(),
+        entries: Default::default(),
         directories: Default::default(),
         bookmarks: Default::default(),
         sources: Default::default(),

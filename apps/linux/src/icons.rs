@@ -29,6 +29,10 @@ pub(crate) enum Icon {
     Task,
     Link,
     Attach,
+    Picture,
+    Sound,
+    Film,
+    Document,
     Close,
     Check,
     Pin,
@@ -42,7 +46,7 @@ pub(crate) enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    const ALL: [Icon; 31] = [
+    const ALL: [Icon; 35] = [
         Icon::Sidebar,
         Icon::Outline,
         Icon::Back,
@@ -65,6 +69,10 @@ impl Icon {
         Icon::Task,
         Icon::Link,
         Icon::Attach,
+        Icon::Picture,
+        Icon::Sound,
+        Icon::Film,
+        Icon::Document,
         Icon::Close,
         Icon::Check,
         Icon::Pin,
@@ -136,6 +144,18 @@ impl Icon {
                 "M 19 11 L 11.6 18.4 C 9.8 20.2 7 20.2 5.3 18.5 C 3.6 16.8 3.6 14 5.4 12.2 \
                  L 12.9 4.7 C 14.1 3.5 16 3.5 17.1 4.7 C 18.3 5.9 18.3 7.7 17.1 8.9 \
                  L 9.8 16.2 C 9.2 16.8 8.3 16.8 7.7 16.2 C 7.1 15.6 7.1 14.7 7.7 14.1 L 14 7.8"
+            }
+            Icon::Picture => {
+                "R 3.5 5 17 14 3 O 8.6 9.8 1.5 M 4.6 17.6 L 10 13 L 13 15.6 L 16 12.8 L 20 16.6"
+            }
+            Icon::Sound => {
+                "M 9.4 17.2 L 9.4 6.2 L 18.6 4.4 L 18.6 15.4 O 7 17.2 2.4 O 16.2 15.4 2.4"
+            }
+            Icon::Film => "R 3.5 5 17 14 3 M 10.2 9 L 15 12 L 10.2 15 Z",
+            Icon::Document => {
+                "M 13.5 3.5 L 8 3.5 C 6.6 3.5 5.5 4.6 5.5 6 L 5.5 18 C 5.5 19.4 6.6 20.5 8 20.5 \
+                 L 16 20.5 C 17.4 20.5 18.5 19.4 18.5 18 L 18.5 8.5 Z \
+                 M 13.5 3.5 L 13.5 8.5 L 18.5 8.5 M 8.8 12.6 L 15.2 12.6 M 8.8 16 L 13 16"
             }
             Icon::Close => "M 7 7 L 17 17 M 17 7 L 7 17",
             Icon::Pin => {

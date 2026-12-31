@@ -133,6 +133,13 @@ impl Ui {
             });
         });
         self.win.add_action(&sort);
+        let attachments = gio::SimpleAction::new_stateful("attachments", None, &false.to_variant());
+        let ui = self.clone();
+        attachments.connect_activate(move |_, _| {
+            let shown = ui.config.borrow().show_attachments;
+            ui.show_attachments(!shown);
+        });
+        self.win.add_action(&attachments);
         let emoji = gio::SimpleAction::new("emoji", None);
         let ui = self.clone();
         emoji.connect_activate(move |_, _| {
@@ -206,7 +213,7 @@ impl Ui {
             "rename" if self.in_list() && self.selected_path().is_some() => {
                 let path = self.selected_path().unwrap_or_default();
                 let folder = self.directories.borrow().contains(&path);
-                if folder || !apps::is_source(&path) {
+                if folder || explorer::can_change(&path) {
                     self.entry_action("rename", path, folder);
                 }
             }
@@ -928,8 +935,9 @@ impl Ui {
             "attach" => self.attach_chosen().await?,
             "recovery" => self.recovery().await?,
             "missing" => {
+                let wanted = json!({"includeAttachments":true});
                 let paths: Vec<String> =
-                    serde_json::from_value(self.call("missingNotes", json!({})).await?)?;
+                    serde_json::from_value(self.call("missingNotes", wanted).await?)?;
                 if paths.is_empty() {
                     self.inform(t(
                         "No deleted notes. The notes that you delete can be restored here.",
@@ -942,11 +950,15 @@ impl Ui {
                     let preview = self.call("missingNote", json!({"path":path})).await?;
                     let body = gtk::Box::new(Vertical, 10);
                     body.add_css_class("to-answer");
-                    body.append(&viewer(
-                        t("Local copy"),
-                        preview["text"].as_str().unwrap(),
-                        false,
-                    ));
+                    // An attachment has no text to show and none to save in a new note.
+                    let text = preview["text"].as_str();
+                    match text {
+                        Some(text) => body.append(&viewer(t("Local copy"), text, false)),
+                        None => {
+                            let size = preview["size"].as_u64().unwrap_or_default();
+                            body.append(&message(&glib::format_size(size)));
+                        }
+                    }
                     let erase = gtk::Button::with_label(t("Erase for good…"));
                     erase.add_css_class("destructive-action");
                     erase.set_halign(gtk::Align::End);
@@ -966,7 +978,7 @@ impl Ui {
                             path,
                             &body,
                             t("Restore to original location"),
-                            t("Save as new note"),
+                            text.map_or("", |_| t("Save as new note")),
                         )
                         .await;
                     if erasing.get() {
@@ -979,6 +991,12 @@ impl Ui {
                             json!({"path":self.blank().path,"finished":true,"text":preview["text"]})).await?,
                         _ => return Ok(()),
                     };
+                    // The word that it was deleted is no longer true.
+                    self.notice.hide();
+                    if text.is_none() {
+                        self.reload_entries(Some(path.clone()));
+                        return Ok(());
+                    }
                     self.load(serde_json::from_value(saved)?, 0);
                     self.spawn(|ui| async move { ui.refresh().await });
                     self.spawn(|ui| async move { ui.synchronize().await });

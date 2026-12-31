@@ -22,6 +22,8 @@ pub(crate) struct Session {
     pub pinned: std::collections::BTreeSet<String>,
     /// The order of the notes, as the core names it. Empty is by name.
     pub sort: String,
+    /// The list has the attachments among the notes.
+    pub show_attachments: bool,
     /// New notes go beside the open one. Otherwise they go to the top of the vault.
     pub new_note_in_folder: bool,
 }
@@ -283,6 +285,9 @@ impl Ui {
         let sort = self.config.borrow().sort.clone();
         let sort = if sort.is_empty() { "name" } else { &sort };
         self.win.change_action_state("sort", &sort.to_variant());
+        let shown = self.config.borrow().show_attachments;
+        self.win
+            .change_action_state("attachments", &shown.to_variant());
         let name = root.file_name().unwrap_or_default().to_string_lossy();
         self.vault_name.set_text(&name);
         speak_as(&self.vault_button, &tr!("Vault: {0}", name));
@@ -297,6 +302,7 @@ impl Ui {
         self.listed.set(false);
         self.notice.hide();
         self.filenames.borrow_mut().clear();
+        self.entries.borrow_mut().clear();
         *self.status.borrow_mut() = if self.config.borrow().os_folder {
             t("Saved · OS sync folder")
         } else if self.config.borrow().peer.is_some() {
@@ -943,9 +949,9 @@ impl Ui {
     fn list_is_old(&self, changed: &[PathBuf]) -> bool {
         let root = self.root();
         let page = self.page.borrow();
-        let notes = self.filenames.borrow();
+        let entries = self.entries.borrow();
         let sources = self.sources.borrow();
-        let mut listed: std::collections::HashSet<&str> = notes
+        let mut listed: std::collections::HashSet<&str> = entries
             .iter()
             .chain(sources.iter())
             .map(String::as_str)
@@ -960,7 +966,8 @@ impl Ui {
                 return false;
             }
             let kind = fs::symlink_metadata(path).map(|data| data.file_type());
-            if name.to_lowercase().ends_with(".md") || apps::is_source(name) {
+            let note = name.to_lowercase().ends_with(".md");
+            if note || apps::is_source(name) || explorer::is_attachment(name) {
                 listed.contains(name) != kind.is_ok_and(|kind| kind.is_file())
             } else {
                 folders.contains_key(path) != kind.is_ok_and(|kind| kind.is_dir())
@@ -1284,17 +1291,19 @@ impl Ui {
     /// Puts the open note where it belongs among the others after it was saved.
     fn list_note(&self) {
         let path = self.page.borrow().path.clone();
-        let mut names = self.filenames.borrow_mut();
         let config = self.config.borrow();
-        names.retain(|name| *name != path);
-        let place = match config.sort.as_str() {
-            "changed" => 0,
-            "nameDescending" => {
-                names.partition_point(|name| sanukite::order::compare(name, &path).is_gt())
-            }
-            _ => names.partition_point(|name| sanukite::order::compare(name, &path).is_lt()),
-        };
-        names.insert(place, path);
+        for names in [&self.filenames, &self.entries] {
+            let mut names = names.borrow_mut();
+            names.retain(|name| *name != path);
+            let place = match config.sort.as_str() {
+                "changed" => 0,
+                "nameDescending" => {
+                    names.partition_point(|name| sanukite::order::compare(name, &path).is_gt())
+                }
+                _ => names.partition_point(|name| sanukite::order::compare(name, &path).is_lt()),
+            };
+            names.insert(place, path.clone());
+        }
     }
     /// A new note whose first line rests gets its name without another key.
     fn finish_later(&self) {
@@ -1318,7 +1327,8 @@ impl Ui {
         }
         let sort = self.config.borrow().sort.clone();
         let sort = if sort.is_empty() { "name" } else { &sort };
-        let files = self.call("list", json!({"sort":sort})).await?;
+        let wanted = json!({"sort":sort, "includeAttachments":true});
+        let entries: Vec<String> = serde_json::from_value(self.call("list", wanted).await?)?;
         if root != self.root() {
             return Ok(());
         }
@@ -1335,7 +1345,9 @@ impl Ui {
             return Ok(());
         }
         self.bookmarks.replace(serde_json::from_value(bookmarks)?);
-        self.filenames.replace(serde_json::from_value(files)?);
+        let notes = entries.iter().filter(|path| !explorer::is_attachment(path));
+        self.filenames.replace(notes.cloned().collect());
+        self.entries.replace(entries);
         self.forget_lost_tabs();
         self.directories
             .replace(serde_json::from_value(directories)?);

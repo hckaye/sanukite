@@ -15,6 +15,42 @@ fn join(dir: &str, name: &str) -> String {
 /// Stands between the parts of a search result in the list.
 pub(crate) const FOUND: &str = "\u{1}";
 
+/// Ends the path of the line that stands for the attachments of a folder with nothing else in it
+/// while the list leaves them out.
+const HIDDEN: &str = "/\u{2}";
+
+/// The icon of an attachment, by the types that the core keeps in a vault.
+fn kind_icon(path: &str) -> Option<Icon> {
+    let (_, kind) = split(path).1.rsplit_once('.')?;
+    match kind.to_ascii_lowercase().as_str() {
+        "png" | "jpeg" | "jpg" | "gif" | "webp" | "heic" | "avif" | "svg" | "bmp" => {
+            Some(Icon::Picture)
+        }
+        "mp3" | "wav" | "ogg" | "m4a" | "flac" => Some(Icon::Sound),
+        "webm" | "mp4" | "mov" | "mkv" => Some(Icon::Film),
+        "pdf" => Some(Icon::Document),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_attachment(path: &str) -> bool {
+    kind_icon(path).is_some()
+}
+
+/// Notes and attachments get another name, move and go. The files of an app do not.
+pub(crate) fn can_change(path: &str) -> bool {
+    !apps::is_source(path) && !path.ends_with(HIDDEN)
+}
+
+/// What the link to an entry of the list looks like in a note.
+fn link_to(path: &str) -> String {
+    if is_attachment(path) {
+        format!("![[{path}]]")
+    } else {
+        wiki_link(path)
+    }
+}
+
 pub(crate) fn note_title(name: &str) -> &str {
     if let Some((title, ext)) = name.rsplit_once('.')
         && ext.eq_ignore_ascii_case("md")
@@ -45,27 +81,39 @@ struct DragEntry {
 
 // The same virtualized ListView shows the tree and the current search page.
 // Keep each visible row's full path, including the extension, separate from its label.
+// The entries are the notes, with the attachments among them when the list shows those.
 fn visible_rows(
     directories: &BTreeSet<String>,
     collapsed: &BTreeSet<String>,
-    notes: &[String],
+    entries: &[String],
+    shown: bool,
     sources: &[String],
 ) -> Vec<String> {
     let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
     // The core sorts each group. Within each folder show folders, notes, then app files.
+    let notes = entries.iter().filter(|path| shown || !is_attachment(path));
     for path in directories.iter().chain(notes).chain(sources) {
         let (parent, _) = split(path);
         if !collapsed.contains(parent) {
             children.entry(parent).or_default().push(path);
         }
     }
+    // A folder that would look empty tells that it is not.
+    let hidden: BTreeSet<&str> = entries
+        .iter()
+        .map(|path| split(path).0)
+        .filter(|folder| !folder.is_empty() && !collapsed.contains(*folder))
+        .filter(|folder| !children.contains_key(folder))
+        .collect();
     let mut pending = children.remove("").unwrap_or_default();
     pending.reverse();
-    let mut rows = Vec::with_capacity(notes.len() + sources.len() + directories.len());
+    let mut rows = Vec::with_capacity(entries.len() + sources.len() + directories.len());
     while let Some(path) = pending.pop() {
         rows.push(path.to_owned());
         if let Some(items) = children.remove(path) {
             pending.extend(items.into_iter().rev());
+        } else if hidden.contains(path) {
+            rows.push(format!("{path}{HIDDEN}"));
         }
     }
     rows
@@ -84,7 +132,8 @@ impl Ui {
         let paths = visible_rows(
             &self.directories.borrow(),
             &self.config.borrow().collapsed,
-            &self.filenames.borrow(),
+            &self.entries.borrow(),
+            self.config.borrow().show_attachments,
             &self.sources.borrow(),
         );
         // The rows are made again, and the keyboard stays on its entry.
@@ -98,12 +147,19 @@ impl Ui {
             .map(|path| {
                 let (_, name) = split(path);
                 if folders.contains(path) {
-                    name
+                    name.to_owned()
+                } else if let Some(folder) = path.strip_suffix(HIDDEN) {
+                    let entries = self.entries.borrow();
+                    match entries.iter().filter(|p| split(p).0 == folder).count() {
+                        1 => t("1 attachment").to_owned(),
+                        count => tr!("{0} attachments", count),
+                    }
                 } else {
-                    note_title(name)
+                    note_title(name).to_owned()
                 }
             })
             .collect();
+        let labels: Vec<_> = labels.iter().map(String::as_str).collect();
         let nothing = paths.is_empty() && self.listed.get();
         self.say_empty(
             nothing.then_some(t(
@@ -127,8 +183,26 @@ impl Ui {
         if self.directories.borrow().contains(&path) {
             let collapsed = self.config.borrow().collapsed.contains(&path);
             self.expand(&path, collapsed);
+        } else if path.ends_with(HIDDEN) {
+            self.show_attachments(true);
+        } else if is_attachment(&path) {
+            self.spawn(move |ui| async move { ui.open_attachment(format!("./{path}")).await });
         } else {
             self.go(path, self.query.text().to_string());
+        }
+    }
+
+    /// The menu of the list, the settings and the line in a folder change the same choice.
+    pub fn show_attachments(&self, shown: bool) {
+        let before = std::mem::replace(&mut self.config.borrow_mut().show_attachments, shown);
+        if before == shown {
+            return;
+        }
+        self.win
+            .change_action_state("attachments", &shown.to_variant());
+        self.show_filenames();
+        if let Err(error) = self.remember() {
+            self.report(&error.to_string());
         }
     }
 
@@ -265,6 +339,22 @@ impl Ui {
                     part(folder)
                 ));
             }
+            // The end of the name of a file tells what it is.
+            let file = !folder && is_attachment(path);
+            label.set_ellipsize(if file {
+                gtk::pango::EllipsizeMode::Middle
+            } else {
+                gtk::pango::EllipsizeMode::End
+            });
+            label.remove_css_class("dim-label");
+            if path.ends_with(HIDDEN) {
+                label.add_css_class("dim-label");
+                arrow.set_opacity(0.45);
+                show_icon(&arrow, Icon::Attach);
+                row.set_tooltip_text(Some(t("Show attachments")));
+                speak_row(&row, &format!("{value}, {}", t("Show attachments")));
+                return;
+            }
             row.set_tooltip_text(Some(path));
             if folder {
                 if ui.config.borrow().collapsed.contains(path) {
@@ -281,10 +371,10 @@ impl Ui {
             } else {
                 show_icon(
                     &arrow,
-                    if apps::is_source(path) {
-                        Icon::App
-                    } else {
-                        Icon::Note
+                    match kind_icon(path) {
+                        Some(icon) => icon,
+                        None if apps::is_source(path) => Icon::App,
+                        None => Icon::Note,
                     },
                 );
                 speak_row(&row, &value);
@@ -363,7 +453,7 @@ impl Ui {
                 gdk::Key::Left if path.contains('/') && ui.query.text().is_empty() => {
                     ui.scroll_to_entry(split(&path).0)
                 }
-                gdk::Key::F2 | gdk::Key::Delete if folder || !apps::is_source(&path) => {
+                gdk::Key::F2 | gdk::Key::Delete if folder || can_change(&path) => {
                     ui.entry_action(
                         if key == gdk::Key::F2 {
                             "rename"
@@ -413,7 +503,7 @@ impl Ui {
             }
             let path = ui.entry_at(x, y)?;
             let folder = ui.directories.borrow().contains(&path);
-            if !folder && apps::is_source(&path) {
+            if !folder && !can_change(&path) {
                 return None;
             }
             ui.select_path(&path);
@@ -494,21 +584,26 @@ impl Ui {
                 .iter_at_location(x, y)
                 .unwrap_or_else(|| ui.text().end_iter());
             ui.text().place_cursor(&cursor);
-            ui.insert(&wiki_link(&item.path));
+            ui.insert(&link_to(&item.path));
             true
         });
         self.edit.add_controller(editor);
     }
 
-    fn entry_menu(&self, path: String, x: f64, y: f64) {
+    fn entry_menu(&self, mut path: String, x: f64, y: f64) {
         if self.busy.get() || self.composing.get() {
             return;
+        }
+        // The line for the attachments of a folder has the menu of that folder.
+        if let Some(folder) = path.strip_suffix(HIDDEN) {
+            path = folder.to_owned();
         }
         let menu = gio::Menu::new();
         let actions = gio::SimpleActionGroup::new();
         let root = path.is_empty();
         let folder = root || self.directories.borrow().contains(&path);
-        let note = !folder && !apps::is_source(&path);
+        let file = !folder && is_attachment(&path);
+        let note = !folder && !file && !apps::is_source(&path);
         let section = |commands: &[(&'static str, &str)]| {
             let items = gio::Menu::new();
             for &(id, label) in commands {
@@ -529,7 +624,7 @@ impl Ui {
         } else {
             section(&[("open", t("Open"))]);
         }
-        if note || (folder && !root) {
+        if note || file || (folder && !root) {
             let mut commands = vec![("rename", t("Rename…")), ("move", t("Move to…"))];
             if note {
                 commands.push(("duplicate", t("Duplicate")));
@@ -539,7 +634,7 @@ impl Ui {
             section(&commands);
         }
         let mut clipboard = Vec::new();
-        if note {
+        if note || file {
             clipboard.push(("link", t("Copy link")));
         }
         if !root {
@@ -550,7 +645,7 @@ impl Ui {
         if root {
             section(&[("export-vault", t("Export vault…"))]);
         }
-        if note {
+        if note || file {
             section(&[("delete", t("Delete…"))]);
         } else if folder && !root && self.is_empty_folder(&path) {
             section(&[("delete", t("Delete empty folder…"))]);
@@ -590,7 +685,7 @@ impl Ui {
         match id {
             "open" => self.activate_entry(path),
             "bookmark" => self.transition(move |ui| async move { ui.toggle_bookmark(&path).await }),
-            "link" => self.win.clipboard().set_text(&wiki_link(&path)),
+            "link" => self.win.clipboard().set_text(&link_to(&path)),
             "copy" => self.win.clipboard().set_text(&path),
             "export-vault" => self.dispatch(id),
             "export-pdf" => {
@@ -703,10 +798,26 @@ impl Ui {
         let accept = dialog.add_button(ok, gtk::ResponseType::Accept);
         accept.add_css_class("suggested-action");
         dialog.set_default_response(gtk::ResponseType::Accept);
+        // The type stays, so whoever leaves it out or writes another one gets it back.
+        let kind = Some(path)
+            .filter(|path| id == "rename" && is_attachment(path))
+            .and_then(|path| path.rsplit_once('.'))
+            .map_or("md", |(_, kind)| kind)
+            .to_owned();
+        let stem = if folder || kind == "md" {
+            initial.chars().count()
+        } else {
+            initial.chars().count() - kind.chars().count() - 1
+        };
         let place = move |text: &str| {
             let mut name = text.trim().to_owned();
-            if !folder && note_title(&name) == name {
-                name.push_str(".md");
+            let ends = |name: &str| {
+                name.rsplit_once('.')
+                    .is_some_and(|(_, last)| last.eq_ignore_ascii_case(&kind))
+            };
+            if !folder && !ends(&name) {
+                name.push('.');
+                name.push_str(&kind);
             }
             name
         };
@@ -716,6 +827,7 @@ impl Ui {
         let asked = Rc::new(Cell::new(0));
         let told = problem.downgrade();
         let button = accept.downgrade();
+        let whole = place.clone();
         let update = move |input: &gtk::Entry| {
             let text = input.text();
             let empty = split(text.trim()).1.is_empty();
@@ -729,7 +841,7 @@ impl Ui {
             }
             let (number, asked) = (asked.get(), asked.clone());
             let (told, button) = (told.clone(), button.clone());
-            let args = json!({"path":place(&text), "from":from});
+            let args = json!({"path":whole(&text), "from":from});
             ui.spawn(move |ui| async move {
                 let answer = ui.call("checkName", args).await?;
                 if let (Some(problem), Some(button)) = (told.upgrade(), button.upgrade())
@@ -748,7 +860,7 @@ impl Ui {
         gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(&input));
         input.select_region(
             (initial.chars().count() - split(&initial).1.chars().count()) as i32,
-            -1,
+            stem as i32,
         );
         let result = dialog.run_future().await;
         dialog.close();
@@ -802,8 +914,23 @@ impl Ui {
             .set(matches!(id, "rename" | "move" | "delete"));
         let folder = if create { id == "new-folder" } else { folder };
         let current = self.page.borrow().path == path;
+        let file = !folder && !create && is_attachment(path);
         let version = if create || folder {
             String::new()
+        } else if file {
+            let found = json!({"path":format!("./{path}"), "version":true});
+            let found = self.call("attachmentFile", found).await?;
+            let Some(version) = found["version"].as_str() else {
+                // It cannot be kept for later, so nothing here takes it away.
+                let place = self.root().join(split(path).0);
+                self.inform_with(
+                    t("Files over 50 MiB cannot be renamed, moved or deleted here."),
+                    t("Show in file manager"),
+                    move |ui| ui.show_folder(&place),
+                );
+                return Ok(());
+            };
+            version.to_owned()
         } else if current {
             self.page.borrow().version.clone()
         } else {
@@ -834,6 +961,8 @@ impl Ui {
                 if !version.is_empty() {
                     let title = if self.config.borrow().peer.is_some() {
                         t("Delete on all synced devices?")
+                    } else if file {
+                        t("Delete attachment?")
                     } else {
                         t("Delete note?")
                     };
@@ -851,7 +980,9 @@ impl Ui {
                     self.call("delete", json!({"path":path,"version":version}))
                         .await?;
                 }
-                self.close_tab(path, false).await?;
+                if !file {
+                    self.close_tab(path, false).await?;
+                }
                 if !version.is_empty() {
                     self.offer_undo(
                         tr!("Deleted {0}.", note_title(path)),
@@ -961,7 +1092,7 @@ impl Ui {
             let request = request.clone();
             ui.transition(move |ui| async move {
                 let back = ui.call(op, request.clone()).await?;
-                if op == "restoreMissing" {
+                if op == "restoreMissing" && back["text"].is_string() {
                     ui.open_saved(serde_json::from_value(back)?);
                 }
                 ui.reload_entries(request["path"].as_str().map(str::to_owned));
@@ -1070,7 +1201,7 @@ mod tests {
         let notes = vec!["A/n.md".into(), "A/sub/s.md".into(), "index.md".into()];
         let files = vec!["A/sub/app.html".into()];
         assert_eq!(
-            visible_rows(&dirs, &BTreeSet::new(), &notes, &files),
+            visible_rows(&dirs, &BTreeSet::new(), &notes, false, &files),
             [
                 "A",
                 "A/sub",
@@ -1082,12 +1213,51 @@ mod tests {
             ]
         );
         assert_eq!(
-            visible_rows(&dirs, &BTreeSet::from(["A".into()]), &notes, &files),
+            visible_rows(&dirs, &BTreeSet::from(["A".into()]), &notes, false, &files),
             ["A", "AA", "index.md"]
         );
+        let dirs = BTreeSet::from(["絵".into(), "文".into()]);
+        let mixed = ["a.png", "絵/b.png", "絵/c.mp3", "文/d.md", "文/e.pdf"];
+        let mixed = mixed.map(String::from);
+        let none = BTreeSet::new();
+        assert_eq!(
+            visible_rows(&dirs, &none, &mixed, true, &[]),
+            [
+                "文",
+                "文/d.md",
+                "文/e.pdf",
+                "絵",
+                "絵/b.png",
+                "絵/c.mp3",
+                "a.png"
+            ]
+        );
+        assert_eq!(
+            visible_rows(&dirs, &none, &mixed, false, &[]),
+            ["文", "文/d.md", "絵", "絵/\u{2}"]
+        );
+        assert_eq!(visible_rows(&dirs, &dirs, &mixed, false, &[]), ["文", "絵"]);
+        assert!(!can_change("絵/\u{2}") && can_change("絵/b.png"));
         let mut before = "A/sub/文.md".to_owned();
         assert!(relocate(&mut before, "A", "日誌/一月"));
         assert_eq!(before, "日誌/一月/sub/文.md");
         assert!(!relocate(&mut before, "日誌/一", "x"));
+    }
+
+    #[test]
+    fn every_type_that_the_core_keeps_has_an_icon_and_a_link_that_shows_it() {
+        let types = sanukite::execute(&json!({"op": "attachmentTypes"})).unwrap();
+        for kind in types.as_array().unwrap() {
+            let kind = kind.as_str().unwrap();
+            assert!(
+                is_attachment(&format!("絵/a.b.{}", kind.to_uppercase())),
+                "{kind}"
+            );
+        }
+        for other in ["海.md", "app.html", "png", "絵.png/海", "絵/\u{2}"] {
+            assert!(!is_attachment(other), "{other}");
+        }
+        assert_eq!(link_to("絵/海 1.png"), "![[絵/海 1.png]]");
+        assert_eq!(link_to("絵/海.md"), "[[./絵/海]]");
     }
 }

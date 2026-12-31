@@ -116,6 +116,7 @@ impl Ui {
                 .await?;
             let path = saved["path"].as_str().unwrap_or_default().to_owned();
             self.filenames.borrow_mut().push(path.clone());
+            self.entries.borrow_mut().push(path.clone());
             return Ok(tr!("Saved as {0}", path));
         }
         if action != "reject" {

@@ -159,6 +159,18 @@ impl Form {
         initial: bool,
         apply: impl Fn(&mut Preferences, bool) + 'static,
     ) {
+        self.toggle(title, on, initial, move |form, on| {
+            form.prefer(|preferences| apply(preferences, on));
+        });
+    }
+
+    fn toggle(
+        self: &Rc<Self>,
+        title: &str,
+        on: bool,
+        initial: bool,
+        apply: impl Fn(&Rc<Self>, bool) + 'static,
+    ) {
         let switch = gtk::Switch::builder().active(on).build();
         self.setting(
             title,
@@ -170,7 +182,7 @@ impl Form {
         let form = Rc::downgrade(self);
         switch.connect_active_notify(move |switch| {
             if let Some(form) = form.upgrade() {
-                form.prefer(|preferences| apply(preferences, switch.is_active()));
+                apply(&form, switch.is_active());
             }
         });
     }
@@ -607,6 +619,12 @@ impl Form {
                     Some(&orders[index].to_variant()),
                 );
             },
+        );
+        self.toggle(
+            t("Show attachments"),
+            config.show_attachments,
+            false,
+            |form, on| form.ui.show_attachments(on),
         );
     }
 

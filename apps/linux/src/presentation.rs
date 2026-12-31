@@ -1696,7 +1696,7 @@ impl Ui {
             if now != before {
                 clear(&self.links);
                 for target in now {
-                    let name = link_name(target);
+                    let name = &link_name(target);
                     let target = target.to_owned();
                     self.section(&self.links, name, move |ui| {
                         let target = target.clone();
@@ -2676,9 +2676,10 @@ pub(crate) fn body(text: &str) -> i32 {
 }
 
 /// A target as a person would say it. The core writes "./" before a path that a link gives.
-fn link_name(target: &str) -> &str {
+fn link_name(target: &str) -> String {
     let name = target.strip_prefix("./").unwrap_or(target);
-    name.strip_suffix(".md").unwrap_or(name)
+    let (path, heading) = name.split_at(name.find('#').unwrap_or(name.len()));
+    format!("{}{heading}", path.strip_suffix(".md").unwrap_or(path))
 }
 
 /// What to say beside the name of a picture that did not come.
@@ -2879,6 +2880,19 @@ mod tests {
             view.touched(at("$x$"), at("$x$")),
             view.touched(at("![["), at("![["))
         );
+    }
+
+    #[test]
+    fn a_link_is_named_without_the_signs_of_its_path() {
+        for (target, name) in [
+            ("./日誌/海.md", "日誌/海"),
+            ("./海.md#朝.md", "海#朝.md"),
+            ("海#朝", "海#朝"),
+            ("./添付/海.png", "添付/海.png"),
+            ("#朝", "#朝"),
+        ] {
+            assert_eq!(link_name(target), name);
+        }
     }
 
     #[test]

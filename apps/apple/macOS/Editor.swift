@@ -340,6 +340,11 @@ struct Editor: NSViewRepresentable {
             guard let view, let storage = view.textStorage, !applying, document == desk.document,
                   desk.editor === self, desk.editable, !view.hasMarkedText(),
                   NSMaxRange(edit.range) <= storage.length else { return false }
+            guard edit.range.length > 0 || !edit.replacement.isEmpty else {
+                view.setSelectedRange(edit.selection)
+                view.scrollRangeToVisible(edit.selection)
+                return true
+            }
             let length = storage.length
             applying = true
             if !view.isEditable { view.isEditable = true }

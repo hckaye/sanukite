@@ -2,7 +2,8 @@
 //!
 //! A client counts text in units of its own, so no offset passes through here. It hands over the
 //! lines that the selection touches in three parts, and gets the three parts that take their
-//! place. The middle one is the selection.
+//! place. The middle one is the selection. A client may hand over more lines above and below. Only
+//! Enter and Tab look at those, for a list or a table that the line belongs to.
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -41,9 +42,35 @@ static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})(?:[ \t
 
 /// `None` leaves the key or the text to the client.
 pub fn edit(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
+    let first = lines.before.rfind('\n').map_or(0, |at| at + 1);
+    let last = lines.after.find('\n').unwrap_or(lines.after.len());
+    let (above, before) = lines.before.split_at(first);
+    let (after, below) = lines.after.split_at(last);
+    let touched = Lines::new(before, lines.selected.as_str(), after);
+    let next = match action {
+        "enter" | "indent" | "outdent" if !lines.selected.contains('\n') => {
+            table::step(action, above, &touched, below)
+        }
+        _ => None,
+    };
+    if next.is_some() {
+        return next;
+    }
+    let next = if action == "enter" {
+        enter(above, &touched)?
+    } else {
+        change(action, &touched, tab)?
+    };
+    Some(Lines::new(
+        above.to_owned() + &next.before,
+        next.selected,
+        next.after + below,
+    ))
+}
+
+fn change(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
     let level = |n: usize| Some(line_style(lines, Style::Heading(n)));
     match action {
-        "enter" => enter(lines),
         "indent" => indent(lines, tab.clamp(1, 8), false),
         "outdent" => indent(lines, tab.clamp(1, 8), true),
         "bold" => Some(wrap(lines, '*', 2)),
@@ -72,32 +99,50 @@ pub fn edit(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
 }
 
 // Enter goes on with a list or a quote, and ends it on a line that has nothing but the marker.
-fn enter(lines: &Lines) -> Option<Lines> {
+fn enter(above: &str, lines: &Lines) -> Option<Lines> {
     if !lines.selected.is_empty() {
         return None;
     }
     let found = MARKER.captures(&lines.before)?;
     let whole = found.get(0)?.as_str();
     let lead = found.get(1).map_or("", |m| m.as_str());
-    let part = |n: usize| found.get(n).map(|m| m.as_str());
-    let item = part(2).is_some() || part(3).is_some();
+    let item = found.get(2).is_some() || found.get(3).is_some();
     if !item && !lead.contains('>') {
         return None;
     }
     if lines.before[whole.len()..].trim().is_empty() && lines.after.trim().is_empty() {
-        // An item inside a quote leaves the list first, and the quote with the next Enter.
+        // An item inside another goes one level up. One inside a quote leaves the list first, and
+        // the quote with the next Enter.
+        if item && let Some(next) = parent(above, lead) {
+            return Some(Lines::new(next, "", ""));
+        }
         let kept = if item {
             lead
         } else {
             &lead[..lead.rfind('>').unwrap_or(0)]
         };
-        return Some(Lines::new(
-            kept.trim_end_matches([' ', '\t']).to_owned() + quote_gap(kept),
-            "",
-            "",
-        ));
+        let kept = kept.trim_end_matches([' ', '\t']);
+        // Text right below an item or a quote would still belong to it, so a line stays empty.
+        let previous = above.lines().next_back().unwrap_or("");
+        let apart = !previous.trim_matches([' ', '\t', '>']).is_empty();
+        let gap = if apart {
+            format!("{kept}\n")
+        } else {
+            String::new()
+        };
+        return Some(Lines::new(gap + kept + quote_gap(kept), "", ""));
     }
-    let mut next = lead.to_owned();
+    Some(Lines::new(
+        format!("{}\n{}", lines.before, following(&found)),
+        "",
+        lines.after.trim_start_matches([' ', '\t']),
+    ))
+}
+
+// The marker of the item after this one.
+fn following(found: &regex::Captures) -> String {
+    let part = |n: usize| found.get(n).map(|m| m.as_str());
+    let mut next = part(1).unwrap_or("").to_owned();
     if let Some(bullet) = part(2) {
         next.push_str(bullet);
         next.push(' ');
@@ -108,11 +153,36 @@ fn enter(lines: &Lines) -> Option<Lines> {
     if part(5).is_some() {
         next.push_str("[ ] ");
     }
-    Some(Lines::new(
-        format!("{}\n{next}", lines.before),
-        "",
-        lines.after.trim_start_matches([' ', '\t']),
-    ))
+    next
+}
+
+// The next item of the list around the one with this indentation.
+fn parent(above: &str, lead: &str) -> Option<String> {
+    let quoted = lead.rfind('>').map_or(0, |at| at + 1);
+    let width = |lead: &str| -> usize {
+        let column = |c| if c == '\t' { 4 } else { 1 };
+        lead[lead.rfind('>').map_or(0, |at| at + 1)..]
+            .chars()
+            .map(column)
+            .sum()
+    };
+    let marks = |lead: &str| lead.bytes().filter(|b| *b == b'>').count();
+    // One space after a quote mark belongs to the mark.
+    if width(lead) <= usize::from(quoted > 0) {
+        return None;
+    }
+    for line in above.lines().rev() {
+        let found = MARKER.captures(line)?;
+        let around = found.get(1).map_or("", |m| m.as_str());
+        if marks(around) != marks(lead) {
+            return None;
+        }
+        let item = found.get(2).is_some() || found.get(3).is_some();
+        if width(around) < width(lead) && !line[around.len()..].trim().is_empty() {
+            return item.then(|| following(&found));
+        }
+    }
+    None
 }
 
 // The space after a quote mark stays when the line ends in one.
@@ -171,6 +241,44 @@ fn wrap(lines: &Lines, mark: char, width: usize) -> Lines {
         selected,
         after,
     } = lines;
+    if selected.is_empty() {
+        // Inside a word it is about the word, and the caret keeps its place.
+        let letter = |c: &char| c.is_alphanumeric() && (*c as u32) < 0x2E80;
+        let left: usize = before
+            .chars()
+            .rev()
+            .take_while(letter)
+            .map(char::len_utf8)
+            .sum();
+        let right: usize = after.chars().take_while(letter).map(char::len_utf8).sum();
+        if left > 0 && right > 0 {
+            let (lead, start) = before.split_at(before.len() - left);
+            let (end, tail) = after.split_at(right);
+            let next = wrap(
+                &Lines::new(lead, format!("{start}{end}"), tail),
+                mark,
+                width,
+            );
+            return Lines::new(next.before + start, "", end.to_owned() + &next.after);
+        }
+        // At the end of bold text the next text is plain again.
+        let mut open = false;
+        let mut runs = before.chars().peekable();
+        while let Some(c) = runs.next() {
+            if c == mark {
+                let mut run = 1;
+                while runs.next_if_eq(&mark).is_some() {
+                    run += 1;
+                }
+                // Marks at the caret surround nothing yet.
+                open ^= present(run) && runs.peek().is_some();
+            }
+        }
+        if open && !before.ends_with([mark, ' ', '\t']) && present(starts(after)) {
+            let (closing, rest) = after.split_at(width);
+            return Lines::new(before.to_owned() + closing, "", rest);
+        }
+    }
     if present(ends(before).min(starts(after))) {
         return Lines::new(
             &before[..before.len() - width],
@@ -352,6 +460,160 @@ fn web_link(lines: &Lines) -> Lines {
     }
 }
 
+/// Tab and Enter inside a table go from cell to cell and add a row at its end.
+mod table {
+    use super::{LazyLock, Lines, Regex};
+    use std::ops::Range;
+
+    static DIVIDER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[ \t]*\|?([ \t]*:?-+:?[ \t]*\|?)+$").unwrap());
+
+    // The quote marks and the indentation in front of a row.
+    fn lead(line: &str) -> usize {
+        line.len() - line.trim_start_matches([' ', '\t', '>']).len()
+    }
+
+    fn pipes(line: &str) -> Vec<usize> {
+        let mut escaped = false;
+        let mut found = vec![];
+        for (at, byte) in line.bytes().enumerate() {
+            if byte == b'|' && !escaped {
+                found.push(at);
+            }
+            escaped = byte == b'\\' && !escaped;
+        }
+        found
+    }
+
+    fn divides(line: &str) -> bool {
+        line.contains('|') && DIVIDER.is_match(&line[lead(line)..])
+    }
+
+    // What stands in each cell, without the spaces around it.
+    fn cells(line: &str) -> Vec<Range<usize>> {
+        let mut edges = pipes(line);
+        let from = lead(line);
+        if edges.first() != Some(&from) {
+            edges.insert(0, from.wrapping_sub(1));
+        }
+        if !line.trim_end().ends_with('|') || edges.last() != Some(&(line.trim_end().len() - 1)) {
+            edges.push(line.len());
+        }
+        let cell = |edge: &[usize]| {
+            let (start, end) = (edge[0].wrapping_add(1), edge[1]);
+            let text = &line[start..end];
+            let content = text.trim();
+            if content.is_empty() {
+                let caret = start + usize::from(text.len() > 1);
+                return caret..caret;
+            }
+            let start = start + text.len() - text.trim_start().len();
+            start..start + content.len()
+        };
+        edges.windows(2).map(cell).collect()
+    }
+
+    pub fn step(action: &str, above: &str, touched: &Lines, below: &str) -> Option<Lines> {
+        let line = touched.all();
+        if pipes(&line).is_empty() || action == "enter" && !touched.selected.is_empty() {
+            return None;
+        }
+        // The rows around this one, without the text that stands before and after the table.
+        let row = |line: &&str| !pipes(line).is_empty();
+        let upper: Vec<&str> = above.lines().rev().take_while(row).collect();
+        let lower: Vec<&str> = below.split('\n').skip(1).take_while(row).collect();
+        let mut rows: Vec<String> = upper.iter().rev().map(|line| line.to_string()).collect();
+        let mut at = rows.len();
+        rows.push(line);
+        rows.extend(lower.iter().map(|line| line.to_string()));
+        let divider = rows.iter().skip(1).position(|line| divides(line))? + 1;
+        rows.drain(..divider - 1);
+        let skipped = divider - 1;
+        at = at.checked_sub(skipped)?;
+        let head: usize = upper
+            .iter()
+            .rev()
+            .skip(skipped)
+            .map(|line| line.len() + 1)
+            .sum();
+        let mut before = above[..above.len() - head].to_owned();
+        let tail: usize = lower.iter().map(|line| line.len() + 1).sum();
+
+        let caret = touched.before.len() + touched.selected.len();
+        let edges = pipes(&rows[at]);
+        let closed = edges.last() == Some(&rows[at].trim_end().len().saturating_sub(1));
+        if action == "enter"
+            && (caret <= edges[0] && lead(&rows[at]) == edges[0]
+                || closed && edges.last().is_some_and(|last| caret > *last))
+        {
+            // Before or after the row, Enter writes a line as anywhere else.
+            return None;
+        }
+        let inner = usize::from(edges[0] == lead(&rows[at]));
+        let column = edges
+            .iter()
+            .skip(inner)
+            .filter(|edge| **edge < caret)
+            .count();
+        // A line with one bar alone has no cell.
+        if rows.iter().any(|row| cells(row).is_empty()) {
+            return None;
+        }
+        let count = cells(&rows[at]).len();
+        let column = column.min(count - 1);
+        let body = |row: usize| if row == 1 { 2 } else { row };
+        let (row, column) = match action {
+            "outdent" if at == 1 => (0, cells(&rows[0]).len() - 1),
+            "outdent" if column > 0 => (at, column - 1),
+            "outdent" if at == 0 => (0, 0),
+            "outdent" => {
+                let row = if at == 2 { 0 } else { at - 1 };
+                (row, cells(&rows[row]).len() - 1)
+            }
+            "indent" if at != 1 && column + 1 < count => (at, column + 1),
+            "indent" => (body(at + 1), 0),
+            // Enter on a last row without text ends the table.
+            _ if at > 1 && at + 1 == rows.len() && cells(&rows[at]).iter().all(Range::is_empty) => {
+                let lead = rows[at][..lead(&rows[at])].trim_end().to_owned();
+                let gap = if lead.is_empty() { "" } else { " " };
+                rows.truncate(at);
+                for line in rows {
+                    before += &line;
+                    before.push('\n');
+                }
+                let below = &below[tail..];
+                return Some(Lines::new(
+                    format!("{before}{lead}\n{lead}{gap}"),
+                    "",
+                    below,
+                ));
+            }
+            _ if body(at + 1) == rows.len() => (rows.len(), 0),
+            _ => (body(at + 1), column),
+        };
+        if row == rows.len() {
+            let lead = &rows[1][..lead(&rows[1])];
+            let columns = cells(&rows[1]).len();
+            rows.push(format!("{lead}|{}", "  |".repeat(columns)));
+        }
+        let found = cells(&rows[row]);
+        let cell = found.get(column).or(found.last())?.clone();
+        for line in &rows[..row] {
+            before += line;
+            before.push('\n');
+        }
+        let line = &rows[row];
+        before += &line[..cell.start];
+        let mut after = line[cell.end..].to_owned();
+        for line in &rows[row + 1..] {
+            after.push('\n');
+            after += line;
+        }
+        after += &below[tail..];
+        Some(Lines::new(before, &line[cell], after))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +655,16 @@ mod tests {
             ("文章‸", "-"),
             ("  字下げ‸", "-"),
             ("- a‸b‸", "-"),
+            // With the lines around it.
+            ("- a\n- ‸\n- b", "- a\n\n‸\n- b"),
+            ("- a\n\n- ‸", "- a\n\n‸"),
+            ("- a\n  - b\n  - ‸", "- a\n  - b\n- ‸"),
+            ("2. a\n    - [x] b\n    - [ ] ‸", "2. a\n    - [x] b\n3. ‸"),
+            ("> 一\n> ‸", "> 一\n\n‸"),
+            ("> - a\n> - ‸", "> - a\n>\n> ‸"),
+            ("> - a\n>   - b\n>   - ‸", "> - a\n>   - b\n> - ‸"),
+            ("> a\n>\n> ‸", "> a\n>\n‸"),
+            ("前\n- a‸\n後", "前\n- a\n- ‸\n後"),
             ("2026年‸", "-"),
         ] {
             assert_eq!(after("enter", from), to, "{from}");
@@ -413,6 +685,13 @@ mod tests {
             ("strike", "‸a‸", "~~‸a‸~~"),
             ("code", "x‸", "x`‸`"),
             ("code", "x`‸`", "x‸"),
+            ("bold", "a **b‸** c", "a **b**‸ c"),
+            ("italic", "*b‸*", "*b*‸"),
+            ("bold", "**a** b‸**", "**a** b**‸****"),
+            ("code", "`b‸`", "`b`‸"),
+            ("bold", "a wo‸rd", "a **wo‸rd**"),
+            ("bold", "a **wo‸rd**", "a wo‸rd"),
+            ("bold", "太‸字", "太**‸**字"),
         ] {
             assert_eq!(after(action, from), to, "{action} {from}");
         }
@@ -448,6 +727,7 @@ mod tests {
             ("outdent", "- a‸", "-"),
             ("indent", "ab‸c", "ab  ‸c"),
             ("indent", "‸a\nb‸", "    ‸a\n    b‸"),
+            ("indent", "x\n- a‸\ny", "x\n    - a‸\ny"),
         ] {
             assert_eq!(after(action, from), to, "{action} {from}");
         }
@@ -467,6 +747,50 @@ mod tests {
                 "‸https://example.com/a‸",
                 "[‸](https://example.com/a)",
             ),
+        ] {
+            assert_eq!(after(action, from), to, "{action} {from}");
+        }
+    }
+
+    #[test]
+    fn tab_and_enter_go_from_cell_to_cell() {
+        let table = |rows: &str| format!("前\n| a | b |\n|---|:-:|\n{rows}");
+        for (action, from, to) in [
+            ("indent", "| 1‸ | 2 |\n\n後", "| 1 | ‸2‸ |\n\n後"),
+            ("indent", "| 1 | ‸2‸ |\n| 3 | 4 |", "| 1 | 2 |\n| ‸3‸ | 4 |"),
+            ("indent", "| 1 | 2‸ |\n\n後", "| 1 | 2 |\n| ‸ |  |\n\n後"),
+            ("indent", "| a\\|b‸ |  |", "| a\\|b | ‸ |"),
+            ("indent", "1‸ | 2", "1 | ‸2‸"),
+            ("outdent", "| 1 | 2‸ |", "| ‸1‸ | 2 |"),
+            ("outdent", "| 1 | 2 |\n| 3‸ | 4 |", "| 1 | ‸2‸ |\n| 3 | 4 |"),
+            ("enter", "| 1 | 2‸ |\n| 3 | 4 |", "| 1 | 2 |\n| 3 | ‸4‸ |"),
+            ("enter", "| 1 | 2‸ |", "| 1 | 2 |\n| ‸ |  |"),
+            ("enter", "| 1 | 2 |\n|  | ‸ |\n\n後", "| 1 | 2 |\n\n‸\n\n後"),
+            ("enter", "| 1 | 2 |‸", "-"),
+            ("enter", "‸| 1 | 2 |", "-"),
+        ] {
+            let to = if to == "-" { to.into() } else { table(to) };
+            assert_eq!(after(action, &table(from)), to, "{action} {from}");
+        }
+        for (action, from, to) in [
+            (
+                "indent",
+                "| a | b‸ |\n|--|--|",
+                "| a | b |\n|--|--|\n| ‸ |  |",
+            ),
+            ("outdent", "| a‸ | b |\n|--|--|", "| ‸a‸ | b |\n|--|--|"),
+            (
+                "outdent",
+                "|a|b|\n|--|--|\n|c‸|d|",
+                "|a|‸b‸|\n|--|--|\n|c|d|",
+            ),
+            (
+                "indent",
+                "> | a | b |\n> |--|--|\n> | c | d‸ |",
+                "> | a | b |\n> |--|--|\n> | c | d |\n> | ‸ |  |",
+            ),
+            // No table without a line of dashes.
+            ("indent", "a | b‸", "a | b   ‸"),
         ] {
             assert_eq!(after(action, from), to, "{action} {from}");
         }

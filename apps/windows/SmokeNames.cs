@@ -865,6 +865,8 @@ public sealed partial class Workspace
         check(!Format("outdent") && Snapshot() == text, "Shift+Tab keeps its own meaning on a line without indentation");
         doc.Selection.SetRange(text.Length, text.Length);
         check(!ContinueList() && Snapshot() == text, "Enter on a line of prose is left to the text control");
+        check(Block("前\n\n- a\n- b\n- c\n \n後", 7, 10) == (3, 14) && Block("a\n", 2, 2) == (0, 2) && Block("\n\n", 1, 1) == (1, 1),
+            "Enter and Tab know the list around the line");
         double size = prefs.FontSize;
         ResizeText(1);
         check(Editor.FontSize == size + 1, "The text gets larger");

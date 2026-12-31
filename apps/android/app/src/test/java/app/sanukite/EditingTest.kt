@@ -155,8 +155,18 @@ class EditingTest {
         assertEquals(6 to EditLines("", "", "e"), parts("ab\ncd\ne", 6, 6))
     }
 
+    @Test fun enterAndTabGetTheBlockAroundTheLine() {
+        fun parts(text: String, at: Int) = touchedBlock(text, at, at)
+        assertEquals(3 to EditLines("- a\n- ", "", "b\n- c"), parts("前\n\n- a\n- b\n- c\n \n後", 9))
+        assertEquals(0 to EditLines("a\n", "", ""), parts("a\n", 2))
+        assertEquals(1 to EditLines("", "", "a"), parts("\na", 1))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0))
+        assertEquals(0 to EditLines("", "", ""), parts("\n\n", 0))
+        assertEquals(1 to EditLines("", "", ""), parts("\n\n", 1))
+    }
+
     @Test fun enterAsksTheCoreOnlyInListsAndQuotes() {
-        for (line in listOf("- 牛乳", "  * a", "+ x", "9. 九", "\t10) x", "> 引用", "- ")) assertTrue(line, startsWithMarker(line))
+        for (line in listOf("- 牛乳", "  * a", "+ x", "9. 九", "\t10) x", "> 引用", "- ", "| a")) assertTrue(line, startsWithMarker(line))
         for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
     }
 

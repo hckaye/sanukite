@@ -362,6 +362,11 @@ struct Editor: UIViewRepresentable {
         func replace(_ edit: NoteEdit) -> Bool {
             guard let view, !applying, document == desk.document, desk.editor === self,
                   desk.editable, view.markedTextRange == nil, NSMaxRange(edit.range) <= view.textStorage.length else { return false }
+            guard edit.range.length > 0 || !edit.replacement.isEmpty else {
+                view.selectedRange = edit.selection
+                view.scrollRangeToVisible(edit.selection)
+                return true
+            }
             let length = view.textStorage.length
             applying = true
             if !view.isEditable { view.isEditable = true }

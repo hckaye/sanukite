@@ -275,10 +275,33 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(enter("  9. 海"), "  9. 海\n  10. ")
         XCTAssertEqual(enter("- [x] 海"), "- [x] 海\n- [ ] ")
         XCTAssertEqual(enter("> 海"), "> 海\n> ")
-        XCTAssertEqual(enter("- 海\n- "), "- 海\n")
+        XCTAssertEqual(enter("- 海\n- "), "- 海\n\n")
+        XCTAssertEqual(enter("前\n\n- 海\n  - 波\n  - "), "前\n\n- 海\n  - 波\n- ")
         XCTAssertNil(enter("本文"))
         XCTAssertNil(enter("2026年の海"))
         XCTAssertFalse(NoteLines(before: "本文 - ", selected: "", after: "").mayContinue)
+    }
+
+    @MainActor
+    func testTabGoesFromCellToCellOfATable() throws {
+        let desk = Desk(), editor = InsertRecorder()
+        desk.ready = true
+        desk.editor = editor
+        let text = "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n\n後" as NSString
+        func tab(_ word: String, _ action: String = "indent") throws -> NoteEdit {
+            editor.edits = []
+            let place = text.range(of: word)
+            XCTAssertTrue(desk.format(action, at: NSRange(location: place.location, length: 0), in: text))
+            return try XCTUnwrap(editor.edits.first)
+        }
+        let next = try tab("海")
+        XCTAssertEqual(next.range.length, 0)
+        XCTAssertEqual(next.replacement, "")
+        XCTAssertEqual(next.selection, text.range(of: "1"))
+        XCTAssertEqual(try tab("海", "outdent").selection, text.range(of: "数"))
+        let row = try tab("1")
+        XCTAssertEqual(text.replacingCharacters(in: row.range, with: row.replacement),
+                       "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n|  |  |\n\n後")
     }
 
     @MainActor

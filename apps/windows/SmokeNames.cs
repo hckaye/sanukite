@@ -421,6 +421,7 @@ public sealed partial class Workspace
         await ReopenTab();
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
         await CheckLinks(check);
+        await CheckUndo(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(6, 8);
@@ -504,6 +505,36 @@ public sealed partial class Workspace
         dialog.Hide();
         await making;
         check(vault.Root == Path.Combine(folder, "作業"), "The open vault stays");
+    }
+
+    private async Task CheckUndo(Action<bool, string> check)
+    {
+        void Undo() => ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        var note = await vault.Save(new("取り消し.md", "残す文章", ""));
+        await Refresh();
+        await Open(note.Path);
+        await Navigate(() => RenameNote(current!, "改名.md"));
+        check(Notice.IsOpen && Notice.Message == "名前を「改名」に変えました" && leaving.IsEnabled, "A renamed note offers its old name");
+        Undo();
+        await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo gives a note its name back");
+        await Navigate(() => MoveInto(new Row(note.Path, ""), "書庫"));
+        check(Notice.Message == "「書庫」に移動しました" && current?.Path == "書庫/取り消し.md", "A moved note says where it went");
+        Undo();
+        await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo brings a note back to its folder");
+
+        var deleting = FromTree(() => DeleteEntry(new Row(note.Path, "")));
+        var dialog = await Opened("ノートを削除");
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(b => b.Content as string == "削除"))).Invoke();
+        await deleting;
+        check(!File.Exists(Path.Combine(vault.Root, note.Path)) && current?.Path != note.Path && justDeleted &&
+            Notice.Message == "「取り消し」を削除しました", "A deleted note is offered back, and the Delete key waits for another choice");
+        justDeleted = false;
+        Undo();
+        await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo restores a deleted note");
+        check(Source() == note.Text && File.Exists(Path.Combine(vault.Root, note.Path)), "The restored note has its text");
+        Message("失敗", InfoBarSeverity.Error);
+        check(!leaving.IsEnabled && Notice.ActionButton == null, "A problem stays until it is closed");
+        Notice.IsOpen = false;
     }
 
     private async Task CheckLinks(Action<bool, string> check)

@@ -1080,7 +1080,7 @@ public sealed partial class Workspace
         var found = await LocateAttachment(target);
         var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(found.File);
         if (!await Launcher.LaunchFileAsync(file))
-            Message(Tr("No app can open “{0}”.", found.Path));
+            Message(Tr("No app can open “{0}”.", found.Path), InfoBarSeverity.Warning);
     }
 
     private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result)
@@ -1140,7 +1140,7 @@ public sealed partial class Workspace
                 });
                 return;
             }
-            Message(Tr("Note not found: {0}", target));
+            Message(Tr("Note not found: {0}", target), InfoBarSeverity.Warning);
             return;
         }
         string? path = options.Length == 1 ? options[0] : await Pick(Tr("Select a link target"), options);

@@ -130,7 +130,12 @@ public sealed partial class Workspace
             var outcomes = await ProcessChanges(decision.Items, decision.Action);
             if (outcomes is [{ Success: true } only])
             {
-                Message(only.Detail + (decision.Action == ReviewAction.Approve ? Tr("Undo from approval history.") : ""));
+                if (decision.Action != ReviewAction.Approve) Message(only.Detail);
+                else OfferUndo(only.Detail, async () =>
+                {
+                    var back = (await ProcessChanges([only.Item], ReviewAction.Undo)).Single();
+                    Message(back.Detail, back.Success ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
+                });
                 return false;
             }
             var successes = outcomes.Where(r => r.Success).Select(r => r.Item).ToArray();

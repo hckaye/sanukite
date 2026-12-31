@@ -102,6 +102,17 @@ public sealed partial class Workspace
         if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push(path);
     }
 
+    private void PinTab(string path)
+    {
+        session.Pinned.Add(path);
+        SortTabs();
+    }
+    private void SortTabs()
+    {
+        session.Tabs = session.Tabs.OrderByDescending(session.Pinned.Contains).ToList();
+        UpdateTitle();
+        if (!IsSmoke) prefs.Persist();
+    }
     private void SetTabMenu(StackPanel tab, string path)
     {
         var menu = new MenuFlyout();
@@ -111,8 +122,7 @@ public sealed partial class Workspace
             MenuAction(menu, pinned ? Tr("Unpin tab") : Tr("Pin tab"), pinned ? "\uE77A" : "\uE718", () =>
             {
                 if (!session.Pinned.Remove(path)) session.Pinned.Add(path);
-                session.Tabs = session.Tabs.OrderByDescending(session.Pinned.Contains).ToList();
-                UpdateTitle();
+                SortTabs();
             });
             MenuAction(menu, Tr("Copy relative path"), "\uE8C8", () => Guard(() => CopyText(path)));
             menu.Items.Add(new MenuFlyoutSeparator());

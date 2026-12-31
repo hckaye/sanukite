@@ -47,6 +47,26 @@ public sealed partial class Workspace
         if (changed && refresh) RefreshTree();
     }
 
+    private bool inTree, justDeleted;
+    // The keyboard stays in the list after something was done to one of its rows. In the text the
+    // next key would change the open note.
+    private async Task FromTree(Func<Task> action)
+    {
+        inTree = true;
+        try { await action(); }
+        finally
+        {
+            inTree = false;
+            if (!closed && !dialogOpen) FocusTree();
+        }
+    }
+    private void FocusTree()
+    {
+        if (Rail.Visibility != Visibility.Visible) FocusEditor();
+        else if (FileList.SelectedItem is { } row && FileList.ContainerFromItem(row) is ListViewItem item) item.Focus(FocusState.Programmatic);
+        else FileList.Focus(FocusState.Programmatic);
+    }
+
     private Row? RowAt(object? source)
     {
         for (var node = source as DependencyObject; node != null && node != FileList; node = VisualTreeHelper.GetParent(node))
@@ -84,6 +104,7 @@ public sealed partial class Workspace
         };
         FileList.AddHandler(PointerPressedEvent, new PointerEventHandler((_, e) =>
         {
+            justDeleted = false;
             if (dragged != null) return;
             EndDrag();
             if (!CanDragEntry || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
@@ -288,7 +309,7 @@ public sealed partial class Workspace
         {
             var folder = row?.Path ?? "";
             Command(Tr("New note"), "\uE8A5", () => CreateNote(folder));
-            Command(Tr("New folder"), "\uE8F4", () => NewFolder(folder));
+            Command(Tr("New folder"), "\uE8F4", () => FromTree(() => NewFolder(folder)));
             if (row != null)
                 MenuAction(menu, row.Closed ? Tr("Expand") : Tr("Collapse"), row.Closed ? "\uE70D" : "\uE70E", () => SelectRow(row));
             else
@@ -310,7 +331,7 @@ public sealed partial class Workspace
             {
                 if (!row.Attachment)
                 {
-                    Command(BookmarkLabel(row.Path), bookmarks.Contains(row.Path) ? "\uE735" : "\uE734", () => ToggleBookmark(row.Path));
+                    Command(BookmarkLabel(row.Path), bookmarks.Contains(row.Path) ? "\uE735" : "\uE734", () => FromTree(() => ToggleBookmark(row.Path)));
                     Command(Tr("Duplicate"), "\uE8C8", () => Duplicate(row.Path));
                     Command(Tr("Export as PDF…"), "\uEA90", () => ExportPdf(row.Path));
                 }
@@ -320,8 +341,8 @@ public sealed partial class Workspace
         if (row is { Editable: true })
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            Command(Tr("Rename"), "\uE8AC", () => RenameEntry(row), "F2");
-            Command(Tr("Move to…"), "\uE8DE", () => ChooseDestination(row));
+            Command(Tr("Rename"), "\uE8AC", () => FromTree(() => RenameEntry(row)), "F2");
+            Command(Tr("Move to…"), "\uE8DE", () => FromTree(() => ChooseDestination(row)));
         }
         menu.Items.Add(new MenuFlyoutSeparator());
         if (row != null)
@@ -334,7 +355,7 @@ public sealed partial class Workspace
         if (row is { Editable: true })
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            Command(row.IsFolder ? Tr("Delete empty folder…") : Tr("Delete…"), "\uE74D", () => DeleteEntry(row), "Del");
+            Command(row.IsFolder ? Tr("Delete empty folder…") : Tr("Delete…"), "\uE74D", () => FromTree(() => DeleteEntry(row)), "Del");
         }
         return menu;
     }
@@ -460,7 +481,7 @@ public sealed partial class Workspace
             current = current with { Path = to + current.Path[path.Length..] };
             if (current.Version.Length > 0) session.Active = current.Path;
         }
-        await FinishMove(to, links);
+        await FinishMove(path, to, links, () => MoveFolder(to, path));
     }
     private async Task RenameNote(Note source, string to)
     {
@@ -482,9 +503,9 @@ public sealed partial class Workspace
             current = saved;
             session.Active = saved.Path;
         }
-        await FinishMove(to, links);
+        await FinishMove(source.Path, to, links, async () => await RenameNote(await EntryNote(to), source.Path));
     }
-    private async Task FinishMove(string path, LinkChanges? changes)
+    private async Task FinishMove(string from, string path, LinkChanges? changes, Func<Task> back)
     {
         // The core has committed the move. Show it now and coalesce the full scan
         // with the filesystem notifications, outside the navigation lock.
@@ -498,9 +519,15 @@ public sealed partial class Workspace
         Schedule(syntax, 1);
         ScheduleSync();
         if (changes?.Proposals is { Length: >0 } proposals) await Review(proposals);
-        if (changes?.Skipped is { Length: >0 } skipped)
-            Message(Tr("Could not update links in: ") + string.Join(", ", skipped));
+        // A new note only got its name.
+        if (changes == null) return;
+        string parent = ParentPath(path), done = parent == ParentPath(from) ? Tr("Renamed to {0}.", NoteTitle(path))
+            : parent == "" ? Tr("Moved to the top of the vault.") : Tr("Moved to {0}.", parent);
+        if (changes.Skipped.Length == 0) OfferUndo(done, back);
+        else OfferUndo(done + "\n" + Tr("Could not update links in: ") + string.Join(", ", changes.Skipped), back, InfoBarSeverity.Warning);
     }
+    private static string NoteTitle(string path) =>
+        path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path);
     private void RemapPaths(string from, string to)
     {
         string Map(string name) => Within(name, from) ? to + name[from.Length..] : name;
@@ -538,11 +565,17 @@ public sealed partial class Workspace
     private Task DeleteEntry(Row row) => Navigate(async () =>
     {
         row = Settled(row);
+        Func<Task> back;
         if (row.IsFolder)
         {
             if (!await Confirm(Tr("Delete empty folder"), Label(Tr("Delete “{0}”?", row.Path)), Tr("Delete"))) return;
             await vault.Run("deleteFolder", new() { ["path"] = row.Path });
             session.Collapsed.Remove(row.Path);
+            back = async () =>
+            {
+                await vault.Run("createFolder", new() { ["path"] = row.Path });
+                await Refresh();
+            };
         }
         else
         {
@@ -553,8 +586,18 @@ public sealed partial class Workspace
             if (!await Confirm(Tr("Delete note"), Label(question), Tr("Delete"))) return;
             await vault.Run("delete", new() { ["path"] = row.Path, ["version"] = note.Version });
             session.Tabs.Remove(row.Path);
-            session.Pinned.Remove(row.Path);
-            session.Positions.Remove(row.Path);
+            bool pinned = session.Pinned.Remove(row.Path);
+            session.Positions.Remove(row.Path, out var place);
+            back = async () =>
+            {
+                var saved = await vault.Call<Note>("restoreMissing", new() { ["path"] = row.Path, ["version"] = note.Version });
+                RememberBack();
+                RevealFolder(ParentPath(saved.Path), refresh: false);
+                LoadNote(saved, place);
+                if (pinned) PinTab(saved.Path);
+                await Refresh();
+                ScheduleSync();
+            };
             if (current?.Path == row.Path)
             {
                 var next = session.Tabs.LastOrDefault(p => !IsSource(p) && files.Contains(p));
@@ -563,6 +606,8 @@ public sealed partial class Workspace
             else UpdateTitle();
             ScheduleSync();
         }
+        justDeleted = inTree;
         await Refresh();
+        OfferUndo(Tr("Deleted {0}.", NoteTitle(row.Path)), back);
     });
 }

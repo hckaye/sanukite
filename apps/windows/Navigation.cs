@@ -184,6 +184,7 @@ public sealed partial class Workspace
             PreviousPage.IsEnabled = first > 0;
             NextPage.IsEnabled = nextStart != null;
             displayedQuery = q;
+            if (newPage && Query.FocusState != FocusState.Unfocused) Announce(TreeTitle, TreeTitle.Text);
             var previous = returningTo?.Query.Trim() == q ? returningTo : null;
             returningTo = null;
             string? path = previous?.Result ?? (newPage ? null : (FileList.SelectedItem as Row)?.Path);
@@ -302,6 +303,7 @@ public sealed partial class Workspace
         {
             if (FileList.SelectedIndex < 0 && FileList.Items.Count > 0) FileList.SelectedIndex = 0;
             FileList.Focus(FocusState.Keyboard);
+            justDeleted = false;
             e.Handled = true;
         }
     }
@@ -309,15 +311,21 @@ public sealed partial class Workspace
     {
         if (PageKey(e)) return;
         if (e.Key == VirtualKey.Escape) { Query.Focus(FocusState.Keyboard); e.Handled = true; }
+        if (e.Key != VirtualKey.Delete) justDeleted = false;
         var row = RowAt(e.OriginalSource) ?? FileList.SelectedItem as Row;
         if (row == null || displayedQuery != Query.Text.Trim()) return;
         if (row.Editable && shortcuts.TryGetValue(PressedKey(e.Key), out var action) && action.Key == VirtualKey.F2)
         {
             e.Handled = true;
-            Guard(() => RenameEntry(row));
+            Guard(() => FromTree(() => RenameEntry(row)));
             return;
         }
-        if (e.Key == VirtualKey.Delete && row.Editable) { e.Handled = true; Guard(() => DeleteEntry(row)); }
+        if (e.Key == VirtualKey.Delete && row.Editable)
+        {
+            e.Handled = true;
+            // The list marks another row after a deletion. A second press does not mean that one.
+            if (!justDeleted && !e.KeyStatus.WasKeyDown) Guard(() => FromTree(() => DeleteEntry(row)));
+        }
         if (e.Key is VirtualKey.Left or VirtualKey.Right && PressedKey(e.Key).Modifiers == VirtualKeyModifiers.None)
         {
             e.Handled = true;
@@ -447,7 +455,7 @@ public sealed partial class Workspace
             var parsed = await vault.Parse(current.Text, current.Path);
             var found = parsed.Headings.FirstOrDefault(h => h.Title.Equals(heading, StringComparison.OrdinalIgnoreCase));
             if (found != null) Jump(found.Start);
-            else Message(Tr("Heading not found."));
+            else Message(Tr("Heading not found."), InfoBarSeverity.Warning);
         }
         RevealNotes();
         if (!IsSmoke) prefs.Persist();
@@ -585,7 +593,7 @@ public sealed partial class Workspace
                 await SaveSource();
                 if (source.Dirty || source.Saving) return;
             }
-            Message(Tr("Exporting vault…"));
+            Message(Tr("Exporting vault…"), stays: true);
             var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
             if (!closed && owner == vault)
                 Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
@@ -627,7 +635,7 @@ public sealed partial class Workspace
     {
         if (FocusedRow() is { } row)
         {
-            if (row.Editable) Guard(() => RenameEntry(row));
+            if (row.Editable) Guard(() => FromTree(() => RenameEntry(row)));
         }
         else if (!sheetVisible && current != null)
             Guard(() => RenameEntry(new Row(current.Path, "")));

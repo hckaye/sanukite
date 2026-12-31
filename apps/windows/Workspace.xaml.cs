@@ -167,18 +167,6 @@ public sealed partial class Workspace : UserControl
         catch (OperationCanceledException) { }
         catch (Exception ex) { Warn(ex); }
     }
-    private void Warn(Exception error) => Message(error is DllNotFoundException
-        ? Tr("sanukite.dll not found. Reinstall Sanukite.")
-        : error.Message, InfoBarSeverity.Error);
-
-    private void Message(string text, InfoBarSeverity severity = InfoBarSeverity.Informational)
-    {
-        if (closed) return;
-        var notice = Notice ?? (InfoBar)FindName(nameof(Notice));
-        notice.Message = text;
-        notice.Severity = severity;
-        notice.IsOpen = true;
-    }
 
     private void Layout()
     {
@@ -301,7 +289,7 @@ public sealed partial class Workspace : UserControl
                 await EndAgent();
                 watcher?.Dispose();
                 searchToken?.Cancel();
-                foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer })
+                foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer, leaving })
                     timer.Stop();
                 closed = true;
                 settingsWindow?.Close();
@@ -331,7 +319,7 @@ public sealed partial class Workspace : UserControl
         {
             navigating = false;
             Editor.IsReadOnly = false;
-            if (focusEditor && current != null) FocusEditor();
+            if (focusEditor && !inTree && current != null) FocusEditor();
         }
     }
 

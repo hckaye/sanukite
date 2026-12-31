@@ -184,7 +184,7 @@ public sealed partial class Workspace
             Locate(0);
             return;
         }
-        if (tooLarge) { Message(Tr("The replacement is too large.")); return; }
+        if (tooLarge) { Message(Tr("The replacement is too large."), InfoBarSeverity.Warning); return; }
         if (all)
         {
             var changed = output.Append(text, copyFrom, text.Length - copyFrom).ToString();
@@ -194,7 +194,7 @@ public sealed partial class Workspace
         }
         if (Encoding.UTF8.GetByteCount(text.AsSpan(0,start)) + (long)Encoding.UTF8.GetByteCount(value)
             + Encoding.UTF8.GetByteCount(text.AsSpan(end)) > maxBytes)
-        { Message(Tr("The replacement is too large.")); return; }
+        { Message(Tr("The replacement is too large."), InfoBarSeverity.Warning); return; }
         doc.BeginUndoGroup();
         try
         {

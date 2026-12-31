@@ -710,53 +710,19 @@ struct Panels: View {
             ProposalReview(desk: desk, single: nil)
         case .sources: SourceList(desk: desk)
         case .app: HtmlApp(desk: desk)
-        #if os(macOS)
         case .preview:
             if let proposal = desk.proposal { ProposalReview(desk: desk, single: proposal).id(proposal.id) }
-        #else
-        case .preview:
-            if let proposal = desk.proposal {
-                List {
-                    Section(tr("Proposed By")) {
-                        Text(proposal.source)
-                        Text(proposal.path)
-                    }
-                    Section(tr("Before")) { Text(proposal.before).textSelection(.enabled) }
-                    Section(tr("After")) { Text(proposal.after).textSelection(.enabled) }
-                    Button(tr("Accept")) { desk.review(true) }
-                    Button(tr("Reject")) { desk.review(false) }
-                }
-            }
-        #endif
         case .missing:
             MissingNotes(desk: desk).id(desk.panelSession)
         case .syncHistory:
             SyncHistory(desk: desk, root: desk.core.root, path: desk.note.path, generation: desk.document)
                 .id(desk.document)
-        case .conflicts, .history:
+        case .history: NoteHistory(desk: desk).id(desk.panelSession)
+        case .conflicts:
             List {
-                if panel == .history && desk.hasSyncHistory {
-                    Button(Panel.syncHistory.title) { desk.panel = .syncHistory }
-                }
-                if panel == .conflicts && desk.records.count > 1 { KeepAllButton(desk: desk) }
+                if desk.records.count > 1 { KeepAllButton(desk: desk) }
                 ForEach(desk.records) { record in
-                    Section(record.path ?? desk.note.path) {
-                        if panel == .conflicts { Conflict(desk: desk, record: record) }
-                        else if let text = record.text {
-                            if let until = record.until {
-                                Text(tr("Until {0}", Date(timeIntervalSince1970: until).formatted(date: .abbreviated, time: .shortened)))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(text).textSelection(.enabled)
-                            // Only a draft carries its path. The history of a note is kept.
-                            Button(tr("Restore as New Note")) {
-                                desk.recover(text, draft: record.path == nil ? nil : record.id)
-                            }
-                        }
-                    }
-                }
-                if panel == .history && desk.olderThan != nil {
-                    Button(tr("Load Older Versions")) { desk.olderHistory() }
+                    Section(record.path ?? desk.note.path) { Conflict(desk: desk, record: record) }
                 }
             }
         case .ads:
@@ -814,47 +780,6 @@ struct Conflict: View {
         Text(record.remote ?? tr("(Deleted)")).textSelection(.enabled)
     }
     private func choose(_ choice: String) { desk.settle(record.id, choice: choice, merged: merged) }
-}
-
-/// The marks say which side a line is from, and the colours repeat it.
-private struct Differences: View {
-    let compare: ConflictComparison
-    var body: some View {
-        Text(compare.summary).font(.headline)
-        if !compare.rows.isEmpty {
-            Text(compare.legend).font(.footnote)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(compare.rows.indices, id: \.self) { index in
-                        let row = compare.rows[index]
-                        Text(verbatim: mark(row.kind) + row.text)
-                            .font(row.kind == "gap" ? .footnote : .body)
-                            .foregroundStyle(row.kind == "gap" ? .secondary : .primary)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(colour(row.kind))
-                    }
-                }
-            }
-            .frame(maxHeight: 320)
-        }
-    }
-    private func mark(_ kind: String) -> String {
-        switch kind {
-        case "local": return "− "
-        case "remote": return "+ "
-        case "gap": return "⋯ "
-        default: return "   "
-        }
-    }
-    private func colour(_ kind: String) -> Color {
-        switch kind {
-        case "local": return .orange.opacity(0.22)
-        case "remote": return .blue.opacity(0.2)
-        default: return .clear
-        }
-    }
 }
 
 private struct KeepAllButton: View {

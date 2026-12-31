@@ -577,7 +577,7 @@ await ui press AXButton '選択した変更を承認'
 await saved '- 香川' "$vault"
 await ui press AXButton '閉じる' last
 await closed
-keys menu '変更履歴'
+keys menu '変更の提案'
 await ui press AXRadioButton '承認履歴（直近50件）'
 await ui press AXButton '全選択'
 await ui press AXButton '選択した変更を取り消す'
@@ -601,7 +601,8 @@ STAGE
 attempt 'Seeing the earlier versions of the note, renaming it and deleting it' <<'STAGE'
 keys menu 'コマンド'
 await ui press AXButton '下書きと履歴'
-await ui has AXButton '新しいノートとして復元'
+await ui press AXButton 'まで' within
+await ui has AXButton 'この版に戻す'
 await ui press AXButton '閉じる' last
 await closed
 old="$(grep -rlF -- '・香川' "$vault" | head -n 1)"

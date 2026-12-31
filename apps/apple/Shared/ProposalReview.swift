@@ -163,7 +163,7 @@ private struct Comparison: View {
     @ObservedObject var desk: Desk
     let item: Proposal
     let history: Bool
-    @State private var diff = ""
+    @State private var diff: ConflictComparison?
     @State private var current: Note?
     @State private var tab = 0
     @State private var message = tr("Checking version…")
@@ -181,23 +181,29 @@ private struct Comparison: View {
                 Text(tr("Current")).tag(3)
                 if unfinished { Text(tr("Editing")).tag(4) }
             }.labelsHidden().pickerStyle(.segmented)
-            ScrollView([.horizontal, .vertical]) {
-                Text(verbatim: bodyText).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if tab == 0 {
+                if let diff { Differences(compare: diff, height: nil) }
+            } else {
+                ScrollView([.horizontal, .vertical]) {
+                    Text(verbatim: bodyText).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            Spacer(minLength: 0)
         }.padding()
         .task(id: desk.busy) {
             guard !desk.busy else { return }
-            let proposed = item
-            if diff.isEmpty { diff = await Task.detached { Self.replacement(proposed) }.value }
+            if diff == nil {
+                diff = try? await desk.core.get(ConflictComparison.self, "compare", ["before": item.before, "after": item.after])
+            }
             // A note, or a source file of an HTML app that may not exist yet.
             let note = try? await desk.core.get(Note.self, "proposalTarget", ["path": item.path])
             guard !Task.isCancelled else { return }
             current = note
             guard let note else { message = tr("Cannot read the original file."); return }
             if history {
-                message = note.text == item.after ? "" : "承認後に変更があります。元の版は別名で保存できます。"
+                message = note.text == item.after ? "" : tr("Changed since approval. Save the earlier version as a copy.")
             } else {
-                message = note.version == item.version ? "" : "更新があります。現在の版と比較してください。"
+                message = note.version == item.version ? "" : tr("The file has changed. Request a new proposal.")
             }
         }
     }
@@ -206,20 +212,7 @@ private struct Comparison: View {
         case 1: return item.before
         case 2: return item.after
         case 3: return current?.text ?? ""
-        case 4: return unfinished ? desk.source : ""
-        default: return diff
+        default: return unfinished ? desk.source : ""
         }
-    }
-    nonisolated private static func replacement(_ item: Proposal) -> String {
-        let old = item.before.components(separatedBy: "\n")
-        let new = item.after.components(separatedBy: "\n")
-        let limit = min(old.count, new.count)
-        var start = 0, tail = 0
-        while start < limit && old[start] == new[start] { start += 1 }
-        while tail < limit - start && old[old.count - tail - 1] == new[new.count - tail - 1] { tail += 1 }
-        var lines = [tr("From line {0}", start + 1), ""]
-        for line in old[start..<(old.count - tail)] { lines.append("− " + line) }
-        for line in new[start..<(new.count - tail)] { lines.append("+ " + line) }
-        return lines.joined(separator: "\n")
     }
 }

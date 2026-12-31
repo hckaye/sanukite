@@ -91,7 +91,7 @@ struct CommandPalette: View {
         add("Search Vault", .vault) { desk.searchVault() }
         add("Tags", .vault) { desk.present(.tags) }
         add("Graph View", .vault) { desk.present(.graph) }
-        add("Change History", .vault) { desk.panel = .changes }
+        add("Suggested Changes", .vault) { desk.panel = .changes }
         add("New Note") { desk.go() }
         add("Open Note") { desk.present(.library) }
         add("Save") { desk.closePanel(); desk.checkpoint() }

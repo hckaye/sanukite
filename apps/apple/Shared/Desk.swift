@@ -18,7 +18,7 @@ enum Panel: String, Identifiable {
         case .sync: return tr("Sync")
         case .conflicts: return tr("Sync Conflicts")
         case .preview: return tr("Review Changes")
-        case .changes: return tr("Change History")
+        case .changes: return tr("Suggested Changes")
         case .history: return tr("Drafts and History")
         case .missing: return tr("Restore Notes")
         case .syncHistory: return tr("Sanukite Sync History")
@@ -642,6 +642,12 @@ private struct VaultSnapshot {
         remember()
         analyze(heading: heading)
         refresh()
+    }
+    /// Another text of a note came into its file.
+    func reload(_ saved: Note) {
+        if note.path == saved.path { show(saved, at: position) } else { openInTab(saved) }
+        refreshLibrary(index: false)
+        if linked { sync() }
     }
     private func remember() {
         if !note.version.isEmpty {
@@ -1464,20 +1470,6 @@ private struct VaultSnapshot {
             }
         }
     }
-    func review(_ accept: Bool) {
-        guard let proposal else { return }
-        transition {
-            if accept {
-                let changed = try await self.core.get(Note.self, "approve", ["id": proposal.id])
-                self.lastApproval = proposal.id
-                self.show(changed, at: self.position)
-            } else {
-                try await self.core.run("reject", ["id": proposal.id])
-                self.panel = nil
-            }
-            self.proposal = nil
-        }
-    }
     var hasUnfinishedEdits: Bool { dirty || composing || saving != nil }
     func reviewBatch(_ items: [Proposal], action: ReviewAction,
                      progress: @escaping @MainActor (String, String, Bool) -> Void) {
@@ -1540,6 +1532,8 @@ private struct VaultSnapshot {
     func history() {
         let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
         perform {
+            // The list then has the text as it is. One that cannot be saved is among the drafts.
+            try? await self.flush()
             let drafts = try await current.get([Version].self, "drafts")
             let history = try await current.get([Version].self, "history", ["path": file])
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }

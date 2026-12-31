@@ -68,10 +68,12 @@ struct Version: Decodable, Identifiable {
     let until: Double?
     let compare: ConflictComparison?
 }
-/// What differs between the two versions of a conflict. The core words all of it.
+/// What differs between two versions. The core words all of it.
 struct ConflictComparison: Decodable {
     struct Row: Decodable { let kind, text: String }
-    let summary, legend: String
+    let summary: String
+    /// Which side has which mark. Only a conflict has one.
+    let legend: String?
     let rows: [Row]
 }
 struct KeptAll: Decodable {
@@ -447,7 +449,7 @@ struct Core {
         }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite",
+        let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
                          "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }
         var request = fields

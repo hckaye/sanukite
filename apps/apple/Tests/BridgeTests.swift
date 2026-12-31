@@ -915,6 +915,54 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAnEarlierVersionReturnsInPlaceAndCanBeTakenBack() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        let long = "---\ntags: [海]\n---\n\n" + String(repeating: "夏の海の記録。", count: 20)
+        let first = try await desk.core.get(Note.self, "save", ["path": "海.md", "text": long, "version": ""])
+        try await desk.core.run("save", ["path": "海.md", "text": "短い", "version": first.version])
+        desk.ready = true
+        desk.go("海.md")
+        try await waitForDesk(desk)
+        func open() async throws {
+            desk.history()
+            let deadline = ContinuousClock.now + .seconds(3)
+            while desk.panel != .history && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        try await open()
+        let version = try XCTUnwrap(desk.records.first)
+        XCTAssertFalse(version.isDraft)
+        XCTAssertEqual(version.text, long)
+        XCTAssertTrue(version.beginning.hasPrefix("夏の海"))
+        let rows = try await desk.core.get(ConflictComparison.self, "compare", ["before": "短い", "after": "長い"])
+        XCTAssertEqual(rows.rows.map(\.kind), ["local", "remote"])
+        XCTAssertNil(rows.legend)
+        desk.returnTo(version, instead: desk.note)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, long)
+        XCTAssertNil(desk.panel)
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.text, "短い")
+        // Another program wrote into the note after the person chose the version.
+        try await open()
+        let seen = desk.note
+        try await desk.core.run("save", ["path": "海.md", "text": "外部", "version": seen.version])
+        desk.returnTo(version, instead: seen)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.problem, tr("The note changed since then."))
+        let kept = try await desk.core.get(Note.self, "read", ["path": "海.md"])
+        XCTAssertEqual(kept.text, "外部")
+    }
+
+    @MainActor
     func testARenamedNoteOffersTheLinksToItAndIsFoundOnTheWayBack() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

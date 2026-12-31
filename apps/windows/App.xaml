@@ -7,6 +7,48 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- The edges of fields and buttons stand out from the page by 3:1. Those of Windows do not. -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="ButtonBorderBrush" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#85807C"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="#85807C"/>
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#85807C"/>
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#85807C"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="ButtonBorderBrush" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#7C8683"/>
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#7C8683"/>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="ButtonBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPressed" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="{ThemeResource SystemColorButtonTextColor}"/>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

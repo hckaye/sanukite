@@ -27,7 +27,7 @@
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
                         <SolidColorBrush x:Key="SidebarDetailBrush" Color="#B7CEC8"/>
                         <SolidColorBrush x:Key="SidebarRuleBrush" Color="#394A45"/>
-                        <SolidColorBrush x:Key="SidebarDropBrush" Color="#2B6859"/>
+                        <SolidColorBrush x:Key="SidebarDropBrush" Color="#317868"/>
                         <SolidColorBrush x:Key="CreateBrush" Color="#A1F3CD"/>
                         <SolidColorBrush x:Key="CreateInkBrush" Color="#132421"/>
                     </ResourceDictionary>
@@ -51,7 +51,7 @@
                         <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
                         <SolidColorBrush x:Key="SidebarDetailBrush" Color="#B7CEC8"/>
                         <SolidColorBrush x:Key="SidebarRuleBrush" Color="#394A45"/>
-                        <SolidColorBrush x:Key="SidebarDropBrush" Color="#2B6859"/>
+                        <SolidColorBrush x:Key="SidebarDropBrush" Color="#317868"/>
                         <SolidColorBrush x:Key="CreateBrush" Color="#A1F3CD"/>
                         <SolidColorBrush x:Key="CreateInkBrush" Color="#132421"/>
                     </ResourceDictionary>

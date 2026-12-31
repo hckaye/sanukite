@@ -870,6 +870,21 @@ public sealed partial class Workspace
         }
         (prefs.Left, showNarrowRail) = (left, narrow);
         Layout();
+        static double Light(Brush brush)
+        {
+            var color = ((SolidColorBrush)brush).Color;
+            static double Part(byte part) => part <= 10 ? part / 255d / 12.92 : Math.Pow((part / 255d + 0.055) / 1.055, 2.4);
+            return 0.2126 * Part(color.R) + 0.7152 * Part(color.G) + 0.0722 * Part(color.B) + 0.05;
+        }
+        static double Contrast(Brush one, Brush other) => Math.Max(Light(one), Light(other)) / Math.Min(Light(one), Light(other));
+        foreach (string shade in new[] { "Light", "Default" })
+        {
+            string[] faint = [.. new[] { "MutedBrush", "JadeBrush", "WarningBrush", "CodeCommentBrush", "CodeRemovedBrush" }
+                .Where(key => Contrast(Toned(key, shade), Toned("PanelBrush", shade)) < 4.5),
+                .. new[] { "SidebarMutedBrush", "SidebarDetailBrush" }.Where(key => Contrast(Toned(key, shade), Toned("SidebarBrush", shade)) < 4.5)];
+            check(faint.Length == 0 && Contrast(Toned("SidebarDropBrush", shade), Toned("SidebarBrush", shade)) >= 3,
+                $"The colours stand out from their ground, {shade}" + (faint.Length == 0 ? "" : ", except " + string.Join(", ", faint)));
+        }
         State.Text = Tr("Cannot save");
         check(StateIcon.Glyph == "\uE7BA" && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(SyncButton).EndsWith("保存できません"),
             "The state has a sign and stands in the name of its button");

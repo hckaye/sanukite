@@ -187,6 +187,20 @@ public sealed partial class Workspace : UserControl
         if (ready && panelsReady) { UpdateTitle(); ShowState(); Schedule(syntax, 1); }
     }
 
+    private Microsoft.UI.System.ThemeSettings? contrast;
+    // Someone turns the high contrast of Windows on or off. Colours that code gave are given again.
+    private void ConfigureContrast()
+    {
+        contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
+        contrast.Changed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closed) return;
+            tabState = default;
+            previewState = default;
+            ApplyTheme();
+        });
+    }
+
     private Brush Themed(string key) => Toned(key, Shell.ActualTheme == ElementTheme.Light ? "Light" : "Default");
     private Brush Toned(string key, string theme)
     {
@@ -447,6 +461,7 @@ public sealed partial class Workspace : UserControl
         ConfigureExplorer();
         ConfigureTextSize();
         ConfigureTabs();
+        ConfigureContrast();
         ConfigureShortcuts();
         if (prefs.KeyBindings.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;

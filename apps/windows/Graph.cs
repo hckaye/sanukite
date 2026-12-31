@@ -192,7 +192,7 @@ public sealed partial class Workspace
         {
             var a = locations[edge.Source];
             var b = locations[edge.Target];
-            var line = new Line { Stroke = muted, StrokeThickness = 1, Opacity = 0.42, IsHitTestVisible = false,
+            var line = new Line { Stroke = muted, StrokeThickness = 1, Opacity = 0.7, IsHitTestVisible = false,
                 X1 = a.X, Y1 = a.Y, X2 = b.X, Y2 = b.Y };
             lines.Add(line);
             area.Children.Add(line);
@@ -233,7 +233,7 @@ public sealed partial class Workspace
                 {
                     if (graph.Edges[j].Source != index && graph.Edges[j].Target != index) continue;
                     lines[j].Stroke = active ? accent : muted;
-                    lines[j].Opacity = active ? 1 : 0.42;
+                    lines[j].Opacity = active ? 1 : 0.7;
                 }
             }
             button.Click += (_, _) => open(node.Path);

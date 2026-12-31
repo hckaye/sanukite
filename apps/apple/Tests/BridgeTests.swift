@@ -817,6 +817,62 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTabsKeepTheirPlacesAndTheWayForwardReturns() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            try await desk.core.run("save", ["path": name, "text": name, "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        XCTAssertEqual(desk.tabs, ["a.md", "b.md", "c.md", "d.md"])
+        desk.pinTab("c.md")
+        XCTAssertEqual(desk.tabs, ["c.md", "a.md", "b.md", "d.md"])
+        XCTAssertFalse(desk.moveTab("d.md", to: "c.md"))
+        XCTAssertTrue(desk.moveTab("d.md", to: "a.md"))
+        XCTAssertEqual(desk.tabs, ["c.md", "d.md", "a.md", "b.md"])
+        XCTAssertNil(desk.neighbour(of: "d.md", -1))
+        XCTAssertEqual(desk.neighbour(of: "d.md", 1), "a.md")
+        desk.restoreTabs()
+        XCTAssertEqual(desk.tabs, ["c.md", "d.md", "a.md", "b.md"])
+        XCTAssertEqual(desk.pinned, ["c.md"])
+
+        desk.back()
+        try await waitForDesk(desk)
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertEqual(desk.ahead.map(\.position.path), ["d.md", "c.md"])
+        desk.forward()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "c.md")
+        XCTAssertEqual(desk.stack.last?.position.path, "b.md")
+        // Another way from here gives up the one that was ahead.
+        desk.go("a.md")
+        try await waitForDesk(desk)
+        XCTAssertTrue(desk.ahead.isEmpty)
+        desk.forward()
+        XCTAssertFalse(desk.busy)
+
+        desk.closeOtherTabs("b.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertEqual(desk.tabs, ["c.md", "b.md"])
+        desk.reopenTab()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "a.md")
+        XCTAssertEqual(desk.tabs, ["c.md", "b.md", "a.md"])
+    }
+
+    @MainActor
     func testDailyNoteAndTemplateUseTheLocalCalendar() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

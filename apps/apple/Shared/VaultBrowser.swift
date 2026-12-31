@@ -293,7 +293,7 @@ private extension VaultEntry {
     }
 }
 
-private struct FileActionEditor: View {
+struct FileActionEditor: View {
     @ObservedObject var desk: Desk
     let action: FileAction
     @Environment(\.dismiss) private var dismiss

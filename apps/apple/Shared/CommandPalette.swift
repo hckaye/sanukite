@@ -101,6 +101,10 @@ struct CommandPalette: View {
         add("New Note") { desk.go() }
         add("Open Note") { desk.present(.library) }
         add("Save") { desk.closePanel(); desk.checkpoint() }
+        add("Back", enabled: !desk.stack.isEmpty) { desk.closePanel(); desk.back() }
+        add("Forward", enabled: !desk.ahead.isEmpty) { desk.closePanel(); desk.forward() }
+        add("Reopen Closed Tab", enabled: !desk.closed.isEmpty) { desk.closePanel(); desk.reopenTab() }
+        add("Close Tab") { desk.closePanel(); desk.closeTab(desk.note.path) }
         add("Outline and Links") { desk.present(.outline) }
         add("Manage Vaults") { desk.present(.vault) }
         add("Daily Notes and Templates") { desk.present(.noteOptions) }

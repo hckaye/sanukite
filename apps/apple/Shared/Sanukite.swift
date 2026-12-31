@@ -129,6 +129,8 @@ struct WorkspaceCommands: Commands {
                 Button(tr("Close Tab")) {
                     if let desk { desk.closeTab(desk.note.path) }
                 }.keyboardShortcut("w", modifiers: [.command, .option])
+                Button(tr("Reopen Closed Tab")) { desk?.reopenTab() }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
                 Button(tr("Next Tab")) { desk?.cycleTab(1) }
                     .keyboardShortcut(.tab, modifiers: .control)
                 Button(tr("Previous Tab")) { desk?.cycleTab(-1) }
@@ -146,6 +148,7 @@ struct WorkspaceCommands: Commands {
             }.disabled(desk == nil)
             Group {
                 Button(tr("Back")) { desk?.back() }.keyboardShortcut("[")
+                Button(tr("Forward")) { desk?.forward() }.keyboardShortcut("]")
                 Button(tr("Insert Link")) { desk?.insertLink() }.keyboardShortcut("k")
                 Button(tr("Toggle Task or Follow Link")) { desk?.toggleOrFollow() }
                     #if os(macOS)
@@ -334,13 +337,18 @@ struct Workspace: View {
                     Image(systemName: "square.stack.3d.up").frame(minWidth: 30, minHeight: 38)
                 }.accessibilityLabel(tr("Vaults"))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(desk.note.path.isEmpty ? "Sanukite" :
-                        desk.note.version.isEmpty ? tr("New Note") : desk.note.path)
+                    let named = !desk.note.version.isEmpty
+                    let title = Text(desk.note.path.isEmpty ? "Sanukite" : named ? desk.note.path : tr("New Note"))
                         .font(.headline).lineLimit(1).truncationMode(.middle)
+                    if named {
+                        Button { desk.fileAction = .rename(VaultEntry(path: desk.note.path, kind: .note)) } label: { title }
+                            .help(tr("Rename…")).accessibilityHint(tr("Rename…"))
+                    } else { title }
                     if desk.status != "New Note" {
                         Text(tr(desk.status)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                .sheet(item: $desk.fileAction) { FileActionEditor(desk: desk, action: $0) }
                 Spacer()
                 if !compact {
                     Menu { FormatItems(desk: desk) } label: {
@@ -409,6 +417,9 @@ struct Workspace: View {
             Divider()
             HStack {
                 icon("chevron.left", tr("Back")) { desk.back() }
+                if !compact || !desk.ahead.isEmpty {
+                    icon("chevron.right", tr("Forward")) { desk.forward() }.disabled(desk.ahead.isEmpty)
+                }
                 Spacer()
                 icon("magnifyingglass", tr("Search")) { desk.present(.library) }
                 Spacer()

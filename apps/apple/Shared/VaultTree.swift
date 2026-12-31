@@ -68,6 +68,10 @@ struct VaultTree {
         children[entry.parent, default: []].insert(entry, at: place ?? around.count)
     }
 
+    func contains(_ path: String) -> Bool {
+        (children[(path as NSString).deletingLastPathComponent] ?? []).contains { $0.path == path }
+    }
+
     func destinations(for entry: VaultEntry?) -> [String] {
         guard let entry, entry.kind == .folder else { return folders }
         return folders.filter { $0 != entry.path && !$0.hasPrefix(entry.path + "/") }

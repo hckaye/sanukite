@@ -182,8 +182,11 @@ private struct VaultSnapshot {
     }
     @Published var splitPreview = false
     var pendingFind: Bool?
-    @Published private(set) var tabs: [String] = []
-    private var tabPositions: [String: Position] = [:]
+    @Published var tabs: [String] = []
+    @Published var pinned: Set<String> = []
+    /// The tabs closed last, the latest at the end.
+    @Published var closed: [Position] = []
+    var tabPositions: [String: Position] = [:]
     @Published var document = 0
     private(set) var textGeneration = 0
     @Published var paint = 0
@@ -205,6 +208,8 @@ private struct VaultSnapshot {
     @Published var choices: [String] = []
     @Published var missingLink: String?
     @Published var deletion: PendingDeletion?
+    /// A new name or place that the person is asked for, outside the list of notes.
+    @Published var fileAction: FileAction?
     private var choiceHeading: String?
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
@@ -238,6 +243,8 @@ private struct VaultSnapshot {
     @Published private(set) var commandList: CommandList?
     @Published var lastApproval: String?
     @Published var stack: [BackEntry] = []
+    /// The way that the last steps back came from.
+    @Published private(set) var ahead: [BackEntry] = []
     @Published var resultAnchor: String?
     @Published var indexing = false
     @Published var canReconnect = false
@@ -469,7 +476,9 @@ private struct VaultSnapshot {
         defaults.set(next.external, forKey: "osSync")
         defaults.set(next.root.lastPathComponent, forKey: "vault")
         stack = []
-        tabs = []
+        ahead = []
+        restoreTabs()
+        closed = []
         tabPositions = [:]
         query = ""
         hits = []
@@ -605,7 +614,7 @@ private struct VaultSnapshot {
             return
         }
         if !note.version.isEmpty && note.path != next.path {
-            stack.append(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
+            leave(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
         }
         show(next, at: tabPositions[next.path])
     }
@@ -625,7 +634,7 @@ private struct VaultSnapshot {
             self.panel = nil
         }
     }
-    private func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil) {
+    func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil) {
         revision += 1
         capturedRevision = revision
         textGeneration += 1
@@ -660,9 +669,17 @@ private struct VaultSnapshot {
         refreshLibrary(index: false)
         if linked { sync() }
     }
-    private func remember() {
+    /// A new way from here. The one that was ahead is given up.
+    private func leave(_ entry: BackEntry) {
+        stack.append(entry)
+        ahead = []
+    }
+    func remember() {
         if !note.version.isEmpty {
-            if !tabs.contains(note.path) { tabs.append(note.path) }
+            if !tabs.contains(note.path) {
+                tabs.append(note.path)
+                saveTabs()
+            }
             tabPositions[note.path] = position
             defaults.set(try? JSONEncoder().encode(position), forKey: "position." + core.root.path)
         }
@@ -672,7 +689,16 @@ private struct VaultSnapshot {
     }
     private func forget(_ path: String) {
         tabs.removeAll { $0 == path }
+        pinned.remove(path)
         tabPositions.removeValue(forKey: path)
+        saveTabs()
+    }
+    /// The same for a tab that a person closes, and may want back.
+    func close(_ path: String) {
+        guard tabs.contains(path) else { return }
+        closed.append(tabPositions[path] ?? Position(path: path, index: 0, scroll: 0))
+        if closed.count > 20 { closed.removeFirst() }
+        forget(path)
     }
     func cycleTab(_ delta: Int) {
         let paths = visibleTabs
@@ -681,7 +707,7 @@ private struct VaultSnapshot {
     }
     func closeTab(_ path: String) {
         guard panel == nil, !busy else { return }
-        guard path == note.path else { forget(path); return }
+        guard path == note.path else { close(path); return }
         transition(leaving: true) {
             let current = self.core, path = self.settled(path)
             let index = self.tabs.firstIndex(of: path) ?? self.tabs.count
@@ -690,11 +716,11 @@ private struct VaultSnapshot {
                 let missing = await Task.detached { current.lacks(other) }.value
                 if missing { self.forget(other); continue }
                 let next = try await current.get(Note.self, "read", ["path": other])
-                self.forget(path)
+                self.close(path)
                 self.show(next, at: self.tabPositions[other])
                 return
             }
-            self.forget(path)
+            self.close(path)
             self.defaults.removeObject(forKey: "position." + current.root.path)
             self.show(self.untitled())
         }
@@ -717,8 +743,8 @@ private struct VaultSnapshot {
                     selected = Position(path: destination.path, index: range.location, scroll: 0, length: range.length)
                 }
             }
-            if !from.blank || fromSearch { self.stack.append(from) }
-            if replaceTab && !self.tabs.contains(destination.path) { self.forget(from.position.path) }
+            if !from.blank || fromSearch { self.leave(from) } else { self.ahead = [] }
+            if replaceTab && !self.tabs.contains(destination.path) && !self.pinned.contains(from.position.path) { self.forget(from.position.path) }
             self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading)
             if path == nil { await self.beginWriting() }
         }
@@ -734,20 +760,31 @@ private struct VaultSnapshot {
     }
     func back() {
         guard !stack.isEmpty else { present(.library); return }
+        travel(ahead: false)
+    }
+    /// Takes the last step back again.
+    func forward() {
+        if !ahead.isEmpty { travel(ahead: true) }
+    }
+    private func travel(ahead forward: Bool) {
         transition(leaving: true) {
+            let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
+                                 search: nil, anchor: nil, reopen: false)
+            func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
             // Another app or device may have deleted a note since.
-            while let entry = self.stack.last, !entry.blank {
+            while let entry = forward ? self.ahead.last : self.stack.last, !entry.blank {
                 let core = self.core, path = entry.position.path
                 let gone = await Task.detached { core.lacks(path) }.value
                 if !gone { break }
                 self.forget(path)
-                self.stack.removeLast()
+                drop()
             }
-            guard let last = self.stack.last else { throw Failure(tr("The previous note was deleted.")) }
+            guard let last = forward ? self.ahead.last : self.stack.last else { throw Failure(tr("The previous note was deleted.")) }
             let destination: Note
             if last.blank { destination = Note(path: last.position.path, text: "", version: "") }
             else { destination = try await self.core.get(Note.self, "read", ["path": last.position.path]) }
-            self.stack.removeLast()
+            drop()
+            if !here.blank { if forward { self.stack.append(here) } else { self.ahead.append(here) } }
             self.show(destination, at: last.position)
             if let search = last.search {
                 self.selectSearch(search, anchor: last.anchor)
@@ -758,7 +795,7 @@ private struct VaultSnapshot {
     func jump(_ offset: Int, remember: Bool = true) {
         guard annotationsReady, !composing else { return }
         if remember && offset != selection.location && (!note.version.isEmpty || dirty) {
-            stack.append(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
+            leave(BackEntry(position: position, blank: false, search: nil, anchor: nil, reopen: false))
         }
         selection = NSRange(location: min(offset, source.utf16.count), length: 0)
         scroll = 0
@@ -1071,6 +1108,8 @@ private struct VaultSnapshot {
                     try Task.checkCancellation()
                     if generation == inventoryRevision {
                         tree = inventory
+                        // Another program can have taken the note of a tab away.
+                        for path in tabs where path != note.path && !inventory.contains(path) { forget(path) }
                         collapsed.formIntersection(inventory.folders)
                         treeRows = tree.rows(collapsed: collapsed)
                         search()
@@ -1362,6 +1401,7 @@ private struct VaultSnapshot {
                 else {
                     self.forget(entry.path)
                     self.stack.removeAll { $0.position.path == entry.path }
+                    self.ahead.removeAll { $0.position.path == entry.path }
                 }
                 if !request.version.isEmpty {
                     self.offerUndo(tr("Deleted {0}.", entry.title)) {
@@ -1381,6 +1421,7 @@ private struct VaultSnapshot {
         forget(path)
         defaults.removeObject(forKey: "position." + core.root.path)
         stack.removeAll { $0.position.path == path }
+        ahead.removeAll { $0.position.path == path }
         show(untitled(), keepPanel: keepPanel)
     }
     private func relocate(_ old: String, to next: String) {
@@ -1389,6 +1430,9 @@ private struct VaultSnapshot {
             return path.hasPrefix(old + "/") ? next + String(path.dropFirst(old.count)) : path
         }
         stack = stack.map { $0.moved(using: move) }
+        ahead = ahead.map { $0.moved(using: move) }
+        pinned = Set(pinned.map(move))
+        for index in closed.indices { closed[index].path = move(closed[index].path) }
         collapsed = Set(collapsed.map(move))
         tabs = tabs.map(move)
         var positions: [String: Position] = [:]
@@ -1397,6 +1441,7 @@ private struct VaultSnapshot {
             positions[place.path] = place
         }
         tabPositions = positions
+        saveTabs()
     }
     #if os(iOS)
     /// A blank note that is ready to type in, whatever the last note was shown in.

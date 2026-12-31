@@ -603,7 +603,7 @@ public sealed partial class Workspace
     };
 
     // How a piece of text looks when every span around it is taken together.
-    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small)
+    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone)
     {
         public static Look Of(List<Span> open)
         {
@@ -618,6 +618,7 @@ public sealed partial class Workspace
                     "code" => look with { Code = true },
                     "quote" => look with { Muted = true },
                     "footnote" => look with { Small = true, Accent = true },
+                    _ when span.Kind.StartsWith("code-") => look with { Tone = span.Kind },
                     _ when span.Kind.StartsWith("heading") => look with { Heading = span.Kind[^1] - '0' },
                     _ => look
                 };
@@ -625,6 +626,17 @@ public sealed partial class Workspace
             return look with { Accent = look.Accent || look.Code && !block };
         }
     }
+    private static string? CodeBrush(string kind) => kind switch
+    {
+        "code-keyword" => "CodeKeywordBrush",
+        "code-string" => "CodeStringBrush",
+        "code-comment" => "CodeCommentBrush",
+        "code-number" => "CodeNumberBrush",
+        "code-name" => "CodeNameBrush",
+        "code-added" => "CodeAddedBrush",
+        "code-removed" => "CodeRemovedBrush",
+        _ => null
+    };
     private Run Styled(string text, Look look)
     {
         var run = new Run { Text = text };
@@ -638,7 +650,8 @@ public sealed partial class Workspace
         if (look.Italic) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
         if (look.Strike) run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
         if (look.Code) run.FontFamily = new FontFamily(prefs.CodeFont);
-        if (look.Accent) run.Foreground = Themed("JadeBrush");
+        if (look.Tone is { } tone && CodeBrush(tone) is { } key) run.Foreground = Themed(key);
+        else if (look.Accent) run.Foreground = Themed("JadeBrush");
         else if (look.Muted) run.Foreground = Themed("MutedBrush");
         return run;
     }

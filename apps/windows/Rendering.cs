@@ -1131,28 +1131,35 @@ public sealed partial class Workspace
                 try { await OpenAttachment(target); return; }
                 catch (IOException) { }
             }
-            var candidate = await owner.Call<System.Text.Json.JsonElement>("newLinkPath", new() { ["target"] = target });
-            if (owner != vault) return;
-            if (candidate.GetProperty("path").GetString() is { } pathToCreate)
-            {
-                await Navigate(async () =>
-                {
-                    if (!await Confirm(Tr("New note"), Label(Tr("Create “{0}”?", pathToCreate)), Tr("Create"))) return;
-                    var note = await owner.Save(new Note(pathToCreate, "", ""));
-                    RememberBack();
-                    RevealFolder(ParentPath(pathToCreate));
-                    LoadNote(note);
-                    if (prefs.Mode == "read") ToggleReading();
-                    await Refresh();
-                    ScheduleSync();
-                });
-                return;
-            }
-            Message(Tr("Note not found: {0}", target), InfoBarSeverity.Warning);
+            await CreateLinked(target, ask: true);
             return;
         }
         string? path = options.Length == 1 ? options[0] : await Pick(Tr("Select a link target"), options);
         if (path is not null) await Open(path, split.ElementAtOrDefault(1));
+    }
+
+    // Makes the note that a link or a typed name asks for, in the place that the core gives it.
+    private async Task CreateLinked(string target, bool ask = false)
+    {
+        var owner = vault;
+        var candidate = await owner.Call<System.Text.Json.JsonElement>("newLinkPath", new() { ["target"] = target });
+        if (owner != vault) return;
+        if (candidate.GetProperty("path").GetString() is not { } path)
+        {
+            Message(Tr("Note not found: {0}", target), InfoBarSeverity.Warning);
+            return;
+        }
+        await Navigate(async () =>
+        {
+            if (ask && !await Confirm(Tr("New note"), Label(Tr("Create “{0}”?", path)), Tr("Create"))) return;
+            var note = await owner.Save(new Note(path, "", ""));
+            RememberBack();
+            RevealFolder(ParentPath(path));
+            LoadNote(note);
+            if (prefs.Mode == "read") ToggleReading();
+            await Refresh();
+            ScheduleSync();
+        });
     }
 
     private void CloseCompletions()

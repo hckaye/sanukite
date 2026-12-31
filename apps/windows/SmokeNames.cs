@@ -928,10 +928,25 @@ public sealed partial class Workspace
         Inside(dialog).OfType<TextBox>().Single().Text = "家族";
         await Until(() => Task.FromResult(Inside(dialog).OfType<ListView>().Single().SelectedItem as string == note.Path),
             "Quick switcher matches aliases");
+        check(Inside(dialog).OfType<ListView>().Single().Items.Last() as string == "「家族」を作成", "A name without a note can be made, below the notes that are alike");
         var select = Inside(dialog).OfType<Button>().Single(button => button.Content as string == Tr("Select"));
         ((IInvokeProvider)new ButtonAutomationPeer(select)).Invoke();
         await opening;
         check(current?.Path == note.Path && Snapshot() == note.Text, "Open a note by its alias");
+        opening = QuickOpen();
+        dialog = await Opened(Tr("Open note"));
+        var switcher = Inside(dialog).OfType<ListView>().Single();
+        check(switcher.Items.Count > 1 && switcher.Items[0] as string == back.Peek().Path, "The notes that were open last come first");
+        Inside(dialog).OfType<TextBox>().Single().Text = "旅行";
+        await Until(() => Task.FromResult(switcher.Items.FirstOrDefault() as string == note.Path), "A note by its name");
+        check(!switcher.Items.Any(item => ((string)item).EndsWith("を作成")), "A name that has a note is not made again");
+        Inside(dialog).OfType<TextBox>().Single().Text = "まだない名前";
+        await Until(() => Task.FromResult(switcher.SelectedItem as string == "「まだない名前」を作成"), "A new name");
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(button => button.Content as string == Tr("Select")))).Invoke();
+        await opening;
+        check(current?.Path == "まだない名前.md", "The quick switcher makes a note with the typed name");
+        await CloseTab(current!.Path);
+        await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(note.Text.Length, note.Text.Length);
         string updated = await PropertyChange(vault, note.Text, "人数", "number", "3", null);

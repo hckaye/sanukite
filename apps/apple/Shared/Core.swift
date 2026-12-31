@@ -474,7 +474,7 @@ struct Core {
             "tags", "graph", "status",
             "index", "history", "backlinks", "noteOptions",
             "resolve", "newLinkPath", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
-            "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
+            "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote", "eraseWarning"]
             .contains(operation) {
             // On iOS the reads do not first ask the presenters of the folder in other processes

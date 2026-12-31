@@ -76,6 +76,7 @@ struct CommandPalette: View {
         add("Insert Attachment", .note, enabled: desk.editable, attach)
         add("Find in Note", .note) { desk.pendingFind = false; desk.closePanel() }
         add("Replace", .note, enabled: desk.editable) { desk.pendingFind = true; desk.closePanel() }
+        add("Export as PDF…", .note, enabled: !desk.source.isEmpty) { desk.exportPdf() }
         add("Properties", .note) { desk.present(.properties) }
         add("Drafts and History", .note) { desk.history() }
         add("Restore Deleted or Moved Notes", .note) { desk.panel = .missing }

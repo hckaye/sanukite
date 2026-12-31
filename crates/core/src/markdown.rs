@@ -15,6 +15,9 @@ pub struct Document {
     pub tables: Vec<Table>,
     /// Formulas outside of tables, in document order.
     pub math: Vec<Formula>,
+    /// Links to the web: where each one starts, and its address.
+    #[serde(skip)]
+    pub web: Vec<(usize, String)>,
 }
 #[derive(Serialize)]
 pub struct Formula {
@@ -247,6 +250,10 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
             ) => {
                 let wiki = matches!(link_type, LinkType::WikiLink { .. });
                 let url = dest_url.as_ref();
+                let web = ["https://", "http://", "mailto:"];
+                if !wiki && web.iter().any(|scheme| url.starts_with(scheme)) {
+                    doc.web.push((start, url.to_owned()));
+                }
                 if !url.contains(':') && !url.starts_with('/') && !url.is_empty() {
                     let target = match origin {
                         Some(path) if !wiki => local_target(path, url),

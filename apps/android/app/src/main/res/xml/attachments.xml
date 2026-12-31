@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only files below the local Vaults can be granted to a viewer, one URI at a time. -->
+<!-- Only files below the local Vaults and a finished PDF can be granted to a viewer, one URI at a time. -->
 <paths>
     <files-path name="vaults" path="vaults/" />
+    <cache-path name="pdf" path="pdf/" />
 </paths>

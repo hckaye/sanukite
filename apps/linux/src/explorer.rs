@@ -12,6 +12,9 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
+/// Stands between the parts of a search result in the list.
+pub(crate) const FOUND: &str = "\u{1}";
+
 pub(crate) fn note_title(name: &str) -> &str {
     if let Some((title, ext)) = name.rsplit_once('.')
         && ext.eq_ignore_ascii_case("md")
@@ -63,6 +66,11 @@ fn visible_rows(
 }
 
 impl Ui {
+    /// How many notes there are, or how many a search found.
+    pub fn show_count(&self, found: Option<&str>) {
+        let all = tr!("Notes ({0})", self.filenames.borrow().len());
+        self.count.set_label(found.unwrap_or(&all));
+    }
     pub fn show_filenames(&self) {
         if !self.query.text().trim().is_empty() {
             return;
@@ -97,8 +105,7 @@ impl Ui {
             )),
             true,
         );
-        self.count
-            .set_label(&tr!("Notes ({0})", self.filenames.borrow().len()));
+        self.show_count(None);
         self.results.splice(0, self.results.n_items(), &labels);
         let held = held.and_then(|(index, path)| {
             let there = path.filter(|path| paths.contains(path));
@@ -241,7 +248,9 @@ impl Ui {
             if tree {
                 label.set_text(&value);
             } else {
-                let (_, found) = value.split_once('\n').unwrap_or((&value, ""));
+                let mut found = value.split(FOUND).skip(1);
+                let mut next = || glib::markup_escape_text(found.next().unwrap_or_default());
+                around.set_markup(&format!("{}<b>{}</b>{}", next(), next(), next()));
                 let (folder, name) = split(path);
                 let part = |text: &str| glib::markup_escape_text(text);
                 label.set_markup(&format!(
@@ -249,7 +258,6 @@ impl Ui {
                     part(note_title(name)),
                     part(folder)
                 ));
-                around.set_text(found);
             }
             row.set_tooltip_text(Some(path));
             if folder {
@@ -613,7 +621,7 @@ impl Ui {
                 .filter(|dir| !folder || !Path::new(dir).starts_with(path))
                 .cloned()
                 .collect();
-            options.insert(0, "/".to_owned());
+            options.insert(0, t("Vault root").to_owned());
             return Ok(self
                 .pick(t("Move to"), options.clone())
                 .await
@@ -654,6 +662,11 @@ impl Ui {
         );
         let layout = gtk::Box::new(Vertical, 8);
         layout.append(&input);
+        let problem = commands::message("");
+        problem.set_selectable(false);
+        problem.add_css_class("error");
+        problem.set_visible(false);
+        layout.append(&problem);
         if id == "rename"
             && !folder
             && (self.page.borrow().path != path || !self.page.borrow().version.is_empty())
@@ -664,7 +677,11 @@ impl Ui {
                 layout.append(&commands::message(&tr!(
                     "Linked from ({0})\n{1}",
                     refs.len(),
-                    refs.iter().take(8).cloned().collect::<Vec<_>>().join("\n")
+                    refs.iter()
+                        .take(8)
+                        .map(|path| note_title(path))
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 )));
             }
         }
@@ -673,10 +690,45 @@ impl Ui {
         let accept = dialog.add_button(ok, gtk::ResponseType::Accept);
         accept.add_css_class("suggested-action");
         dialog.set_default_response(gtk::ResponseType::Accept);
+        let place = move |text: &str| {
+            let mut name = text.trim().to_owned();
+            if !folder && note_title(&name) == name {
+                name.push_str(".md");
+            }
+            name
+        };
+        // What is wrong with the name stands below it while it is written, and the dialog stays.
+        let ui = self.clone();
+        let from = if id == "rename" { path } else { "" }.to_owned();
+        let asked = Rc::new(Cell::new(0));
+        let told = problem.downgrade();
+        let button = accept.downgrade();
         let update = move |input: &gtk::Entry| {
             let text = input.text();
-            let name = split(text.trim()).1;
-            accept.set_sensitive(!matches!(name, "" | "." | ".."));
+            let empty = split(text.trim()).1.is_empty();
+            accept.set_sensitive(!empty);
+            asked.set(asked.get() + 1);
+            if empty {
+                if let Some(problem) = told.upgrade() {
+                    problem.set_visible(false);
+                }
+                return;
+            }
+            let (number, asked) = (asked.get(), asked.clone());
+            let (told, button) = (told.clone(), button.clone());
+            let args = json!({"path":place(&text), "from":from});
+            ui.spawn(move |ui| async move {
+                let answer = ui.call("checkName", args).await?;
+                if let (Some(problem), Some(button)) = (told.upgrade(), button.upgrade())
+                    && asked.get() == number
+                {
+                    let text = answer.as_str().unwrap_or_default();
+                    problem.set_text(text);
+                    problem.set_visible(!text.is_empty());
+                    button.set_sensitive(text.is_empty());
+                }
+                Ok(())
+            });
         };
         update(&input);
         input.connect_changed(update);
@@ -690,11 +742,7 @@ impl Ui {
         if result != gtk::ResponseType::Accept {
             return Ok(None);
         }
-        let mut name = input.text().trim().to_owned();
-        if !folder && note_title(&name) == name {
-            name.push_str(".md");
-        }
-        Ok(Some(name))
+        Ok(Some(place(&input.text())))
     }
 
     fn is_bookmarked(&self, path: &str) -> bool {
@@ -772,7 +820,15 @@ impl Ui {
                     } else {
                         t("Delete note?")
                     };
-                    if !self.confirm(title, path, t("Delete")).await {
+                    let mut text = note_title(path).to_owned();
+                    let refs = self.call("backlinks", json!({"path":path})).await?;
+                    match refs.as_array().map_or(0, Vec::len) {
+                        0 => {}
+                        1 => text += &format!("\n{}", t("1 note links to it.")),
+                        n => text += &format!("\n{}", tr!("{0} notes link to it.", n)),
+                    }
+                    text += &format!("\n\n{}", t("“Restore deleted notes” brings it back."));
+                    if !self.confirm(title, &text, t("Delete")).await {
                         return Ok(());
                     }
                     self.call("delete", json!({"path":path,"version":version}))

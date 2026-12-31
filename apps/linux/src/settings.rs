@@ -197,6 +197,9 @@ impl Ui {
                     tag.set_foreground(Some(palette.jade));
                 }
             }
+            if let Some(tag) = self.text().tag_table().lookup("missing") {
+                tag.set_foreground(Some(palette.muted));
+            }
             for (name, on_light, on_dark) in crate::presentation::CALLOUTS {
                 let color = if dark { on_dark } else { on_light };
                 let table = self.text().tag_table();

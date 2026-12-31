@@ -1,4 +1,5 @@
 use super::*;
+use crate::explorer::{FOUND, note_title, split};
 use std::collections::HashMap;
 
 const LIMIT: usize = 50;
@@ -463,19 +464,13 @@ impl Ui {
                 let Some(note) = item["path"].as_str() else {
                     continue;
                 };
-                let snippet = item["snippet"].as_str().unwrap_or("").replace('\n', " ");
-                let row = button("", &format!("{note}\n{snippet}"));
-                let labels = gtk::Box::new(Vertical, 3);
-                let name = caption(note);
-                name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                labels.append(&name);
-                let context = quotation(&snippet);
-                context.set_lines(3);
-                context.add_css_class("dim-label");
-                labels.append(&context);
-                row.set_child(Some(&labels));
-                ui.wire_hit(&row, note, item);
-                rows.append(&row);
+                let target = note.to_owned();
+                let open = move |ui: Ui| ui.go(target.clone(), String::new());
+                ui.section(rows, note_title(split(note).1), open);
+                if let Some(row) = rows.last_child() {
+                    row.set_tooltip_text(Some(note));
+                }
+                rows.append(&ui.sentence(note, item));
             }
             let next = answer["next"]
                 .as_str()
@@ -513,6 +508,26 @@ impl Ui {
                 ui.navigate_to(page, "", None, selection).await
             });
         });
+    }
+
+    // A sentence of another note with the words that point here. It opens them there.
+    fn sentence(&self, note: &str, item: &Value) -> gtk::Button {
+        let word = |name: &str| item[name].as_str().unwrap_or_default();
+        let escape = |name: &str| glib::markup_escape_text(word(name));
+        let row = button("", word("snippet"));
+        speak_as(&row, word("snippet"));
+        let label = quotation("");
+        label.set_markup(&format!(
+            "{}<b>{}</b>{}",
+            escape("lead"),
+            escape("name"),
+            escape("tail")
+        ));
+        label.set_lines(4);
+        row.set_child(Some(&label));
+        row.add_css_class("linking-sentence");
+        self.wire_hit(&row, note, item);
+        row
     }
 
     pub async fn backlinks(&self) -> Result<()> {
@@ -557,23 +572,13 @@ impl Ui {
             if word("path") != note {
                 note = word("path").to_owned();
                 let target = note.clone();
-                self.section(rows, &note, move |ui| ui.go(target.clone(), String::new()));
+                let open = move |ui: Ui| ui.go(target.clone(), String::new());
+                self.section(rows, note_title(split(&note).1), open);
+                if let Some(row) = rows.last_child() {
+                    row.set_tooltip_text(Some(&note));
+                }
             }
-            let escape = |name: &str| glib::markup_escape_text(word(name));
-            let row = button("", word("snippet"));
-            speak_as(&row, word("snippet"));
-            let label = quotation("");
-            label.set_markup(&format!(
-                "{}<b>{}</b>{}",
-                escape("lead"),
-                escape("name"),
-                escape("tail")
-            ));
-            label.set_lines(4);
-            row.set_child(Some(&label));
-            row.add_css_class("linking-sentence");
-            self.wire_hit(&row, &note, item);
-            rows.append(&row);
+            rows.append(&self.sentence(&note, item));
         }
         if let Some(next) = page["next"].as_str().map(str::to_owned) {
             let more = button(t("Show more"), t("Show more"));
@@ -630,16 +635,18 @@ impl Ui {
             if let Ok(hit) = serde_json::from_value::<SearchHit>(item.clone()) {
                 hits.insert(path.to_owned(), hit);
             }
-            items.push(format!(
-                "{path}\n{}",
-                item["snippet"].as_str().unwrap_or("").replace('\n', " ")
-            ));
+            let part = |name: &str| item[name].as_str().unwrap_or_default();
+            items.push([path, part("lead"), part("name"), part("tail")].join(FOUND));
         }
         self.say_empty(paths.is_empty().then_some(t("No note matches.")), false);
         let selected = self
             .selected_path()
             .or_else(|| self.return_result.borrow().clone());
         let count = paths.len();
+        let more = response["next"].as_str().is_some_and(|s| !s.is_empty());
+        let found = position.offset + count;
+        let found = format!("{found}{}", if more { "+" } else { "" });
+        self.show_count(Some(&tr!("Results ({0})", found)));
         self.pager.hits.replace(hits);
         self.paths.replace(paths);
         self.results.splice(

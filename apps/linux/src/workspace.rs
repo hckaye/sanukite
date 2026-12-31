@@ -88,6 +88,8 @@ pub(crate) struct Desktop {
     pub committed: Cell<bool>,
     pub injecting: Cell<bool>,
     pub scrolling: crate::scroll::Holds,
+    /// The links of the open note that lead nowhere yet.
+    pub missing: RefCell<std::collections::HashSet<String>>,
     pub dirty: Cell<bool>,
     pub busy: Cell<bool>,
     pub saving: Cell<bool>,
@@ -415,10 +417,8 @@ pub(crate) fn start(app: &gtk::Application) {
     let focus = icon_button(Icon::Focus, t("Focus mode   F11"));
     let modes = gio::Menu::new();
     for variant in [Mode::Live, Mode::Source, Mode::Split, Mode::Read] {
-        modes.append(
-            Some(variant.label()),
-            Some(&format!("win.{}", variant.action())),
-        );
+        let target = format!("win.view::{}", variant.action());
+        modes.append(Some(variant.label()), Some(&target));
     }
     let mode = gtk::MenuButton::builder()
         .label(Mode::Live.label())
@@ -740,6 +740,7 @@ pub(crate) fn start(app: &gtk::Application) {
         committed: Default::default(),
         injecting: Default::default(),
         scrolling: Default::default(),
+        missing: Default::default(),
         dirty: Default::default(),
         busy: Default::default(),
         saving: Default::default(),

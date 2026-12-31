@@ -838,6 +838,12 @@ impl Ui {
             title.add_css_class("untitled");
             title.set_ellipsize(gtk::pango::EllipsizeMode::None);
             tab.append(&title);
+            if !cfg.tabs.is_empty() {
+                let close = icon_button(Icon::Close, &tr!("Close {0}", t("Untitled")));
+                let ui = self.clone();
+                close.connect_clicked(move |_| ui.dispatch("close-tab"));
+                tab.append(&close);
+            }
             self.tabs.append(&tab);
             self.show_active_tab();
         }
@@ -1207,6 +1213,7 @@ impl Ui {
                 self.search().await?;
             }
             self.backlinks().await?;
+            self.check_links().await?;
             self.count_proposals().await?;
         }
         Ok(())
@@ -1394,6 +1401,7 @@ impl Ui {
         }
         self.count_soon();
         self.present_source(view);
+        self.spawn(|ui| async move { ui.check_links().await });
         self.suggest(generation).await
     }
     pub fn hide_suggestions(&self) -> bool {

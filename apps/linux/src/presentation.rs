@@ -168,6 +168,19 @@ impl<'a> Offsets<'a> {
 // Only syntax confirmed by the shared parser receives display tags. GTK indices
 // count Unicode scalars. Keep the original UTF-8 bytes solely for inspecting delimiters.
 impl Presentation {
+    fn mark_missing(&mut self, targets: &std::collections::HashSet<String>) {
+        self.styles.retain(|style| style.tag != "missing");
+        for link in &self.links {
+            if targets.contains(&link.target) {
+                self.styles.push(Style {
+                    tag: "missing",
+                    start: link.start,
+                    end: link.end,
+                });
+            }
+        }
+        self.styles.sort_by_key(|style| style.start);
+    }
     // Where the bullet or the box begins that the caret touches, or -1.
     fn marker_at(&self, caret: i32) -> i32 {
         let after = self.styles.partition_point(|s| s.start <= caret + 2);
@@ -481,6 +494,7 @@ const TAGS: &[&str] = &[
     "head",
     "third",
     "ref",
+    "missing",
     "bold",
     "strike",
     "italic",
@@ -675,6 +689,7 @@ impl Ui {
             Some("ref"),
             &[("underline", &gtk::pango::Underline::Single)],
         );
+        buffer.create_tag(Some("missing"), &[]);
         buffer.create_tag(Some("task"), &[("weight", &700i32)]);
         buffer.create_tag(Some("bold"), &[("weight", &700i32)]);
         buffer.create_tag(Some("italic"), &[("style", &gtk::pango::Style::Italic)]);
@@ -1130,6 +1145,9 @@ impl Ui {
             self.edit_mode.set(mode);
         }
         self.mode_button.set_label(mode.label());
+        if let Some(view) = self.win.lookup_action("view") {
+            view.change_state(&mode.action().to_variant());
+        }
         name_mode(&self.mode_button, mode);
         self.set_editable(!self.busy.get() && mode != Mode::Read);
         self.show_tools();
@@ -1166,8 +1184,33 @@ impl Ui {
         self.display.replace(Presentation::default());
         self.reader.buffer().set_text("");
     }
-    pub fn present_source(&self, view: Presentation) {
+    /// Shows which links lead nowhere yet. A click on one still offers to make the note.
+    pub async fn check_links(&self) -> Result<()> {
+        let (generation, targets) = {
+            let view = self.display.borrow();
+            let targets: std::collections::BTreeSet<_> =
+                view.links.iter().map(|link| link.target.clone()).collect();
+            (view.generation, targets)
+        };
+        let found = if targets.is_empty() {
+            Default::default()
+        } else {
+            let answer = self.call("missingLinks", json!({"targets":targets})).await?;
+            serde_json::from_value(answer)?
+        };
+        if self.display.borrow().generation == generation && *self.missing.borrow() != found {
+            self.missing.replace(found);
+            let mut view = self.display.borrow_mut();
+            view.mark_missing(&self.missing.borrow());
+            view.visible = None;
+            drop(view);
+            self.schedule_styles();
+        }
+        Ok(())
+    }
+    pub fn present_source(&self, mut view: Presentation) {
         self.clear_live();
+        view.mark_missing(&self.missing.borrow());
         let old = self.display.replace(view);
         {
             // Most edits only move offsets. Keep the existing GTK buttons;

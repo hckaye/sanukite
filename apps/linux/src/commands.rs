@@ -100,6 +100,21 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
 impl Ui {
     pub fn install_commands(&self) {
         self.wire_text_size();
+        // The menu of views marks the one that is shown.
+        let view = gio::SimpleAction::new_stateful(
+            "view",
+            Some(glib::VariantTy::STRING),
+            &self.mode.get().action().to_variant(),
+        );
+        let ui = self.clone();
+        view.connect_activate(move |_, target| {
+            let modes = [Mode::Live, Mode::Source, Mode::Split, Mode::Read];
+            let wanted = target.and_then(|name| name.str());
+            if let Some(mode) = modes.iter().find(|m| Some(m.action()) == wanted) {
+                ui.dispatch(mode.action());
+            }
+        });
+        self.win.add_action(&view);
         let sort = gio::SimpleAction::new_stateful(
             "sort",
             Some(glib::VariantTy::STRING),
@@ -481,6 +496,15 @@ impl Ui {
         } else {
             "suggested-action"
         });
+        // A text to read takes no caret. Enter does what the question is about, unless that is final.
+        if widget.is::<gtk::Label>() {
+            let first = if ok == t("Erase") {
+                dialog.widget_for_response(gtk::ResponseType::Cancel)
+            } else {
+                Some(accept)
+            };
+            gtk::prelude::GtkWindowExt::set_focus(&dialog, first.as_ref());
+        }
         let result = dialog.run_future().await;
         dialog.close();
         result

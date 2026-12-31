@@ -2,6 +2,7 @@
   "\n\nDisconnecting does not cancel billing. Stop renewals where you subscribed. Export within 30 days of expiration.": "\n\n契約は継続します。自動更新は購入元で停止してください。契約終了後の書き出し期間は 30日間です。",
   " · Skipped references: {0}": " · 未読込 {0}件",
   "(Deleted)": "（削除済み）",
+  "1 note links to it.": "1件のノートがリンクしています。",
   "A source file has unsaved changes.": "未保存のソースがあります。",
   "AI": "AI",
   "AI panel": "AI パネル",
@@ -453,6 +454,7 @@
   "Restore purchases": "購入を復元",
   "Restore to original location": "元の場所に復元",
   "Results": "結果",
+  "Results ({0})": "検索結果  {0}",
   "Resume": "再開",
   "Return to this version": "この版に戻す",
   "Returned to the earlier version.": "以前の版に戻しました。",
@@ -658,6 +660,7 @@
   "{0} already exists. Open it as a folder instead.": "{0} はすでにあります。「フォルダーを開く」から開いてください。",
   "{0} copy": "{0} のコピー",
   "{0} matches": "{0}件",
+  "{0} notes link to it.": "{0}件のノートがリンクしています。",
   "{0} notes · {1} links": "ノート {0}件・リンク {1}件",
   "{0} selected": "{0}件を選択中",
   "{0} words · {1} characters": "{0}語 · {1}文字",
@@ -673,5 +676,6 @@
   "{0}, open now": "{0}、開いています",
   "{1}\nConnect to {0} to review the initial sync. Do not connect a folder already synced by the operating system.": "{1}\n{0} に接続して同期内容を確認します。OS が同期中のフォルダーは選択しないでください。",
   "{1}\n{0} may send your message and notes it reads to the AI provider. Direct file edits bypass MCP approval.": "{1}\n{0} がメッセージや参照したノートを AI 提供元に送る場合があります。CLI が直接編集したファイルは MCP の承認対象外です。",
+  "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
   "“{0}” was deleted.": "「{0}」は削除されました。"
 }

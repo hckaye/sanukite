@@ -101,10 +101,9 @@ impl Form {
             gtk::Button::builder().child(&icon(Icon::Reset)).build(),
             &hint,
         );
-        reset.set_tooltip_text(Some(&hint));
         reset.add_css_class("flat");
         reset.set_valign(gtk::Align::Center);
-        item.append(&reset);
+        item.insert_child_after(&reset, item.first_child().as_ref());
         let arrow = reset.downgrade();
         let show = move |control: &T| {
             if let Some(arrow) = arrow.upgrade() {
@@ -112,6 +111,7 @@ impl Form {
                 let differs = !usual(control);
                 arrow.set_opacity(f64::from(u8::from(differs)));
                 arrow.set_sensitive(differs);
+                arrow.set_tooltip_text(differs.then_some(hint.as_str()));
             }
         };
         show(control);

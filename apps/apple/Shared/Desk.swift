@@ -1259,6 +1259,8 @@ private struct VaultSnapshot {
             do {
                 try await Task.sleep(for: .milliseconds(100))
                 if !query.isEmpty { search() }
+                // Before the first note there is nothing that others could link to.
+                guard !path.isEmpty else { return }
                 let entries = try await current.get(LinkedMentions.self, "linkedMentions", ["path": path, "limit": shown])
                 try Task.checkCancellation()
                 incoming = entries

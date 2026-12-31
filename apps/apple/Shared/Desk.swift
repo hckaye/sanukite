@@ -142,6 +142,14 @@ private struct VaultSnapshot {
     /// The last save of the open note did not work, and its text is still only here.
     @Published private(set) var saveFailed = false
     @Published var news: News?
+    /// What the desk is busy with, where that can take a while.
+    @Published var progress: String? {
+        didSet { if let progress, progress != oldValue { announce(progress) } }
+    }
+    /// The panel of the system that is open for an attachment.
+    @Published var attachWay: AttachWay?
+    /// The same, for when the sheet over the note has closed.
+    var pendingAttach: AttachWay?
     /// The pointer rests on the news, perhaps on the way to its button.
     var newsHeld = false
     @Published private(set) var syncPhase = SyncPhase.checking
@@ -1381,26 +1389,6 @@ private struct VaultSnapshot {
         }
         tabPositions = positions
     }
-    func attach(_ file: URL) {
-        transition {
-            let data = try await Task.detached {
-                let access = file.startAccessingSecurityScopedResource()
-                defer { if access { file.stopAccessingSecurityScopedResource() } }
-                let handle = try FileHandle(forReadingFrom: file)
-                defer { try? handle.close() }
-                guard let bytes = try handle.read(upToCount: 20 * 1024 * 1024 + 1),
-                      bytes.count <= 20 * 1024 * 1024 else { throw Failure(tr("Attachments cannot exceed 20 MiB.")) }
-                return bytes.base64EncodedString()
-            }.value
-            let result = try await self.core.get(Attachment.self, "attach",
-                ["path": tr("Attachments/") + file.lastPathComponent, "base64": data])
-            // The text takes no insertion while the desk is busy, and nothing is left to wait for.
-            self.busy = false
-            self.editor?.insert("![[" + result.path + "]]", completion: false)
-            self.refreshLibrary(index: false)
-            self.panel = nil
-        }
-    }
     #if os(iOS)
     /// A blank note that is ready to type in, whatever the last note was shown in.
     func startNote() {
@@ -1420,7 +1408,7 @@ private struct VaultSnapshot {
                     for file in item.files {
                         let data = try await Task.detached { try Data(contentsOf: file).base64EncodedString() }.value
                         let result = try await self.core.get(Attachment.self, "attach",
-                            ["path": tr("Attachments/") + file.lastPathComponent, "base64": data])
+                            ["path": tr("Attachments/") + file.lastPathComponent, "base64": data, "number": true])
                         parts.append("![[" + result.path + "]]")
                     }
                     let saved = try await self.core.get(Note.self, "saveNew",

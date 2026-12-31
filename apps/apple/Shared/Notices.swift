@@ -90,6 +90,15 @@ struct KeptText {
 struct Notices: View {
     @ObservedObject var desk: Desk
     var body: some View {
+        if let progress = desk.progress {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(progress).font(.callout)
+                Spacer()
+            }
+            .padding(.horizontal).padding(.vertical, 8)
+            .background(Color.secondary.opacity(0.12))
+        }
         if !desk.problem.isEmpty { Notice(desk: desk) }
         if let news = desk.news {
             HStack(spacing: 10) {

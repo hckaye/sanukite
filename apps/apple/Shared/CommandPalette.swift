@@ -73,7 +73,13 @@ struct CommandPalette: View {
                 Task { @MainActor in await Task.yield(); editingName = true }
             }
         }
-        add("Insert Attachment", .note, enabled: desk.editable, attach)
+        add("Attach File…", .note, enabled: desk.editable, attach)
+        #if os(iOS)
+        add("Choose Photos…", .note, enabled: desk.editable) { desk.pendingAttach = .photos; desk.closePanel() }
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            add("Take a Photo…", .note, enabled: desk.editable) { desk.pendingAttach = .camera; desk.closePanel() }
+        }
+        #endif
         add("Find in Note", .note) { desk.pendingFind = false; desk.closePanel() }
         add("Replace", .note, enabled: desk.editable) { desk.pendingFind = true; desk.closePanel() }
         add("Export as PDF…", .note, enabled: !desk.source.isEmpty) { desk.exportPdf() }

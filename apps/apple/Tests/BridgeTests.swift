@@ -1447,6 +1447,51 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testPicturesAndFilesBecomeAttachmentsWithNamesOfTheirOwn() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: outside)
+        }
+        let desk = Desk(defaults: defaults), editor = InsertRecorder()
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.editor = editor
+        let report = outside.appendingPathComponent("報告.pdf"), folder = tr("Attachments/")
+        try Data("%PDF-1.7\n".utf8).write(to: report)
+        desk.attach([.file(report)])
+        try await waitForDesk(desk, inventory: true)
+        try Data("%PDF-1.4\n".utf8).write(to: report)
+        desk.attach([.file(report), .file(report)])
+        try await waitForDesk(desk, inventory: true)
+        // Another file of the same name gets a number, and the same one is not copied twice.
+        XCTAssertEqual(editor.snippets, ["![[\(folder)報告.pdf]]", "![[\(folder)報告 2.pdf]]\n![[\(folder)報告 2.pdf]]"])
+        XCTAssertNil(desk.progress)
+        XCTAssertEqual(desk.problem, "")
+
+        let pixel = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let taken = try await AttachmentSource.picture { pixel }.read(now: Date(timeIntervalSince1970: 0))
+        XCTAssertTrue(taken.name.hasSuffix(".png"))
+        XCTAssertEqual(taken.base64, pixel.base64EncodedString())
+        XCTAssertEqual(AttachmentSource.kind(of: Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8)), "heic")
+        XCTAssertEqual(AttachmentSource.kind(of: Data([0, 0, 0, 0x18]) + Data("ftypavif".utf8)), "avif")
+        XCTAssertNil(AttachmentSource.kind(of: Data("II*".utf8)))
+        // One that cannot be read does not keep the others back.
+        let note = outside.appendingPathComponent("旅.md")
+        try Data("本文".utf8).write(to: note)
+        desk.attach([.file(note), .picture { pixel }], at: 0)
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(editor.edits.count, 1)
+        XCTAssertTrue(editor.edits.first?.replacement.hasPrefix("![[" + folder) == true)
+        XCTAssertEqual(desk.problem, tr("Copy a note into the folder of the vault to open it here."))
+    }
+
+    @MainActor
     func testTypingAfterBracketsShowsCoreCandidatesForTheCurrentCaret() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

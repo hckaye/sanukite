@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// A hardware keyboard formats the text and moves through the open link candidates. An on-screen
 /// Return stays a line break there.
@@ -41,6 +42,15 @@ private final class NoteTextView: UITextView {
     @objc private func applyFormat(_ command: UIKeyCommand) {
         guard let action = command.propertyList as? String, markedTextRange == nil else { return }
         _ = desk?.format(action, at: selectedRange, in: textStorage.mutableString)
+    }
+    // A text view offers Paste for words only.
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), isEditable, desk != nil, UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+    override func paste(_ sender: Any?) {
+        let sources = isEditable && desk != nil && markedTextRange == nil ? AttachmentSource.fromClipboard() : []
+        if let desk, !sources.isEmpty { desk.attach(sources) } else { super.paste(sender) }
     }
     @objc private func followOrTick() { desk?.toggleOrFollow() }
     @objc private func changeSize(_ command: UIKeyCommand) {
@@ -92,6 +102,7 @@ struct Editor: UIViewRepresentable {
             desk.reader = context.coordinator
         } else {
             context.coordinator.buffer.observe(editor.textStorage)
+            editor.addInteraction(UIDropInteraction(delegate: context.coordinator))
             desk.editor = context.coordinator
         }
         return editor
@@ -142,7 +153,7 @@ struct Editor: UIViewRepresentable {
             coordinator.decorate()
         }
     }
-    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, EditorLink {
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIDropInteractionDelegate, EditorLink {
         let desk: Desk
         weak var view: UITextView?
         var document = -1
@@ -207,6 +218,24 @@ struct Editor: UIViewRepresentable {
             desk.changed()
             buffer.capture(desk, in: view.textStorage, marked: false)
             return true
+        }
+        // Pictures and files of other apps. The entries of the vault have a place of their own to land.
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+            session.localDragSession == nil && desk.editable && session.items.contains { item in
+                item.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                    || item.itemProvider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+            }
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+            UIDropProposal(operation: .copy)
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+            guard let view, let position = view.closestPosition(to: session.location(in: view)) else { return }
+            let place = view.offset(from: view.beginningOfDocument, to: position), page = desk.document
+            AttachmentSource.load(session.items.map { $0.itemProvider }) { [weak self] sources in
+                guard let self, self.desk.document == page else { return }
+                self.desk.attach(sources, at: place)
+            }
         }
         // Tab accepts the chosen link candidate or indents, and Return goes on with a list. Any other
         // input passes through.

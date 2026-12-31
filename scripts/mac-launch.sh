@@ -692,7 +692,7 @@ printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwA
     base64 --decode > "$work/attached.png"
 fresh
 keys menu 'コマンド'
-await ui press AXButton '添付を挿入'
+await ui press AXButton 'ファイルを添付…'
 choose "$work/attached.png"
 await closed
 keys menu '保存'

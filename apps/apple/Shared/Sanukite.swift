@@ -153,6 +153,7 @@ struct WorkspaceCommands: Commands {
                     #endif
                 Button(tr("Insert Task")) { desk?.format("tasks") }
                     .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button(tr("Attach File…")) { desk?.chooseAttachment(.file) }
                 Divider()
                 Button(tr("Commands")) { show(.commands) }.keyboardShortcut("p")
                 Button(Panel.changes.title) { show(.changes) }
@@ -272,6 +273,10 @@ struct Workspace: View {
                        desk.pendingFind = nil
                        desk.find(replace: replace)
                    }
+                   if let way = desk.pendingAttach {
+                       desk.pendingAttach = nil
+                       desk.chooseAttachment(way)
+                   }
                }) {
             Panels(desk: desk)
                 #if os(iOS)
@@ -347,6 +352,15 @@ struct Workspace: View {
                     #endif
                     .disabled(!desk.editable)
                     .accessibilityLabel(tr("Format")).help(tr("Format"))
+                    #if os(macOS)
+                    icon("paperclip", tr("Attach File…")) { desk.chooseAttachment(.file) }.disabled(!desk.editable)
+                    #else
+                    Menu { AttachItems(desk: desk) } label: {
+                        Image(systemName: "paperclip").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(!desk.editable)
+                    .accessibilityLabel(tr("Attach"))
+                    #endif
                     #if os(macOS)
                     icon("rectangle.split.2x1", tr("Split Preview")) { desk.togglePreview() }
                     #endif
@@ -448,6 +462,9 @@ struct Workspace: View {
                         Button { desk.format("tasks") } label: { Image(systemName: "checklist") }
                             .accessibilityLabel(tr("Task"))
                         Spacer()
+                        Menu { AttachItems(desk: desk) } label: { Image(systemName: "paperclip") }
+                            .accessibilityLabel(tr("Attach"))
+                        Spacer()
                         Button { desk.format("outdent") } label: { Image(systemName: "decrease.indent") }
                             .accessibilityLabel(tr("Outdent"))
                         Spacer()
@@ -473,6 +490,7 @@ struct Workspace: View {
             .opacity(reading == nil ? 1 : 0)
             .accessibilityHidden(reading != nil)
             .allowsHitTesting(reading == nil)
+            .modifier(AttachPanels(desk: desk))
             .overlay {
                 if let reading { Editor(desk: desk, reading: reading) }
                 else { LinkSuggestions(desk: desk) }
@@ -619,7 +637,7 @@ struct Panels: View {
                 switch choice {
                 case .vault(let osSync): desk.choose(url, osSync: osSync)
                 case .export: desk.export(url)
-                case .attachment: desk.attach(url)
+                case .attachment: desk.attach([.file(url)])
                 case .plugin: break
                 }
             case .failure(let error): desk.problem = error.localizedDescription

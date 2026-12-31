@@ -138,7 +138,7 @@ final class FilePanelTests: XCTestCase {
         tap(app.buttons["コマンドを開く"], "the button of the commands")
         let list = app.collectionViews.firstMatch
         expect(list, "the command list")
-        let insert = list.buttons["添付を挿入"]
+        let insert = list.buttons["ファイルを添付…"]
         // The iPad sheet only creates cells in view. The bookmark row can push Insert Attachment below it.
         if !insert.exists || !insert.isHittable {
             let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))

@@ -5,6 +5,8 @@ private final class NoteTextView: NSTextView {
     var activate: ((Int, Bool) -> Bool)?
     /// Makes the text larger or smaller by steps.
     var resize: ((Int) -> Void)?
+    /// Takes files and pictures, at a place of the text or at the caret.
+    var receive: (([AttachmentSource], Int?) -> Void)?
     private var travel: CGFloat = 0
     // A view with a wheel of its own otherwise loses the smooth scrolling of the system.
     override class var isCompatibleWithResponsiveScrolling: Bool { true }
@@ -21,6 +23,35 @@ private final class NoteTextView: NSTextView {
     override func magnify(with event: NSEvent) {
         if event.phase == .began { travel = 0 }
         step(event.magnification, by: 0.08)
+    }
+    // Plain text otherwise leaves Paste out for a picture, and writes the path of a dropped file.
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        super.readablePasteboardTypes + (isEditable && receive != nil ? AttachmentSource.pasteTypes : [])
+    }
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + (receive != nil ? AttachmentSource.pasteTypes : [])
+    }
+    override func paste(_ sender: Any?) {
+        let sources = isEditable && !hasMarkedText() ? AttachmentSource.from(.general) : []
+        if let receive, !sources.isEmpty { receive(sources, nil) } else { super.paste(sender) }
+    }
+    private func takes(_ drag: NSDraggingInfo) -> Bool {
+        isEditable && receive != nil && !hasMarkedText() && AttachmentSource.offered(by: drag.draggingPasteboard)
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(sender) ? .copy : super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(sender) ? .copy : super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        takes(sender) || super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let sources = takes(sender) ? AttachmentSource.from(sender.draggingPasteboard) : []
+        guard let receive, !sources.isEmpty else { return super.performDragOperation(sender) }
+        receive(sources, characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)))
+        return true
     }
     private func step(_ distance: CGFloat, by size: CGFloat) {
         travel += distance
@@ -60,6 +91,9 @@ struct Editor: NSViewRepresentable {
         editor.activate = { [weak coordinator = context.coordinator] index, command in
             coordinator?.activate(at: index, command: command) ?? false
         }
+        if !preview && reading == nil {
+            editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
+        }
         editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
         editor.isRichText = false
         editor.isEditable = !preview && reading == nil
@@ -74,6 +108,7 @@ struct Editor: NSViewRepresentable {
         editor.isHorizontallyResizable = false
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.drawsBackground = false
+        editor.updateDragTypeRegistration()
         editor.delegate = context.coordinator
         scroll.documentView = editor
         scroll.contentView.postsBoundsChangedNotifications = true

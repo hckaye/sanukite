@@ -57,8 +57,6 @@ class EditorPreferences(private val prefs: SharedPreferences) {
         private set
     var saveDelay by mutableIntStateOf(prefs.getInt("saveDelay", delays.first()).takeIf { it in delays } ?: delays.first())
         private set
-    var reverse by mutableStateOf(prefs.getBoolean("reverse", false))
-        private set
     var sidebar by mutableStateOf(prefs.getBoolean("sidebar", true))
         private set
     var outline by mutableStateOf(prefs.getBoolean("outline", false))
@@ -77,7 +75,6 @@ class EditorPreferences(private val prefs: SharedPreferences) {
     fun autoSave(value: Int) {
         if (value in delays) { saveDelay = value; prefs.edit().putInt("saveDelay", value).apply() }
     }
-    fun descending(value: Boolean) { reverse = value; prefs.edit().putBoolean("reverse", value).apply() }
     fun showSidebar(value: Boolean) { sidebar = value; prefs.edit().putBoolean("sidebar", value).apply() }
     fun showOutline(value: Boolean) { outline = value; prefs.edit().putBoolean("outline", value).apply() }
     fun defaultView(value: Mode) { view = value; prefs.edit().putString("view", value.name).apply() }
@@ -340,9 +337,8 @@ internal fun Settings(d: Desk, store: PlayStore, face: Typeface) {
         Choice(label, prefs.sameFolder.toString(),
             mapOf("false" to tr("Vault root"), "true" to tr("Current folder"))) { prefs.location(it.toBoolean()) }
     }
-    add("Files", "Sort by", prefs.reverse, { prefs.descending(false) }) { label ->
-        Choice(label, prefs.reverse.toString(),
-            mapOf("false" to tr("Sort A to Z"), "true" to tr("Sort Z to A"))) { prefs.descending(it.toBoolean()) }
+    add("Files", "Sort by", d.order != SortOrder.NAME, { d.sortBy(SortOrder.NAME) }) { label ->
+        Choice(label, d.order.name, SortOrder.entries.associate { it.name to it.title }) { d.sortBy(SortOrder.valueOf(it)) }
     }
     add("Files", "Daily notes and templates", aliases = NoteLocation.entries.map { it.label } + "Date format") {
         Item(it, d.title()) { noteOptions = true }

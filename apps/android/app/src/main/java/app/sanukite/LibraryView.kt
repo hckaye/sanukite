@@ -263,7 +263,6 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     }
     var request by remember(d.vaultName) { mutableStateOf<Pair<Entry, FileAction>?>(null) }
     val root = Entry("", folder = true)
-    val reverse = d.preferences.reverse
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
             Text(d.title(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
@@ -286,8 +285,10 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
                 DropdownMenuItem(text = { Text(tr("Graph view")) },
                     onClick = { expanded = false; d.showIndex(Panel.GRAPH) })
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text(if (reverse) tr("Sort A to Z") else tr("Sort Z to A")) },
-                    onClick = { expanded = false; d.preferences.descending(!reverse) })
+                for (order in SortOrder.entries) DropdownMenuItem(text = { Text(order.title) },
+                    onClick = { expanded = false; d.sortBy(order) },
+                    trailingIcon = { if (order == d.order) Icon(Icons.Default.Check, tr("Selected")) })
+                HorizontalDivider()
                 val collapse = d.collapsedFolders.isEmpty()
                 DropdownMenuItem(text = { Text(if (collapse) tr("Collapse all") else tr("Expand all")) },
                     onClick = { expanded = false; d.collapseAll(collapse) })
@@ -337,8 +338,8 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
     val collapsed = d.collapsedFolders
     val rows = if (searching) remember(hits) { hits.map { Entry(it.path, snippet = it.snippet) } }
     else key(d.vaultName) {
-        val library by produceState<Library?>(null, hits, folders, reverse) {
-            value = withContext(Dispatchers.Default) { Library(hits, folders, reverse) }
+        val library by produceState<Library?>(null, hits, folders) {
+            value = withContext(Dispatchers.Default) { Library(hits, folders) }
         }
         val visible by produceState<List<Entry>>(emptyList(), library, collapsed) {
             val current = library ?: return@produceState

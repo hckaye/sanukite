@@ -642,6 +642,31 @@ class DeskTest {
         }
     }
 
+    @Test fun theListKeepsTheOrderThatIsChosen() {
+        val folder = "順-" + UUID.randomUUID()
+        started { desk ->
+            val place = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            place.mkdirs()
+            for ((name, age) in listOf("2" to 1, "10" to 3, "1" to 2)) File(place, "$name.md").run {
+                writeText("# 本文\n")
+                setLastModified(System.currentTimeMillis() - age * 3_600_000L)
+            }
+            fun shown() = onMain { Library(desk.hits, desk.folderPaths).visible(emptySet()) }
+                .filter { it.parent == folder }.map { it.title }
+            try {
+                onMain { desk.refreshLibrary() }
+                until("the names") { shown() == listOf("1", "2", "10") }
+                onMain { desk.sortBy(SortOrder.NAME_DESCENDING) }
+                until("the names from the end") { shown() == listOf("10", "2", "1") }
+                onMain { desk.sortBy(SortOrder.CHANGED) }
+                until("the latest change") { shown() == listOf("2", "1", "10") }
+            } finally {
+                place.deleteRecursively()
+                onMain { desk.sortBy(SortOrder.NAME) }
+            }
+        }
+    }
+
     @Test fun aNoteReturnsToAnEarlierVersionAndBack() {
         val path = "版-" + UUID.randomUUID() + ".md"
         started { desk ->

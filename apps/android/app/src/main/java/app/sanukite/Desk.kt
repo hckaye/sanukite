@@ -83,6 +83,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     var templates by mutableStateOf<List<String>>(emptyList())
         private set
+    /** The order of the list of notes. Every vault has its own. */
+    internal var order by mutableStateOf(SortOrder.NAME)
+        private set
     var collapsedFolders by mutableStateOf<Set<String>>(emptySet())
         private set
     var findOpen by mutableStateOf(false)
@@ -328,6 +331,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val name = vault.name
         restoreTabs(name)
         collapsedFolders = prefs.getStringSet("$name.collapsed", null).orEmpty().toSet()
+        // One direction once held for every vault.
+        order = SortOrder.entries.firstOrNull { it.id == prefs.getString("$name.sort", null) }
+            ?: if (prefs.getBoolean("reverse", false)) SortOrder.NAME_DESCENDING else SortOrder.NAME
         val path = prefs.getString("$name.path", first).orEmpty()
         val cursor = prefs.getInt("$name.cursor", 0)
         val previous = Position(path, cursor, prefs.getInt("$name.scroll", 0), prefs.getInt("$name.end", cursor))
@@ -549,9 +555,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (external) reconcile(saved.path)
             }
             if (base.version.isEmpty()) {
-                inventoryRevision++
                 if (files.none { it.path == saved.path }) files = listOf(Hit(saved.path)) + files
                 search(query)
+                refreshLibrary(index = false)
+            } else if (order == SortOrder.CHANGED && files.firstOrNull()?.path != saved.path) {
+                inventoryRevision++
+                files = listOf(Hit(saved.path)) + files.filter { it.path != saved.path }
+                if (query.isBlank()) search(query)
             }
             refresh()
         } catch (cancel: CancellationException) { throw cancel }
@@ -769,6 +779,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         matchingRevision = rev
         matching = found
     }
+    internal fun sortBy(value: SortOrder) {
+        if (order == value) return
+        order = value
+        prefs.edit().putString("$vaultName.sort", value.id).apply()
+        refreshLibrary(index = false)
+    }
     fun refreshLibrary(index: Boolean = true) {
         inventoryRevision++
         if (listing?.isActive == true) return
@@ -780,8 +796,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 var build = index
                 do {
                     val generation = inventoryRevision
+                    val sort = order
                     val (names, dirs, saved) = io { db ->
-                        Triple(db.list("list").strings().map { Hit(it) }, db.list("folders").strings(),
+                        Triple(db.list("list", "sort" to sort.id).strings().map { Hit(it) },
+                            db.list("folders", "sort" to if (sort == SortOrder.CHANGED) SortOrder.NAME.id else sort.id).strings(),
                             db.list("bookmarks").strings())
                     }
                     if (generation == inventoryRevision) {

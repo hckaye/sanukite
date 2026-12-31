@@ -115,22 +115,30 @@ private fun <T : Any> ColumnScope.IndexResults(
     }
 }
 
+/** Words of another note, with those that were found in bold. */
+internal fun sentence(lead: String, name: String, tail: String) = buildAnnotatedString {
+    append(lead)
+    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(name) }
+    append(tail)
+}
+
+/** A sentence of another note. It opens the note at these words. */
+@Composable
+private fun Mention(lead: String, name: String, tail: String, open: () -> Unit) {
+    Text(sentence(lead, name, tail), Modifier.fillMaxWidth().clickable(onClick = open)
+        .heightIn(min = 48.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
+        maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @Composable
 internal fun Backlinks(d: Desk, checked: (() -> Unit) -> Unit) {
     val found = d.backlinks
     Header(tr("Backlinks ({0})", found.notes))
     found.byNote.forEach { (path, sentences) ->
-        Item(path) { checked { d.go(path) } }
-        sentences.forEach { sentence ->
-            Text(buildAnnotatedString {
-                append(sentence.lead)
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(sentence.name) }
-                append(sentence.tail)
-            }, Modifier.fillMaxWidth().clickable { checked { d.go(path, mention = sentence.hit) } }
-                .heightIn(min = 48.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp),
-                maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        val note = Entry(path)
+        Item(note.title, note.parent) { checked { d.go(path) } }
+        sentences.forEach { Mention(it.lead, it.name, it.tail) { checked { d.go(path, mention = it.hit) } } }
     }
     if (found.next != null) TextButton(d::moreBacklinks) { Text(tr("Show more")) }
 }
@@ -162,7 +170,7 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
                     place.bringIntoView(Rect(0f, 0f, 1f, 100_000f))
                     d.mentionsAsked = false
                 }
-                if (result.items.isEmpty()) Text(tr("No results"))
+                if (result.items.isEmpty()) EmptyPlace(tr("No results"))
                 if (previous != null || next != null) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         TextButton({ previous?.let { page = it } }, enabled = previous != null) { Text(tr("Previous")) }
@@ -171,7 +179,10 @@ internal fun UnlinkedMentions(d: Desk, checked: (() -> Unit) -> Unit) {
                     }
                 }
                 result.items.forEach { hit ->
-                    Item(hit.path, hit.snippet) { checked { if (d.note.path == path) d.go(hit.path, mention = hit) } }
+                    fun open(found: Hit?) = checked { if (d.note.path == path) d.go(hit.path, mention = found) }
+                    val note = Entry(hit.path)
+                    Item(note.title, note.parent) { open(null) }
+                    if (hit.snippet.isNotBlank()) Mention(hit.lead, hit.name, hit.tail) { open(hit) }
                 }
             }
         }
@@ -184,8 +195,9 @@ internal fun ColumnScope.Tags(d: Desk) {
     PanelTitle(tr("Tags"), d::closePanel)
     SearchBox(tr("Search tags"), query) { query = it }
     IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
-        if (tags.isEmpty()) Hint(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"))
-        LazyColumn(Modifier.weight(1f)) {
+        if (tags.isEmpty()) EmptyPlace(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No results"),
+            Modifier.weight(1f).fillMaxWidth())
+        else LazyColumn(Modifier.weight(1f)) {
             items(tags, key = { it.name }) { tag ->
                 Row(Modifier.fillMaxWidth().clickable { d.showNotes(false, "tag:#" + tag.name) }
                     .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -224,11 +236,11 @@ internal fun GraphPanel(d: Desk) {
                     load = { d.graph(query.trim(), center, depth, center != null || orphans) }) { graph ->
                     if (graph.truncated) Text(tr("Showing {0} notes", graph.nodes.size),
                         style = MaterialTheme.typography.bodySmall)
-                    if (graph.nodes.isEmpty()) Text(tr("No results"), Modifier.padding(vertical = 16.dp))
+                    if (graph.nodes.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
                     else {
                         if (list) LazyColumn(Modifier.weight(1f)) {
                             items(graph.nodes, key = { it.path }) { node ->
-                                Item(node.title, node.path) { d.go(node.path) }
+                                Item(node.title, Entry(node.path).parent) { d.go(node.path) }
                             }
                         } else GraphCanvas(graph, d.note.path) { d.go(it) }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

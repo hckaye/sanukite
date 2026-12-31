@@ -100,8 +100,8 @@ internal fun ColumnScope.History(d: Desk) {
     }
     PanelTitle(tr("Drafts and history"), d::closePanel)
     if (d.hasSyncHistory) Item(tr("Sanukite Sync history")) { d.panel = Panel.SYNC_HISTORY }
-    if (d.versions.isEmpty()) Hint(tr("No earlier versions yet. They are kept as you write."))
-    LazyColumn(Modifier.weight(1f)) {
+    if (d.versions.isEmpty()) EmptyPlace(tr("No earlier versions yet. They are kept as you write."), Modifier.weight(1f).fillMaxWidth())
+    else LazyColumn(Modifier.weight(1f)) {
         items(d.versions) { item ->
             Item(item.title(dates), item.start) { chosen = item }
             HorizontalDivider()
@@ -129,7 +129,7 @@ private fun ColumnScope.VersionDetails(d: Desk, version: Version, title: String,
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(version.path, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(noteName(version.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         TextButton(back) { Text(tr("Back to list")) }
     }

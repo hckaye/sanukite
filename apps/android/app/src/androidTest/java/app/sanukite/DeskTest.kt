@@ -897,6 +897,31 @@ class DeskTest {
         }
     }
 
+    @Test fun aNameIsCheckedBeforeItIsUsedAndANoteWithoutOneCanBeClosed() {
+        val name = "名前-" + UUID.randomUUID()
+        started { desk ->
+            fun wrong(path: String, from: String? = null) = runBlocking { desk.nameProblem(path, from) }
+            assertEquals(null, wrong("$name.md"))
+            for (path in listOf("$name?.md", ".$name.md", "$name..md")) assertTrue(path, !wrong(path).isNullOrBlank())
+            var done = false
+            onMain { desk.createNote("$name.md") { done = true } }
+            until("the note") { onMain { !desk.busy && desk.note.path == "$name.md" } }
+            assertTrue(done && !wrong("$name.md").isNullOrBlank())
+            assertEquals("A note can keep its name", null, wrong("$name.md", "$name.md"))
+            assertEquals(0, runBlocking { desk.linkingNotes("$name.md") })
+            onMain { done = false; desk.createNote("$name.md") { done = true } }
+            until("the refusal") { onMain { !desk.busy && desk.problem.isNotEmpty() } }
+            assertFalse("The dialog stays open", done)
+            onMain { desk.problem = ""; desk.go() }
+            until("a note without a name") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            assertTrue(onMain { desk.unnamedTab && desk.tabCount == desk.tabs.size + 1 })
+            onMain { desk.closeTab() }
+            until("the note before it") { onMain { !desk.busy && desk.note.path == "$name.md" } }
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && "$name.md" !in desk.tabs } }
+        }
+    }
+
     @Test fun aTabMovesOnlyAmongItsOwnKind() {
         val folder = "タブ-" + UUID.randomUUID()
         started { desk ->

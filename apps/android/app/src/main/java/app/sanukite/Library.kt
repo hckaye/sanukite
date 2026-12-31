@@ -19,7 +19,13 @@ internal fun movedPath(path: String, from: String, to: String, folder: Boolean) 
     else -> path
 }
 
-internal data class Entry(val path: String, val folder: Boolean = false, val snippet: String = "") {
+/** What a person calls a note: its path without the ending that every note has. */
+internal fun noteName(path: String) = if (path.endsWith(".md", ignoreCase = true)) path.dropLast(3) else path
+/** The same for the target of a link, which can also name a heading. */
+internal fun linkName(target: String) = target.substringBefore('#').let { noteName(it).removePrefix("./") + target.removePrefix(it) }
+
+/** A row of a list. A search gives it the words around what it found. */
+internal data class Entry(val path: String, val folder: Boolean = false, val hit: Hit? = null) {
     val parent get() = path.substringBeforeLast('/', "")
     val name get() = path.substringAfterLast('/')
     val title get() = if (folder) name else name.dropLast(3)
@@ -60,6 +66,10 @@ internal fun openChoices(typed: String, recent: List<String>, notes: List<String
 
 /** The name of a note that can be made of what was typed. A link could not hold the other characters. */
 internal fun newNoteName(typed: String) = typed.trim().takeIf { name -> name.isNotEmpty() && name.none { it in "#|[]" } }
+
+/** Offered where no note answers to the name of a link. The note can come later. */
+internal fun newLink(typed: String): Candidate? = newNoteName(typed)?.takeUnless(::attachmentLink)
+    ?.let { Candidate(it, tr("Link to a new note: {0}", it), "") }
 
 /** Folders first, each with what it holds. Notes and folders keep the order in which they come. */
 internal class Library(notes: List<Hit>, folders: List<String>) {

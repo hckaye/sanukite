@@ -35,7 +35,8 @@ class CommandList(data: JSONObject) {
 class TemporaryFailure(message: String) : IllegalStateException(message)
 class Unauthorized : Exception(tr("Check your credentials."))
 data class Hit(val path: String, val snippet: String = "", val matchStart: Int = -1,
-               val matchEnd: Int = -1, val matchText: String? = null) {
+               val matchEnd: Int = -1, val matchText: String? = null,
+               val lead: String = "", val name: String = "", val tail: String = "") {
     /** Search offsets describe the indexed UTF-8 file, not necessarily the text just opened. */
     fun selection(source: String): IntRange? {
         val expected = matchText?.takeIf { it.isNotEmpty() } ?: return null
@@ -179,7 +180,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     }
 
     private fun hit(item: JSONObject) = Hit(item.getString("path"), item.optString("snippet"),
-        item.optInt("matchStart", -1), item.optInt("matchEnd", -1), item.opt("matchText") as? String)
+        item.optInt("matchStart", -1), item.optInt("matchEnd", -1), item.opt("matchText") as? String,
+        item.optString("lead"), item.optString("name"), item.optString("tail"))
 
     private fun searchResults(response: JSONObject) = SearchResults(
         response.getJSONArray("items").objects().map(::hit),

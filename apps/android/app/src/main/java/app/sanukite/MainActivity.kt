@@ -427,13 +427,13 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                 Box(Modifier.border(1.5.dp, color.onSurfaceVariant, RoundedCornerShape(6.dp))
                                     .sizeIn(minWidth = 24.dp, minHeight = 24.dp).padding(horizontal = 4.dp)
                                     .semantics { contentDescription = tr("All open tabs") }, contentAlignment = Alignment.Center) {
-                                    Text(d.tabs.size.toString(), style = MaterialTheme.typography.labelMedium)
+                                    Text(d.tabCount.toString(), style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                         CommandsButton(d.waitingChanges) { checked { d.showCommands() } }
                     }
-                    if (wide && !focused && d.tabs.size > 1) Tabs(d, vertical = false)
+                    if (wide && !focused && d.tabCount > 1) Tabs(d, vertical = false)
                     HorizontalDivider(color = color.outlineVariant.copy(alpha = .45f))
                     if (d.findOpen) FindBar(d, editor)
                     val column = if (prefs.limitWidth) Modifier.widthIn(max = 720.dp).fillMaxSize() else Modifier.fillMaxSize()
@@ -509,8 +509,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     d.asking?.let { (entry, action) -> FileDialog(d, entry, action) { d.asking = null } }
     d.missingLink?.let { path ->
         AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
-            title = { Text(tr("Create “{0}”?", path)) },
-            confirmButton = { TextButton({ d.settleMissingLink(true) }, enabled = !d.busy) { Text(tr("Create")) } },
+            title = { Text(tr("Create “{0}”?", noteName(path))) },
+            confirmButton = { TextButton({ d.settleMissingLink(true) }, Modifier.takesEnter(), enabled = !d.busy) { Text(tr("Create")) } },
             dismissButton = { TextButton({ d.settleMissingLink(false) }) { Text(tr("Cancel")) } })
     }
     if (d.panel == Panel.APP) HtmlApp(d)
@@ -577,11 +577,11 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     for ((title, start) in d.structure.outline) Item(title) { checked { d.jump(start) } }
     if (d.choices.isNotEmpty()) {
         Header(tr("Choose link destination"))
-        d.choices.forEach { path -> Item(path) { checked { d.chooseLink(path) } } }
+        d.choices.map { Entry(it) }.forEach { note -> Item(note.title, note.parent) { checked { d.chooseLink(note.path) } } }
     }
     Header(tr("Links"))
     if (d.structure.links.isEmpty() && d.structure.web.isEmpty()) Hint(tr("Links of the note appear here."))
-    d.structure.links.forEach { link -> Item(link) { checked { d.resolve(link) } } }
+    d.structure.links.forEach { link -> Item(linkName(link)) { checked { d.resolve(link) } } }
     d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
     Backlinks(d, checked)
     UnlinkedMentions(d, checked)
@@ -613,6 +613,12 @@ private fun WordCount(d: Desk) {
 /** Says what belongs in a list that is empty. */
 @Composable internal fun Hint(text: String) {
     Text(text, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+/** Says in the middle of its space that there is nothing, or what belongs there. */
+@Composable internal fun EmptyPlace(text: String, modifier: Modifier = Modifier.fillMaxWidth()) {
+    Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+        Text(text, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 @Composable internal fun Item(title: String, subtitle: String? = null, run: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = run).padding(vertical = 13.dp)) {
@@ -686,7 +692,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (saved) {
         command(tr("Move to…"), !d.external) { action = FileAction.MOVE }
         command(tr("Duplicate")) { d.duplicate(path) }
-        command(tr("Copy link")) { context.copyText(path, linkTo(path)); d.closePanel() }
+        command(tr("Copy link")) { context.copyText(noteName(path), linkTo(path)); d.closePanel() }
         command(tr("Copy path")) { context.copyText(path, path); d.closePanel() }
     }
     if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
@@ -709,7 +715,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
     }
     if (d.tabs.isNotEmpty()) command(tr("All open tabs")) { d.panel = Panel.TABS }
-    if (saved) command(tr("Close tab")) { d.closeTab() }
+    if (saved || d.unnamedTab) command(tr("Close tab")) { d.closeTab() }
     if (d.canReopen) command(tr("Reopen closed tab")) { d.reopenTab() }
 
     if (d.canGoBack) keyed(Shortcut.BACK)
@@ -762,7 +768,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     var active by remember(query) { mutableIntStateOf(0) }
     val index = available.getOrNull(active) ?: available.firstOrNull()
     LaunchedEffect(index, query) {
-        if (index != null && list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
+        if (index != null) list.show(index)
     }
     ResultField(tr("Search commands"), query, { query = it }, focus,
         step = { if (available.isNotEmpty()) active = (active + it).mod(available.size) },
@@ -784,8 +790,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
         Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (commands.isEmpty()) Text(tr("No results"), Modifier.padding(vertical = 16.dp))
-    LazyColumn(Modifier.weight(1f), state = list) {
+    if (commands.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
+    else LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
             val highlight = index == i && (keyboard || query.isNotBlank())
             val colour = when {
@@ -815,11 +821,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 @Composable private fun ColumnScope.CommandListPanel(d: Desk) {
     val result = d.commandList ?: return
     Header(BundledCommand.TASK_LIST.title)
-    Text(result.source + " · " + result.items.size, style = MaterialTheme.typography.bodySmall,
+    Text(noteName(result.source) + " · " + result.items.size, style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (result.items.isEmpty()) item {
-            Text(tr("No open tasks in selection"), Modifier.padding(vertical = 20.dp))
+            EmptyPlace(tr("No open tasks in selection"), Modifier.fillParentMaxSize())
         }
         items(result.items) { row ->
             SelectionContainer {
@@ -894,7 +900,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
                 TextButton({ page++ }, enabled = (page + 1) * pageSize < d.folderIssues.size) { Text(tr("Next")) }
             }
             d.folderIssues.drop(page * pageSize).take(pageSize).forEach { issue ->
-                Text(issue.path, fontWeight = FontWeight.Medium)
+                Text(noteName(issue.path), fontWeight = FontWeight.Medium)
                 if (issue.conflict) {
                     Text(tr("The local copy will be renamed. The external file will keep its name."))
                     TextButton({ d.keepBoth(issue.path) }, enabled = !d.scanningFolder && !d.busy) { Text(tr("Keep both")) }
@@ -907,8 +913,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
             restoring?.let { issue ->
                 AlertDialog(onDismissRequest = { restoring = null },
                     title = { Text(if (issue.missing?.external == true)
-                        tr("Restore “{0}” in the external folder?", issue.path)
-                    else tr("Restore “{0}” on this device?", issue.path)) },
+                        tr("Restore “{0}” in the external folder?", noteName(issue.path))
+                    else tr("Restore “{0}” on this device?", noteName(issue.path))) },
                     confirmButton = { TextButton({
                         restoring = null
                         d.restoreFolderFile(issue)
@@ -962,18 +968,18 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (proposals.isEmpty()) item {
-            Text(if (history) tr("Nothing to undo. Changes that you approve appear here.") else tr("No suggested changes. They wait here for your approval."),
-                Modifier.padding(vertical = 20.dp))
+            EmptyPlace(if (history) tr("Nothing to undo. Changes that you approve appear here.") else tr("No suggested changes. They wait here for your approval."),
+                Modifier.fillParentMaxSize())
         }
         items(proposals, key = { it.id }) { item ->
             val done = item.id in d.reviewDone
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = item.id in d.reviewSelected, enabled = !done && !d.busy,
                     onCheckedChange = { d.selectProposal(item.id, it) },
-                    modifier = Modifier.semantics { contentDescription = tr("Select {0}", item.path) })
+                    modifier = Modifier.semantics { contentDescription = tr("Select {0}", noteName(item.path)) })
                 Column(Modifier.weight(1f).clickable { open = if (open == item.id) null else item.id }
                     .padding(vertical = 10.dp)) {
-                    Text(item.path.removeSuffix(".md"), fontWeight = FontWeight.Medium, maxLines = 2,
+                    Text(noteName(item.path), fontWeight = FontWeight.Medium, maxLines = 2,
                         overflow = TextOverflow.Ellipsis)
                     Text(item.source + "　" + (d.reviewStatus[item.id] ?: if (history) tr("Approved") else tr("Pending")),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1040,7 +1046,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
     for (record in d.records) {
         val id = record.getString("id")
-        Text(record.getString("path"), fontWeight = FontWeight.Medium)
+        Text(noteName(record.getString("path")), fontWeight = FontWeight.Medium)
         fun version(key: String) = if (record.isNull(key)) tr("(deleted)") else record.getString(key)
         val compare = remember(record) { record.optJSONObject("compare")?.let { Comparison(it) } }
         var full by remember(id) { mutableStateOf(compare == null) }

@@ -731,7 +731,8 @@ impl Reader<'_> {
     }
 
     fn target(&self, span: &markdown::Span) -> Option<Target> {
-        if let Some((_, address)) = self.doc.web.iter().find(|(start, _)| *start == span.start) {
+        if let Some(web) = self.doc.web.iter().find(|web| web.start == span.start) {
+            let address = &web.address;
             return Some(Target::Web(address.clone()));
         }
         let link = self.doc.links.iter().find(|l| l.start == span.start)?;

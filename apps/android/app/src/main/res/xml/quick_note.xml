@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- About three cells wide. The system draws it again only when the app asks. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/quick_note" android:minWidth="180dp" android:minHeight="48dp"
+    android:minResizeWidth="150dp" android:resizeMode="horizontal" android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

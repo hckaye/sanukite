@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:gravity="center" android:padding="6dp"
+    android:background="@drawable/quick_note">
+    <TextView android:id="@+id/widget_new" style="@style/QuickNoteButton" android:text="@string/new_note"
+        android:background="@drawable/quick_note_button" android:textColor="@color/quick_note_on_button" />
+    <TextView android:id="@+id/widget_daily" style="@style/QuickNoteButton" android:text="@string/todays_note"
+        android:textColor="@color/quick_note_text" />
+</LinearLayout>

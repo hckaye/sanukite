@@ -1042,6 +1042,43 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (generation != display || rev != revision || panel != Panel.TEMPLATES || mode == Mode.READ) return@transition
         if (rendered.isEmpty() || insert(rendered)) closePanel()
     }
+    /** Counts the notes that open for typing at once. The Activity then shows the keyboard. */
+    var typing by mutableIntStateOf(0)
+        private set
+    /** A request from outside the app. The open note is saved first, as before any other note. */
+    internal fun receive(request: Inbox.Request) = when (request) {
+        Inbox.Blank -> transition {
+            if (note.version.isNotEmpty() || dirty) {
+                rememberVisit()
+                show(untitled())
+            } else panel = Panel.CLOSED
+            if (mode == Mode.READ) mode = Mode.LIVE
+            typing++
+        }
+        Inbox.Daily -> openDailyNote()
+        is Inbox.Shared -> transition {
+            val target = untitled()
+            val attached = mutableListOf<String>()
+            val saved = io { db ->
+                for (file in request.files) {
+                    val path = tr("Attachments") + "/" + file.name
+                    file.inputStream().use {
+                        db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+                    }
+                    attached += path
+                }
+                val parts = listOf(request.text) + attached.map { "![[$it]]" }
+                db.obj("save", "path" to target.path, "version" to "",
+                    "text" to parts.filter { it.isNotEmpty() }.joinToString("\n\n", postfix = "\n")).note()
+            }
+            withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
+            openCreated(saved, editBlank = true)
+            if (external) {
+                attached.forEach(::reconcile)
+                reconcile(saved.path)
+            }
+        }
+    }
     fun createNote(path: String, duplicate: String? = null) = transition {
         val to = notePath(path)
         val saved = io { db ->

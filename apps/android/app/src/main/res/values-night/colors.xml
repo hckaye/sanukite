@@ -1,0 +1,6 @@
+<resources>
+    <color name="quick_note_surface">#212C29</color>
+    <color name="quick_note_text">#A5DFCD</color>
+    <color name="quick_note_button">#A5DFCD</color>
+    <color name="quick_note_on_button">#123530</color>
+</resources>

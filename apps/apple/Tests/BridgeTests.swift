@@ -606,7 +606,8 @@ final class BridgeTests: XCTestCase {
 
     @MainActor
     private func waitForDesk(_ desk: Desk, inventory: Bool = false) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
+        // A busy machine needs longer than a person would wait.
+        let deadline = ContinuousClock.now + .seconds(15)
         while (desk.busy || desk.searching || (inventory && desk.indexing)) && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }

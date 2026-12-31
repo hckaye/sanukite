@@ -292,6 +292,37 @@ fn properties_have_names() {
 }
 
 #[test]
+fn escapes_and_tags_are_read_as_what_they_mean() {
+    assert_eq!(read(r"\*a\* \\ \[b\] c\d 1\. `\*`"), r"*a* \ [b] c\d 1. \*");
+    let text = "<b>太い</b> <U>線</U> H<sub>2</sub>O a < b <i>開き <mark>印</mark>\n";
+    assert_eq!(read(text), "太い 線 H<sub>2</sub>O a < b <i>開き 印\n");
+    assert_eq!(spans(text, "underline"), ["<U>線</U>"]);
+    assert_eq!(spans(text, "strong"), ["<b>太い</b>"]);
+    let cell = parse("| a<br>b <b>c</b> \\* |\n|--|\n");
+    let cell = &cell["tables"][0]["rows"][0][0];
+    assert_eq!(cell["text"], "a\nb c *");
+    assert_eq!(cell["pieces"][1], json!({"text":"c","look":["strong"]}));
+}
+
+#[test]
+fn what_cannot_be_shown_has_a_name() {
+    let text = "![[添付/報告.pdf]] ![[a.png|300]] ![[a.png|海|300x20]] ![[会議#議題]] ![絵|200](b.png) ![](x/%20c.png \"t\") ![](https://example.com/d.png?e=f)";
+    let names: Vec<_> = parse(text)["embeds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let at = |key: &str| e["name"][key].as_u64().unwrap() as usize;
+            &text[at("start")..at("end")]
+        })
+        .collect();
+    assert_eq!(
+        names,
+        ["報告.pdf", "a.png", "海", "会議", "絵", "%20c.png", "d.png"]
+    );
+}
+
+#[test]
 fn a_footnote_is_not_a_link_to_a_note() {
     let text = "本文[^1]と[^無い]\n\n[^1]: 脚注\n";
     let doc = parse(text);
@@ -305,8 +336,8 @@ fn any_mixture_of_syntax_stays_inside_the_source() {
     let pieces = [
         "- ", "1. ", "> ", "  ", "\t", "\n", "\n\n", "#", " ", "**", "*", "~~", "`", "```", "|",
         "---", "|--|", "[[", "]]", "[^1]", "[^1]:", "[", "](a.md)", "![", "日本", "é", "🗻", "[ ]",
-        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x", "==", "%%",
-        "> [!a]- ", "\n> ",
+        "[x] ", "a", "\\", "<b>", "&amp;", "=", "```rs\n", "$", "$$", "[!note]", "- x", "==",
+        "</b>", "<br>", "<b>", "</b>", "<br>", "%%", "> [!a]- ", "\n> ",
     ];
     let mut seed = 7u64;
     for _ in 0..30_000 {

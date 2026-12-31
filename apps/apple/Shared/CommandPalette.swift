@@ -34,6 +34,7 @@ struct CommandPalette: View {
     @ObservedObject var desk: Desk
     let attach: () -> Void
     let chooseFolder: (@escaping (Result<URL, Error>) -> Void) -> Void
+    @EnvironmentObject private var preferences: EditorPreferences
     @State private var query = ""
     @State private var selection: String?
     @State private var rename = ""
@@ -54,9 +55,9 @@ struct CommandPalette: View {
 
     private var items: [Item] {
         var result: [Item] = []
-        func add(_ key: String, _ section: Item.Section = .search,
+        func add(_ key: String, _ section: Item.Section = .search, title: String? = nil,
                  enabled: Bool = true, _ action: @escaping () -> Void) {
-            result.append(Item(id: key, title: tr(key), section: section, enabled: enabled, perform: action))
+            result.append(Item(id: key, title: title ?? tr(key), section: section, enabled: enabled, perform: action))
         }
         add("Open Today’s Note", .daily) { desk.openDailyNote() }
         add("Bookmarks", .daily) { desk.present(.bookmarks) }
@@ -97,7 +98,10 @@ struct CommandPalette: View {
         add("Search Notes", .vault) { desk.searchVault() }
         add("Tags", .vault) { desk.present(.tags) }
         add("Graph", .vault) { desk.present(.graph) }
-        add("Suggested Changes", .vault) { desk.panel = .changes }
+        add("Suggested Changes", .vault, title: desk.waiting > 0 ? tr("Suggested changes: {0}", desk.waiting) : nil) {
+            desk.panel = .changes
+        }
+        add("AI Panel", .vault) { desk.toggleAssistant() }
         add("New Note") { desk.go() }
         add("Open Note") { desk.present(.library) }
         add("Save") { desk.closePanel(); desk.checkpoint() }
@@ -114,9 +118,10 @@ struct CommandPalette: View {
         add("Manual") { if let manual = Shortcuts.manual { desk.browse(manual) } }
         add("Live Preview") { desk.switchMode(.live); desk.closePanel() }
         add("Source") { desk.switchMode(.source); desk.closePanel() }
-        #if os(macOS)
-        add("Split View") { desk.closePanel(); desk.togglePreview() }
-        #endif
+        if desk.wide {
+            add("Split View") { desk.closePanel(); desk.togglePreview() }
+            add("Focus Mode") { desk.closePanel(); desk.focusMode.toggle() }
+        }
         add("Reading View") { desk.switchMode(.read); desk.closePanel() }
         for style in NoteStyle.allCases {
             add(style.name, enabled: desk.editable) { desk.closePanel(); desk.format(style.rawValue); desk.editor?.focus() }
@@ -124,7 +129,6 @@ struct CommandPalette: View {
         add("Delete Note") { desk.requestDeletion() }
         #if os(macOS)
         add("Settings") { desk.closePanel(); openSettings() }
-        add("Focus Mode") { desk.closePanel(); desk.focusMode.toggle() }
         for plugin in plugins {
             for action in plugin.commands {
                 result.append(Item(id: plugin.id + "/" + action.id, title: action.title, section: .search,
@@ -173,7 +177,7 @@ struct CommandPalette: View {
                     if filter.isEmpty {
                         sections(all)
                     } else if results.isEmpty {
-                        Text(tr("No results")).foregroundStyle(.secondary)
+                        Text(tr("No results")).foregroundStyle(.muted)
                     } else {
                         ForEach(results) { item in
                             Button(action: item.perform) {
@@ -181,7 +185,7 @@ struct CommandPalette: View {
                                     Text(verbatim: item.title)
                                     Spacer()
                                     #if os(macOS)
-                                    if let keys = Shortcuts.keys(for: item.id) { Text(verbatim: keys).foregroundStyle(.secondary) }
+                                    Text(verbatim: preferences.chord(for: item.id).label).foregroundStyle(.muted)
                                     #endif
                                     if item.id == selection {
                                         Image(systemName: "return").foregroundStyle(.tint).accessibilityHidden(true)
@@ -192,7 +196,7 @@ struct CommandPalette: View {
                             .buttonStyle(.plain)
                             .disabled(!item.enabled)
                             .accessibilityAddTraits(item.id == selection ? .isSelected : [])
-                            .listRowBackground(item.id == selection ? Color.accentColor.opacity(0.18) : Color.clear)
+                            .listRowBackground(item.id == selection ? Color.jade.opacity(0.18) : Color.clear)
                         }
                     }
                 }

@@ -86,7 +86,7 @@ struct ProposalReview: View {
             Button(tr("Undo Selected Changes")) { apply(.undo) }
         } else {
             Button(tr("Reject")) { confirming = true }
-            Button(tr("Approve Selected")) { apply(.approve) }.buttonStyle(.borderedProminent)
+            MainButton(tr("Approve Selected")) { apply(.approve) }
         }
     }
     private var grouped: some View {
@@ -112,7 +112,7 @@ struct ProposalReview: View {
                             }
                             if let result = outcomes[item.id] {
                                 Text(verbatim: result).font(.caption).textSelection(.enabled)
-                                    .foregroundStyle(selected.contains(item.id) ? Color.orange : Color.secondary)
+                                    .foregroundStyle(selected.contains(item.id) ? Color.warning : Color.muted)
                             }
                         }
                     }

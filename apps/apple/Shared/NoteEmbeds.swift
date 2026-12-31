@@ -103,7 +103,7 @@ extension Desk {
         let language: AppLanguage
     }
     var embedRequest: EmbedRequest? {
-        guard ready, mode == .read || (splitPreview && !focusMode),
+        guard ready, mode == .read || (splitPreview && wide && !focusMode),
               !composing, annotationsReady, !structure.links.isEmpty else { return nil }
         return EmbedRequest(vault: syncID, generation: textGeneration, paint: paint,
                             indexing: indexing, language: AppLanguage.current)

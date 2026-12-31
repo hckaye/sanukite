@@ -15,6 +15,29 @@ public sealed partial class Workspace
         return (int)Math.Round(Math.Clamp(desired, min, Math.Max(min, available)));
     }
 
+    // The control of the window that had the keyboard last. A press on a button with the mouse does
+    // not take the place of the text that someone writes.
+    private Control? lastFocus;
+    private int asked;
+    private void ConfigureFocus() => Shell.GotFocus += (_, e) =>
+    {
+        if (e.OriginalSource is Control control &&
+            control is not Microsoft.UI.Xaml.Controls.Primitives.ButtonBase { FocusState: FocusState.Pointer }) lastFocus = control;
+    };
+    // After a dialog or a panel, back to where the keyboard was before.
+    private void ReturnFocus()
+    {
+        if (closed || dialogOpen) return;
+        if (lastFocus is not { IsLoaded: true } control || !control.Focus(FocusState.Programmatic)) FocusEditor();
+    }
+    // The keyboard is nowhere when the control that had it is gone. An open menu may have it.
+    private void KeepFocus() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    {
+        if (closed || dialogOpen || HasFocus(Shell) || VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot)
+            .Any(popup => popup.Child is { } shown && HasFocus(shown))) return;
+        ReturnFocus();
+    });
+
     private void ConfigureDivider(ContentControl grip, bool left)
     {
         var cursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);

@@ -41,7 +41,7 @@ PC 版の配置例。左右のサイドバーは境界をドラッグして幅�
 | ノートのつながり | Obsidian の[グラフ](https://obsidian.md/help/plugins/graph)、[バックリンク](https://obsidian.md/help/plugins/backlinks)、[埋め込み](https://obsidian.md/help/embeds) | 保管庫全体と、現在のノートを起点としたグラフを表示する。バックリンク欄にはリンク元のノートと、リンクのある一文を並べる。文を選ぶと、そのリンクの位置を開く。リンクにしていない言及も探せる。閲覧時に別のノートの本文、見出し以下、指定ブロックを表示できる。 |
 | タブとキーの割り当て | [Obsidian のタブ](https://obsidian.md/help/tabs)、[VS Code のキーボードショートカット](https://code.visualstudio.com/docs/configure/keybindings) | Windows ではドラッグとキーでタブを並べ替えられる。設定画面でキーを割り当て、競合を確認したり既定値に戻したりできる。 |
 
-Windows では本文とプレビューにペインの幅を使う。「設定」→「エディター」→「行の幅を制限」をオンにすると、広い画面では本文を中央に寄せる。既定値はオフ。保存済みの設定は引き継ぐ。
+Windows では本文とプレビューにペインの幅を使う。「設定」→「外観」→「行の幅を制限」をオンにすると、広い画面では本文を中央に寄せる。既定値はオフ。保存済みの設定は引き継ぐ。
 
 操作の比較には[参加者による試験](ux-study.md)を使う。上の表は実装した操作を示しており、試験結果はまだない。
 
@@ -222,9 +222,9 @@ Windows、Linux、macOS の直接配布版では、AI パネルで接続先と�
 - **CLI**　[Codex](https://developers.openai.com/codex/cli/reference)、[Claude Code](https://code.claude.com/docs/en/cli-reference)、[Gemini CLI](https://geminicli.com/docs/cli/cli-reference/) は各社の手順でインストールしてログインする。モデルを指定しなければ CLI の既定値を使う。Gemini CLI には推論量を渡さない。
 - **OpenAI 互換 API**　接続先の設定でベース URL（例 `http://localhost:1234/v1`）、API の種類、必要に応じてキーを入力する。`/chat/completions` または `/responses` まで含む URL なら種類を自動判定する。モデル ID は直接入力するか、「モデル一覧を取得」で[接続先の一覧](https://developers.openai.com/api/reference/resources/models/methods/list)から選ぶ。取得できなくても手入力で送信できる。
 
-Windows は「設定」→「AI」またはパネルの「AI 設定」から、Mac は「設定」→「AI パネル」、Linux は「設定」→「外観」の「OpenAI 互換 API」から接続先を指定できる。
+Windows は「設定」→「AI」またはパネルの「AI 設定」から、Mac は「設定」→「AI」、Linux は「設定」→「外観」の「OpenAI 互換 API」から接続先を指定できる。
 
-互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは既定で保存しない。Windows では保存を選んだ場合だけ[暗号化して端末に保存する](windows.md#ai-パネル)。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
+互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは既定で保存しない。Windows では保存を選んだ場合だけ[暗号化して端末に保存する](windows.md#ai-パネル)。Mac では選んだ場合だけキーチェーンに保存する。iPhone と iPad でも互換 API を使え、[キーは初めからキーチェーンに保存する](apple.md#ai-パネル)。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
 
 回答と選択範囲を比較してから、本文に反映するかを決める。
 

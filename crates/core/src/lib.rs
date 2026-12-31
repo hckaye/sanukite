@@ -32,9 +32,7 @@ pub use isolate::sandbox_fault;
 pub fn app_guide() -> String {
     apps::guide()
 }
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod agents;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use agents::ai_endpoint;
 pub use vault::{Vault, state_home};
 uniffi::setup_scaffolding!();
@@ -68,7 +66,6 @@ fn dispatch(r: &Value) -> Result<Value> {
                 field(r, "after")?,
             ));
         }
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "agentOptions" => return agents::menu(r),
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),
         "inspectInvite" => {
@@ -121,7 +118,6 @@ fn dispatch(r: &Value) -> Result<Value> {
         ))?);
     }
     let v = Vault::open(r)?;
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if op.starts_with("agent") {
         return agents::dispatch(v, op, r);
     }

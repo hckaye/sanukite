@@ -20,9 +20,10 @@ internal fun touchedLines(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
 }
 
 /** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
-internal fun editLines(action: String, lines: EditLines): EditLines? {
+internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLines? {
     val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
-    val answer = JSONObject(call(JSONObject().put("op", "edit").put("action", action).put("lines", parts).toString()))
+    val answer = JSONObject(call(JSONObject().put("op", "edit").put("action", action)
+        .put("lines", parts).put("tab", tab).toString()))
     val next = answer.optJSONObject("data") ?: return null
     return EditLines(next.getString("before"), next.getString("selected"), next.getString("after"))
 }
@@ -35,8 +36,6 @@ internal fun startsWithMarker(line: CharSequence): Boolean {
     val end = (start until line.length).firstOrNull { line[it] !in '0'..'9' } ?: return false
     return end > start && line[end] in ".)"
 }
-
-internal data class TextMatch(val start: Int, val number: Int, val count: Int, val previous: Int, val next: Int)
 
 /** Words as the system divides them, also in Japanese, and characters without line breaks. */
 internal fun countText(text: String): Pair<Int, Int> {
@@ -51,36 +50,6 @@ internal fun countText(text: String): Pair<Int, Int> {
         end = breaks.next()
     }
     return words to text.count { it != '\n' && !it.isLowSurrogate() }
-}
-
-/** Keep only the two neighbouring offsets even when a large note has millions of matches. */
-internal fun findText(text: String, query: String, from: Int, matchCase: Boolean): TextMatch? {
-    if (query.isEmpty()) return null
-    var first = -1
-    var second = -1
-    var last = -1
-    var start = -1
-    var previous = -1
-    var next = -1
-    var count = 0
-    var number = 0
-    var offset = 0
-    while (offset <= text.length - query.length) {
-        val at = text.indexOf(query, startIndex = offset, ignoreCase = !matchCase)
-        if (at < 0) break
-        count++
-        if (count == 1) first = at else if (count == 2) second = at
-        if (start < 0 && at >= from) {
-            start = at
-            number = count
-            previous = last
-        } else if (start >= 0 && next < 0) next = at
-        last = at
-        offset = at + query.length
-    }
-    if (count == 0) return null
-    if (start < 0) return TextMatch(first, 1, count, last, if (second < 0) first else second)
-    return TextMatch(start, number, count, if (previous < 0) last else previous, if (next < 0) first else next)
 }
 
 /** The prefix and suffix untouched by every EditText change since the last capture.
@@ -142,6 +111,36 @@ class EditBuffer {
         return true
     }
     fun captured(version: Long) = revision == version && !pending
+}
+
+/** The texts of open tabs with what the editor knows of them, above all their undo history. It stays in memory
+ *  and forgets the tab that was shown longest ago when the texts have more than [limit] characters. */
+internal class TabTexts(private val limit: Int = 4_000_000) {
+    private class Kept(val size: Int, val state: Any)
+    private val kept = LinkedHashMap<String, Kept>()
+    /** The note whose text the editor holds. */
+    var shown = ""
+
+    fun keep(path: String, size: Int, state: Any) {
+        kept.remove(path)
+        kept[path] = Kept(size, state)
+        var total = kept.values.sumOf { it.size.toLong() }
+        val oldest = kept.entries.iterator()
+        while (total > limit) {
+            total -= oldest.next().value.size
+            oldest.remove()
+        }
+    }
+    fun take(path: String) = kept.remove(path)?.state
+    fun move(from: String, to: String) {
+        if (shown == from) shown = to
+        kept.remove(from)?.let { kept[to] = it }
+    }
+    fun forget(path: String) { kept.remove(path) }
+    fun clear() {
+        kept.clear()
+        shown = ""
+    }
 }
 
 interface MarkRange { val start: Int; val end: Int }

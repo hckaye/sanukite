@@ -58,7 +58,7 @@ enum CodeColors {
         "code-removed": pair(0xB3261E, 0xFF9D94),
     ]
     static let teal = pair(0x0B6B5E, 0x7ED9C8)
-    private static func pair(_ light: Int, _ dark: Int) -> NoteColor {
+    static func pair(_ light: Int, _ dark: Int) -> NoteColor {
         func color(_ value: Int) -> NoteColor {
             NoteColor(red: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
                       blue: CGFloat(value & 255) / 255, alpha: 1)

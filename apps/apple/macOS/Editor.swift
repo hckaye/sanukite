@@ -8,6 +8,35 @@ private final class NoteTextView: NSTextView {
     /// Takes files and pictures, at a place of the text or at the caret.
     var receive: (([AttachmentSource], Int?) -> Void)?
     private var travel: CGFloat = 0
+    /// The widest line, or nil where the lines are as wide as the window. The column stands in its middle.
+    var column: CGFloat? { didSet { if column != oldValue { fitColumn() } } }
+    /// Without wrapping, a long line goes on to the right, and the view scrolls there.
+    var wraps = true { didSet { if wraps != oldValue { fitLines() } } }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        fitColumn()
+    }
+    private func fitColumn() {
+        let room = enclosingScrollView?.contentSize.width ?? bounds.width
+        let side = wraps ? max(32, column.map { ((room - $0) / 2).rounded(.down) } ?? 32) : 32
+        if textContainerInset.width != side { textContainerInset = NSSize(width: side, height: 26) }
+    }
+    private func fitLines() {
+        guard let scroll = enclosingScrollView, let container = textContainer else { return }
+        scroll.hasHorizontalScroller = !wraps
+        isHorizontallyResizable = !wraps
+        container.widthTracksTextView = wraps
+        if wraps {
+            setFrameSize(NSSize(width: scroll.contentSize.width, height: frame.height))
+            fitColumn()
+            container.size = NSSize(width: max(0, scroll.contentSize.width - 2 * textContainerInset.width),
+                                    height: CGFloat.greatestFiniteMagnitude)
+        } else {
+            fitColumn()
+            container.size = NSSize(width: 10_000_000, height: CGFloat.greatestFiniteMagnitude)
+        }
+    }
     // A view with a wheel of its own otherwise loses the smooth scrolling of the system.
     override class var isCompatibleWithResponsiveScrolling: Bool { true }
 
@@ -140,9 +169,10 @@ struct Editor: NSViewRepresentable {
         c.applying = true
         defer { c.applying = false }
         let updated = c.reading?.id != reading?.id
+        let arranged = c.arrange(view, preferences)
         if preview {
             guard !desk.composing, !desk.needsSnapshot else { return }
-            if updated || c.document != desk.document || c.lastPaint != desk.paint || c.typography != preferences.typography {
+            if updated || arranged || c.document != desk.document || c.lastPaint != desk.paint || c.typography != preferences.typography {
                 c.reading = reading
                 let switched = c.loaded != desk.textGeneration
                 c.document = desk.document
@@ -170,7 +200,8 @@ struct Editor: NSViewRepresentable {
                 view.string = reading?.text ?? desk.source
                 if reading == nil {
                     view.undoManager?.removeAllActions()
-                    c.buffer.reset(length: view.textStorage?.length ?? 0)
+                    c.buffer.load(length: view.textStorage?.length ?? 0)
+                    c.offer(desk.journal.steps)
                 }
             }
             let selected = reading?.displayRange(desk.selection) ?? desk.selection
@@ -183,14 +214,14 @@ struct Editor: NSViewRepresentable {
         }
         let editable = reading == nil && desk.editable
         if view.isEditable != editable { view.isEditable = editable }
-        if fresh || c.lastPaint != desk.paint || desk.mode != c.mode || c.typography != preferences.typography {
+        if fresh || arranged || c.lastPaint != desk.paint || desk.mode != c.mode || c.typography != preferences.typography {
             c.typography = preferences.typography
             c.lastPaint = desk.paint
             c.mode = desk.mode
             c.decorate()
         }
     }
-    @MainActor final class Coordinator: NSObject, NSTextViewDelegate, EditorLink {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate, EditorLink, JournalView {
         let desk: Desk
         let preview: Bool
         var typography = NoteTypography()
@@ -206,7 +237,22 @@ struct Editor: NSViewRepresentable {
         let glyphs = GlyphParagraphs()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
+        private var spelling: Bool?
         init(_ desk: Desk, preview: Bool) { self.desk = desk; self.preview = preview }
+        /// Follows the settings of the page. Whether its lines have another width now.
+        func arrange(_ view: NSTextView, _ preferences: EditorPreferences) -> Bool {
+            let reads = preview || reading != nil || desk.mode == .read
+            if !preview, spelling != preferences.writing.spelling {
+                spelling = preferences.writing.spelling
+                view.isContinuousSpellCheckingEnabled = preferences.writing.spelling
+            }
+            guard let view = view as? NoteTextView else { return false }
+            let wraps = reads || preferences.writing.wraps, column = preferences.column
+            guard view.wraps != wraps || view.column != column else { return false }
+            view.wraps = wraps
+            view.column = column
+            return true
+        }
         func textDidChange(_ notification: Notification) {
             guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,
                   desk.editor === self else { return }
@@ -309,6 +355,25 @@ struct Editor: NSViewRepresentable {
             if applied || !storage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
             capture()
             return applied
+        }
+        var undoing: UndoManager? { view?.undoManager }
+        func takeBack(_ step: TextJournal.Step) -> Bool {
+            guard let view, let storage = view.textStorage, document == desk.document, desk.ready, !desk.busy,
+                  !view.hasMarkedText() else { return false }
+            applying = true
+            view.breakUndoCoalescing()
+            let caret = storage.reverse(step, attributes: view.typingAttributes)
+            if let caret {
+                view.didChangeText()
+                view.setSelectedRange(caret)
+                view.scrollRangeToVisible(caret)
+            }
+            applying = false
+            guard let caret else { return false }
+            desk.selection = caret
+            desk.changed()
+            buffer.capture(desk, in: storage, marked: false)
+            return true
         }
         func undo() { view?.undoManager?.undo() }
         func redo() { view?.undoManager?.redo() }

@@ -168,7 +168,7 @@ extension Desk {
         #endif
         let file = try await Task.detached(priority: .userInitiated) { try await source.read() }.value
         let result = try await core.get(Attachment.self, "attach",
-            ["path": tr("Attachments/") + file.name, "base64": file.base64, "number": true])
+            ["path": attachmentPath(file.name), "base64": file.base64, "number": true])
         return "![[" + result.path + "]]"
     }
     func chooseAttachment(_ way: AttachWay) {

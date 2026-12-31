@@ -16,6 +16,7 @@ struct QuickNoteProvider: TimelineProvider {
 
 struct QuickNoteView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         Group {
             switch family {
@@ -37,14 +38,20 @@ struct QuickNoteView: View {
         }
         .containerBackground(.background, for: .widget)
     }
+    // The colours of the app, which this program of its own cannot reach.
+    private static let fill = Color(red: 0.631, green: 0.953, blue: 0.804)
+    private static let ink = Color(red: 0.075, green: 0.141, blue: 0.129)
+    private var jade: Color {
+        scheme == .dark ? Color(red: 0.478, green: 0.878, blue: 0.729) : Color(red: 0.02, green: 0.447, blue: 0.325)
+    }
     private func button(_ title: LocalizedStringKey, _ image: String, filled: Bool) -> some View {
         VStack(spacing: 8) {
             Image(systemName: image).font(.title)
             Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(filled ? Color.white : Color.teal)
-        .background(filled ? Color.teal : Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        .foregroundStyle(filled ? Self.ink : jade)
+        .background(filled ? Self.fill : jade.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

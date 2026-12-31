@@ -46,12 +46,12 @@ public sealed partial class Workspace
         var aliases = await owner.Call<NoteAlias[]>("aliases");
         if (closed || owner != vault) return;
         var names = files.ToHashSet();
-        var recent = back.Select(visit => visit.Path).Concat(session.Tabs.AsEnumerable().Reverse())
+        var recent = back.Select(visit => visit.Path).Concat(session.Tabs.AsEnumerable().Reverse()).Concat(recentlyClosed)
             .Where(p => p != current?.Path && names.Contains(p));
         var paths = recent.Concat(files).Distinct().ToArray();
         var titles = aliases.ToLookup(a => a.Path, a => a.Title);
         const StringComparison ignore = StringComparison.CurrentCultureIgnoreCase;
-        string? create = null;
+        string? create = null, creating = null;
         int Rank(string path, string filter)
         {
             string title = Path.GetFileNameWithoutExtension(path);
@@ -62,19 +62,24 @@ public sealed partial class Workspace
             if (path.Contains(filter, ignore) || titles[path].Any(a => a.Contains(filter, ignore))) return 4;
             return 5;
         }
+        // A note that has this very name is opened and not made again.
+        bool Named(string name) => paths.Any(path => Path.GetFileNameWithoutExtension(path).Equals(name, ignore) ||
+            path[..^3].Equals(name, ignore) || titles[path].Any(title => title.Equals(name, ignore)));
         string[] Choices(string filter)
         {
-            create = null;
+            create = creating = null;
             if (filter.Length == 0) return paths.Take(100).ToArray();
             var hits = paths.Select(p => (path: p, rank: Rank(p, filter))).Where(x => x.rank < 5)
                 .OrderBy(x => x.rank).Take(100).Select(x => x.path).ToArray();
-            if (hits.Length > 0 || filter.IndexOfAny(['#', '|', '[', ']']) >= 0) return hits;
-            create = filter.EndsWith(".md", ignore) ? filter : filter + ".md";
-            return [Tr("Create “{0}”", create)];
+            string name = filter.EndsWith(".md", ignore) ? filter[..^3] : filter;
+            if (name.Length == 0 || name.IndexOfAny(['#', '|', '[', ']']) >= 0 || Named(name)) return hits;
+            create = name;
+            creating = Tr("Create “{0}”", name);
+            return [.. hits, creating];
         }
         var selected = await FilterList(Tr("Open note"), Tr("Note name or alias"), Choices);
         if (selected == null || owner != vault) return;
-        if (create != null) await Follow(create);
+        if (create != null && selected == creating) await CreateLinked(create);
         else await Open(selected);
     }
 

@@ -140,7 +140,7 @@ struct SyncHistory: View {
                         VStack(alignment: .leading) {
                             Text(row.date)
                             let size = ByteCountFormatter.string(fromByteCount: row.size, countStyle: .file)
-                            Text(tr("Version {0} · {1} encrypted", row.seq, size)).font(.caption).foregroundStyle(.secondary)
+                            Text(tr("Version {0} · {1} encrypted", row.seq, size)).font(.caption).foregroundStyle(.muted)
                         }
                     }
                 }

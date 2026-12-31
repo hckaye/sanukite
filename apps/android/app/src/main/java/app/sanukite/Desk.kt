@@ -1,12 +1,14 @@
 package app.sanukite
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Parcelable
 import androidx.compose.runtime.*
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
@@ -21,11 +23,13 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class Panel { CLOSED, NOTES, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
+enum class Panel { CLOSED, NOTES, OPEN, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, AGENT, AI, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
 enum class Mode(private val label: String) {
-    LIVE("Live preview"), RAW("Source"), READ("Reading view");
+    LIVE("Live preview"), RAW("Source"), SPLIT("Split view"), READ("Reading view");
     val title get() = tr(label)
 }
+/** What Android can pass from app to app in one piece. */
+private const val LONGEST_SHARE = 100_000
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
                     val search: SearchPosition? = null, val blank: Boolean = false)
 
@@ -64,6 +68,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private val prefs = app.getSharedPreferences("desk", 0)
     val preferences = EditorPreferences(prefs)
+    /** The conversation of the AI panel. */
+    internal val agent = AgentChat(app, prefs, viewModelScope, { vault }) { problem = it.forDisplay() }
     private val folders = Folders(app)
     private val serial = Mutex()
     private val parser = Mutex()
@@ -74,6 +80,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private val recentlyClosed = mutableStateListOf<Position>()
     private val tabPositions = mutableMapOf<String, Position>()
     private var restoringTabs = false
+    internal val texts = TabTexts()
     val tabs = mutableStateListOf<String>()
     var pinned by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -86,6 +93,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** The order of the list of notes. Every vault has its own. */
     internal var order by mutableStateOf(SortOrder.NAME)
         private set
+    private var chosenFolder by mutableStateOf<String?>(null)
+    /** Where new attachments go. Every vault has its own place. Empty is the root. */
+    val attachmentFolder get() = chosenFolder ?: tr("Attachments")
+    /** Null takes the usual place again. */
+    internal fun attachTo(folder: String?) {
+        chosenFolder = folder?.takeIf { it != tr("Attachments") }
+        prefs.edit().putString("$vaultName.attachments", chosenFolder).apply()
+    }
     var collapsedFolders by mutableStateOf<Set<String>>(emptySet())
         private set
     var findOpen by mutableStateOf(false)
@@ -101,9 +116,25 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var relations: Job? = null
     private var files by mutableStateOf(emptyList<Hit>(), referentialEqualityPolicy())
     /** True once the whole list was read. */
-    private var listed by mutableStateOf(false)
+    var listed by mutableStateOf(false)
+        private set
     val emptyVault get() = listed && files.isEmpty()
     internal val notePaths get() = files.map { it.path }
+    /** The notes before the open one, the last one first, then the other tabs. */
+    internal val recentPaths get() = (stack.map { it.path }.asReversed() + tabs.asReversed()).distinct() - note.path
+    /** Other names of notes, by their path. */
+    internal suspend fun aliases(): Map<String, List<String>> = try {
+        io { it.list("aliases").objects() }.groupBy({ it.getString("path") }, { it.getString("title") })
+    } catch (cancel: CancellationException) { throw cancel }
+    catch (_: Exception) { emptyMap() }
+    /** The number of suggested changes that wait for a decision. */
+    var waitingChanges by mutableIntStateOf(0)
+        private set
+    private fun countChanges() = viewModelScope.launch {
+        try { waitingChanges = io { it.list("proposals").length() } }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { }
+    }
     private var inventoryRevision = 0
     private var syncing: Job? = null
     private var exporting = false
@@ -154,12 +185,22 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         hide(hiddenVaults - name)
         vaults = (vaults + name).distinct().sorted()
     }
+    /** The person asked the system for more contrast. */
+    var strong by mutableStateOf(false)
     var panel by mutableStateOf(Panel.CLOSED)
     var focusSearch by mutableStateOf(false)
     var focusCommands = false
     fun showCommands(focus: Boolean = false) {
         focusCommands = focus
         panel = Panel.COMMANDS
+    }
+    /** Below the text where a window has room, or else in a sheet. */
+    fun showAgent() {
+        if (wide) {
+            closePanel()
+            focused = false
+            agent.shown = true
+        } else panel = Panel.AGENT
     }
     fun showNotes(search: Boolean, term: String? = null) {
         if (term != null) loadPage(term, SearchPage.first)
@@ -176,9 +217,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var editing by mutableStateOf(if (preferences.view == Mode.READ) Mode.LIVE else preferences.view)
     /** A blank note is there to be written, whatever view the notes before it had. */
     private var writing by mutableStateOf(false)
+    /** The window has room for lists or a second view beside the text. */
+    var wide by mutableStateOf(app.resources.configuration.screenWidthDp >= WIDE)
+    val modes get() = Mode.entries.filter { it != Mode.SPLIT || wide }
+    /** Only the text and the bar above it. The lists that were open come back afterwards. */
+    var focused by mutableStateOf(false)
     /** The view stays the same from note to note. */
     var mode: Mode
-        get() = if (writing && chosen == Mode.READ) editing else chosen
+        get() {
+            val now = if (writing && chosen == Mode.READ) editing else chosen
+            return if (now == Mode.SPLIT && !wide) Mode.LIVE else now
+        }
         set(value) {
             chosen = value
             if (value != Mode.READ) editing = value
@@ -324,6 +373,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         start()
     }
     override fun onCleared() {
+        agent.leave()
         BackgroundSync.unregister(this)
         super.onCleared()
     }
@@ -334,6 +384,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         // One direction once held for every vault.
         order = SortOrder.entries.firstOrNull { it.id == prefs.getString("$name.sort", null) }
             ?: if (prefs.getBoolean("reverse", false)) SortOrder.NAME_DESCENDING else SortOrder.NAME
+        chosenFolder = prefs.getString("$name.attachments", null)
         val path = prefs.getString("$name.path", first).orEmpty()
         val cursor = prefs.getInt("$name.cursor", 0)
         val previous = Position(path, cursor, prefs.getInt("$name.scroll", 0), prefs.getInt("$name.end", cursor))
@@ -545,7 +596,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 return
             }
             forgetUnsaved()
-            if (base.version.isEmpty()) named = base.path to saved.path
+            if (base.version.isEmpty()) {
+                named = base.path to saved.path
+                texts.move(base.path, saved.path)
+            }
             note = saved
             persist()
             if (edit.captured(rev)) {
@@ -649,6 +703,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun forgetTab(path: String) {
         tabs.remove(path)
+        texts.forget(path)
         tabPositions.remove(path)
         pinned = pinned - path
     }
@@ -834,6 +889,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     if (build) io { it.run("index") }
                     build = false
                 } while (generation != inventoryRevision)
+                countChanges()
                 refresh()
             } finally { if (owner === vault) indexing = false }
         }
@@ -885,12 +941,23 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     internal suspend fun noteEmbeds(path: String, text: String, parsed: Structure) =
         io { it.noteEmbeds(path, text, parsed) }
-    internal suspend fun pictures(text: String, parsed: Structure): List<NotePicture> = io { db ->
-        parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8)
-            .mapNotNull { link ->
-                val picture = runCatching { preview(db.attachment(link.target), 1024) }.getOrNull()
-                picture?.let { NotePicture(link, it) }
+    /** The pictures of the last text that was read. Beside the source they are asked for after every pause. */
+    private var decoded = emptyMap<String, Bitmap>()
+    internal suspend fun pictures(text: String, parsed: Structure): List<NotePicture> {
+        val before = decoded
+        val now = mutableMapOf<String, Bitmap>()
+        val found = io { db ->
+            parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8).mapNotNull { link ->
+                val picture = runCatching {
+                    val item = db.attachment(link.target)
+                    val look = "${item.file.path} ${item.size} ${item.file.lastModified()}"
+                    (before[look] ?: preview(item, 1024))?.also { now[look] = it }
+                }.getOrNull()
+                picture?.let { NotePicture(link, it, pictureWidth(text.substring(link.start, link.end))) }
             }
+        }
+        decoded = now
+        return found
     }
     /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */
     internal val formulas = HashMap<FormulaLook, FormulaPicture?>()
@@ -1287,9 +1354,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         is Inbox.Shared -> transition(leaving = true) {
             val target = untitled()
             val attached = mutableListOf<String>()
+            val folder = attachmentFolder
             val saved = io { db ->
                 for (file in request.files) {
-                    val path = tr("Attachments") + "/" + file.name
+                    val path = childPath(folder, file.name)
                     file.inputStream().use {
                         db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
                     }
@@ -1349,6 +1417,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val new = moved(old)
             if (new != old) {
                 tabs[i] = new
+                texts.move(old, new)
                 tabPositions.remove(old)?.let { tabPositions[new] = it.copy(path = new) }
             }
         }
@@ -1365,14 +1434,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         // Links in other notes change only after each proposal is approved.
         val suggested = renamed.optJSONArray("proposals")?.objects()?.map(::Proposal).orEmpty()
         val skipped = renamed.optJSONArray("skipped")?.length() ?: 0
-        if (suggested.isNotEmpty()) {
-            reviewHistory = false
-            reviewItems = suggested
-            reviewSelected = emptySet()
-            reviewStatus = emptyMap()
-            reviewDone = emptySet()
-            panel = Panel.REVIEW
-        }
+        if (suggested.isNotEmpty()) offer(suggested)
         if (undoable && base?.version?.isEmpty() != true) inform(when (val parent = Entry(to).parent) {
             Entry(from).parent -> tr("Renamed to {0}.", Entry(to, folder).title)
             "" -> tr("Moved to the top of the vault.")
@@ -1442,6 +1504,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         picked = picked.drop(1)
         attaching = true
         val target = vault
+        val folder = attachmentFolder
         val generation = display
         task {
             try {
@@ -1454,7 +1517,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                         try {
                             val offer = file()
                             name = offer.name
-                            kept += target.attach(offer)
+                            kept += target.attach(offer, folder)
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (e: Exception) {
                             val reason = e.forDisplay("Couldn’t read the file.")
@@ -1489,6 +1552,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         when (command) {
             BundledCommand.MARKDOWN_LIST -> {
                 proposal = result
+                countChanges()
                 panel = Panel.PREVIEW
             }
             BundledCommand.TASK_LIST -> {
@@ -1504,6 +1568,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             lastApproved = id
             show(value, current)
         } else io { it.run("reject", "id" to id) }
+        countChanges()
         proposal = null
         panel = Panel.CLOSED
     }
@@ -1511,6 +1576,35 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val id = checkNotNull(lastApproved)
         show(io { it.obj("undo", "id" to id).note() })
         lastApproved = null
+    }
+    /** Puts new changes before the person. Nothing is written until they are approved. */
+    private fun offer(changes: List<Proposal>) {
+        reviewHistory = false
+        reviewItems = changes
+        reviewSelected = emptySet()
+        reviewStatus = emptyMap()
+        reviewDone = emptySet()
+        countChanges()
+        panel = Panel.REVIEW
+    }
+    /** Shows what the last answer of the AI panel would make of the text that is selected. */
+    fun compareAnswer() = transition {
+        val id = checkNotNull(agent.finished) { tr("Only the latest response is available.") }
+        val base = note
+        val start = minOf(cursor, cursorEnd)
+        val end = maxOf(cursor, cursorEnd)
+        check(base.version.isNotEmpty() && start in 0 until end && end <= base.text.length) { tr("Select the text to replace.") }
+        val change = Proposal(io {
+            it.obj("agentPropose", "id" to id, "path" to base.path, "version" to base.version,
+                "start" to utf8Index(base.text, start), "end" to utf8Index(base.text, end))
+        })
+        offer(listOf(change))
+        reviewSelected = setOf(change.id)
+    }
+    /** Shows the files of the last answer as changes. */
+    fun reviewAnswerFiles() = transition {
+        val id = checkNotNull(agent.finished) { tr("Only the latest response is available.") }
+        offer(io { it.list("agentPropose", "id" to id, "files" to true).objects().map(::Proposal) })
     }
     fun openReview(history: Boolean) = transition {
         val items = io { it.proposals(history) }
@@ -1569,6 +1663,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         reviewSelected = selected
         reviewStatus = status
         reviewDone = done
+        countChanges()
         panel = Panel.REVIEW
         if (changed.isNotEmpty()) {
             if (reloaded == null) refresh()
@@ -1743,6 +1838,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun switch(next: Bridge, first: String? = null) {
         check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         if (ready) { persist(); saveTabs() }
+        agent.leave()
         news = null
         syncing?.cancel()
         syncAgain = false
@@ -1758,6 +1854,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         captureJob?.cancel()
         analysis?.cancel()
         files = emptyList()
+        waitingChanges = 0
         listed = false
         backlinksFor = null
         backlinks = LinkedMentions()
@@ -1780,6 +1877,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         recentlyClosed.clear()
         pinned = emptySet()
         tabs.clear()
+        texts.clear()
         tabPositions.clear()
         folderPaths = emptyList()
         bookmarks = emptyList()
@@ -1913,13 +2011,39 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    /** Hands the text of a note to another app. The open note goes with what is on the screen. */
+    fun shareText(path: String = note.path) = task {
+        val text = if (settled(path) == note.path) source else read(path).text
+        check(text.length <= LONGEST_SHARE) { tr("This text is too long for other apps. Share the file instead.") }
+        share(Entry(path).title, Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text))
+    }
+    /** Hands the Markdown file to another app, which may read this single file and nothing else of the vault. */
+    fun shareFile(target: String = note.path) = transition {
+        val path = settled(target)
+        val file = io { it.vault.resolve(path) }
+        check(file.isFile) { tr("File not found.") }
+        val uri = FileProvider.getUriForFile(app, app.packageName + ".attachments", file)
+        val send = Intent(Intent.ACTION_SEND).setType("text/markdown").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri(file.name, uri)
+        share(Entry(path).title, send)
+    }
+    private fun share(title: String, send: Intent) {
+        send.putExtra(Intent.EXTRA_SUBJECT, title)
+        val opened = runCatching {
+            app.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        if (opened.isFailure) problem = tr("No app can open this file type.")
+        else if (panel == Panel.COMMANDS) closePanel()
+    }
     var pdf by mutableStateOf<PdfFile?>(null)
     /** A note as PDF. The open note is taken with its unsaved text. */
     fun exportPdf(path: String = note.path) = task {
         problem = ""
         val text = source.takeIf { path == note.path }
         val font = preferences.font
-        pdf = io { db -> db.exportPdf(path, text, font, app.cacheDir) { preview(db.attachment(it), 2400) } }
+        val code = preferences.codeFont
+        pdf = io { db -> db.exportPdf(path, text, font, code, app.cacheDir) { preview(db.attachment(it), 2400) } }
     }
     fun savePdf(made: PdfFile, uri: Uri) = task {
         withContext(Dispatchers.IO) {

@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.app.Application
 import android.content.ClipData
 import android.content.pm.ActivityInfo
 import android.net.Uri
@@ -25,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.runBlocking
 
 @RunWith(AndroidJUnit4::class)
@@ -80,7 +82,7 @@ class DeskTest {
                 assertEquals("monospace", loaded.font)
                 assertEquals(23, loaded.size)
                 assertEquals(18, loaded.spacing)
-                onMain { prefs.resetType() }
+                onMain { prefs.textFont(""); prefs.textSize(DEFAULT_SIZE) }
                 assertEquals("", prefs.font)
                 assertEquals(17, prefs.size)
             } finally {
@@ -91,6 +93,58 @@ class DeskTest {
                     desk.closePanel()
                 }
             }
+        }
+    }
+
+    @Test fun choicesOfEarlierVersionsStayAndOthersTakeTheUsualValue() {
+        val store = instrumentation.targetContext.getSharedPreferences("choices-" + UUID.randomUUID(), 0)
+        with(EditorPreferences(store)) {
+            assertEquals(listOf(300, 4), listOf(saveDelay, indent))
+            assertTrue(spelling && !limitWidth && smartLists && toolbar && codeFont.isEmpty())
+            indentBy(3)
+            autoSave(250)
+            assertEquals(listOf(300, 4), listOf(saveDelay, indent))
+            indentBy(2)
+            checkSpelling(false)
+        }
+        store.edit().putInt("saveDelay", 5000).commit()
+        with(EditorPreferences(store)) {
+            assertEquals(listOf(5000, 2), listOf(saveDelay, indent))
+            assertFalse(spelling)
+        }
+        store.edit().putInt("saveDelay", 7).commit()
+        assertEquals(300, EditorPreferences(store).saveDelay)
+        store.edit().clear().commit()
+    }
+
+    @Test fun theAiPanelKeepsItsKeyAndTellsWhyARequestFailed() {
+        started { desk ->
+            val chat = desk.agent
+            val here = Connection("http://127.0.0.1:9/v1", Connection.CHAT, "model")
+            try {
+                onMain { runBlocking { chat.connect(here, "secret", save = true, known = listOf("model")) } }
+                val context = instrumentation.targetContext
+                val vault = Bridge(context, onMain { desk.vaultName })
+                val later = AgentChat(context.applicationContext as Application, context.getSharedPreferences("desk", 0),
+                    MainScope(), { vault }) { throw it }
+                onMain { runBlocking { later.load() } }
+                assertEquals(here to "secret", later.connection to later.currentKey())
+                assertTrue("secret" !in context.getSharedPreferences("pairs", 0).all.toString())
+                onMain { chat.prompt = "こんにちは"; chat.send() }
+                assertTrue("The first message asks", onMain { chat.asking && !chat.busy && chat.turns.isEmpty() })
+                onMain { chat.send(confirmed = true) }
+                until("the failure") { onMain { chat.finished != null && !chat.busy } }
+                onMain {
+                    assertEquals(tr("Request failed"), chat.activity)
+                    assertEquals("こんにちは", chat.turns.first().text)
+                    assertTrue(chat.turns.last().text.length > 1 && !chat.compares && chat.files == 0)
+                    chat.newChat()
+                    assertTrue(chat.turns.isEmpty() && chat.finished == null)
+                }
+            } finally {
+                onMain { runBlocking { chat.connect(Connection(), "", save = false, known = emptyList()) } }
+            }
+            assertTrue(!chat.savedKey)
         }
     }
 
@@ -412,6 +466,83 @@ class DeskTest {
                 editor().snapshot()
             }
             scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
+    @Test fun theUndoHistoryComesBackWithItsTabUntilTheFileChangesElsewhere() {
+        val names = List(2) { "履歴-$it-" + UUID.randomUUID() + ".md" }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            names.forEach { File(files, it).writeText("# 朝\n") }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            fun open(name: String, text: String) {
+                onMain { desk.go(name) }
+                until(name) { onMain { !desk.busy && editor.isEnabled && desk.note.path == name && editor.text.toString() == text } }
+            }
+            open(names[0], "# 朝\n")
+            onMain { editor.append("食事"); editor.snapshot() }
+            open(names[1], "# 朝\n")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("Another tab has a history of its own", "# 朝\n", onMain { editor.text.toString() })
+            open(names[0], "# 朝\n食事")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo); editor.snapshot() }
+            assertEquals("# 朝\n", onMain { editor.text.toString() })
+            onMain { editor.append("散歩"); editor.snapshot() }
+            onMain { desk.rename("新-" + names[0], names[0]) }
+            until("the new name") { onMain { !desk.busy && desk.note.path == "新-" + names[0] } }
+            open(names[1], "# 朝\n")
+            File(files, "新-" + names[0]).writeText("# ほかの内容\n")
+            open("新-" + names[0], "# ほかの内容\n")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("# ほかの内容\n", onMain { editor.text.toString() })
+            for (name in listOf("新-" + names[0], names[1])) {
+                onMain { desk.trash(name) }
+                until("the deletion of $name") { onMain { !desk.busy && name !in desk.tabs } }
+            }
+        }
+    }
+
+    @Test fun theReadingViewBesideTheSourceFollowsItAndTicksItsTasks() {
+        val path = "並べて-" + UUID.randomUUID() + ".md"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            lateinit var reader: NativeEditor
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+            file.writeText("# 朝\n- [ ] 牛乳\n")
+            onMain { desk.go(path) }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 朝\n- [ ] 牛乳\n" } }
+            // A phone has no room for both. The view itself works without it.
+            scenario.onActivity { reader = NativeEditor(it, desk, editor) }
+            fun mirrored() = onMain {
+                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+                desk.annotationsReady && reader.text.toString() == editor.text.toString()
+            }
+            until("the reading view") { mirrored() }
+            assertTrue(onMain { !desk.dirty && reader.keyListener == null })
+            onMain { editor.append("- [ ] 卵\n") }
+            until("the new line") { mirrored() && onMain { "卵" in reader.text } }
+            onMain {
+                reader.setSelection(reader.text.indexOf("卵"))
+                assertTrue(reader.activate())
+                assertEquals("# 朝\n- [ ] 牛乳\n- [x] 卵\n", editor.text.toString())
+            }
+            until("the saved task") { file.readText() == "# 朝\n- [ ] 牛乳\n- [x] 卵\n" }
             onMain { desk.trash() }
             until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
         }

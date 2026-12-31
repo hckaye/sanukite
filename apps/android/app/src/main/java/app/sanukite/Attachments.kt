@@ -73,10 +73,10 @@ internal fun attachmentName(name: String?, extension: String, stamp: String): St
 }
 
 /** Copies a file into the vault and returns the path that its link names. */
-internal fun Bridge.attach(offer: Offer): String {
+internal fun Bridge.attach(offer: Offer, folder: String): String {
     val kind = checkNotNull(attachmentType(offer.name, offer.type)) { tr("This file type can’t be attached.") }
     val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss"))
-    val path = tr("Attachments") + "/" + attachmentName(offer.name, kind, stamp)
+    val path = childPath(folder, attachmentName(offer.name, kind, stamp))
     return checkNotNull(offer.open()) { tr("Couldn’t read the file.") }.use { attach(path, it, offer.length) }
 }
 

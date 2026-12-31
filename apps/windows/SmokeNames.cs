@@ -198,11 +198,20 @@ public sealed partial class Workspace
         finally { Environment.SetEnvironmentVariable("PATH", search); }
         if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
             await CaptureFixture("ai", AgentPane);
+        // The panel leaves room for a part of the list, which need not begin at the first note.
+        if (visibleRows.FirstOrDefault(row => row.Path == "調べもの 000.md") is { } listed)
+        {
+            FileList.ScrollIntoView(listed);
+            await Until(() => Task.FromResult(FileList.ContainerFromItem(listed) is FrameworkElement { ActualHeight: > 0 }), "A note in the list");
+        }
         CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",
             "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AI サービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);
         await ToggleAgent();
+        Query.Focus(FocusState.Keyboard);
+        bool typing = Query.FocusState != FocusState.Unfocused;
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
+        check(!typing || HasFocus(Query), "The keyboard returns to its place after a dialog");
         var settings = Settings();
         var options = await SettingsPage();
         CheckNames("設定", options, check, "外観", "文字サイズ", "設定フォルダーを開く", "ヘルプ");
@@ -287,6 +296,26 @@ public sealed partial class Workspace
             var limitWidth = Named<ToggleSwitch>("Limit line width");
             check(limitWidth.IsOn == !english && (english ? double.IsPositiveInfinity(Editor.MaxWidth) : Editor.MaxWidth == 880),
                 "Editor starts at full width and honors the optional line length limit");
+            check(Named<ListView>("Settings sections").Items.Cast<ListViewItem>().Select(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName)
+                .SequenceEqual(new[] { "Appearance", "Editor", "Files and links", "Daily notes and templates", "Sync", "AI", "Keyboard shortcuts", "Help" }
+                    .Select(key => Tr(key))), "The settings have the groups of the other clients");
+            var wrap = Named<ToggleSwitch>("Wrap long lines");
+            check(wrap.IsOn == english && Editor.TextWrapping == (english ? TextWrapping.Wrap : TextWrapping.NoWrap), "Long lines wrap until someone changes it");
+            wrap.IsOn = !english;
+            var delay = Named<ComboBox>("Auto-save delay");
+            check(delay.SelectedIndex == (english ? 1 : 3) && prefs.AutoSaveDelay == (english ? 450 : 2000),
+                "A delay of an earlier version stays and is shown as the nearest step");
+            delay.SelectedIndex = english ? 3 : 0;
+            var view = Named<ComboBox>("Default view");
+            view.SelectedIndex = english ? 1 : 0;
+            await Until(() => Task.FromResult(prefs.Mode == (english ? "source" : "live") && prefs.DefaultView == prefs.Mode), "Another default view shows at once");
+            var spacing = Named<NumberBox>("Line spacing");
+            string written = Source();
+            bool undoable = Editor.TextDocument.CanUndo(), unsaved = dirty;
+            spacing.Value = english ? 1.8 : Preferences.DefaultLineSpacing;
+            await Until(() => Task.FromResult(Math.Abs(Editor.TextDocument.GetRange(0, 0).ParagraphFormat.LineSpacing - (english ? 1.2 : 1)) < 0.02),
+                "Another distance between the lines");
+            check(Source() == written && Editor.TextDocument.CanUndo() == undoable && (unsaved || !dirty), "The distance of the lines changes neither the text nor its steps of Undo");
             if (english) limitWidth.IsOn = true;
             else
             {
@@ -315,11 +344,20 @@ public sealed partial class Workspace
                 check(box.ActualTheme == Shell.ActualTheme, "The theme changes in both windows");
                 Named<ComboBox>("Theme").SelectedIndex = 0;
             }
+            string saved = prefs.ApiEndpoint;
+            if (english)
+            {
+                Named<TextBox>("Endpoint URL").Text = "http://localhost:9/v1";
+                await Until(() => Task.FromResult(Named<ComboBox>("AI provider").SelectedIndex == 3), "An address chooses the API");
+                Named<PasswordBox>("API key (optional)").Password = "half";
+            }
             language.SelectedIndex = english ? 2 : 1;
             await Until(() => Task.FromResult(settingsWindow?.Content is Grid { ActualWidth: > 0 } next && next != box), "Settings in the new language");
             box = (Grid)settingsWindow!.Content;
             check(settingsWindow.Title.StartsWith(english ? "Settings" : "設定") && Named<NumberBox>("Font size").Value == (english ? 22 : 17),
                 "The open settings change their language and keep the values");
+            check(!english || Named<TextBox>("Endpoint URL").Text == "http://localhost:9/v1" && Named<PasswordBox>("API key (optional)").Password == "half" &&
+                Named<ComboBox>("AI provider").SelectedIndex == 3 && prefs.ApiEndpoint == saved, "Another language keeps a connection that is not saved yet");
             settingsWindow.Close();
             await opening;
             var label = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(Query);
@@ -327,8 +365,13 @@ public sealed partial class Workspace
                 Editor.FontFamily.Source == (english ? "Arial" : Preferences.DefaultFont) && Editor.FontSize == (english ? 22 : 17),
                 $"Changing language, font and size applies to the open workspace ({label}, {Editor.FontFamily.Source}, {Editor.FontSize})");
         }
+        var (mode, wait) = (prefs.Mode, prefs.AutoSaveDelay);
+        prefs.AutoSaveDelay = 450;
+        prefs.DefaultView = "live";
         await CheckPreferences(true);
         await CheckPreferences(false);
+        prefs.AutoSaveDelay = wait;
+        SelectMode(mode);
         check(double.IsPositiveInfinity(Editor.MaxWidth), "Reset restores full editor width");
     }
 
@@ -406,6 +449,7 @@ public sealed partial class Workspace
         check(EmptyList.Visibility == Visibility.Visible && FirstSteps.Visibility == Visibility.Visible && EmptyText.Text.StartsWith("右側に"),
             "An empty vault says what to do and offers the first steps");
         await CheckVaults(folder, check);
+        await CheckSecondStart(check);
         await vault.Run("createFolder", new() { ["path"] = "資料" });
         var note = await vault.Save(new("文書.md", "- [x] 記録 🌸\n記録", ""));
         var other = await vault.Save(new("資料/下書き.md", "原文", ""));
@@ -422,6 +466,17 @@ public sealed partial class Workspace
         FileList.UpdateLayout();
         var folderItem = (ListViewItem)FileList.ContainerFromItem(directory);
         await Until(() => Task.FromResult(folderItem.IsLoaded && folderItem.ActualWidth > 0), "folder row");
+        var noteItem = (ListViewItem)FileList.ContainerFromItem(row);
+        check(FrameworkElementAutomationPeer.CreatePeerForElement(folderItem).GetLevel() == 1 &&
+            FrameworkElementAutomationPeer.CreatePeerForElement(noteItem).GetLevel() == 2 &&
+            directory.ToString().EndsWith("開いたフォルダー") && (directory with { Closed = true }).ToString().EndsWith("閉じたフォルダー"),
+            "The list tells how deep a row stands and whether a folder is open");
+        var small = new FrameworkElement[] { Rail, NoteTools, EditingTools, StatusBar }.SelectMany(Inside)
+            .OfType<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>()
+            .Where(button => button is Button or CheckBox && button.ActualWidth > 0 && (button.ActualWidth < 32 || button.ActualHeight < 32))
+            .Select(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button)).ToArray();
+        check(small.Length == 0 && folderItem.ActualHeight >= 32 && noteItem.ActualHeight >= 32,
+            "Every button and every row is large enough to hit" + (small.Length == 0 ? "" : ", except " + string.Join(", ", small)));
         folderItem.Focus(FocusState.Keyboard);
         FrameworkElementAutomationPeer.CreatePeerForElement(folderItem).ShowContextMenu();
         Microsoft.UI.Xaml.Controls.Primitives.Popup? menu = null;
@@ -453,6 +508,7 @@ public sealed partial class Workspace
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
         await CheckLinks(check);
         await CheckUndo(check);
+        await CheckPast(check);
         await CheckVersions(check);
         await CheckAttachments(folder, check);
         await CheckSorting(check);
@@ -541,6 +597,21 @@ public sealed partial class Workspace
         check(vault.Root == Path.Combine(folder, "作業"), "The open vault stays");
     }
 
+    private static async Task CheckSecondStart(Action<bool, string> check)
+    {
+        string name = "sanukite-smoke-" + Environment.ProcessId;
+        var heard = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Running.Claim(name);
+        check(first != null && Running.Claim(name) == null, "Only one process has the settings");
+        first!.Listen(folder => heard.TrySetResult(folder));
+        bool handed = false;
+        for (int i = 0; i < 10 && !handed; ++i) handed = await Running.HandOver(name, @"C:\資料 1");
+        check(handed && await heard.Task.WaitAsync(TimeSpan.FromSeconds(5)) == @"C:\資料 1", "A second start hands its folder to the first");
+        first.Dispose();
+        using var next = Running.Claim(name);
+        check(next != null, "The next start does not wait for an app that has closed");
+    }
+
     private async Task CheckUndo(Action<bool, string> check)
     {
         void Undo() => ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
@@ -569,6 +640,40 @@ public sealed partial class Workspace
         Message("失敗", InfoBarSeverity.Error);
         check(!leaving.IsEnabled && Notice.ActionButton == null, "A problem stays until it is closed");
         Notice.IsOpen = false;
+    }
+
+    private async Task CheckPast(Action<bool, string> check)
+    {
+        const string text = "一行目 🌸\n二行目\n";
+        var note = await vault.Save(new("履歴.md", text, ""));
+        var other = await vault.Save(new("履歴の隣.md", "隣", ""));
+        await Open(note.Path);
+        var doc = Editor.TextDocument;
+        doc.Selection.SetRange(text.IndexOf('\n'), text.IndexOf('\n'));
+        Insert("\n間の行");
+        doc.Selection.SetRange(Source().Length, Source().Length);
+        Insert("終わり");
+        string all = Source();
+        doc.Undo();
+        string some = Source();
+        await Task.Yield();
+        await Save();
+        await Open(other.Path);
+        check(!doc.CanUndo() && !doc.CanRedo(), "Another tab does not take over the steps of Undo");
+        await Open(note.Path);
+        check(Source() == some && !dirty && doc.CanUndo() && doc.CanRedo(), "The steps of Undo come back with their tab");
+        doc.Redo();
+        check(Source() == all, "Redo works in a tab that was left");
+        while (doc.CanUndo()) doc.Undo();
+        check(Source() == text, "Undo goes back to the text that the tab opened with");
+        await Task.Yield();
+        await Save();
+        await Open(other.Path);
+        await vault.Save((await vault.Read(note.Path)) with { Text = "外で変更" });
+        await Open(note.Path);
+        check(Source() == "外で変更" && !doc.CanUndo() && !doc.CanRedo(), "A file that changed in the meantime starts without steps");
+        await CloseTab(other.Path);
+        check(pasts.Count == 0 || pasts.All(past => past.Path != other.Path), "A closed tab keeps no steps");
     }
 
     // The open note cannot be saved: another program changed its file.
@@ -774,6 +879,21 @@ public sealed partial class Workspace
         }
         (prefs.Left, showNarrowRail) = (left, narrow);
         Layout();
+        static double Light(Brush brush)
+        {
+            var color = ((SolidColorBrush)brush).Color;
+            static double Part(byte part) => part <= 10 ? part / 255d / 12.92 : Math.Pow((part / 255d + 0.055) / 1.055, 2.4);
+            return 0.2126 * Part(color.R) + 0.7152 * Part(color.G) + 0.0722 * Part(color.B) + 0.05;
+        }
+        static double Contrast(Brush one, Brush other) => Math.Max(Light(one), Light(other)) / Math.Min(Light(one), Light(other));
+        foreach (string shade in new[] { "Light", "Default" })
+        {
+            string[] faint = [.. new[] { "MutedBrush", "JadeBrush", "WarningBrush", "CodeCommentBrush", "CodeRemovedBrush" }
+                .Where(key => Contrast(Toned(key, shade), Toned("PanelBrush", shade)) < 4.5),
+                .. new[] { "SidebarMutedBrush", "SidebarDetailBrush" }.Where(key => Contrast(Toned(key, shade), Toned("SidebarBrush", shade)) < 4.5)];
+            check(faint.Length == 0 && Contrast(Toned("SidebarDropBrush", shade), Toned("SidebarBrush", shade)) >= 3,
+                $"The colours stand out from their ground, {shade}" + (faint.Length == 0 ? "" : ", except " + string.Join(", ", faint)));
+        }
         State.Text = Tr("Cannot save");
         check(StateIcon.Glyph == "\uE7BA" && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(SyncButton).EndsWith("保存できません"),
             "The state has a sign and stands in the name of its button");
@@ -793,6 +913,15 @@ public sealed partial class Workspace
         var names = Hear(Tabs).Select(item => item.Name).ToArray();
         check(names.Contains($"{NoteTitle(original[0])}、固定") && names.Contains($"{NoteTitle(original[^1])}、開いています") &&
             names.Contains($"「{NoteTitle(original[0])}」を閉じる"), "The tabs tell which one is open and which one is pinned");
+        TabStrip.Width = 90;
+        await Until(() => Task.FromResult(TabList.Visibility == Visibility.Visible), "Tabs that do not fit offer their list");
+        var every = ListTabs();
+        check(every.Items.Count == session.Tabs.Count && every.Items.OfType<RadioMenuFlyoutItem>().Single(item => item.IsChecked) is { } here &&
+            session.Tabs[every.Items.IndexOf(here)] == ActiveTab, "The list has every open tab and marks the one in front");
+        every.Hide();
+        TabStrip.Width = 4000;
+        await Until(() => Task.FromResult(TabList.Visibility == Visibility.Collapsed), "Tabs that fit need no list");
+        TabStrip.Width = double.NaN;
         await CloseOthers(original[^1]);
         check(session.Tabs.SequenceEqual([original[0], original[^1]]), "Closing the other tabs keeps the pinned one");
         TogglePin(original[0]);
@@ -805,10 +934,25 @@ public sealed partial class Workspace
         Inside(dialog).OfType<TextBox>().Single().Text = "家族";
         await Until(() => Task.FromResult(Inside(dialog).OfType<ListView>().Single().SelectedItem as string == note.Path),
             "Quick switcher matches aliases");
+        check(Inside(dialog).OfType<ListView>().Single().Items.Last() as string == "「家族」を作成", "A name without a note can be made, below the notes that are alike");
         var select = Inside(dialog).OfType<Button>().Single(button => button.Content as string == Tr("Select"));
         ((IInvokeProvider)new ButtonAutomationPeer(select)).Invoke();
         await opening;
         check(current?.Path == note.Path && Snapshot() == note.Text, "Open a note by its alias");
+        opening = QuickOpen();
+        dialog = await Opened(Tr("Open note"));
+        var switcher = Inside(dialog).OfType<ListView>().Single();
+        check(switcher.Items.Count > 1 && switcher.Items[0] as string == back.Peek().Path, "The notes that were open last come first");
+        Inside(dialog).OfType<TextBox>().Single().Text = "旅行";
+        await Until(() => Task.FromResult(switcher.Items.FirstOrDefault() as string == note.Path), "A note by its name");
+        check(!switcher.Items.Any(item => ((string)item).EndsWith("を作成")), "A name that has a note is not made again");
+        Inside(dialog).OfType<TextBox>().Single().Text = "まだない名前";
+        await Until(() => Task.FromResult(switcher.SelectedItem as string == "「まだない名前」を作成"), "A new name");
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(button => button.Content as string == Tr("Select")))).Invoke();
+        await opening;
+        check(current?.Path == "まだない名前.md", "The quick switcher makes a note with the typed name");
+        await CloseTab(current!.Path);
+        await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(note.Text.Length, note.Text.Length);
         string updated = await PropertyChange(vault, note.Text, "人数", "number", "3", null);
@@ -838,6 +982,11 @@ public sealed partial class Workspace
             "A ring and its name mark the open note in the graph");
         ((IInvokeProvider)new ButtonAutomationPeer(target!)).Invoke();
         await Until(() => Task.FromResult(!navigating && current?.Path == "文書.md"), "Open a linked note from the graph");
+        var theme = (prefs.Theme, Shell.RequestedTheme);
+        Shell.RequestedTheme = prefs.Theme = Shell.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+        await Until(() => Task.FromResult(graphWindow?.Content is Grid { ActualTheme: var now } page && now == Shell.ActualTheme &&
+            page.Background == Themed("CanvasBrush")), "An open graph follows the theme");
+        (prefs.Theme, Shell.RequestedTheme) = theme;
         graphWindow!.Close();
         await ReturnToPrevious();
         await vault.Save(new("夏休み.md", "🌸 [[旅行]] 家族のお出かけ", ""));

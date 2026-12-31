@@ -269,8 +269,10 @@ public sealed partial class Workspace
         if (searchToken != null || displayedQuery != Query.Text.Trim()) return;
         if (row.IsFolder)
         {
-            if (!session.Collapsed.Remove(row.Path)) session.Collapsed.Add(row.Path);
+            bool opens = session.Collapsed.Remove(row.Path);
+            if (!opens) session.Collapsed.Add(row.Path);
             RefreshTree(row.Path);
+            Announce(FileList, opens ? Tr("Expanded folder") : Tr("Collapsed folder"));
         }
         else if (row.Source) Guard(() => OpenSheet(row.Path));
         else if (row.Attachment) Guard(() => OpenAttachment(row.Path));

@@ -39,7 +39,7 @@ struct LinkDrop: ViewModifier {
             content
                 .overlay {
                     if targeted && desk.editable {
-                        Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).allowsHitTesting(false)
+                        Rectangle().strokeBorder(Color.jade, lineWidth: 2).allowsHitTesting(false)
                     }
                 }
                 .dropDestination(for: VaultDrag.self) { items, point in
@@ -78,7 +78,7 @@ struct FolderDrop: ViewModifier {
         content
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .background(targeted ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .background(targeted ? Color.jade.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 5))
             .dropDestination(for: VaultDrag.self) { items, _ in
                 guard let source = VaultDrag.source(items, in: desk), source.parent != folder,
                       source.kind == .note || source.kind == .folder,

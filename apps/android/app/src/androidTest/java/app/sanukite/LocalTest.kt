@@ -79,7 +79,7 @@ class LocalTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Bridge(context, "pdf-" + UUID.randomUUID())
         val asked = mutableListOf<String>()
-        val pdf = db.exportPdf("", "# 旅の記録\n\n本文 ${'$'}x^2${'$'}\n\n![[写真.heic]]\n\n![[ない.png]]\n", "", context.cacheDir) {
+        val pdf = db.exportPdf("", "# 旅の記録\n\n本文 ${'$'}x^2${'$'}\n\n![[写真.heic]]\n\n![[ない.png]]\n", "", "", context.cacheDir) {
             asked += it
             if (it == "写真.heic") Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888) else null
         }

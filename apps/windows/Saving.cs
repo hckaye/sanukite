@@ -143,6 +143,8 @@ public sealed partial class Workspace
             foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer, leaving })
                 timer.Stop();
             closed = true;
+            // All is written. The next start need not wait for the end of this process.
+            Running.First?.Dispose();
             settingsWindow?.Close();
             graphWindow?.Close();
             window.Close();

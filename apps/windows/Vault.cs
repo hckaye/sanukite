@@ -274,6 +274,7 @@ internal sealed class Preferences
     public const string DefaultFont = "Yu Gothic UI";
     public const string DefaultCodeFont = "Consolas";
     public bool LimitWidth { get; set; }
+    public bool WrapLines { get; set; } = true;
     public string AgentProvider { get; set; } = "codex";
     public Dictionary<string, string> Models { get; set; } = [];
     public Dictionary<string, string> Efforts { get; set; } = [];
@@ -300,19 +301,25 @@ internal sealed class Preferences
     public bool ShowStats { get; set; } = true;
     public bool ShowTools { get; set; } = true;
     public int TabSize { get; set; } = 4;
-    public int AutoSaveDelay { get; set; } = 450;
+    public int AutoSaveDelay { get; set; } = 300;
     public bool ContinueLists { get; set; } = true;
     public Dictionary<string, KeyChord> KeyBindings { get; set; } = [];
     public FileOrder Order { get; set; }
     public const double DefaultFontSize = 17;
     public double FontSize { get; set; } = DefaultFontSize;
+    // 1.5 is the distance that the fonts of Windows give by themselves.
+    public const double DefaultLineSpacing = 1.5;
+    public double LineSpacing { get; set; } = DefaultLineSpacing;
     public const int DefaultLeftWidth = 244, DefaultRightWidth = 238;
     public int LeftWidth { get; set; } = DefaultLeftWidth;
     public int RightWidth { get; set; } = DefaultRightWidth;
+    public WindowPlace? Window { get; set; }
     public bool Left { get; set; } = true;
     public bool Right { get; set; } = true;
     public string Mode { get; set; } = "live";
     public string LastEditingMode { get; set; } = "live";
+    // The view that the app starts with. An earlier version kept only the last one in use.
+    public string? DefaultView { get; set; }
 
     private static readonly (string Old, string Now)[] RenamedCommands =
     [
@@ -333,11 +340,13 @@ internal sealed class Preferences
                 // A command that got another name keeps the keys that someone gave it.
                 foreach (var (old, now) in RenamedCommands)
                     if (restored.KeyBindings.Remove(old, out var keys)) restored.KeyBindings.TryAdd(now, keys);
+                restored.Mode = restored.DefaultView ??= restored.Mode;
+                restored.LineSpacing = Math.Clamp(restored.LineSpacing, 1.3, 2.2);
                 return restored;
             }
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
-        return new();
+        return new() { DefaultView = "live" };
     }
     public VaultSession Select(string root)
     {
@@ -411,6 +420,8 @@ internal sealed class VaultSession
 }
 
 internal record Position(int Caret, double Scroll);
+// In pixels of the whole desktop. A maximized window keeps the size that it returns to.
+internal sealed record WindowPlace(int X, int Y, int Width, int Height, bool Maximized);
 
 internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>? Read)
 {

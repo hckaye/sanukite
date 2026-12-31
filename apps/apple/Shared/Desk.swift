@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 #if os(iOS)
@@ -6,7 +7,7 @@ import UIKit
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties, pdf, shortcuts
+    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties, pdf, shortcuts, assistant
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -34,6 +35,7 @@ enum Panel: String, Identifiable {
         case .properties: return tr("Properties")
         case .pdf: return tr("Export as PDF…")
         case .shortcuts: return tr("Keyboard Shortcuts")
+        case .assistant: return tr("AI Panel")
         }
     }
 }
@@ -125,6 +127,7 @@ private struct VaultSnapshot {
 @MainActor final class Desk: ObservableObject {
     enum SyncPhase { case checking, unavailable, unlinked, missingKey, review, active }
     let cloud = Official()
+    let assistant = AssistantPanel()
     @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false)
     @Published var localVaults: [String] = []
     @Published var knownFolders: [KnownFolder] = []
@@ -171,12 +174,14 @@ private struct VaultSnapshot {
     @Published var panel: Panel? {
         didSet {
             if oldValue != panel {
+                if oldValue == nil { keepFocus() }
                 panelSession = UUID()
                 missingLink = nil
                 deletion = nil
                 if oldValue == .commandList { commandList = nil }
                 if oldValue == .app { endSource() }
                 if oldValue == .sync { scanner = false }
+                if oldValue == .changes || oldValue == .preview { countWaiting() }
                 // A preview belongs to the surface that opened it.
                 closeQuickLook()
             }
@@ -187,6 +192,8 @@ private struct VaultSnapshot {
         didSet { if focusMode && panel == nil && !busy { editor?.focus() } }
     }
     @Published var splitPreview = false
+    /// Whether the window has room beside and below the text. An iPhone, and a narrow window of an iPad, has none.
+    @Published var wide = true
     var pendingFind: Bool?
     @Published var tabs: [String] = []
     @Published var pinned: Set<String> = []
@@ -215,7 +222,11 @@ private struct VaultSnapshot {
     @Published var missingLink: String?
     @Published var deletion: PendingDeletion?
     /// A new name or place that the person is asked for, outside the list of notes.
-    @Published var fileAction: FileAction?
+    @Published var fileAction: FileAction? {
+        didSet { if oldValue == nil && fileAction != nil { keepFocus() } }
+    }
+    /// The note whose text had the keyboard when something came over it.
+    private var focused: Int?
     private var choiceHeading: String?
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
@@ -278,6 +289,9 @@ private struct VaultSnapshot {
     private var revision = 0
     private var capturedRevision = 0
     var needsSnapshot: Bool { revision != capturedRevision }
+    /// How the open note became what it is, and the same for the other tabs.
+    var journal = TextJournal("")
+    var journals: [KeptJournal] = []
     private var parsedRevision = -1
     var annotationsReady: Bool { revision == parsedRevision }
     private var saving: Task<Void, Error>?
@@ -292,6 +306,8 @@ private struct VaultSnapshot {
     /// Remembered for each vault.
     @Published private(set) var sort = VaultSort.name
     @Published private(set) var bookmarks: [String] = []
+    /// The suggested changes that nobody has decided about.
+    @Published private(set) var waiting = 0
     private var bookmarkRead = UUID()
     @Published private(set) var collapsed: Set<String> = []
     private var inventoryRevision = 0
@@ -312,6 +328,8 @@ private struct VaultSnapshot {
 
     func start() async {
         guard !ready, startup == nil else { return }
+        // Without a choice, a window comes back as it was.
+        if defaults.object(forKey: "defaultView") != nil { begin(in: writing.view) }
         let folder = defaults.data(forKey: "folder")
         if let folder, defaults.data(forKey: "lastFolder") == nil {
             defaults.set(folder, forKey: "lastFolder")
@@ -338,6 +356,7 @@ private struct VaultSnapshot {
         core = .scratch
         syncPhase = .unlinked
         if announce { problem = tr("The folder couldn’t be opened. Using the scratchpad.") }
+        if mode == .read { mode = .live }
         show(untitled(), keepPanel: panel != nil)
         refreshLibrary()
         loadVaults()
@@ -356,6 +375,17 @@ private struct VaultSnapshot {
         // A menu command can arrive over the source of an HTML app: unsaved text is settled first.
         leaveSource { self.panel = item }
     }
+    private func keepFocus() {
+        #if os(iOS)
+        if editorFocused { focused = document }
+        #endif
+    }
+    /// The keyboard goes back to the text that had it. The windows of a Mac do that by themselves.
+    func returnFocus() {
+        guard panel == nil, fileAction == nil, let last = focused else { return }
+        focused = nil
+        if last == document, editable, pendingAttach == nil, pendingFind == nil { editor?.focus() }
+    }
     // Menu and hardware-keyboard commands. A key equivalent can arrive during
     // composition, so each one checks the live state of the editor first.
     func switchMode(_ next: Editing) {
@@ -364,6 +394,7 @@ private struct VaultSnapshot {
         mode = next
     }
     func togglePreview() {
+        guard wide else { return }
         splitPreview = focusMode || !splitPreview
         focusMode = false
     }
@@ -474,6 +505,7 @@ private struct VaultSnapshot {
         treeRows = []
         collapsed = []
         bookmarks = []
+        waiting = 0
         bookmarkRead = UUID()
         resultAnchor = nil
         closeQuickLook()
@@ -492,6 +524,8 @@ private struct VaultSnapshot {
         restoreTabs()
         closed = []
         tabPositions = [:]
+        journals = []
+        journal = TextJournal("")
         query = ""
         hits = []
         syncID = UUID()
@@ -508,6 +542,8 @@ private struct VaultSnapshot {
         problem = ""
         news = nil
         draftsSought = false
+        // A blank note takes text at once.
+        if previous == nil, mode == .read { mode = .live }
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
         if previous == nil && !automatic && next.selectedFolder { panel = .library }
         refreshLibrary()
@@ -600,6 +636,11 @@ private struct VaultSnapshot {
         date.dateFormat = "yyyy-MM-dd HHmmss-SSS"
         return Note(path: date.string(from: Date()) + ".md", text: "", version: "")
     }
+    /// A blank note where the settings of the vault want the new ones.
+    private func newNote() -> Note {
+        let blank = untitled(), folder = newNotesBeside ? (note.path as NSString).deletingLastPathComponent : ""
+        return folder.isEmpty ? blank : Note(path: folder + "/" + blank.path, text: "", version: "")
+    }
     private static func localTime(_ now: Date) -> (date: String, time: String) {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
@@ -650,6 +691,7 @@ private struct VaultSnapshot {
         revision += 1
         capturedRevision = revision
         textGeneration += 1
+        turnJournal(to: value)
         note = value
         source = value.text
         dirty = false
@@ -704,6 +746,7 @@ private struct VaultSnapshot {
         tabs.removeAll { $0 == path }
         pinned.remove(path)
         tabPositions.removeValue(forKey: path)
+        journals.removeAll { $0.path == path }
         saveTabs()
     }
     /// The same for a tab that a person closes, and may want back.
@@ -748,7 +791,7 @@ private struct VaultSnapshot {
                                  search: selectedSearch, anchor: fromSearch ? path : nil, reopen: reopen)
             let destination: Note
             if let path { destination = try await self.core.get(Note.self, "read", ["path": path]) }
-            else { destination = self.untitled() }
+            else { destination = self.newNote() }
             var selected: Position?
             if let hit, hit.path == destination.path {
                 let range = await Task.detached { hit.selection(in: destination.text) }.value
@@ -764,7 +807,7 @@ private struct VaultSnapshot {
     }
     /// A blank note takes text at once, whatever the last note was shown in.
     private func beginWriting() async {
-        if mode == .read { mode = .live }
+        if mode == .read { mode = writing.view == .source ? .source : .live }
         #if os(iOS)
         busy = false
         await Task.yield()
@@ -783,7 +826,7 @@ private struct VaultSnapshot {
         transition(leaving: true) {
             let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: nil, anchor: nil, reopen: false)
-            func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
+            @MainActor func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
             // Another app or device may have deleted a note since.
             while let entry = forward ? self.ahead.last : self.stack.last, !entry.blank {
                 let core = self.core, path = entry.position.path
@@ -830,10 +873,10 @@ private struct VaultSnapshot {
         guard dirty else { return }
         if !marked { analyze() }
         idle?.cancel()
-        let rev = revision
+        let rev = revision, delay = writing.delay
         idle = Task {
             do {
-                try await Task.sleep(for: .milliseconds(300))
+                try await Task.sleep(for: .milliseconds(delay))
                 guard revision == rev else { return }
                 checkpoint(finished: false)
                 // A new note whose first line rests gets its name without another key.
@@ -1078,6 +1121,16 @@ private struct VaultSnapshot {
         let paths = try await core.get([String].self, "bookmarks")
         if !Task.isCancelled && bookmarkRead == id { bookmarks = paths }
     }
+    func countWaiting() {
+        struct Waiting: Decodable { let id: String }
+        guard ready else { return }
+        let current = core
+        Task {
+            guard let items = try? await current.get([Waiting].self, "proposals"), current.root == core.root,
+                  waiting != items.count else { return }
+            waiting = items.count
+        }
+    }
     func setBookmark(_ path: String, enabled: Bool) {
         guard ready else { return }
         transition {
@@ -1130,7 +1183,10 @@ private struct VaultSnapshot {
                         search()
                     }
                     if build { try await current.run("index") }
-                    if generation == inventoryRevision { try await refreshBookmarks() }
+                    if generation == inventoryRevision {
+                        try await refreshBookmarks()
+                        countWaiting()
+                    }
                     try Task.checkCancellation()
                     build = false
                     if generation == inventoryRevision { break }
@@ -1378,15 +1434,30 @@ private struct VaultSnapshot {
         reviewLinks(moved.proposals, skipped: moved.skipped)
         return moved.proposals
     }
+    /// The content of an attachment with the version that the core gives to it.
+    private func attachment(_ path: String) async throws -> (bytes: Data, version: String) {
+        let current = core
+        let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": path])
+        guard file.path == path else { throw Failure(tr("File not found.")) }
+        return try await Task.detached(priority: .userInitiated) {
+            let access = current.root.startAccessingSecurityScopedResource()
+            defer { if access { current.root.stopAccessingSecurityScopedResource() } }
+            let bytes = try Data(contentsOf: URL(fileURLWithPath: file.file))
+            return (bytes, SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+        }.value
+    }
     func requestDeletion(_ target: VaultEntry? = nil) {
         let entry = target ?? VaultEntry(path: note.path, kind: .note)
-        guard ready, deletion == nil, entry.kind == .note || entry.kind == .folder else { return }
+        guard ready, deletion == nil, entry.kind != .source else { return }
         let vault = syncID, session = panelSession, generation = document
         transition {
             let entry = entry.kind == .note ? VaultEntry(path: self.settled(entry.path), kind: .note) : entry
             let version: String
-            if entry.kind == .folder { version = "" }
-            else { version = try await self.read(entry.path).version }
+            switch entry.kind {
+            case .folder, .source: version = ""
+            case .attachment: version = try await self.attachment(entry.path).version
+            case .note: version = try await self.read(entry.path).version
+            }
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
             self.deletion = PendingDeletion(entry: entry, version: version, vault: vault,
                                             session: session, document: generation)
@@ -1404,6 +1475,16 @@ private struct VaultSnapshot {
                 self.collapsed.remove(entry.path)
                 self.offerUndo(tr("Deleted {0}.", entry.name)) {
                     try await self.core.run("createFolder", ["path": entry.path])
+                    self.relist(entry.path)
+                }
+            } else if entry.kind == .attachment {
+                let file = try await self.attachment(entry.path)
+                guard file.version == request.version else { throw Failure(tr("The file changed. Try again.")) }
+                try await self.core.run("delete", ["path": entry.path, "version": file.version])
+                self.offerUndo(tr("Deleted {0}.", entry.name)) {
+                    let bytes = file.bytes
+                    let content = await Task.detached { bytes.base64EncodedString() }.value
+                    try await self.core.run("attach", ["path": entry.path, "base64": content])
                     self.relist(entry.path)
                 }
             } else {
@@ -1448,6 +1529,7 @@ private struct VaultSnapshot {
         ahead = ahead.map { $0.moved(using: move) }
         pinned = Set(pinned.map(move))
         for index in closed.indices { closed[index].path = move(closed[index].path) }
+        for index in journals.indices { journals[index].path = move(journals[index].path) }
         collapsed = Set(collapsed.map(move))
         tabs = tabs.map(move)
         var positions: [String: Position] = [:]
@@ -1462,7 +1544,7 @@ private struct VaultSnapshot {
     /// A blank note that is ready to type in, whatever the last note was shown in.
     func startNote() {
         transition(leaving: true) {
-            self.show(self.untitled())
+            self.show(self.newNote())
             await self.beginWriting()
         }
     }
@@ -1477,7 +1559,7 @@ private struct VaultSnapshot {
                     for file in item.files {
                         let data = try await Task.detached { try Data(contentsOf: file).base64EncodedString() }.value
                         let result = try await self.core.get(Attachment.self, "attach",
-                            ["path": tr("Attachments/") + file.lastPathComponent, "base64": data, "number": true])
+                            ["path": self.attachmentPath(file.lastPathComponent), "base64": data, "number": true])
                         parts.append("![[" + result.path + "]]")
                     }
                     let saved = try await self.core.get(Note.self, "saveNew",

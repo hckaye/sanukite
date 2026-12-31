@@ -40,11 +40,15 @@ public sealed partial class Workspace : UserControl
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int SetForegroundWindow(IntPtr hwnd);
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, in int value, int size);
 
     // The size the window opens with and the smallest it can take, in pixels.
     private readonly Windows.Graphics.SizeInt32 opened, smallest;
+    private readonly OverlappedPresenter presenter;
+    private readonly bool maximized;
 
     internal Workspace(Window host, Task<Resume> preparation)
     {
@@ -55,16 +59,27 @@ public sealed partial class Workspace : UserControl
         window.Title = "Sanukite";
         // The presenter is made here. Native AOT hands out the one a new window has as its base
         // type, which carries neither limit, and a test for the overlapped type fails on it.
-        var presenter = OverlappedPresenter.Create();
+        presenter = OverlappedPresenter.Create();
+        Windows.Graphics.RectInt32? kept = prefs.Window is { } last ? new(last.X, last.Y, last.Width, last.Height) : null;
+        maximized = prefs.Window is { Maximized: true };
+        var work = (kept is { } before ? DisplayArea.GetFromRect(before, DisplayAreaFallback.Nearest)
+            : DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary)).WorkArea;
+        // The window takes the scale of its screen, so it goes there before its size counts.
+        if (kept != null) AppWindow.Move(new(work.X, work.Y));
         double scale = Math.Max(1, GetDpiForWindow(WindowNative.GetWindowHandle(window)) / 96d);
-        var work = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         int width = Math.Min((int)(1220 * scale), (int)(work.Width * .96));
         int height = Math.Min((int)(805 * scale), (int)(work.Height * .95));
         presenter.PreferredMinimumWidth = Math.Min(width, (int)(570 * scale));
         presenter.PreferredMinimumHeight = Math.Min(height, (int)(480 * scale));
         AppWindow.SetPresenter(presenter);
-        AppWindow.MoveAndResize(new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height));
-        opened = new(width, height);
+        var place = kept is { } wanted ? OnScreen(wanted, work, (int)(8 * scale))
+            : new(work.X + (work.Width-width)/2, work.Y + (work.Height-height)/2, width, height);
+        AppWindow.MoveAndResize(place);
+        AppWindow.Changed += (_, change) =>
+        {
+            if (change.DidPositionChange || change.DidSizeChange || change.DidPresenterChange) KeepPlace();
+        };
+        opened = new(place.Width, place.Height);
         smallest = new(presenter.PreferredMinimumWidth.Value, presenter.PreferredMinimumHeight.Value);
         Shell.RequestedTheme = prefs.Theme;
         Shell.ActualThemeChanged += (_, _) => ApplyTheme();
@@ -139,6 +154,30 @@ public sealed partial class Workspace : UserControl
         ApplyTheme();
     }
 
+    // The nearest place where the whole window can be seen. The frame around it, which is not drawn,
+    // may stand a little outside, as it does when the window takes half of the screen.
+    private static Windows.Graphics.RectInt32 OnScreen(Windows.Graphics.RectInt32 window, Windows.Graphics.RectInt32 work, int frame)
+    {
+        int width = Math.Min(window.Width, work.Width + 2 * frame), height = Math.Min(window.Height, work.Height + frame);
+        return new(Math.Clamp(window.X, work.X - frame, work.X + work.Width + frame - width),
+            Math.Clamp(window.Y, work.Y, work.Y + work.Height + frame - height), width, height);
+    }
+
+    private void KeepPlace()
+    {
+        if (closed || presenter.State == OverlappedPresenterState.Minimized) return;
+        var (at, size) = (AppWindow.Position, AppWindow.Size);
+        if (presenter.State == OverlappedPresenterState.Maximized)
+            prefs.Window = (prefs.Window ?? new(at.X, at.Y, opened.Width, opened.Height, true)) with { Maximized = true };
+        else prefs.Window = new(at.X, at.Y, size.Width, size.Height, false);
+    }
+
+    internal void ShowWindow()
+    {
+        if (maximized) presenter.Maximize();
+        window.Activate();
+    }
+
     private void ApplyTheme()
     {
         // Retain the system frame, Snap Layouts and title bar accessibility.
@@ -146,6 +185,20 @@ public sealed partial class Workspace : UserControl
         int dark = Shell.ActualTheme == ElementTheme.Dark ? 1 : 0;
         _ = DwmSetWindowAttribute(WindowNative.GetWindowHandle(window), 20, in dark, sizeof(int));
         if (ready && panelsReady) { UpdateTitle(); ShowState(); Schedule(syntax, 1); }
+    }
+
+    private Microsoft.UI.System.ThemeSettings? contrast;
+    // Someone turns the high contrast of Windows on or off. Colours that code gave are given again.
+    private void ConfigureContrast()
+    {
+        contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
+        contrast.Changed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closed) return;
+            tabState = default;
+            previewState = default;
+            ApplyTheme();
+        });
     }
 
     private Brush Themed(string key) => Toned(key, Shell.ActualTheme == ElementTheme.Light ? "Light" : "Default");
@@ -176,6 +229,8 @@ public sealed partial class Workspace : UserControl
         var left = !focused && (width >= 780 ? prefs.Left : showNarrowRail);
         var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
         if (left && right && width < 870) left = false;
+        bool leaves = Rail is { Visibility: Visibility.Visible } && !left && HasFocus(Rail) ||
+            Inspector is { Visibility: Visibility.Visible } && !right && HasFocus(Inspector);
         if (Rail != null) Rail.Visibility = Visible(left);
         if (Inspector != null && Inspector.Visibility != Visible(right))
         {
@@ -183,6 +238,7 @@ public sealed partial class Workspace : UserControl
             if (right && Mentions.IsExpanded) Guard(() => LoadMentions());
             else if (!right) mentionToken?.Cancel();
         }
+        if (leaves) FocusEditor();
         LeftDivider.Visibility = Visible(left);
         RightDivider.Visibility = Visible(right);
         var space = width - MinimumPageWidth;
@@ -279,6 +335,7 @@ public sealed partial class Workspace : UserControl
     {
         if (closed || composing || sourceComposing || navigating || closing || dialogOpen) return;
         navigating = true;
+        var (shown, dialogs) = (current, asked);
         try
         {
             Editor.IsReadOnly = true;
@@ -292,7 +349,11 @@ public sealed partial class Workspace : UserControl
             // The note is still open, and so is its text that is only a draft.
             if (blockedReason != null) dirty = true;
             Editor.IsReadOnly = false;
-            if (focusEditor && !inTree && current != null) FocusEditor();
+            if (focusEditor && !inTree && current != null)
+            {
+                if (dialogs != asked && current == shown) ReturnFocus();
+                else FocusEditor();
+            }
         }
     }
 
@@ -336,6 +397,7 @@ public sealed partial class Workspace : UserControl
         back.Clear();
         forward.Clear();
         recentlyClosed.Clear();
+        pasts.Clear();
         searchToken?.Cancel();
         returningTo = null;
         displayedQuery = "";
@@ -407,6 +469,8 @@ public sealed partial class Workspace : UserControl
         ConfigureExplorer();
         ConfigureTextSize();
         ConfigureTabs();
+        ConfigureContrast();
+        ConfigureFocus();
         ConfigureShortcuts();
         if (prefs.KeyBindings.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;
@@ -414,6 +478,29 @@ public sealed partial class Workspace : UserControl
         UpdateTitle();
         Schedule(syntax, 5);
         Guard(UpdateBacklinks);
+        Running.First?.Listen(folder => DispatcherQueue.TryEnqueue(() => StartedAgain(folder)));
+    }
+
+    private string? startedWith;
+    // The app was started once more. It has one window, so that one comes to the front.
+    private void StartedAgain(string folder)
+    {
+        if (closed) return;
+        if (presenter.State == OverlappedPresenterState.Minimized) presenter.Restore();
+        window.Activate();
+        _ = SetForegroundWindow(WindowNative.GetWindowHandle(window));
+        static string Plain(string path) => Path.TrimEndingDirectorySeparator(path);
+        if (folder.Length == 0 || Plain(folder).Equals(Plain(vault.Root), StringComparison.OrdinalIgnoreCase)) return;
+        bool waiting = startedWith != null;
+        startedWith = folder;
+        if (!waiting) Guard(async () =>
+        {
+            // An open dialog and the work in progress go first.
+            while (!closed && (!ready || composing || sourceComposing || navigating || closing || dialogOpen || syncing || savingSettings))
+                await Task.Delay(100);
+            (string next, startedWith) = (startedWith!, null);
+            await Navigate(() => Switch(next));
+        });
     }
 
     // A new note has a provisional path until its first line names it. Its draft is found by this path.
@@ -504,8 +591,8 @@ public sealed partial class Workspace : UserControl
         HideFind();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
-        var previous = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } && current.Path == note.Path
-            ? current : null;
+        var settled = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } ? current : null;
+        var previous = settled?.Path == note.Path ? settled : null;
         current = note;
         dirty = false;
         editSnapshot = null;
@@ -518,12 +605,19 @@ public sealed partial class Workspace : UserControl
             Editor.IsReadOnly = false;
             var doc = Editor.TextDocument;
             bool same = previous != null && previous.Text == note.Text;
-            if (!same && !ReferenceEquals(note, preloaded))
+            if (settled != null && previous == null) KeepPast(settled);
+            // The steps of Undo come back with a tab that was open before.
+            bool returned = previous == null && ReturnPast(note);
+            if (!same && !returned && !ReferenceEquals(note, preloaded))
             {
                 if (previous == null || !TryUpdateDocument(previous.Text, note.Text)) SetDocument(note.Text);
             }
             preloaded = null;
-            if (!same) doc.ClearUndoRedoHistory();
+            if (!same && !returned)
+            {
+                SpaceLines();
+                doc.ClearUndoRedoHistory();
+            }
             pos ??= session.Positions.GetValueOrDefault(note.Path, new(0, 0));
             int cursor = Math.Clamp(pos.Caret, 0, note.Text.Length);
             doc.Selection.SetRange(cursor, cursor);

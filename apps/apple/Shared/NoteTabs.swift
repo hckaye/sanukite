@@ -50,6 +50,25 @@ extension Desk {
             self.show(next, at: self.tabPositions[path])
         }
     }
+    /// The notes that were on the screen last, without the open one.
+    var recent: [String] {
+        let visited = stack.reversed().filter { !$0.blank }.map { $0.position.path }
+        let paths = visited + Array(tabs.reversed()) + closed.reversed().map { $0.path }
+        var seen: Set<String> = [note.path], found: [String] = []
+        for path in paths where found.count < 8 && seen.insert(path).inserted && tree.contains(path) { found.append(path) }
+        return found
+    }
+    /// The path for a typed name that no note has yet, or nil where it cannot be the name of one.
+    func creatable(_ typed: String) -> String? {
+        let signs = CharacterSet(charactersIn: "\"#|[]:*?<>()\\").union(.newlines)
+        guard typed.rangeOfCharacter(from: signs) == nil, !typed.hasPrefix("-") else { return nil }
+        let parts = typed.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }) else { return nil }
+        let file = typed.lowercased().hasSuffix(".md") ? typed : typed + ".md", name = String(file.dropLast(3))
+        guard !name.isEmpty, !tree.hasNote(named: name) else { return nil }
+        let folder = newNotesBeside && parts.count == 1 ? (note.path as NSString).deletingLastPathComponent : ""
+        return folder.isEmpty ? file : folder + "/" + file
+    }
     func reopenTab() {
         guard panel == nil, !busy else { return }
         while let last = closed.popLast() {
@@ -64,10 +83,10 @@ extension Desk {
 struct NoteTabs: View {
     @ObservedObject var desk: Desk
     #if os(macOS)
-    private let height: CGFloat = 38, target: CGFloat = 28
+    private let height: CGFloat = 38, widest: CGFloat = 165
     #else
     @ScaledMetric private var height: CGFloat = 44
-    private let target: CGFloat = 40
+    @ScaledMetric private var widest: CGFloat = 165
     #endif
     var body: some View {
         ScrollViewReader { proxy in
@@ -94,16 +113,16 @@ struct NoteTabs: View {
                 if !selected { desk.go(path) }
             } label: {
                 HStack(spacing: 5) {
-                    if pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true) }
-                    Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 165)
+                    if pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.muted).accessibilityHidden(true) }
+                    Text(title).lineLimit(1).truncationMode(.middle).frame(maxWidth: widest)
                 }
-                .frame(maxHeight: .infinity).contentShape(Rectangle())
+                .frame(minWidth: Look.target, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .accessibilityLabel(pinned ? tr("{0}, pinned", title) : title)
             .accessibilityAddTraits(selected ? .isSelected : [])
             if !pinned {
                 Button { desk.closeTab(path) } label: {
-                    Image(systemName: "xmark").font(.caption).frame(minWidth: target, maxHeight: .infinity).contentShape(Rectangle())
+                    Image(systemName: "xmark").font(.caption).frame(minWidth: Look.target, maxHeight: .infinity).contentShape(Rectangle())
                 }.accessibilityLabel(tr("Close {0}", title))
             }
         }
@@ -111,8 +130,8 @@ struct NoteTabs: View {
         .padding(.leading, 10)
         .padding(.trailing, pinned ? 10 : 0)
         .buttonStyle(.plain)
-        .background(selected ? Color.accentColor.opacity(0.12) : Color.clear)
-        .overlay(alignment: .bottom) { if selected { Color.accentColor.frame(height: 2) } }
+        .background(selected ? Color.jade.opacity(0.12) : Color.clear)
+        .overlay(alignment: .bottom) { if selected { Color.jade.frame(height: 2) } }
         .help(path)
         .contextMenu {
             Button(tr("Close Tab")) { desk.closeTab(path) }
@@ -126,9 +145,7 @@ struct NoteTabs: View {
                 Divider()
                 Button(tr("Rename…")) { desk.fileAction = .rename(VaultEntry(path: path, kind: .note)) }
             }
-            #if os(macOS)
-            if selected { Button(tr("Split View")) { desk.togglePreview() } }
-            #endif
+            if selected && desk.wide { Button(tr("Split View")) { desk.togglePreview() } }
         }
     }
 }
@@ -141,7 +158,7 @@ private struct TabDrag: ViewModifier {
     func body(content: Content) -> some View {
         if VaultDrag.available && desk.tabs.contains(path) {
             content
-                .overlay(alignment: .leading) { if targeted { Color.accentColor.frame(width: 3) } }
+                .overlay(alignment: .leading) { if targeted { Color.jade.frame(width: 3) } }
                 .draggable(VaultDrag(session: desk.syncID, path: path))
                 .dropDestination(for: VaultDrag.self) { items, _ in
                     guard let item = items.first, items.count == 1, item.session == desk.syncID else { return false }

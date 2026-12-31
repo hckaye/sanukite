@@ -8,28 +8,39 @@ private final class NoteTextView: UITextView {
     weak var desk: Desk?
     /// Makes the text larger or smaller by steps, or gives it the default size for 0.
     var resize: ((Int) -> Void)?
-    private lazy var sizeKeys: [UIKeyCommand] = [
-        own("+", .command, tr("Larger Text"), #selector(changeSize(_:)), 1),
-        own("-", .command, tr("Smaller Text"), #selector(changeSize(_:)), -1),
-        own("0", .command, tr("Default Text Size"), #selector(changeSize(_:)), 0),
-    ]
-    private lazy var styleKeys: [UIKeyCommand] = NoteStyle.allCases.compactMap { style -> UIKeyCommand? in
-        guard let key = style.key else { return nil }
-        var flags: UIKeyModifierFlags = .command
-        if key.more.contains(.shift) { flags.insert(.shift) }
-        if key.more.contains(.option) { flags.insert(.alternate) }
-        return own(String(key.input), flags, tr(style.name), #selector(applyFormat(_:)), style.rawValue)
-    } + [own("\t", .shift, tr("Outdent"), #selector(applyFormat(_:)), "outdent"),
-         own("\r", .command, tr("Toggle Task or Follow Link"), #selector(followOrTick), "")]
+    /// The widest line, or nil where the lines are as wide as the view. The column stands in its middle.
+    var column: CGFloat? { didSet { if column != oldValue { setNeedsLayout() } } }
+    override func layoutSubviews() {
+        let side = max(18, column.map { ((bounds.width - $0) / 2).rounded(.down) } ?? 18)
+        if textContainerInset.left != side { textContainerInset = UIEdgeInsets(top: 20, left: side, bottom: 80, right: side) }
+        super.layoutSubviews()
+    }
 
-    private func own(_ input: String, _ flags: UIKeyModifierFlags, _ title: String, _ action: Selector, _ value: Any) -> UIKeyCommand {
-        let command = UIKeyCommand(title: title, action: action, input: input, modifierFlags: flags, propertyList: value)
+    /// The keys that this view takes itself, as the person has set them.
+    private var ownKeys: [UIKeyCommand] = []
+    func setKeys(_ preferences: EditorPreferences) {
+        let sizes: [(AppCommand, Int)] = [(.larger, 1), (.smaller, -1), (.usualSize, 0)]
+        ownKeys = sizes.compactMap { command, steps in
+            own(preferences.chord(for: command.rawValue), command.rawValue, #selector(changeSize(_:)), steps)
+        }
+        guard desk != nil else { return }
+        ownKeys += NoteStyle.allCases.compactMap { style in
+            own(preferences.chord(for: style.name), style.name, #selector(applyFormat(_:)), style.rawValue)
+        }
+        ownKeys += [own(KeyChord("\t", .shift), "Outdent", #selector(applyFormat(_:)), "outdent"),
+                    own(preferences.chord(for: AppCommand.toggle.rawValue), AppCommand.toggle.rawValue, #selector(followOrTick), "")]
+            .compactMap { $0 }
+    }
+
+    private func own(_ chord: KeyChord, _ name: String, _ action: Selector, _ value: Any) -> UIKeyCommand? {
+        guard let input = chord.input else { return nil }
+        let command = UIKeyCommand(title: tr(name), action: action, input: input, modifierFlags: chord.flags, propertyList: value)
         command.wantsPriorityOverSystemBehavior = true
         return command
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        let own = (super.keyCommands ?? []) + sizeKeys + (desk == nil ? [] : styleKeys)
+        let own = (super.keyCommands ?? []) + ownKeys
         guard let desk, markedTextRange == nil, desk.canChoose(at: selectedRange) else { return own }
         let keys = [(UIKeyCommand.inputDownArrow, #selector(chooseNext)), (UIKeyCommand.inputUpArrow, #selector(choosePrevious)),
                     ("\r", #selector(acceptChosen)), (UIKeyCommand.inputEscape, #selector(closeCandidates))]
@@ -71,11 +82,12 @@ struct Editor: UIViewRepresentable {
     @ObservedObject var desk: Desk
     @EnvironmentObject private var preferences: EditorPreferences
     @Environment(\.dynamicTypeSize) private var dynamicType
+    var preview = false
     var reading: EmbeddedReading? = nil
-    func makeCoordinator() -> Coordinator { Coordinator(desk) }
+    func makeCoordinator() -> Coordinator { Coordinator(desk, preview: preview) }
     func makeUIView(context: Context) -> UITextView {
         let editor = NoteTextView(usingTextLayoutManager: true)
-        if reading == nil { editor.desk = desk }
+        if !preview && reading == nil { editor.desk = desk }
         editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
         editor.addGestureRecognizer(UIPinchGestureRecognizer(target: editor, action: #selector(NoteTextView.pinched(_:))))
         editor.delegate = context.coordinator
@@ -93,11 +105,13 @@ struct Editor: UIViewRepresentable {
         // A format takes exactly its marks away, not a space beside them.
         editor.smartInsertDeleteType = .no
         editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 80, right: 18)
-        desk.editor?.capture()
+        if !preview { desk.editor?.capture() }
         context.coordinator.view = editor
         (editor.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = context.coordinator.glyphs
         editor.textLayoutManager?.delegate = context.coordinator.glyphs
-        if reading != nil {
+        if preview {
+            editor.isEditable = false
+        } else if reading != nil {
             editor.isEditable = false
             desk.reader = context.coordinator
         } else {
@@ -115,10 +129,15 @@ struct Editor: UIViewRepresentable {
     func updateUIView(_ editor: UITextView, context: Context) {
         let coordinator = context.coordinator
         guard editor.markedTextRange == nil else { return }
-        editor.accessibilityLabel = tr("Note Body")
+        editor.accessibilityLabel = preview ? tr("Preview") : tr("Note Body")
         coordinator.applying = true
         defer { coordinator.applying = false }
         let updated = coordinator.reading?.id != reading?.id
+        let arranged = coordinator.arrange(editor, preferences) || coordinator.dynamicType != dynamicType
+        if preview {
+            if !desk.composing, !desk.needsSnapshot { showPreview(editor, coordinator, again: updated || arranged) }
+            return
+        }
         coordinator.reading = reading
         let covered = reading == nil && desk.mode == .read && desk.reading != nil
         let uncovered = coordinator.covered && !covered
@@ -131,7 +150,8 @@ struct Editor: UIViewRepresentable {
                 editor.text = reading?.text ?? desk.source
                 if reading == nil {
                     editor.undoManager?.removeAllActions()
-                    coordinator.buffer.reset(length: editor.textStorage.length)
+                    coordinator.buffer.load(length: editor.textStorage.length)
+                    coordinator.offer(desk.journal.steps)
                 }
             }
             let selected = reading?.displayRange(desk.selection) ?? desk.selection
@@ -144,8 +164,8 @@ struct Editor: UIViewRepresentable {
         }
         let editable = reading == nil && desk.editable
         if editor.isEditable != editable { editor.isEditable = editable }
-        if fresh || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint ||
-            coordinator.typography != preferences.typography || coordinator.dynamicType != dynamicType {
+        if fresh || arranged || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint ||
+            coordinator.typography != preferences.typography {
             coordinator.typography = preferences.typography
             coordinator.dynamicType = dynamicType
             coordinator.mode = desk.mode
@@ -153,8 +173,28 @@ struct Editor: UIViewRepresentable {
             coordinator.decorate()
         }
     }
-    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIDropInteractionDelegate, EditorLink {
+    /// The reading view beside the text. It follows each pause in the typing.
+    private func showPreview(_ editor: UITextView, _ coordinator: Coordinator, again: Bool) {
+        guard again || coordinator.document != desk.document || coordinator.lastPaint != desk.paint
+                || coordinator.typography != preferences.typography else { return }
+        let switched = coordinator.loaded != desk.textGeneration
+        coordinator.reading = reading
+        coordinator.document = desk.document
+        coordinator.loaded = desk.textGeneration
+        coordinator.lastPaint = desk.paint
+        coordinator.typography = preferences.typography
+        coordinator.dynamicType = dynamicType
+        coordinator.mode = .read
+        let place = switched ? CGPoint(x: 0, y: desk.scroll) : editor.contentOffset
+        let content = reading?.text ?? desk.source
+        if switched || editor.text != content { editor.text = content }
+        coordinator.decorate()
+        editor.setContentOffset(place, animated: false)
+    }
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIDropInteractionDelegate,
+                                        EditorLink, JournalView {
         let desk: Desk
+        let preview: Bool
         weak var view: UITextView?
         var document = -1
         var loaded = -1
@@ -169,7 +209,27 @@ struct Editor: UIViewRepresentable {
         let glyphs = GlyphParagraphs()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
-        init(_ desk: Desk) { self.desk = desk }
+        private var spelling: Bool?
+        private var keys: [String: KeyChord]?
+        init(_ desk: Desk, preview: Bool) { self.desk = desk; self.preview = preview }
+        /// Follows the settings of the page and the keys. Whether its lines have another width now.
+        func arrange(_ view: UITextView, _ preferences: EditorPreferences) -> Bool {
+            if spelling != preferences.writing.spelling {
+                spelling = preferences.writing.spelling
+                view.spellCheckingType = preferences.writing.spelling ? .default : .no
+                if view.isFirstResponder { view.reloadInputViews() }
+            }
+            guard let view = view as? NoteTextView else { return false }
+            if keys != preferences.keys {
+                keys = preferences.keys
+                view.setKeys(preferences)
+            }
+            let column = preferences.column
+            guard view.column != column else { return false }
+            view.column = column
+            view.layoutIfNeeded()
+            return true
+        }
         func textViewDidBeginEditing(_ editor: UITextView) {
             if desk.editor === self { desk.editorFocused = true }
         }
@@ -181,7 +241,7 @@ struct Editor: UIViewRepresentable {
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let view else { return false }
-            return desk.mode != .source && view.markedTextRange == nil && view.selectedRange.length == 0 &&
+            return (preview || desk.mode != .source) && view.markedTextRange == nil && view.selectedRange.length == 0 &&
                 desk.annotationsReady && !desk.busy
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -193,12 +253,12 @@ struct Editor: UIViewRepresentable {
             guard let character = view.characterRange(at: point), view.firstRect(for: character).contains(point) else { return }
             let index = view.offset(from: view.beginningOfDocument, to: character.start)
             let parsed = reading?.markdown ?? desk.structure
-            guard desk.mode != .source else { return }
+            guard preview || desk.mode != .source else { return }
             if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
                 desk.resolve(link.target)
             } else if let link = parsed.webLink(at: index) {
                 desk.open(link)
-            } else if desk.mode == .read, let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
+            } else if preview || desk.mode == .read, let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
                 desk.searchTag(tag)
             } else if parsed.taskAt(index, in: view.textStorage.mutableString) != nil {
                 _ = desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
@@ -256,9 +316,11 @@ struct Editor: UIViewRepresentable {
             desk.caretMoved()
         }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard !applying, desk.editor === self else { return }
-            desk.scroll = scrollView.contentOffset.y
-            desk.locateMatching()
+            guard !applying, preview || desk.editor === self else { return }
+            if !preview {
+                desk.scroll = scrollView.contentOffset.y
+                desk.locateMatching()
+            }
             guard let view, view.textStorage.length > Markdown.windowThreshold, scrollTask == nil else { return }
             scrollTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(45))
@@ -315,6 +377,24 @@ struct Editor: UIViewRepresentable {
             if applied || !view.textStorage.string.utf8.elementsEqual(desk.source.utf8) { desk.changed() }
             capture()
             return applied
+        }
+        var undoing: UndoManager? { view?.undoManager }
+        func takeBack(_ step: TextJournal.Step) -> Bool {
+            guard let view, document == desk.document, desk.ready, !desk.busy, view.markedTextRange == nil else { return false }
+            applying = true
+            view.inputDelegate?.textWillChange(view)
+            let caret = view.textStorage.reverse(step, attributes: view.typingAttributes)
+            view.inputDelegate?.textDidChange(view)
+            if let caret {
+                view.selectedRange = caret
+                view.scrollRangeToVisible(caret)
+            }
+            applying = false
+            guard let caret else { return false }
+            desk.selection = caret
+            desk.changed()
+            buffer.capture(desk, in: view.textStorage, marked: false)
+            return true
         }
         func undo() {
             guard desk.editable, let view, view.markedTextRange == nil else { return }

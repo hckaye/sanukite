@@ -87,42 +87,39 @@ enum NoteStyle: String, CaseIterable, Identifiable {
         case .weblink: return "Web Link"
         }
     }
-    /// The key without its modifiers, which always include Command.
-    var key: (input: Character, more: EventModifiers)? {
+    /// The key that the app begins with.
+    var usual: KeyChord {
         switch self {
-        case .bold: return ("b", [])
-        case .italic: return ("i", [])
-        case .strike: return ("x", .shift)
+        case .bold: return KeyChord("b", .command)
+        case .italic: return KeyChord("i", .command)
+        case .strike: return KeyChord("x", [.command, .shift])
         #if os(macOS)
-        case .code: return ("e", [])
+        case .code: return KeyChord("e", .command)
         #else
-        case .code: return ("c", .shift)
+        case .code: return KeyChord("c", [.command, .shift])
         #endif
-        case .heading1: return ("1", .option)
-        case .heading2: return ("2", .option)
-        case .heading3: return ("3", .option)
-        case .text: return ("0", .option)
-        case .numbers: return ("7", .shift)
-        case .bullets: return ("8", .shift)
-        case .tasks: return ("9", .shift)
-        case .weblink: return ("k", .shift)
-        case .quote, .codeblock, .table, .rule: return nil
+        case .heading1: return KeyChord("1", [.command, .option])
+        case .heading2: return KeyChord("2", [.command, .option])
+        case .heading3: return KeyChord("3", [.command, .option])
+        case .text: return KeyChord("0", [.command, .option])
+        case .numbers: return KeyChord("7", [.command, .shift])
+        case .bullets: return KeyChord("8", [.command, .shift])
+        case .tasks: return KeyChord("9", [.command, .shift])
+        case .weblink: return KeyChord("k", [.command, .shift])
+        case .quote, .codeblock, .table, .rule: return KeyChord.none
         }
-    }
-    var shortcut: KeyboardShortcut? {
-        key.map { KeyboardShortcut(KeyEquivalent($0.input), modifiers: $0.more.union(.command)) }
     }
 }
 
 /// The formats as items of a menu. The keys belong to the menu bar of a Mac. On iPad the editor has them itself.
 struct FormatItems: View {
     let desk: Desk?
-    var keys = false
+    var keys: [String: KeyChord] = [:]
     var body: some View {
         ForEach(NoteStyle.groups, id: \.self) { group in
             ForEach(group) { style in
                 Button(tr(style.name)) { desk?.format(style.rawValue) }
-                    .keyboardShortcut(keys ? style.shortcut : nil)
+                    .keyboardShortcut(keys[style.name]?.shortcut)
             }
             if group != NoteStyle.groups.last { Divider() }
         }
@@ -141,8 +138,9 @@ extension Desk {
     /// key keeps its own meaning.
     func format(_ action: String, at place: NSRange, in text: NSString) -> Bool {
         guard editable, !composing, let editor, let found = NoteLines.at(place, in: text),
-              action != "enter" || (place.length == 0 && found.lines.mayContinue),
-              let answer = try? core.decoded(NoteLines?.self, "edit", ["action": action, "lines": found.lines.fields]),
+              action != "enter" || (place.length == 0 && found.lines.mayContinue && writing.continuesLists),
+              let answer = try? core.decoded(NoteLines?.self, "edit",
+                  ["action": action, "lines": found.lines.fields, "tab": writing.indent]),
               let edit = NoteEdit.change(found.lines, to: answer, at: found.place.location) else { return false }
         return editor.replace(edit)
     }

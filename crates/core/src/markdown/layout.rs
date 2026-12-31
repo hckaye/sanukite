@@ -50,6 +50,7 @@ pub(super) struct Layout<'a> {
     // Tags like `<b>` that wait for their end: the name, the look and where the tag stands.
     html: Vec<(&'static str, &'static str, Range<usize>)>,
     folds: Vec<super::Fold>,
+    entities: Vec<super::Entity>,
 }
 
 impl<'a> Layout<'a> {
@@ -74,6 +75,7 @@ impl<'a> Layout<'a> {
             prose: 0,
             html: vec![],
             folds: vec![],
+            entities: vec![],
         }
     }
 
@@ -290,6 +292,8 @@ impl<'a> Layout<'a> {
             Tag::CodeBlock(kind) => {
                 self.span("block", range.start, self.trimmed_end(range));
                 if let CodeBlockKind::Fenced(info) = kind {
+                    // The spaces in front of the first fence go with it.
+                    self.indentation(range.start);
                     self.fences(range);
                     self.code = Some(Block::new(info));
                 }
@@ -615,6 +619,15 @@ impl<'a> Layout<'a> {
                     self.hide(start - 1, start);
                 }
                 self.prose = range.end;
+                let raw = &self.text[range.clone()];
+                if prose && !table && raw.starts_with('&') && raw.ends_with(';') && **value != *raw
+                {
+                    self.entities.push(super::Entity {
+                        start: range.start,
+                        end: range.end,
+                        text: value.to_string(),
+                    });
+                }
                 if prose && matches!(event, Event::Text(_)) && value.contains("==") {
                     self.marks(range, value, table);
                 } else if table {
@@ -739,6 +752,7 @@ impl<'a> Layout<'a> {
         doc.tables = self.tables;
         doc.math = self.math;
         doc.folds = self.folds;
+        doc.entities = self.entities;
         super::comments::apart(self.text, doc);
     }
 }

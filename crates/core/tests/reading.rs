@@ -323,6 +323,22 @@ fn comments_of_html_are_comments_too() {
 }
 
 #[test]
+fn names_of_characters_say_what_they_stand_for() {
+    let text = "a &amp; b &copy;&lt;c&gt; &unknown; `&amp;` &\n\n```\n&amp;\n```\n";
+    let doc = parse(text);
+    let found: Vec<_> = doc["entities"].as_array().unwrap().iter().collect();
+    let shown: Vec<_> = found.iter().map(|e| e["text"].as_str().unwrap()).collect();
+    assert_eq!(shown, ["&", "©", "<", ">"]);
+    assert_eq!(found[1]["start"], 10);
+    assert_eq!(found[1]["end"], 16);
+}
+
+#[test]
+fn code_in_a_list_leaves_no_row_for_its_fence() {
+    assert_eq!(read("- a\n\n  ```sh\n  b\n  ```\n"), "- a\n\n\nb\n\n");
+}
+
+#[test]
 fn escapes_and_tags_are_read_as_what_they_mean() {
     assert_eq!(read(r"\*a\* \\ \[b\] c\d 1\. `\*`"), r"*a* \ [b] c\d 1. \*");
     let text = "<b>太い</b> <U>線</U> H<sub>2</sub>O a < b <i>開き <mark>印</mark>\n";

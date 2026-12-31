@@ -52,6 +52,7 @@ pub(crate) struct Desktop {
     pub back_ticket: Cell<u64>,
     pub mentions: search::Mentions,
     pub stats: gtk::Label,
+    pub count_ticket: Cell<u32>,
     pub export_status: gtk::Box,
     pub exporting: Cell<bool>,
     pub state: gtk::Button,
@@ -607,14 +608,31 @@ pub(crate) fn start(app: &gtk::Application) {
         .top_margin(8)
         .build();
     speak_as(&prompt, t("Message"));
-    composer.append(
-        &gtk::ScrolledWindow::builder()
-            .child(&prompt)
-            .height_request(58)
-            .hexpand(true)
-            .css_classes(["composer"])
-            .build(),
-    );
+    let hint = caption(t("Message"));
+    hint.add_css_class("hint");
+    hint.set_can_target(false);
+    hint.set_halign(gtk::Align::Start);
+    hint.set_valign(gtk::Align::Start);
+    let field = gtk::Overlay::builder()
+        .child(
+            &gtk::ScrolledWindow::builder()
+                .child(&prompt)
+                .height_request(58)
+                .css_classes(["composer"])
+                .build(),
+        )
+        .hexpand(true)
+        .build();
+    field.add_overlay(&hint);
+    // Text that an input method is still composing is not in the buffer yet.
+    let (shown, buffer) = (hint.clone(), prompt.buffer());
+    prompt.connect_preedit_changed(move |_, text| {
+        shown.set_visible(text.is_empty() && buffer.char_count() == 0);
+    });
+    prompt
+        .buffer()
+        .connect_changed(move |text| hint.set_visible(text.char_count() == 0));
+    composer.append(&field);
     let app_request = gtk::ToggleButton::with_label(t("Create app"));
     app_request.set_tooltip_text(Some(t("Review files before saving.")));
     app_request.set_valign(gtk::Align::End);
@@ -685,6 +703,7 @@ pub(crate) fn start(app: &gtk::Application) {
         back_ticket: Default::default(),
         mentions,
         stats,
+        count_ticket: Default::default(),
         export_status,
         exporting: Cell::new(false),
         state,

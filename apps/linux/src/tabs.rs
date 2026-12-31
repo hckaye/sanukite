@@ -11,6 +11,24 @@ impl Ui {
         config.tabs.sort_by_key(|path| !pinned.contains(path));
     }
 
+    /// Scrolls the strip to the open tab once the tabs have their places.
+    pub fn show_active_tab(&self) {
+        let strip = self.strip.clone();
+        self.tabs.add_tick_callback(move |tabs, _| {
+            let mut child = tabs.first_child();
+            while let Some(tab) = child {
+                if tab.has_css_class("active")
+                    && let Some(area) = tab.compute_bounds(tabs)
+                {
+                    let (from, to) = (f64::from(area.x()), f64::from(area.x() + area.width()));
+                    strip.hadjustment().clamp_page(from, to);
+                }
+                child = tab.next_sibling();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
     pub fn pin_tab(&self, path: &str) -> Result<()> {
         {
             let mut config = self.config.borrow_mut();
@@ -180,5 +198,10 @@ impl Ui {
             ui.focus_document();
         });
         self.tabs.add_controller(drag);
+        // A window that gets narrower keeps the open tab in sight.
+        let ui = self.clone();
+        self.strip
+            .hadjustment()
+            .connect_page_size_notify(move |_| ui.show_active_tab());
     }
 }

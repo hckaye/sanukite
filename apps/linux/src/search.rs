@@ -323,10 +323,16 @@ impl Ui {
         }
     }
     pub fn select_path(&self, path: &str) {
-        if let Some(i) = self.paths.borrow().iter().position(|p| p == path)
-            && let Some(sel) = self.selection()
-        {
-            sel.set_selected(i as u32);
+        let Some(selection) = self.selection() else {
+            return;
+        };
+        match self.paths.borrow().iter().position(|p| p == path) {
+            Some(i) => selection.set_selected(i as u32),
+            // A note without a name, or one in a closed folder, has no row to mark.
+            None if self.query.text().trim().is_empty() => {
+                selection.set_selected(gtk::INVALID_LIST_POSITION);
+            }
+            None => {}
         }
     }
     fn step_result(&self, direction: i32) {

@@ -22,6 +22,7 @@ mod camera;
 mod canvas;
 mod commands;
 mod connections;
+mod counts;
 mod editor;
 mod explorer;
 mod find;

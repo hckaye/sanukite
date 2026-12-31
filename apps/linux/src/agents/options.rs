@@ -155,7 +155,7 @@ impl Controls {
         status.add_css_class("dim-label");
         let stop = button(t("Stop"), t("Stop generation"));
         stop.set_sensitive(false);
-        let reset = button(t("New"), t("New conversation"));
+        let reset = button(t("New chat"), t("New chat"));
         let review = button(t("Suggested changes"), t("Suggested changes"));
         header.append(&provider);
         header.append(&connection);

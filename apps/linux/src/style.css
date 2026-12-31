@@ -110,6 +110,7 @@ stacksidebar row { border-radius:6px; padding:8px 12px; min-height:0; }
 .chat { padding:10px 17px; background:@panel; border-top:1px solid @rule; }
 .chat textview, .chat textview > text { background:transparent; }
 .chat scrolledwindow.composer { background:@canvas; border:1px solid @field; border-radius:6px; }
+.chat .hint { color:@muted; margin:9px 0 0 11px; }
 .notice { padding:4px 8px 4px 18px; background:@tint; color:@ink; }
 .notice.error { background:@notice; color:@warning; }
 .notice button { color:inherit; }

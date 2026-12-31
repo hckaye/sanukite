@@ -186,9 +186,17 @@ impl Ui {
             arrow.set_content_height(16);
             let label = caption("");
             label.set_max_width_chars(24);
-            label.set_hexpand(true);
+            let found = caption("");
+            found.set_max_width_chars(24);
+            found.set_wrap(true);
+            found.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            found.set_lines(2);
+            let lines = gtk::Box::new(Vertical, 1);
+            lines.set_hexpand(true);
+            lines.append(&label);
+            lines.append(&found);
             row.append(&arrow);
-            row.append(&label);
+            row.append(&lines);
             item.downcast_ref::<gtk::ListItem>()
                 .unwrap()
                 .set_child(Some(&row));
@@ -201,7 +209,9 @@ impl Ui {
                 .first_child()
                 .and_downcast::<gtk::DrawingArea>()
                 .unwrap();
-            let label = row.last_child().and_downcast::<gtk::Label>().unwrap();
+            let lines = row.last_child().unwrap();
+            let label = lines.first_child().and_downcast::<gtk::Label>().unwrap();
+            let around = lines.last_child().and_downcast::<gtk::Label>().unwrap();
             let value = item
                 .item()
                 .and_downcast::<gtk::StringObject>()
@@ -223,24 +233,23 @@ impl Ui {
             arrow.set_visible(tree);
             arrow.set_opacity(if folder { 1.0 } else { 0.6 });
             // A long name ends in an ellipsis here and is whole in the tooltip.
-            // A result has its note on the first line and the text around the match on the second.
-            label.set_lines(if tree { 1 } else { 2 });
+            // A result has its note on the first line and the text around the match below it.
+            around.set_visible(!tree);
             let margin = if tree { 3 } else { 7 };
             row.set_margin_top(margin);
             row.set_margin_bottom(margin);
             if tree {
                 label.set_text(&value);
             } else {
-                // The name of the note, its folder, and below them the text around the match.
                 let (_, found) = value.split_once('\n').unwrap_or((&value, ""));
                 let (folder, name) = split(path);
                 let part = |text: &str| glib::markup_escape_text(text);
                 label.set_markup(&format!(
-                    "<b>{}</b>  <span size=\"small\">{}</span>\n{}",
+                    "<b>{}</b>  <span size=\"small\">{}</span>",
                     part(note_title(name)),
-                    part(folder),
-                    part(found)
+                    part(folder)
                 ));
+                around.set_text(found);
             }
             row.set_tooltip_text(Some(path));
             if folder {

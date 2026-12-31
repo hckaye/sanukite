@@ -158,15 +158,22 @@ impl Ui {
             });
         }
 
+        let answers: Vec<_> = [gtk::ResponseType::No, gtk::ResponseType::Accept]
+            .into_iter()
+            .filter_map(|answer| dialog.widget_for_response(answer))
+            .collect();
         let before: Rc<RefCell<Option<Value>>> = Default::default();
         let more: Rc<dyn Fn()> = {
             let (ui, path) = (self.clone(), page.path.clone());
             let (add, before, older) = (add.clone(), before.clone(), older.clone());
             let (list, entries, pane) = (list.clone(), entries.clone(), pane.clone());
+            let (side, shown) = (side.clone(), dialog.downgrade());
             Rc::new(move || {
                 let path = path.clone();
                 let (add, before, older) = (add.clone(), before.clone(), older.clone());
                 let (list, entries, pane) = (list.clone(), entries.clone(), pane.clone());
+                let (side, answers) = (side.clone(), answers.clone());
+                let shown = shown.clone();
                 older.set_sensitive(false);
                 ui.spawn(move |ui| async move {
                     let last = before.borrow().clone();
@@ -188,9 +195,21 @@ impl Ui {
                             row.grab_focus();
                         } else if entries.borrow().is_empty() {
                             clear(&pane);
-                            pane.append(&commands::message(t(
+                            pane.append(&commands::nothing(t(
                                 "No earlier versions yet. They are kept as you write.",
                             )));
+                            if !synced {
+                                side.set_visible(false);
+                                if let Some(dialog) = shown.upgrade() {
+                                    dialog.set_default_size(520, 230);
+                                    let close =
+                                        dialog.widget_for_response(gtk::ResponseType::Cancel);
+                                    gtk::prelude::GtkWindowExt::set_focus(&dialog, close.as_ref());
+                                }
+                            }
+                            for button in &answers {
+                                button.set_visible(false);
+                            }
                         }
                     }
                     Ok(())

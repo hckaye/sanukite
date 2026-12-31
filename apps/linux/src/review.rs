@@ -368,10 +368,20 @@ impl Ui {
             mark(&open, &row.inspect);
             preview.show(self, row.item.clone(), history);
         } else {
-            list.append(&message(if history {
-                t("Nothing to undo.")
+            // There is nothing to compare, choose or approve.
+            for part in [panels.upcast_ref::<gtk::Widget>(), total.upcast_ref()] {
+                part.set_visible(false);
+            }
+            for answer in [gtk::ResponseType::Accept, gtk::ResponseType::No] {
+                if let Some(button) = dialog.widget_for_response(answer) {
+                    button.set_visible(false);
+                }
+            }
+            dialog.set_default_size(520, 230);
+            area.append(&crate::commands::nothing(if history {
+                t("Nothing to undo. Changes that you approve appear here.")
             } else {
-                t("No pending changes.")
+                t("No suggested changes. They wait here for your approval.")
             }));
         }
         // GTK 4.14 starts a dialog on its first text and GTK 4.8 on its first button. The

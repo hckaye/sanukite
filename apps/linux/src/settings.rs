@@ -29,7 +29,7 @@ pub(crate) struct Preferences {
     /// How long nobody types before the note is saved, in milliseconds.
     pub save_delay: u64,
     pub show_count: bool,
-    show_tools: bool,
+    pub show_tools: bool,
     line_numbers: bool,
     wrap: bool,
     readable: bool,
@@ -249,8 +249,9 @@ impl Ui {
         }
         self.edit.set_tab_width(prefs.tab_width.clamp(2, 8));
         self.edit.set_show_line_numbers(prefs.line_numbers);
-        self.tools.set_visible(prefs.show_tools);
+        self.show_tools();
         self.stats.set_visible(prefs.show_count);
+        self.count_soon();
         // Without the count, the state of the note still stands at the other edge.
         self.state.set_hexpand(!prefs.show_count);
         self.edit.set_wrap_mode(if prefs.wrap {

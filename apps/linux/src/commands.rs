@@ -522,6 +522,7 @@ impl Ui {
         dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         let body = dialog.content_area();
         let query = named(gtk::SearchEntry::new(), &tr!("Search {0}", title));
+        query.set_placeholder_text(Some(t("Search")));
         body.set_spacing(8);
         body.add_css_class("picker");
         body.append(&query);
@@ -857,7 +858,11 @@ impl Ui {
             "missing" => {
                 let paths: Vec<String> =
                     serde_json::from_value(self.call("missingNotes", json!({})).await?)?;
-                if let Some(i) = self.pick(t("Restore deleted notes"), paths.clone()).await {
+                if paths.is_empty() {
+                    self.inform(t(
+                        "No deleted notes. The notes that you delete can be restored here.",
+                    ));
+                } else if let Some(i) = self.pick(t("Restore deleted notes"), paths.clone()).await {
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
                     let body = gtk::Box::new(Vertical, 10);
@@ -1119,6 +1124,19 @@ pub(crate) fn message(text: &str) -> gtk::Label {
         .selectable(true)
         .max_width_chars(62)
         .build()
+}
+/// What stands in the place of a list that is empty.
+pub(crate) fn nothing(text: &str) -> gtk::Label {
+    // Japanese may break anywhere, so each sentence gets a line.
+    let label = message(&text.replacen('。', "。\n", 1));
+    label.set_selectable(false);
+    label.add_css_class("dim-label");
+    label.set_justify(gtk::Justification::Center);
+    label.set_halign(gtk::Align::Center);
+    label.set_valign(gtk::Align::Center);
+    label.set_vexpand(true);
+    label.set_max_width_chars(48);
+    label
 }
 /// When a version of the history was replaced. Versions of earlier releases have no time.
 pub fn until(version: &Value) -> Option<String> {

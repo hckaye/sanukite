@@ -700,11 +700,13 @@ impl Ui {
         buffer.create_tag(Some("line"), &[("foreground", &clear)]);
         buffer.create_tag(Some("footnote"), &[("rise", &5000i32), ("scale", &0.76f64)]);
         for name in ITEMS {
-            // Margins of nested items add up, and a wrapped line starts below the text.
+            // Margins of nested items add up, and a wrapped line starts below the text. The
+            // first level stands at the edge, as in the editor.
+            let margin = if name == ITEMS[0] { 0 } else { 20i32 };
             buffer.create_tag(
                 Some(name),
                 &[
-                    ("left-margin", &20i32),
+                    ("left-margin", &margin),
                     ("accumulative-margin", &true),
                     ("indent", &-14i32),
                 ],
@@ -1094,6 +1096,12 @@ impl Ui {
             self.edit.grab_focus();
         }
     }
+    /// The buttons that write Markdown stay away while there is nothing to write in.
+    pub fn show_tools(&self) {
+        let wanted = self.preferences.borrow().show_tools;
+        self.tools
+            .set_visible(wanted && self.mode.get() != Mode::Read);
+    }
     pub fn set_mode(&self, mode: Mode) {
         if self.composing.get() {
             return;
@@ -1108,6 +1116,7 @@ impl Ui {
         self.mode_button.set_label(mode.label());
         name_mode(&self.mode_button, mode);
         self.set_editable(!self.busy.get() && mode != Mode::Read);
+        self.show_tools();
         self.source_pane.set_visible(mode != Mode::Read);
         self.read_pane.set_visible(mode.shows_reader());
         self.update_margins();

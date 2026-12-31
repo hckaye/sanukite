@@ -290,7 +290,11 @@ impl Ui {
                 .text()
                 .selection_bounds()
                 .map_or(0, |(a, b)| f.context().occurrence_position(&a, &b));
-            f.counter.set_text(&format!("{} / {count}", pos.max(0)));
+            f.counter.set_text(&if pos > 0 {
+                format!("{pos} / {count}")
+            } else {
+                tr!("{0} matches", count)
+            });
         }
     }
 

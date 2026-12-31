@@ -119,9 +119,17 @@ impl Graph {
             .sort_by_key(|&(hover, active, degree, ..)| std::cmp::Reverse((hover, active, degree)));
         let mut occupied = Vec::new();
         for (_, _, _, index, x, y) in labels {
-            let text = area.create_pango_layout(Some(&self.nodes[index].label));
+            let node = &self.nodes[index];
+            // The one under the pointer also says where it is.
+            let name = if selected == Some(index) {
+                node.path.strip_suffix(".md").unwrap_or(&node.path)
+            } else {
+                &node.label
+            };
+            let text = area.create_pango_layout(Some(name));
             text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            text.set_width(150 * gtk::pango::SCALE);
+            let widest = if selected == Some(index) { 320 } else { 150 };
+            text.set_width(widest * gtk::pango::SCALE);
             let (w, h) = text.pixel_size();
             let (w, h) = (f64::from(w), f64::from(h));
             let x = (x - w / 2.0).clamp(0.0, (f64::from(width) - w).max(0.0));
@@ -164,12 +172,6 @@ impl GraphWindow {
     fn highlight(&self, index: Option<usize>) {
         if self.selected.replace(index) != index {
             self.canvas.set_cursor_from_name(index.map(|_| "pointer"));
-            let graph = self.graph.borrow();
-            self.canvas.set_tooltip_text(
-                index
-                    .and_then(|i| graph.nodes.get(i))
-                    .map(|n| n.path.as_str()),
-            );
             self.canvas.queue_draw();
         }
     }

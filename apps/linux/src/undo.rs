@@ -102,7 +102,12 @@ impl Ui {
                 ui.hide_suggestions();
             }
             ui.update_matches();
+            if ui.text().has_selection() {
+                ui.count_soon();
+            }
         });
+        let ui = self.clone();
+        buffer.connect_has_selection_notify(move |_| ui.count_soon());
         let ui = self.clone();
         buffer.connect_mark_set(move |_, _, mark| {
             if !ui.injecting.get()

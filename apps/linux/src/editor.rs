@@ -783,7 +783,11 @@ impl Ui {
             let title = caption(&label);
             title.set_max_width_chars(24);
             // More tabs than fit are scrolled, not squeezed to nothing.
-            title.set_width_chars(title.text().chars().count().min(8) as i32);
+            if title.text().chars().count() > 8 {
+                title.set_width_chars(14);
+            } else {
+                title.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            }
             b.set_child(Some(&title));
             speak_as(&b, &label);
             tab.append(&b);
@@ -807,16 +811,7 @@ impl Ui {
             self.tab_menu(&tab, &path);
             if path == page.path {
                 tab.add_css_class("active");
-                let strip = self.strip.clone();
-                let tabs = self.tabs.clone();
-                tab.add_tick_callback(move |tab, _| {
-                    if let Some(area) = tab.compute_bounds(&tabs) {
-                        strip
-                            .hadjustment()
-                            .clamp_page(f64::from(area.x()), f64::from(area.x() + area.width()));
-                    }
-                    glib::ControlFlow::Break
-                });
+                self.show_active_tab();
             }
             let middle = gtk::GestureClick::new();
             middle.set_button(gdk::BUTTON_MIDDLE);
@@ -842,8 +837,10 @@ impl Ui {
             tab.add_css_class("active");
             let title = caption(t("Untitled"));
             title.add_css_class("untitled");
+            title.set_ellipsize(gtk::pango::EllipsizeMode::None);
             tab.append(&title);
             self.tabs.append(&tab);
+            self.show_active_tab();
         }
         drop(cfg);
         self.select_path(self.return_result.borrow().as_deref().unwrap_or(&page.path));
@@ -1396,11 +1393,7 @@ impl Ui {
         if self.generation.get() != generation || self.composing.get() || self.close.get() {
             return Ok(());
         }
-        self.stats.set_label(&tr!(
-            "Lines: {0} · Characters: {1}",
-            self.text().line_count(),
-            self.text().char_count()
-        ));
+        self.count_soon();
         self.present_source(view);
         self.suggest(generation).await
     }

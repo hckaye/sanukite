@@ -87,13 +87,12 @@ struct CommandPalette: View {
                 Form {
                     if filter.isEmpty {
                         sections(all)
-                    } else if results.isEmpty {
-                        Text(tr("No results")).foregroundStyle(.muted)
                     } else {
                         ForEach(results) { row($0, chosen: $0.id == selection) }
                     }
                 }
                 .formStyle(.grouped)
+                .overlay { if !filter.isEmpty && results.isEmpty { EmptyLine(tr("No results")) } }
                 .disabled(!desk.ready || desk.busy)
                 .onChange(of: selection) { _, id in if let id { proxy.scrollTo(id) } }
             }

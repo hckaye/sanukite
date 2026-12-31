@@ -115,18 +115,18 @@ struct VaultList: View {
 struct EmptyVault: View {
     let desk: Desk
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 12) {
             Text(tr("This vault has no notes yet. Start writing, or open a folder that has some."))
-                .foregroundStyle(.muted)
+                .foregroundStyle(.muted).multilineTextAlignment(.center)
             Button(tr("New Note")) { desk.go() }
             Button(tr("Open Another Folder…")) { desk.present(.vault) }
             if !desk.core.external && !desk.core.isScratch && !desk.linked {
                 Button(tr("Set Up Sync")) { desk.present(.sync) }
             }
         }
-        .frame(maxWidth: 320, alignment: .leading)
+        .frame(maxWidth: 320)
         .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -179,12 +179,18 @@ struct NewVaultFields: View {
     var autofocus = false
     @State private var name = ""
     @FocusState private var focused: Bool
-    private var allowed: Bool { !name.isEmpty && !desk.localVaults.contains(name) && !desk.busy }
+    private var allowed: Bool { !name.isEmpty && problem == nil && !desk.busy }
+    private var problem: String? {
+        guard !name.isEmpty else { return nil }
+        if desk.localVaults.contains(name) { return tr("That name is already in use.") }
+        return name.hasPrefix(".") || name.contains { "/:\\".contains($0) } ? tr("Invalid vault name.") : nil
+    }
     var body: some View {
         TextField(tr("Vault Name"), text: $name)
             .focused($focused).autocorrectionDisabled()
             .onSubmit { if allowed { desk.local(name) } }
             .onAppear { if autofocus { focused = true } }
+        if let problem { Text(verbatim: problem).font(.callout).foregroundStyle(.warning) }
         Button(tr("Create")) { desk.local(name) }.disabled(!allowed)
     }
 }

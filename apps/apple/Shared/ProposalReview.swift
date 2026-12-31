@@ -102,9 +102,10 @@ struct ProposalReview: View {
                 let ids = Set(rows.map(\.id)).subtracting(completed)
                 Section {
                     ForEach(rows) { item in
+                        let name = VaultEntry(file: item.path).shown
                         VStack(alignment: .leading) {
                             HStack {
-                                Toggle(item.path, isOn: Binding(
+                                Toggle(name, isOn: Binding(
                                     get: { selected.contains(item.id) },
                                     set: { check in
                                         focus = item.id
@@ -112,7 +113,7 @@ struct ProposalReview: View {
                                         else { selected.remove(item.id) }
                                     }
                                 )).labelsHidden().disabled(locked || completed.contains(item.id))
-                                Button(item.path) { focus = item.id }
+                                Button(name) { focus = item.id }
                                     .buttonStyle(.plain).fontWeight(focus == item.id ? .bold : .regular)
                             }
                             if let result = outcomes[item.id] {
@@ -175,7 +176,7 @@ private struct Comparison: View {
     private var unfinished: Bool { desk.note.path == item.path && desk.hasUnfinishedEdits }
     var body: some View {
         VStack(alignment: .leading) {
-            Text(verbatim: item.path).font(.headline).textSelection(.enabled)
+            Text(verbatim: VaultEntry(file: item.path).shown).font(.headline).textSelection(.enabled)
             if unfinished || !message.isEmpty {
                 Text(unfinished ? tr("Unsaved changes") : message).font(.callout)
             }

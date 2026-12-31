@@ -89,7 +89,7 @@ struct SyncControls: View {
                         ForEach(items.indices, id: \.self) { index in
                             let item = items[index]
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: item.path).textSelection(.enabled)
+                                Text(verbatim: VaultEntry(file: item.path).shown).textSelection(.enabled)
                                 Text(item.summary).font(.caption).foregroundStyle(.muted)
                             }
                         }
@@ -208,7 +208,7 @@ private struct FirstSync: View {
                 if preview.overlap > 0 {
                     Text(tr("Matching names: {0}. Conflicting versions will be held for review.", preview.overlap))
                     ForEach(preview.samples, id: \.self) { path in
-                        Text(verbatim: path).font(.caption).textSelection(.enabled)
+                        Text(verbatim: VaultEntry(file: path).shown).font(.caption).textSelection(.enabled)
                     }
                 }
                 MainButton(tr("Start Sync")) { desk.approveSync(preview, id: id) }

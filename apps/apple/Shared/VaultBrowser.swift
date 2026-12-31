@@ -12,7 +12,7 @@ struct Library: View {
         VStack {
             HStack {
                 ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: choices,
-                             selected: $result, autofocus: desk.panel == .library) { choice in
+                             selected: $result, autofocus: desk.panel == .library, searching: desk.searching) { choice in
                     if choice == Self.creation { create() }
                     else { desk.go(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
                 }
@@ -32,8 +32,11 @@ struct Library: View {
             if desk.searchPosition.term.isEmpty {
                 if desk.treeRows.isEmpty && !desk.indexing && desk.ready { EmptyVault(desk: desk) } else { browser }
             } else {
-                results
-                pagination
+                Text(resultCount).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal).accessibilityAddTraits(.isHeader)
+                if desk.hits.isEmpty && newName == nil && !desk.searching { EmptyLine(tr("No results")) }
+                else { results }
+                if desk.hasNextPage || !desk.searchPosition.pages.isEmpty { pagination }
             }
         }
         .sheet(item: $requested) { request in
@@ -104,18 +107,13 @@ struct Library: View {
         return Button { desk.go(path) } label: {
             HStack(spacing: 8) {
                 Image(systemName: "clock").foregroundStyle(.muted).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: entry.title).oneLine()
-                    if !entry.parent.isEmpty {
-                        Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).oneLine()
-                    }
-                }
+                EntryName(path)
             }
             .frame(maxWidth: .infinity, minHeight: Look.target, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(path)
+        .help(entry.hint)
         .contextMenu { actions(entry) }
         .listRowBackground(result == path ? Color.jade.opacity(0.2) : Color.clear)
     }
@@ -143,8 +141,8 @@ struct Library: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(entry.path)
-        .accessibilityLabel(Text(verbatim: entry.name))
+        .help(entry.hint)
+        .accessibilityLabel(Text(verbatim: entry.title))
         .accessibilityValue(entry.kind == .folder ? (closed ? tr("Collapsed") : tr("Expanded")) : "")
         .accessibilityAddTraits(active ? .isSelected : [])
         .listRowBackground(active ? Color.jade.opacity(0.12) : Color.clear)
@@ -249,8 +247,14 @@ struct Library: View {
         .disabled(desk.busy)
         .listRowBackground(result == Self.creation ? Color.jade.opacity(0.2) : Color.clear)
     }
+    /// How many notes were found up to here. More pages can wait.
+    private var resultCount: String {
+        guard !desk.searching || !desk.hits.isEmpty else { return tr("Searching…") }
+        let found = desk.searchPosition.offset + desk.hits.count
+        return tr("Results ({0})", String(found) + (desk.hasNextPage ? "+" : ""))
+    }
     private var rangeLabel: String {
-        if desk.hits.isEmpty { return desk.searching ? tr("Searching…") : tr("No results") }
+        guard !desk.hits.isEmpty else { return "" }
         let offset = desk.searchPosition.offset
         return tr("{0}–{1}", offset + 1, offset + desk.hits.count)
     }
@@ -308,7 +312,7 @@ struct NotePicker: View {
     @State private var query = ""
     private var matches: [String] {
         let paths = panel == .templates ? templates : desk.bookmarks
-        return query.isEmpty ? paths : paths.filter { $0.localizedCaseInsensitiveContains(query) }
+        return query.isEmpty ? paths : paths.filter { VaultEntry(file: $0).shown.localizedCaseInsensitiveContains(query) }
     }
     var body: some View {
         let files = matches
@@ -317,8 +321,7 @@ struct NotePicker: View {
                 if panel == .templates { desk.insertTemplate(path) }
                 else { desk.go(path) }
             } label: {
-                Text(verbatim: path).lineLimit(2).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                EntryName(path).frame(minHeight: Look.target)
             }
             .buttonStyle(.plain)
             .disabled(desk.busy || (panel == .templates && !desk.editable))
@@ -329,8 +332,7 @@ struct NotePicker: View {
         .overlay {
             if loading { ProgressView() }
             else if files.isEmpty {
-                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
-                    .foregroundStyle(.muted).multilineTextAlignment(.center).padding()
+                EmptyLine(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
             }
         }
         .searchable(text: $query, prompt: Text(tr("Search Notes")))
@@ -371,6 +373,10 @@ struct FileActionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var folder: String
+    /// Why the vault cannot take the name.
+    @State private var problem = ""
+    /// The path that the vault said yes to.
+    @State private var checked: String?
     @FocusState private var focused: Bool
 
     init(desk: Desk, action: FileAction) {
@@ -380,10 +386,30 @@ struct FileActionEditor: View {
         _folder = State(initialValue: action.folder)
     }
     private var destination: String? { action.destination(folder: folder, name: name) }
+    private var wanted: String { folder + "/" + name }
     private func submit() {
-        guard let destination, !desk.busy else { return }
-        dismiss()
-        desk.apply(action, to: destination)
+        guard let destination, !desk.busy, problem.isEmpty else { return }
+        Task {
+            // The answer for the last letters can still be on its way.
+            if checked != destination { await check() }
+            guard checked == destination, self.destination == destination, !desk.busy else { return }
+            dismiss()
+            desk.apply(action, to: destination)
+        }
+    }
+    /// Says what is wrong with the name while it is written. An answer for other letters is dropped.
+    private func check() async {
+        let question = wanted
+        guard let path = destination else {
+            problem = action.objection(to: name)
+            checked = nil
+            return
+        }
+        let answer = try? await desk.core.get(String?.self, "checkName", ["path": path, "from": action.origin])
+        guard !Task.isCancelled, question == wanted else { return }
+        // Without an answer, the change itself tells what is wrong.
+        problem = answer ?? ""
+        checked = problem.isEmpty ? path : nil
     }
     var body: some View {
         NavigationStack {
@@ -394,12 +420,13 @@ struct FileActionEditor: View {
                     TextField(tr("Name"), text: $name)
                         .focused($focused).autocorrectionDisabled().onSubmit(submit)
                 }
+                if !problem.isEmpty { Text(verbatim: problem).font(.callout).foregroundStyle(.warning) }
                 let folders = desk.tree.destinations(for: action.entry)
                 if case .rename = action {
                     if !folder.isEmpty { LabeledContent(tr("Folder"), value: folder) }
                 } else if !folders.isEmpty {
                     Picker(tr("Folder"), selection: $folder) {
-                        Text(desk.core.name).tag("")
+                        Text(tr("Vault Root")).tag("")
                         ForEach(folders, id: \.self) { path in Text(verbatim: path).tag(path) }
                     }
                 }
@@ -410,9 +437,10 @@ struct FileActionEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button(tr("Cancel")) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(action.entry == nil ? tr("Create") : action.title, action: submit)
-                        .disabled(destination == nil || desk.busy)
+                        .disabled(destination == nil || !problem.isEmpty || desk.busy)
                 }
             }
+            .task(id: wanted) { await check() }
             .onAppear {
                 if case .move = action { return }
                 focused = true

@@ -424,6 +424,7 @@ public sealed partial class Workspace
         await CheckUndo(check);
         await CheckVersions(check);
         await CheckAttachments(folder, check);
+        await CheckSorting(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(6, 8);
@@ -637,6 +638,30 @@ public sealed partial class Workspace
         package.SetText("表");
         check(!Brings(package.GetView()), "Text goes before a picture of the same text");
         await Save();
+    }
+
+    private async Task CheckSorting(Action<bool, string> check)
+    {
+        foreach (int number in new[] { 10, 2, 1 })
+        {
+            await vault.Save(new($"並び/{number}.md", "並べる", ""));
+            File.SetLastWriteTimeUtc(Path.Combine(vault.Root, "並び", $"{number}.md"), new DateTime(2026, 1, number == 2 ? 20 : number, 0, 0, 0, DateTimeKind.Utc));
+        }
+        async Task Shows(FileOrder order, string expected)
+        {
+            SortBy(order);
+            await Refresh();
+            check(string.Join(" ", visibleRows.Where(row => row.Path.StartsWith("並び/")).Select(row => row.Title)) == expected && Sorting == order,
+                $"The list in the order {order}");
+        }
+        await Shows(FileOrder.Descending, "10 2 1");
+        await Shows(FileOrder.Modified, "2 10 1");
+        await Shows(FileOrder.Name, "1 2 10");
+        CollapseAll();
+        check(visibleRows.All(row => !row.Path.Contains('/')), "Collapse all shows the top of the vault");
+        ExpandAll();
+        check(visibleRows.Count(row => row.Path.StartsWith("並び/")) == 3 && FileMenu(null).Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "すべて展開"),
+            "Expand all opens every folder");
     }
 
     private async Task CheckLinks(Action<bool, string> check)

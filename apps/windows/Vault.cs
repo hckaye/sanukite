@@ -401,6 +401,7 @@ internal sealed class VaultSession
     public HashSet<string> Pinned { get; set; } = [];
     public HashSet<string> Collapsed { get; set; } = [];
     public bool NewNoteInFolder { get; set; }
+    public FileOrder? Order { get; set; }
     public string AttachmentFolder { get; set; } = Tr("Attachments");
     public string? Peer { get; set; }
     public string? Provider { get; set; }

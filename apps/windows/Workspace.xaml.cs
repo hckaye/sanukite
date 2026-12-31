@@ -339,7 +339,6 @@ public sealed partial class Workspace : UserControl
         folders = [];
         attachments = [];
         bookmarks.Clear();
-        modified.Clear();
         // A page and the note references it was given never follow into another Vault.
         CloseSheet();
         sources = [];
@@ -718,13 +717,11 @@ public sealed partial class Workspace : UserControl
         EnsurePanels();
         int ticket = ++scanTicket;
         var owner = vault;
-        var list = await owner.Call<string[]>("list", new() { ["includeAttachments"] = true });
+        string sort = Sorting switch { FileOrder.Descending => "nameDescending", FileOrder.Modified => "changed", _ => "name" };
+        var list = await owner.Call<string[]>("list", new() { ["includeAttachments"] = true, ["sort"] = sort });
         var pages = await owner.Call<string[]>("sourceList");
-        var directories = await owner.Call<string[]>("folders");
+        var directories = await owner.Call<string[]>("folders", new() { ["sort"] = sort });
         var marked = await owner.Call<string[]>("bookmarks");
-        var times = prefs.Order == FileOrder.Modified ? await Task.Run(() =>
-            list.Concat(pages).Distinct().ToDictionary(path => path,
-                path => File.GetLastWriteTimeUtc(Path.Combine(owner.Root, path)))) : new Dictionary<string,DateTime>();
         if (ticket != scanTicket || owner != vault) return;
         files = list.Where(p => p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
         attachments = list.Where(p => !p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -739,7 +736,6 @@ public sealed partial class Workspace : UserControl
             session.Tabs.Add(current.Path);
             UpdateTitle();
         }
-        modified = times;
         if (Query.Text.Trim().Length == 0) RefreshTree();
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;

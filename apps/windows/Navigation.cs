@@ -228,15 +228,8 @@ public sealed partial class Workspace
         var rows = new List<Row>();
         void List(Branch branch, int depth)
         {
-            var items = branch.Items.OrderByDescending(item => item.Folder != null);
-            items = prefs.Order switch
-            {
-                FileOrder.Descending => items.ThenByDescending(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
-                FileOrder.Modified => items.ThenByDescending(item => modified.GetValueOrDefault(item.Path))
-                    .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
-                _ => items.ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
-            };
-            foreach (var (path, name, folder, source) in items)
+            // The core sorted each kind: folders, notes, then the other files.
+            foreach (var (path, name, folder, source) in branch.Items.OrderByDescending(item => item.Folder != null))
             {
                 if (folder == null) { rows.Add(new(path, name, "", depth, Source: source, Bookmarked: bookmarks.Contains(path))); continue; }
                 bool hidden = session.Collapsed.Contains(path);

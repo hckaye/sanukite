@@ -39,6 +39,8 @@ public sealed partial class Workspace
         }),
         new("Insert template", () => Guard(InsertTemplate)),
         new("New folder    Ctrl+Shift+N", () => Guard(() => NewFolder("")), VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Collapse all", CollapseAll),
+        new("Expand all", ExpandAll),
         new("Open note    Ctrl+O", () => Guard(QuickOpen), VirtualKey.O),
         new("Search notes    Ctrl+Shift+F", SearchSelection, VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Previous results   Ctrl+Page Up", () => Guard(() => MovePage(false)), VirtualKey.PageUp),

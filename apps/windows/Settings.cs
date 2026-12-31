@@ -243,7 +243,7 @@ public sealed partial class Workspace
         var attachments = new TextBox { Text = session.AttachmentFolder, Width = 222, PlaceholderText = Tr("Vault root") };
         Setting(Tr("Attachment folder"), attachments, () => attachments.Text = Tr("Attachments"),
             () => attachments.Text != Tr("Attachments"));
-        var sort = Choice(Tr("Sort by"), [Tr("Name (A–Z)"), Tr("Name (Z–A)"), Tr("Last modified")], (int)prefs.Order, 0);
+        var sort = Choice(Tr("Sort by"), SortLabels, (int)Sorting, 0);
         var path = Label(vault.Root);
         path.FontSize = 13;
         var location = Column(Subheading(Tr("Vault location")),path);
@@ -440,8 +440,8 @@ public sealed partial class Workspace
             prefs.TabSize = int.Parse((string)tab.SelectedItem);
             prefs.ContinueLists = indent.IsOn;
             prefs.AutoSaveDelay = delays[save.SelectedIndex];
-            bool sortChanged = (int)prefs.Order != sort.SelectedIndex;
-            prefs.Order = (FileOrder)sort.SelectedIndex;
+            bool sortChanged = (int)Sorting != sort.SelectedIndex;
+            if (sortChanged) session.Order = (FileOrder)sort.SelectedIndex;
             session.NewNoteInFolder = newNote.SelectedIndex == 1;
             session.AttachmentFolder = folder;
             Shell.RequestedTheme = prefs.Theme;
@@ -470,8 +470,8 @@ public sealed partial class Workspace
             if (!IsSmoke) prefs.Persist();
             UpdateTitle();
             Layout();
-            if (sortChanged && prefs.Order == FileOrder.Modified) await Refresh();
-            else if (sortChanged || previous != UiText.Language) RefreshTree();
+            if (sortChanged) await Refresh();
+            else if (previous != UiText.Language) RefreshTree();
             await Render();
         }
     }

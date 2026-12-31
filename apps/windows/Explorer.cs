@@ -12,7 +12,9 @@ namespace Sanukite.Desktop;
 public sealed partial class Workspace
 {
     private string[] folders = [];
-    private Dictionary<string,DateTime> modified = [];
+    // Remembered for each vault. Without a choice the order of an earlier version stays.
+    private FileOrder Sorting => session.Order ?? prefs.Order;
+    private static string[] SortLabels => [Tr("Name (A to Z)"), Tr("Name (Z to A)"), Tr("Latest change first")];
     private Row? dragged;
     private sealed record TreePress(Row Row, uint Pointer, Point Start)
     {
@@ -318,12 +320,14 @@ public sealed partial class Workspace
             else
             {
                 menu.Items.Add(new MenuFlyoutSeparator());
+                Command(Tr("Open today's note"), "\uE787", DailyNote);
                 Command(Tr("Bookmarks"), "\uE734", ShowBookmarks);
                 Command(Tr("Tags"), "\uE8EC", ShowTags);
                 Command(Tr("Graph view"), "\uE8AB", () => ShowGraph(false), "Ctrl+G");
-                Command(Tr("Open today's note"), "\uE787", DailyNote);
+                menu.Items.Add(new MenuFlyoutSeparator());
                 AddSorting(menu);
                 MenuAction(menu, Tr("Collapse all"), "\uE70E", CollapseAll);
+                MenuAction(menu, Tr("Expand all"), "\uE70D", ExpandAll);
                 Command(Tr("Refresh"), "\uE72C", Refresh);
             }
         }
@@ -381,18 +385,24 @@ public sealed partial class Workspace
     private void AddSorting(MenuFlyout menu)
     {
         var sort = new MenuFlyoutSubItem { Text = Tr("Sort by"), Icon = new FontIcon { Glyph = "\uE8CB" } };
-        string[] labels = [Tr("Name (A–Z)"), Tr("Name (Z–A)"), Tr("Last modified")];
         foreach (var order in Enum.GetValues<FileOrder>())
         {
-            var item = new ToggleMenuFlyoutItem { Text = labels[(int)order], IsChecked = prefs.Order == order };
-            item.Click += (_, _) =>
-            {
-                prefs.Order = order;
-                Guard(Refresh);
-            };
+            var item = new ToggleMenuFlyoutItem { Text = SortLabels[(int)order], IsChecked = Sorting == order };
+            item.Click += (_, _) => SortBy(order);
             sort.Items.Add(item);
         }
         menu.Items.Add(sort);
+    }
+    private void SortBy(FileOrder order)
+    {
+        session.Order = order;
+        if (!IsSmoke) prefs.Persist();
+        Guard(Refresh);
+    }
+    private void ExpandAll()
+    {
+        session.Collapsed.Clear();
+        RefreshTree();
     }
     private void CollapseAll()
     {
@@ -547,7 +557,6 @@ public sealed partial class Workspace
         attachments = attachments.Select(Map).Distinct().ToArray();
         sources = sources.Select(Map).Distinct().ToArray();
         bookmarks = bookmarks.Select(Map).ToHashSet();
-        MapKeys(modified);
         MapKeys(session.Positions);
         session.Tabs = session.Tabs.Select(Map).Distinct().ToList();
         session.Collapsed = session.Collapsed.Select(Map).ToHashSet();

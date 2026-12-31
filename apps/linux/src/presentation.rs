@@ -125,6 +125,10 @@ pub(crate) struct Presentation {
     bullets: Vec<i32>,
     rules: Vec<(i32, i32)>,
     tables: Vec<(i32, i32, markdown::Table)>,
+    math: Vec<(i32, i32, markdown::Formula)>,
+    pub callouts: Vec<crate::reader::Area>,
+    // The colour of the callout whose title comes next.
+    tone: usize,
     visible: Option<(i32, i32)>,
     active: Option<(i32, i32)>,
 }
@@ -182,6 +186,11 @@ impl Presentation {
             .tables
             .into_iter()
             .map(|t| (offsets.at(t.start), offsets.at(t.end), t))
+            .collect();
+        view.math = doc
+            .math
+            .into_iter()
+            .map(|m| (offsets.at(m.start), offsets.at(m.end), m))
             .collect();
         view.headings = doc
             .headings
@@ -300,6 +309,23 @@ impl Presentation {
                 };
                 return self.reading.push(Style { tag, start, end });
             }
+            "callout-title" => {
+                let tag = TITLES[self.tone];
+                return self.reading.push(Style { tag, start, end });
+            }
+            s if s.starts_with("callout-") => {
+                if let Some(tone) = CALLOUTS.iter().position(|(tag, ..)| *tag == s) {
+                    self.tone = tone;
+                    let tag = CALLOUTS[tone].0;
+                    self.reading.push(Style { tag, start, end });
+                    let around = self.callouts.iter().filter(|a| a.1 > start).count();
+                    for tag in INNER.iter().take(around) {
+                        self.reading.push(Style { tag, start, end });
+                    }
+                    self.callouts.push((start, end, tone));
+                }
+                return;
+            }
             s if s.starts_with("code-") => {
                 if let Some((tag, ..)) = CODE.iter().find(|(tag, ..)| *tag == s) {
                     self.reading.push(Style { tag, start, end });
@@ -345,6 +371,43 @@ const TAGS: &[&str] = &[
     "code-name",
     "code-added",
     "code-removed",
+    "callout-blue",
+    "callout-teal",
+    "callout-green",
+    "callout-orange",
+    "callout-red",
+    "callout-purple",
+    "callout-gray",
+    "inner1",
+    "inner2",
+    "inner3",
+    "title-blue",
+    "title-teal",
+    "title-green",
+    "title-orange",
+    "title-red",
+    "title-purple",
+    "title-gray",
+];
+const INNER: [&str; 3] = ["inner1", "inner2", "inner3"];
+const TITLES: [&str; 7] = [
+    "title-blue",
+    "title-teal",
+    "title-green",
+    "title-orange",
+    "title-red",
+    "title-purple",
+    "title-gray",
+];
+/// The colours of callouts on a light and on a dark page. Every client uses the same ones.
+pub const CALLOUTS: [(&str, &str, &str); 7] = [
+    ("callout-blue", "#1d5a9e", "#92c1f5"),
+    ("callout-teal", "#0b6b5e", "#7ed9c8"),
+    ("callout-green", "#2b6a2b", "#a3d39c"),
+    ("callout-orange", "#8f4300", "#f0b37e"),
+    ("callout-red", "#b3261e", "#ff9d94"),
+    ("callout-purple", "#8a2fa8", "#d6a5ef"),
+    ("callout-gray", "#5c6763", "#9aa7a1"),
 ];
 /// The colours of code on a light and on a dark page. Every client uses the same ones.
 pub const CODE: [(&str, &str, &str); 7] = [
@@ -500,9 +563,26 @@ impl Ui {
                 ("indent", &0i32),
             ],
         );
+        for (name, ..) in CALLOUTS {
+            // The words of a callout are no quotation.
+            buffer.create_tag(Some(name), &[("style", &gtk::pango::Style::Normal)]);
+        }
+        for name in INNER {
+            buffer.create_tag(
+                Some(name),
+                &[("left-margin", &18i32), ("accumulative-margin", &true)],
+            );
+        }
+        for name in TITLES {
+            buffer.create_tag(Some(name), &[("weight", &700i32)]);
+        }
         for (name, ..) in CODE {
             buffer.create_tag(Some(name), &[]);
         }
+        buffer.create_tag(
+            Some("formula"),
+            &[("justification", &gtk::Justification::Center)],
+        );
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
         preview.set_enable_undo(false);
         self.reader.set_buffer(Some(&preview));
@@ -1071,6 +1151,20 @@ impl Ui {
         }
     }
 
+    /// Draws the formulas again in the size and the colour of new settings.
+    pub fn refresh_formulas(&self) {
+        let view = self.display.borrow();
+        if self.mode.get().shows_reader()
+            && view.generation == self.generation.get()
+            && !view.math.is_empty()
+        {
+            self.render_reader(self.snapshot().as_str());
+            drop(view);
+            self.display.borrow_mut().visible = None;
+            self.schedule_styles();
+        }
+    }
+
     pub fn refresh_embeds(&self) {
         let view = self.display.borrow();
         if self.mode.get().shows_reader()
@@ -1082,6 +1176,18 @@ impl Ui {
     }
 
     pub fn size_note_previews(&self) {
+        let widest = self.widest_formula.get();
+        if let Some(room) = self.formula_room()
+            && widest.min(room) != widest.min(self.shown_room.get())
+        {
+            self.shown_room.set(room);
+            let ui = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                if ui.shown_room.get() == room {
+                    ui.refresh_formulas();
+                }
+            });
+        }
         let width = self.read_pane.hadjustment().page_size() as i32
             - self.reader.left_margin()
             - self.reader.right_margin()
@@ -1101,8 +1207,40 @@ impl Ui {
                 let metrics = body.pango_context().metrics(None, None);
                 let chars = width * gtk::pango::SCALE / metrics.approximate_char_width().max(1);
                 body.set_max_width_chars(chars.clamp(10, 90));
+                // A text view gives a card its smallest size, which is one letter wide.
+                if block.width_request() != (width + 40).max(120) {
+                    block.set_size_request((width + 40).max(120), -1);
+                }
             }
         }
+    }
+
+    fn formula_look(&self) -> Look {
+        let color = self.reader.style_context().color();
+        let byte = |value: f32| (value * 255.).round() as u8;
+        let color = format!(
+            "#{:02x}{:02x}{:02x}",
+            byte(color.red()),
+            byte(color.green()),
+            byte(color.blue())
+        );
+        (
+            self.preferences.borrow().formula_size(),
+            color,
+            self.reader.scale_factor().max(1),
+        )
+    }
+
+    // The width between the margins. None before the reader has its first size.
+    fn formula_room(&self) -> Option<i32> {
+        let width = self.read_pane.hadjustment().page_size() as i32;
+        let margins = self.reader.left_margin() + self.reader.right_margin();
+        (width > 1).then(|| (width - margins - 4).max(120))
+    }
+    fn place_formula(&self, place: (i32, i32, bool), page: &Page, room: i32) {
+        let widest = self.widest_formula.get().max(page.whole.ceil() as i32);
+        self.widest_formula.set(widest);
+        show_formula(&self.reader.buffer(), place, page, room);
     }
 
     // The read-only buffer shares tags with SourceView, not its undo stack.
@@ -1115,6 +1253,8 @@ impl Ui {
         if view.generation != generation {
             return;
         }
+        self.widest_formula.set(0);
+        crate::reader::Reader::show_callouts(&self.reader, view.callouts.clone());
         self.show_blocks(&view);
         self.read_pane.vadjustment().set_value(position);
         self.show_read_selection();
@@ -1132,7 +1272,28 @@ impl Ui {
             .take(8)
             .cloned()
             .collect();
-        if images.is_empty() && notes.is_empty() {
+        // Pictures from an earlier rendering appear at once. The core draws only the others.
+        let look = self.formula_look();
+        let room = self.formula_room();
+        self.shown_room.set(room.unwrap_or_default());
+        let mut formulas = vec![];
+        for (start, end, m) in view.math.iter().take(1000) {
+            let scale = match m.heading {
+                1 => 1.5,
+                2 => 1.24,
+                _ => 1.,
+            };
+            let item = json!({"tex": m.tex, "display": m.display, "scale": scale});
+            let key = format!("{look:?}{item}");
+            match FORMULAS.with_borrow(|known| known.get(&key).cloned()) {
+                Some(Some(page)) if room.is_some_and(|room| page.fits(room)) => {
+                    self.place_formula((*start, *end, m.alone), &page, room.unwrap_or_default())
+                }
+                Some(None) => (),
+                _ => formulas.push(((*start, *end, m.alone), item, key)),
+            }
+        }
+        if images.is_empty() && notes.is_empty() && formulas.is_empty() {
             return;
         }
         let path = self.page.borrow().path.clone();
@@ -1148,6 +1309,42 @@ impl Ui {
             };
             if stale() {
                 return Ok(());
+            }
+            let mut wait = 0;
+            while !formulas.is_empty() && ui.formula_room().is_none() && wait < 40 {
+                wait += 1;
+                glib::timeout_future(Duration::from_millis(16)).await;
+                if stale() {
+                    return Ok(());
+                }
+            }
+            for part in formulas.chunks(40) {
+                let items: Vec<_> = part.iter().map(|(_, item, _)| item).collect();
+                let (size, color, zoom) = &look;
+                let room = ui.formula_room().unwrap_or(400);
+                let request = json!({
+                    "items": items, "size": size * zoom, "color": color, "width": room * zoom,
+                });
+                let result = ui.call("math", request).await;
+                if stale() || ui.formula_look() != look {
+                    return Ok(());
+                }
+                let Ok(pictures) = result else { break };
+                ui.shown_room.set(room);
+                for ((place, _, key), picture) in
+                    part.iter().zip(pictures.as_array().into_iter().flatten())
+                {
+                    let made = formula(picture, *zoom, room);
+                    if let Some(page) = &made {
+                        ui.place_formula(*place, page, room);
+                    }
+                    FORMULAS.with_borrow_mut(|known| {
+                        if known.len() >= 1000 {
+                            known.clear();
+                        }
+                        known.insert(key.clone(), made);
+                    });
+                }
             }
             if !notes.is_empty() {
                 let targets = notes.iter().map(|n| &n.target).collect::<Vec<_>>();
@@ -1200,6 +1397,82 @@ impl Ui {
             }
             Ok(())
         });
+    }
+}
+
+/// Size, colour, and pixels for one unit of the page.
+type Look = (i32, String, i32);
+#[derive(Clone)]
+struct Page {
+    texture: gdk::Texture,
+    width: f64,
+    height: f64,
+    depth: f64,
+    /// Its width on one line, and the room that it was drawn for.
+    whole: f64,
+    room: i32,
+}
+impl Page {
+    // Where a formula breaks depends on the room, unless it needs only one line.
+    fn fits(&self, room: i32) -> bool {
+        self.room == room || self.whole <= f64::from(room.min(self.room))
+    }
+}
+thread_local! {
+    static FORMULAS: RefCell<std::collections::HashMap<String, Option<Page>>> = RefCell::default();
+}
+
+/// A picture of a formula in the size of the page, and how far it reaches below the line.
+fn formula(picture: &Value, zoom: i32, room: i32) -> Option<Page> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture["png"].as_str()?)
+        .ok()?;
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()?;
+    let zoom = f64::from(zoom);
+    Some(Page {
+        width: f64::from(texture.width()) / zoom,
+        height: f64::from(texture.height()) / zoom,
+        depth: picture["depth"].as_f64()? / zoom,
+        whole: picture["whole"].as_f64()? / zoom,
+        room,
+        texture,
+    })
+}
+fn show_formula(
+    buffer: &gtk::TextBuffer,
+    (start, end, alone): (i32, i32, bool),
+    page: &Page,
+    room: i32,
+) {
+    // A formula that is wider than the page becomes smaller as a whole.
+    let scale = (f64::from(room) / page.width).min(1.);
+    let depth = page.depth * scale;
+    let (width, height) = ((page.width * scale) as f32, (page.height * scale) as f32);
+    let drawing = gtk::Snapshot::new();
+    drawing.append_texture(
+        &page.texture,
+        &gtk::graphene::Rect::new(0., 0., width, height),
+    );
+    let size = gtk::graphene::Size::new(width, height);
+    let Some(drawing) = drawing.to_paintable(Some(&size)) else {
+        return;
+    };
+    cover(buffer, start, end, |at| {
+        buffer.insert_paintable(at, &drawing)
+    });
+    let (from, to) = (
+        buffer.iter_at_offset(start),
+        buffer.iter_at_offset(start + 1),
+    );
+    // One tag for each depth, however often the page is drawn.
+    let depth = depth.round() as i32;
+    let name = format!("below-{depth}");
+    if buffer.tag_table().lookup(&name).is_none() {
+        buffer.create_tag(Some(&name), &[("rise", &(-depth * gtk::pango::SCALE))]);
+    }
+    buffer.apply_tag_by_name(&name, &from, &to);
+    if alone {
+        buffer.apply_tag_by_name("formula", &from, &buffer.iter_at_offset(end));
     }
 }
 

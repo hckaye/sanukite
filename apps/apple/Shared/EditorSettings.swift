@@ -62,7 +62,8 @@ struct NoteTypography: Equatable, Codable {
 
     // Both native editors and the reading pane share the same TextKit attributes.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
-                          reading: Bool, embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0) -> [NSAttributedString.Key: Any] {
+                          reading: Bool, embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
+                          formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil }) -> [NSAttributedString.Key: Any] {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
@@ -100,6 +101,10 @@ struct NoteTypography: Equatable, Codable {
             case "hidden" where reading: markers.append(range)
             case _ where reading && ReadingLayout.kinds.contains(kind):
                 ReadingLayout.apply(kind, at: range, to: storage, base: paragraph, accent: accent)
+            case "callout-title" where reading:
+                ReadingLayout.title(at: range, to: storage, face: emphasis(body, bold: true))
+            case _ where reading && CalloutMarks.color(kind) != nil:
+                ReadingLayout.callout(kind, at: range, to: storage, foreground: foreground)
             case _ where reading && CodeColors.all[kind] != nil:
                 if let color = CodeColors.all[kind] { storage.addAttribute(.foregroundColor, value: color, range: range) }
             case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
@@ -117,6 +122,17 @@ struct NoteTypography: Equatable, Codable {
         if reading {
             for table in markdown?.tables ?? [] where NSIntersectionRange(window, NSRange(location: table.start, length: table.end - table.start)).length > 0 {
                 ReadingLayout.draw(table, in: window, storage: storage, base: paragraph, accent: accent, width: width)
+            }
+            for item in markdown?.math ?? [] where item.end <= storage.length {
+                let place = NSRange(location: item.start, length: item.end - item.start)
+                // A long note paints a part at a time. A formula is drawn only as a whole.
+                guard NSIntersectionRange(window, place).length == place.length else { continue }
+                let scale: CGFloat = item.heading == 0 ? 1 : item.heading == 1 ? 1.65 : 1.24
+                let indent = (storage.attribute(.paragraphStyle, at: item.start, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
+                let room = max(80, (width > 0 ? width : 600) - indent)
+                if let picture = formula(item, body.pointSize * 1.12 * scale, room) {
+                    ReadingLayout.draw(item, picture, to: storage, room: room, clear: hidden(foreground))
+                }
             }
             let breadth = max(width, 120)
             for rule in rules {

@@ -10,7 +10,7 @@ extension NSAttributedString.Key {
     static let glyph = NSAttributedString.Key("app.sanukite.glyph")
 }
 
-/// Shows a bullet or a check box in place of its Markdown. The text storage keeps the source,
+/// Shows a bullet, a check box or a formula in place of its Markdown. The text storage keeps the source,
 /// and both have the same length, so every offset stays valid.
 final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
     func textContentStorage(_ textContentStorage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
@@ -19,10 +19,19 @@ final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
         source.enumerateAttribute(.glyph, in: range) { value, place, _ in
             if let value = value as? String, place.length == value.utf16.count { changes.append((place, value)) }
         }
-        guard !changes.isEmpty else { return nil }
+        var formulas: [(Int, PlacedFormula)] = []
+        source.enumerateAttribute(.formula, in: range) { value, place, _ in
+            if let value = value as? PlacedFormula { formulas.append((place.location - range.location, value)) }
+        }
+        guard !changes.isEmpty || !formulas.isEmpty else { return nil }
         let shown = NSMutableAttributedString(attributedString: source.attributedSubstring(from: range))
         for (place, value) in changes {
             shown.replaceCharacters(in: NSRange(location: place.location - range.location, length: place.length), with: value)
+        }
+        for (at, formula) in formulas {
+            let place = NSRange(location: at, length: 1)
+            shown.replaceCharacters(in: place, with: "\u{FFFC}")
+            shown.addAttribute(.attachment, value: formula.picture.attachment(in: formula.room), range: place)
         }
         return NSTextParagraph(attributedString: shown)
     }
@@ -39,6 +48,7 @@ enum CodeColors {
         "code-added": pair(0x2B6A2B, 0xA3D39C),
         "code-removed": pair(0xB3261E, 0xFF9D94),
     ]
+    static let teal = pair(0x0B6B5E, 0x7ED9C8)
     private static func pair(_ light: Int, _ dark: Int) -> NoteColor {
         func color(_ value: Int) -> NoteColor {
             NoteColor(red: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
@@ -60,12 +70,12 @@ enum CodeColors {
 
     static func apply(_ kind: String, at range: NSRange, to storage: NSTextStorage,
                       base: NSParagraphStyle, accent: NoteColor) {
-        func indent(_ change: (NSMutableParagraphStyle) -> Void) {
+        func indent(_ lines: NSRange? = nil, _ change: (NSMutableParagraphStyle) -> Void) {
             let current = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle ?? base
             guard let style = current.mutableCopy() as? NSMutableParagraphStyle else { return }
             change(style)
-            // Each of these ranges starts with its line, and the first character sets the style of a line.
-            storage.addAttribute(.paragraphStyle, value: style, range: range)
+            // The first character sets the style of a line. Only a quote inside another one starts after it.
+            storage.addAttribute(.paragraphStyle, value: style, range: lines ?? range)
         }
         switch kind {
         case "bullet":
@@ -86,8 +96,10 @@ enum CodeColors {
                 storage.addAttribute(.baselineOffset, value: font.pointSize * 0.3, range: range)
             }
         case "quote":
-            storage.addAttribute(.foregroundColor, value: accent, range: range)
-            indent { $0.firstLineHeadIndent += 16; $0.headIndent += 16 }
+            if storage.attribute(.callout, at: range.location, effectiveRange: nil) == nil {
+                storage.addAttribute(.foregroundColor, value: accent, range: range)
+            }
+            indent(storage.mutableString.paragraphRange(for: range)) { $0.firstLineHeadIndent += 16; $0.headIndent += 16 }
         case "block":
             storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.09), range: range)
             indent { $0.firstLineHeadIndent += padding; $0.headIndent += padding }
@@ -203,8 +215,9 @@ enum CodeColors {
 /// Tables and rules follow the width of the text.
 struct FitTables: ViewModifier {
     let desk: Desk
+    @Environment(\.colorScheme) private var scheme
     func body(content: Content) -> some View {
-        content.background {
+        content.onChange(of: scheme, initial: true) { desk.pageColour(dark: scheme == .dark) }.background {
             GeometryReader { area in
                 Color.clear.onChange(of: area.size.width) {
                     // The text view takes its new width after this update.
@@ -216,9 +229,19 @@ struct FitTables: ViewModifier {
 }
 
 extension Desk {
+    /// A picture of a formula has the colour of the text around it.
+    func pageColour(dark: Bool) {
+        formulas.changed = { [weak self] in self?.redrawFormulas() }
+        guard formulas.dark != dark else { return }
+        formulas.dark = dark
+        redrawFormulas()
+    }
+    private func redrawFormulas() {
+        if annotationsReady, mode == .read || splitPreview, !structure.math.isEmpty { paint += 1 }
+    }
     func widthChanged() {
         guard annotationsReady, mode == .read || splitPreview,
-              !structure.tables.isEmpty || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
+              !structure.tables.isEmpty || !structure.math.isEmpty || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
         paint += 1
     }
 }

@@ -81,6 +81,7 @@ public sealed partial class Workspace
         if (Preview != null)
         {
             Preview.Blocks.Clear();
+            PreviewAreas.Children.Clear();
             previewState = default;
         }
         Layout();
@@ -602,13 +603,16 @@ public sealed partial class Workspace
         Text = raw.Contains(' ') ? "☐" : "☑\uFE0E", FontFamily = new FontFamily("Segoe UI Symbol"), Foreground = Themed("JadeBrush")
     };
 
+    private static bool IsCallout(Span span) => span.Kind.StartsWith("callout-") && span.Kind != "callout-title";
+
     // How a piece of text looks when every span around it is taken together.
     private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone)
     {
         public static Look Of(List<Span> open)
         {
             var look = new Look();
-            bool block = false;
+            bool block = false, title = false;
+            string? callout = null;
             foreach (var span in open)
                 look = span.Kind switch
                 {
@@ -618,25 +622,22 @@ public sealed partial class Workspace
                     "code" => look with { Code = true },
                     "quote" => look with { Muted = true },
                     "footnote" => look with { Small = true, Accent = true },
+                    "callout-title" => look with { Bold = true },
                     _ when span.Kind.StartsWith("code-") => look with { Tone = span.Kind },
                     _ when span.Kind.StartsWith("heading") => look with { Heading = span.Kind[^1] - '0' },
                     _ => look
                 };
-            foreach (var span in open) block |= span.Kind == "block";
+            foreach (var span in open)
+            {
+                block |= span.Kind == "block";
+                title |= span.Kind == "callout-title";
+                if (IsCallout(span)) callout = span.Kind;
+            }
+            // The words of a callout are no quotation. Its title has the colour of its kind.
+            if (callout != null) look = look with { Muted = false, Tone = title ? callout : look.Tone };
             return look with { Accent = look.Accent || look.Code && !block };
         }
     }
-    private static string? CodeBrush(string kind) => kind switch
-    {
-        "code-keyword" => "CodeKeywordBrush",
-        "code-string" => "CodeStringBrush",
-        "code-comment" => "CodeCommentBrush",
-        "code-number" => "CodeNumberBrush",
-        "code-name" => "CodeNameBrush",
-        "code-added" => "CodeAddedBrush",
-        "code-removed" => "CodeRemovedBrush",
-        _ => null
-    };
     private Run Styled(string text, Look look)
     {
         var run = new Run { Text = text };
@@ -650,7 +651,7 @@ public sealed partial class Workspace
         if (look.Italic) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
         if (look.Strike) run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
         if (look.Code) run.FontFamily = new FontFamily(prefs.CodeFont);
-        if (look.Tone is { } tone && CodeBrush(tone) is { } key) run.Foreground = Themed(key);
+        if (look.Tone is { } tone && ToneBrush(tone) is { } key) run.Foreground = Themed(key);
         else if (look.Accent) run.Foreground = Themed("JadeBrush");
         else if (look.Muted) run.Foreground = Themed("MutedBrush");
         return run;
@@ -659,15 +660,16 @@ public sealed partial class Workspace
     // A list item, a quote and a code block stand to the right of the text around them.
     private static double LineMargin(List<Span> open)
     {
-        double depth = 0, quotes = 0, extra = 0;
+        double depth = 0, quotes = 0, callouts = 0, extra = 0;
         foreach (var span in open)
         {
             if (span.Kind.StartsWith("item")) depth = Math.Max(depth, span.Kind[^1] - '0');
             else if (span.Kind == "quote") ++quotes;
+            else if (IsCallout(span)) ++callouts;
             else if (span.Kind == "continued") extra = 14;
             else if (span.Kind == "block") extra = 10;
         }
-        return depth * 20 + quotes * 16 + extra;
+        return depth * 20 + Math.Max(quotes, callouts) * 16 + extra;
     }
 
     private readonly List<FrameworkElement> previewRules = [];
@@ -748,11 +750,18 @@ public sealed partial class Workspace
         if (!previewSized)
         {
             previewSized = true;
-            Preview.SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) FitPreview(); };
+            Preview.SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitFormulas(); }
+                DrawCallouts();
+            };
         }
         Preview.Blocks.Clear();
         previewRules.Clear();
         previewTables.Clear();
+        previewFormulas.Clear();
+        previewCallouts.Clear();
+        PreviewAreas.Children.Clear();
         Preview.FontSize = Editor.FontSize;
         Preview.FontFamily = Editor.FontFamily;
         Preview.MaxWidth = Editor.MaxWidth;
@@ -785,7 +794,8 @@ public sealed partial class Workspace
         void Place(Inline item) { Flush(); rich.Inlines.Add(item); }
         var layout = doc.Layout;
         var open = new List<Span>();
-        int at = 0, next = 0, hidden = 0, table = 0, pieces = 0, cells = 0;
+        int at = 0, next = 0, hidden = 0, table = 0, math = 0, pieces = 0, cells = 0;
+        var callouts = new Dictionary<Span, int>();
         string Shown(int from, int to)
         {
             var result = new System.Text.StringBuilder();
@@ -807,18 +817,31 @@ public sealed partial class Workspace
             open.RemoveAll(s => s.End <= at);
             while (hidden < doc.Hidden.Length && doc.Hidden[hidden].End <= at) ++hidden;
             while (table < doc.Tables.Length && doc.Tables[table].End <= at) ++table;
+            while (math < doc.Math.Length && doc.Math[math].End <= at) ++math;
             if (fresh)
             {
                 double left = LineMargin(open);
                 if (left != margin) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 fresh = false;
+                foreach (var span in open.Where(IsCallout))
+                {
+                    if (callouts.TryAdd(span, previewCallouts.Count)) previewCallouts.Add((span.Kind, rich, rich));
+                    else previewCallouts[callouts[span]] = previewCallouts[callouts[span]] with { Last = rich };
+                }
             }
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
                 Place(new InlineUIContainer { Child = TableView(found) });
                 at = found.End;
+                continue;
+            }
+            if (math < doc.Math.Length && doc.Math[math] is var formula && formula.Start <= at)
+            {
+                Flush();
+                PlaceFormula(formula, text[formula.Start..formula.End], rich);
+                at = formula.End;
                 continue;
             }
             var look = Look.Of(open);
@@ -888,6 +911,7 @@ public sealed partial class Workspace
             foreach (var span in open) end = Math.Min(end, span.End);
             if (hidden < doc.Hidden.Length) end = Math.Min(end, doc.Hidden[hidden].Start);
             if (table < doc.Tables.Length && doc.Tables[table].Start > at) end = Math.Min(end, doc.Tables[table].Start);
+            if (math < doc.Math.Length) end = Math.Min(end, doc.Math[math].Start);
             Write(text.AsSpan(at, end - at), look);
             at = end;
         }
@@ -895,9 +919,15 @@ public sealed partial class Workspace
         if (at < text.Length) { Flush(); style = default; Write(text.AsSpan(at), default); }
         Flush();
         FitPreview();
+        if (previewCallouts.Count > 0) { Preview.UpdateLayout(); DrawCallouts(); }
         var first = Preview.Blocks[0];
         // Decode sequentially and stop when the rendered document is no longer visible.
         bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != first;
+        if (previewFormulas.Count > 0)
+        {
+            await DrawFormulas(Stale);
+            if (Stale()) return;
+        }
         if (embeds.Count > 0 && current != null)
         {
             var targets = new JsonArray(embeds.Select(e => (JsonNode?)e.target).ToArray());

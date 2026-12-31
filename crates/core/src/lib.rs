@@ -110,6 +110,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "pair"
         | "status"
         | "syncDetails"
+        | "deleteMissing"
         | "syncPreview"
         | "approveSync"
         | "disconnect"

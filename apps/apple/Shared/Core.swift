@@ -82,6 +82,7 @@ struct Connected: Decodable {
 }
 struct SyncResult: Decodable {
     let pending, conflicts, drafts, received: Int
+    let held: Int?
     let review: Bool
 }
 struct HistoryCleanup: Decodable {
@@ -92,11 +93,12 @@ struct HistoryCleanup: Decodable {
 struct SyncStatus: Decodable {
     struct Item: Decodable {
         let path, operation, reason: String
+        let note: String?
         let bytes: Int64
     }
     let linked, review: Bool
     let pending, conflicts: Int
-    let pendingDeletes, drafts: Int?
+    let pendingDeletes, drafts, missing: Int?
     // Only syncDetails includes the file list. Startup uses the small status response.
     let items: [Item]?
     let total: Int?

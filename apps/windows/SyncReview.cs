@@ -76,6 +76,7 @@ public sealed partial class Workspace
         body.Children.Add(Subheading(Tr("Pending: {0}   Conflicts: {1}", (status.Pending).ToString("N0"), (status.Conflicts).ToString("N0"))));
         foreach (var item in status.Items)
         {
+            if (item.Note != null) { body.Children.Add(Label($"{item.Path}\n{item.Note}")); continue; }
             var operation = item.Operation switch {
                 "delete" => Tr("Delete"), "download" => Tr("Download"), "create" => Tr("New"), _ => Tr("Update")
             };

@@ -79,11 +79,11 @@ internal record Pairing(string Credentials, string Vault, string? Origin);
 internal record Authorization(string Url, string Pending,
     [property: System.Text.Json.Serialization.JsonPropertyName("user_code")] string? UserCode, int? Interval);
 internal record UpdatedKey(string Credentials);
-internal record SyncResult(int Pending, int Conflicts, int Drafts, int Sent, int Received, bool Review, bool Linked = false);
+internal record SyncResult(int Pending, int Conflicts, int Drafts, int Sent, int Received, bool Review, bool Linked = false, int Held = 0);
 internal record SyncPreview(string Token, int LocalCount, long LocalBytes, int RemoteCount, long RemoteBytes,
     int Overlap, string[] Samples, string Action);
-internal record SyncItem(string Path, string Operation, long Bytes, string Reason);
-internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total);
+internal record SyncItem(string Path, string Operation, long Bytes, string Reason, string? Note = null);
+internal record SyncDetails(bool Review, int Pending, int Conflicts, SyncItem[] Items, int Total, int Missing = 0);
 internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
 internal record AgentOptions(string[] Models, string[] Efforts);

@@ -12,6 +12,10 @@ fn size(value: &Value) -> String {
 
 fn item_row(item: &Value) -> (&str, String) {
     let reason = match item["reason"].as_str() {
+        Some(_) if item["operation"] == "held" => {
+            let note = item["note"].as_str().unwrap_or(t("Needs attention"));
+            return (item["path"].as_str().unwrap_or("—"), note.to_owned());
+        }
         Some("draft") => t("Draft"),
         Some("conflict") => t("Conflict"),
         _ => t("Pending"),

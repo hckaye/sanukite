@@ -13,28 +13,35 @@ impl Vault {
             // Never return a queued note, draft or attachment to a status view.
             let mut q = tx.prepare(
                 "WITH draft AS (SELECT path,sum(length(CAST(body AS BLOB))) AS bytes FROM drafts GROUP BY path),
-                 paths AS (SELECT path FROM outbox UNION SELECT path FROM conflicts UNION SELECT path FROM draft)
+                 paths AS (SELECT path FROM outbox UNION SELECT path FROM conflicts UNION SELECT path FROM draft
+                           UNION SELECT path FROM held)
                  SELECT p.path,
-                    CASE WHEN o.path IS NULL AND c.id IS NOT NULL THEN 'download'
+                    CASE WHEN h.path IS NOT NULL THEN 'held'
+                         WHEN o.path IS NULL AND c.id IS NOT NULL THEN 'download'
                          WHEN o.path IS NOT NULL AND o.body IS NULL THEN 'delete'
                          WHEN s.body IS NULL THEN 'create' ELSE 'update' END,
-                    CASE WHEN o.path IS NULL THEN COALESCE(length(c.remote),d.bytes,0)
+                    CASE WHEN h.path IS NOT NULL THEN h.bytes
+                         WHEN o.path IS NULL THEN COALESCE(length(c.remote),d.bytes,0)
                          ELSE COALESCE(length(o.body),0) END,
-                    CASE WHEN c.id IS NOT NULL THEN 'conflict'
+                    CASE WHEN h.path IS NOT NULL THEN h.reason
+                         WHEN c.id IS NOT NULL THEN 'conflict'
                          WHEN d.path IS NOT NULL THEN 'draft'
                          ELSE 'pending' END AS reason, count(*) OVER()
                  FROM paths p LEFT JOIN outbox o ON p.path=o.path
                     LEFT JOIN conflicts c ON p.path=c.path LEFT JOIN shadow s ON p.path=s.path
-                    LEFT JOIN draft d ON d.path=p.path
+                    LEFT JOIN draft d ON d.path=p.path LEFT JOIN held h ON h.path=p.path
                  ORDER BY reason,p.path LIMIT 50",
             )?;
             let mut rows = q.query([])?;
             while let Some(row) = rows.next()? {
                 total = row.get(4)?;
-                items.push(
-                    json!({"path":row.get::<_,String>(0)?,"operation":row.get::<_,String>(1)?,
-                    "bytes":row.get::<_,i64>(2)?,"reason":row.get::<_,String>(3)?}),
-                );
+                let reason: String = row.get(3)?;
+                let mut item = json!({"path":row.get::<_,String>(0)?,"operation":row.get::<_,String>(1)?,
+                    "bytes":row.get::<_,i64>(2)?,"reason":reason});
+                if item["operation"] == "held" {
+                    item["note"] = json!(super::held::explain(&reason));
+                }
+                items.push(item);
             }
         }
         result["total"] = json!(total);
@@ -90,14 +97,16 @@ impl Vault {
             .values()
             .try_fold(0u64, |sum, n| sum.checked_add(*n))
             .context(crate::t("Cannot calculate remote storage usage."))?;
-        let (files, local_bytes) = self.inventory_with_size(false)?;
+        let local = self.local_files(self.listing(false)?)?;
+        let files = local.stamps();
+        let local_bytes: u64 = local.files.iter().map(|file| file.bytes).sum();
         let mut overlap = 0;
         let mut samples = vec![];
         for (path, _) in &files {
             let matches = if let Some(client) = &encrypted {
                 sizes.contains_key(&client.preview_key(path))
             } else {
-                sizes.contains_key(path)
+                sizes.contains_key(*path)
             };
             if matches {
                 overlap += 1;
@@ -128,8 +137,8 @@ impl Vault {
 
     pub(super) fn approve_sync(&self, token: &str) -> Result<Value> {
         let _guard = self.sync_lock()?;
-        let files = self.inventory(false)?;
-        let inventory = hash(&serde_json::to_vec(&files)?);
+        let local = self.local_files(self.listing(false)?)?;
+        let inventory = hash(&serde_json::to_vec(&local.stamps())?);
         ensure!(
             self.db.execute(
                 "DELETE FROM sync_review WHERE token=? AND inventory=?

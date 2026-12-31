@@ -133,6 +133,7 @@ impl Ui {
             Ok(s) if s["conflicts"] != 0 => t("Needs attention"),
             Ok(s) if s["drafts"] != 0 => t("Review drafts"),
             Ok(s) if s["pending"] != 0 || self.dirty.get() => t("Pending"),
+            Ok(s) if s["held"] != 0 => t("Needs attention"),
             Ok(_) => t("Synced"),
         };
         self.set_sync_status(label);
@@ -203,7 +204,25 @@ impl Ui {
                     actions.push(t("Delete old versions…").into());
                 }
             }
+            let missing = state["missing"].as_i64().unwrap_or_default();
+            if missing > 0 {
+                actions.push(tr!("Delete missing files ({0})…", missing));
+            }
+            let last = actions.len() - 1;
             match self.pick(t("Sync settings"), actions).await {
+                Some(n) if missing > 0 && n == last => {
+                    let confirmed = self
+                        .confirm(
+                            &tr!("Delete missing files ({0})…", missing),
+                            t("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history."),
+                            t("Delete"),
+                        )
+                        .await;
+                    if confirmed {
+                        self.call("deleteMissing", json!({"count":missing})).await?;
+                    }
+                    return Ok(confirmed);
+                }
                 Some(0) => self.transition(|ui| async move { ui.conflicts().await }),
                 Some(1) => self.dispatch("recovery"),
                 Some(2) => {

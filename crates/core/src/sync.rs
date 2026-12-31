@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use sanukite_providers as providers;
 use sanukite_transport::{Change, Client, Error};
 use std::fs::File;
+mod held;
 mod review;
 mod run;
 use run::Run;
@@ -15,7 +16,9 @@ const EXTERNAL: &str = "sanukite-provider-v1:";
 
 type Body = Option<Vec<u8>>;
 fn conflict_choices(id: &str, path: &str) -> &'static [&'static str] {
-    if id.starts_with("copy-") {
+    if id.starts_with(held::HELD) {
+        &["both"]
+    } else if id.starts_with("copy-") {
         &["both", "remote"]
     } else if note_path(path) {
         &["both", "local", "remote", "manual"]
@@ -90,22 +93,29 @@ impl Vault {
         Ok(())
     }
     fn status(&self) -> Result<Value> {
-        let (pending, conflicts, drafts, linked, review, deletes) = self.db.query_row(
-            "SELECT (SELECT count(*) FROM outbox) +
+        let (pending, conflicts, drafts, linked, review, deletes, held, missing) = self.db.query_row(
+            "SELECT (SELECT count(*) FROM outbox WHERE path NOT IN (SELECT path FROM held)) +
                     (SELECT count(DISTINCT path) FROM drafts WHERE path NOT IN (SELECT path FROM outbox)),
                     (SELECT count(*) FROM conflicts), (SELECT count(DISTINCT path) FROM drafts),
                     EXISTS(SELECT 1 FROM sync_meta), EXISTS(SELECT 1 FROM sync_review),
-                    (SELECT count(*) FROM outbox WHERE body IS NULL)",
+                    (SELECT count(*) FROM outbox WHERE body IS NULL),
+                    (SELECT count(*) FROM held), (SELECT count(*) FROM held WHERE reason='missing')",
             [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,
-                        r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,r.get::<_,i64>(5)?)))?;
+                        r.get::<_,bool>(3)?,r.get::<_,bool>(4)?,r.get::<_,i64>(5)?,
+                        r.get::<_,i64>(6)?,r.get::<_,i64>(7)?)))?;
         Ok(
             json!({"pending":if linked {pending}else{0},"conflicts":conflicts,
-                  "drafts":drafts,"linked":linked,"review":review,"pendingDeletes":if linked { deletes } else { 0 }}),
+                  "drafts":drafts,"linked":linked,"review":review,"pendingDeletes":if linked { deletes } else { 0 },
+                  "held":held,"missing":missing}),
         )
     }
     fn scan_local(&self, run: &Run) -> Result<()> {
         // Absence during a scan isn't a deletion. Only an explicit delete produces a tombstone.
-        let files = self.inventory(false)?;
+        self.place_received()?;
+        let listing = self.listing(false)?;
+        self.follow_case_changes(&listing.files)?;
+        let local = self.local_files(listing)?;
+        self.hold(&local)?;
         self.db.execute_batch(
             "CREATE TABLE IF NOT EXISTS scanned(path TEXT PRIMARY KEY,stamp TEXT)",
         )?;
@@ -114,16 +124,11 @@ impl Vault {
             .prepare("SELECT path,stamp FROM scanned")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
-        let mut known = self
-            .db
-            .prepare("SELECT path FROM shadow WHERE body IS NOT NULL")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
         // Use size and modification time only to skip unmodified scans. Always compare actual bytes
         // for a pending send or incoming write, including when another process changes a file.
         let mut changed = vec![];
-        for (path, stamp) in files {
-            known.remove(&path);
+        for file in local.files {
+            let (path, stamp) = (file.path, file.stamp);
             if stamps.remove(&path).as_deref() != Some(stamp.as_str()) {
                 changed.push((path, stamp));
             }
@@ -133,7 +138,18 @@ impl Vault {
             let _lock = self.lock()?;
             let tx = writing(&self.db)?;
             for (path, stamp) in chunk {
-                let data = self.bytes(path)?.context(crate::t("Check file access."))?;
+                let data = match self.bytes(path) {
+                    Ok(Some(data)) => data,
+                    // It went away after the listing. The next scan decides.
+                    Ok(None) => continue,
+                    Err(_) => {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO held VALUES(?,'unreadable',0)",
+                            [path],
+                        )?;
+                        continue;
+                    }
+                };
                 if Self::record_external_change(&tx, path, &data)? {
                     tx.execute(
                         "INSERT OR REPLACE INTO outbox VALUES(?,?,?)",
@@ -153,12 +169,6 @@ impl Vault {
                 tx.execute("DELETE FROM scanned WHERE path=?", [path])?;
             }
             tx.commit()?;
-        }
-        for path in known {
-            run.check()?;
-            if !self.db.prepare("SELECT 1 FROM outbox WHERE path=? AND body IS NULL UNION SELECT 1 FROM conflicts WHERE path=?1")?.exists([&path])? {
-                bail!(crate::tr!("Cannot find {0}. Reconnect or restore it.", path));
-            }
         }
         Ok(())
     }
@@ -181,7 +191,16 @@ impl Vault {
             self.db.execute("UPDATE sync_meta SET cursor=?", [seq])?;
             return Ok(());
         }
-        let local = self.bytes(&path)?;
+        // One file that cannot be read or created here must not keep the others from arriving.
+        let local = match self.bytes(&path) {
+            Ok(local) if remote.is_none() || !self.cannot_place(&path, &local)? => local,
+            Ok(_) => return self.hold_received(&path, seq, &base, &remote),
+            Err(_) => {
+                // A folder that went away stops everything.
+                std::fs::read_dir(&self.root)?;
+                return self.hold_received(&path, seq, &base, &remote);
+            }
+        };
         let blocked = self.has_unresolved_changes(&path)?;
         let merged = if blocked && remote != local {
             None
@@ -220,14 +239,26 @@ impl Vault {
             "INSERT OR REPLACE INTO shadow VALUES(?,?,?)",
             params![path, seq, remote],
         )?;
+        if remote.is_none() {
+            // Deleted elsewhere as well. There is nothing left to decide.
+            tx.execute(
+                "DELETE FROM held WHERE path=? AND reason='missing'",
+                [&path],
+            )?;
+        }
         tx.execute("UPDATE sync_meta SET cursor=?", [seq])?;
         tx.commit()?;
         Ok(())
     }
     fn pending_paths(&self) -> Result<Vec<String>> {
+        self.hold_twins()?;
         Ok(self
             .db
-            .prepare("SELECT path FROM outbox")?
+            // A deletion can free a name that differs from a new file only in case.
+            .prepare(
+                "SELECT path FROM outbox WHERE path NOT IN (SELECT path FROM held)
+                 ORDER BY body IS NOT NULL,path",
+            )?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -247,12 +278,14 @@ impl Vault {
                 |r| Ok((r.get(0)?, r.get::<_, Body>(1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some((_, body, _)) = &change
-            && &self.bytes(path)? != body
-        {
+        let Some((_, body, _)) = &change else {
             return Ok(None);
-        }
-        Ok(change)
+        };
+        let unchanged = match self.bytes(path) {
+            Ok(current) => &current == body || body.is_none() && !self.spelled(path),
+            Err(_) => false,
+        };
+        Ok(change.filter(|_| unchanged))
     }
     fn ack(&self, path: &str, seq: i64, body: Option<&[u8]>, change: &str) -> Result<()> {
         let tx = writing(&self.db)?;
@@ -374,7 +407,7 @@ impl Vault {
             run.check_change(true)?;
             // A disappearing folder can mean lost access. Require confirmation per path.
             let _lock = self.lock()?;
-            let local = self.bytes(&path)?;
+            let local = self.bytes(&path).unwrap_or_default();
             if local.is_some() {
                 self.db.execute(
                     "INSERT OR REPLACE INTO conflicts VALUES(?,?,?,NULL)",
@@ -527,21 +560,13 @@ impl Vault {
                 Some(original_style(field(r, "text")?, original))
             }
             "both" => {
+                if entry.starts_with(held::HELD) {
+                    self.free_name(&path, entry)?;
+                }
                 if let Some(bytes) = &local
                     && remote.is_some()
-                    && let Some((prefix, ext)) = path.rsplit_once('.')
                 {
-                    self.commit(
-                        &crate::tr!(
-                            "{0} (local {1}).{2}",
-                            prefix,
-                            &entry[entry.len() - 8..],
-                            ext
-                        ),
-                        "",
-                        Some(bytes),
-                        true,
-                    )?;
+                    self.commit(&held::local_copy(&path, entry), "", Some(bytes), true)?;
                 }
                 remote.clone().or(local.clone())
             }
@@ -570,9 +595,15 @@ impl Vault {
     pub fn sync_ops(&self, op: &str, r: &Value) -> Result<Value> {
         // Lazy migration for existing Vaults. The startup/editor path never needs this table.
         self.db.execute_batch("CREATE TABLE IF NOT EXISTS sync_review(vault TEXT PRIMARY KEY, token TEXT, inventory TEXT)")?;
+        self.prepare_held()?;
         let review = r["review"] == true;
         match op {
             "syncDetails" => self.sync_details(),
+            "deleteMissing" => self.delete_missing(
+                r["count"]
+                    .as_i64()
+                    .context(crate::tr!("Missing field: {0}", "count"))?,
+            ),
             "officialHistoryPreview" | "officialHistoryCleanup" => {
                 let _sync = self.sync_lock()?;
                 let client = Official::from_credentials(field(r, "credentials")?)?;
@@ -690,7 +721,7 @@ impl Vault {
                     !self.db.prepare("SELECT 1 FROM conflicts")?.exists([])?,
                     crate::t("Resolve conflicts first.")
                 );
-                self.db.execute_batch("BEGIN IMMEDIATE; DELETE FROM sync_review; DELETE FROM sync_meta; DELETE FROM shadow; DROP TABLE IF EXISTS provider_state; DROP TABLE IF EXISTS scanned; DELETE FROM outbox WHERE body IS NULL; COMMIT;")?;
+                self.db.execute_batch("BEGIN IMMEDIATE; DELETE FROM sync_review; DELETE FROM sync_meta; DELETE FROM shadow; DROP TABLE IF EXISTS provider_state; DROP TABLE IF EXISTS scanned; DELETE FROM held; DELETE FROM outbox WHERE body IS NULL; COMMIT;")?;
                 Ok(Value::Null)
             }
             "sync" => {

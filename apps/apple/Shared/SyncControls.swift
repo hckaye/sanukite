@@ -6,6 +6,8 @@ private func sizeLabel(_ bytes: Int64) -> String {
 
 private extension SyncStatus.Item {
     var summary: String {
+        // A file that sync leaves out comes with an explanation from the core.
+        if let note { return note }
         let action = ["create": tr("New"), "update": tr("Update"), "delete": tr("Delete"), "download": tr("Download")]
         let state = ["pending": tr("Pending"), "conflict": tr("Conflict"), "draft": tr("Draft")]
         return [state[reason] ?? reason, action[operation] ?? operation, sizeLabel(bytes)].joined(separator: " · ")
@@ -19,6 +21,7 @@ struct SyncControls: View {
     #endif
     let id: UUID
     @State private var details: SyncStatus?
+    @State private var deletion = false
     @State private var loading = true
     @State private var refresh = 0
     @State private var confirm = false
@@ -69,6 +72,16 @@ struct SyncControls: View {
                 LabeledContent(tr("Pending"), value: tr("{0}", details.pending))
                 if details.conflicts > 0 {
                     Button(tr("Review Conflicts ({0})", details.conflicts)) { desk.conflicts() }.disabled(blocked)
+                }
+                if let missing = details.missing, missing > 0 {
+                    Button(tr("Delete missing files ({0})…", missing), role: .destructive) { deletion = true }
+                        .disabled(blocked)
+                        .alert(tr("Delete missing files ({0})…", missing), isPresented: $deletion) {
+                            Button(tr("Delete"), role: .destructive) { desk.deleteMissing(missing, id: id) }
+                            Button(tr("Cancel"), role: .cancel) {}
+                        } message: {
+                            Text(tr("These files are no longer in this folder. Delete them from the sync destination and your other devices as well? This device keeps the last versions in its history."))
+                        }
                 }
                 if let items = details.items, !items.isEmpty {
                     let total = details.total ?? items.count

@@ -1040,7 +1040,7 @@ elif [ "$mode" = names ]; then
     await focused 'Sanukite'
     # Opens the form of a place to synchronize with, up to the point where it asks for an account.
     place() {
-        pick ctrl+p '^コマンド$' 同期先
+        pick ctrl+p '^コマンド$' 同期と競合
         await focused '^同期先$'
         sleep 1
         [ -z "${2-}" ] || seen 'The places to synchronize with' 同期先を検索 同期先 'Sanukite Server'

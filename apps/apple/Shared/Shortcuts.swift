@@ -24,6 +24,7 @@ struct KeyChord: Codable, Hashable {
     /// The keys that the system or the text itself needs.
     private static let taken: Set<KeyChord> = {
         var keys = Set("acvxzqhmw,` ".map { KeyChord(String($0), .command) })
+        keys.insert(AppCommand.task.usual)
         keys.formUnion([KeyChord("z", [.command, .shift]), KeyChord("h", [.command, .option]), KeyChord("\t", .command),
                         KeyChord("\t", [.command, .shift]), KeyChord("f", [.command, .control]), KeyChord("q", [.command, .control])])
         #if os(iOS)
@@ -41,20 +42,32 @@ struct KeyChord: Codable, Hashable {
     }
 }
 
-/// The commands of the app that a key can call. The raw value is the English name in the menus.
+/// The commands of the app that a key can call. The raw value is the English name in the list of commands.
 enum AppCommand: String, CaseIterable {
-    case newNote = "New Note", newWindow = "New Window", newTab = "New Tab", openNote = "Open Note"
-    case search = "Search Notes", commands = "Commands", save = "Save", pdf = "Export as PDF…"
-    case closeTab = "Close Tab", reopenTab = "Reopen Closed Tab", nextTab = "Next Tab", previousTab = "Previous Tab"
+    case newNote = "New Note", newWindow = "New Window", newTab = "New Tab", newFolder = "New Folder"
+    case openNote = "Open Note", search = "Search Notes", daily = "Open Today’s Note", bookmarks = "Bookmarks"
+    case templates = "Insert Template…", properties = "Properties", tags = "Tags", graph = "Graph"
+    case find = "Find in Note", replace = "Replace", findNext = "Next Match", findPrevious = "Previous Match"
+    case link = "Insert Link", attach = "Attach File…", task = "Insert Task", toggle = "Toggle Task"
+    case save = "Save", rename = "Rename…", move = "Move to…", duplicate = "Duplicate"
+    case pdf = "Export as PDF…", delete = "Delete…"
+    case nextTab = "Next Tab", previousTab = "Previous Tab", moveTabLeft = "Move Tab Left", moveTabRight = "Move Tab Right"
+    case openTabs = "All Open Tabs", closeTab = "Close Tab", reopenTab = "Reopen Closed Tab"
     case back = "Back", forward = "Forward"
     case live = "Live Preview", source = "Source", split = "Split View", read = "Reading View"
-    case focus = "Focus Mode", sidebar = "Toggle Sidebar", outline = "Outline and Links", properties = "Properties"
-    case find = "Find in Note", findNext = "Find Next", replace = "Replace"
-    case daily = "Open Today’s Note", bookmarks = "Bookmarks", templates = "Insert Template…", tags = "Tags", graph = "Graph"
-    case changes = "Suggested Changes", assistant = "AI Panel", sync = "Sync"
-    case link = "Insert Link", task = "Insert Task", toggle = "Toggle Task or Follow Link", attach = "Attach File…"
+    case toggleReading = "Toggle Reading View", focus = "Focus Mode", sidebar = "Sidebar", outline = "Outline and Links"
     case larger = "Larger Text", smaller = "Smaller Text", usualSize = "Default Text Size"
-    case settings = "Settings", shortcuts = "Keyboard Shortcuts"
+    case sync = "Sync", changes = "Suggested Changes", assistant = "AI Panel"
+    case settings = "Settings", shortcuts = "Keyboard Shortcuts", commands = "Commands"
+
+    /// The name in the menu bar, where every app of a Mac has the same words for a search.
+    var menuName: String {
+        switch self {
+        case .findNext: return "Find Next"
+        case .findPrevious: return "Find Previous"
+        default: return rawValue
+        }
+    }
 
     /// Who listens for the key. The editor of an iPad has some itself, because the system may have
     /// them in a menu, and an app that adds a key to the menus a second time ends.
@@ -72,12 +85,13 @@ enum AppCommand: String, CaseIterable {
     }
     /// The commands that this device has.
     static let offered: [AppCommand] = {
+        // A task has a key among the formats. The one of its menu item is a second one that stays.
         #if os(iOS)
-        // The system has the sidebar and the next hit in a menu of its own.
-        return allCases.filter { ![AppCommand.sidebar, .findNext].contains($0) }
+        // The system has the sidebar and the matches of a search in a menu of its own.
+        return allCases.filter { ![AppCommand.task, .sidebar, .findNext, .findPrevious].contains($0) }
         #else
         // So it is with the settings on a Mac.
-        return allCases.filter { $0 != .settings }
+        return allCases.filter { ![AppCommand.task, .settings].contains($0) }
         #endif
     }()
 
@@ -116,6 +130,7 @@ enum AppCommand: String, CaseIterable {
         case .sidebar: return KeyChord("s", [.command, .control])
         case .properties: return KeyChord(";", .command)
         case .findNext: return KeyChord("g", .command)
+        case .findPrevious: return KeyChord("g", [.command, .shift])
         case .shortcuts: return KeyChord("/", .command)
         #endif
         default: return .none
@@ -146,8 +161,14 @@ enum Shortcuts {
     private static let table = Dictionary(uniqueKeysWithValues: rows.map { ($0.name, $0.usual) })
     static func usual(_ name: String) -> KeyChord { table[name] ?? KeyChord.none }
 
+    /// The names that some commands had before.
+    private static let renamed = ["Task List": "Insert Task", "Toggle a Task or Follow a Link": "Toggle Task",
+                                  "Find Next": "Next Match", "Toggle Sidebar": "Sidebar"]
     static func read(_ defaults: UserDefaults) -> [String: KeyChord] {
-        let saved = defaults.data(forKey: "shortcuts").flatMap { try? JSONDecoder().decode([String: KeyChord].self, from: $0) } ?? [:]
+        var saved = defaults.data(forKey: "shortcuts").flatMap { try? JSONDecoder().decode([String: KeyChord].self, from: $0) } ?? [:]
+        for (old, new) in renamed {
+            if let key = saved.removeValue(forKey: old), saved[new] == nil { saved[new] = key }
+        }
         return saved.filter { table[$0.key] != nil && ($0.value.isEmpty || $0.value.assignable) }
     }
 }
@@ -171,8 +192,9 @@ extension EditorPreferences {
     /// since they are known to be free. `ChangedKeys` listens for the others.
     func menuKey(_ command: AppCommand) -> KeyboardShortcut? {
         #if os(iOS)
-        guard !recordingKey, command.place == .menu, keys[command.rawValue] == nil else { return nil }
+        guard !recordingKey, command.place == .menu, command == .task || keys[command.rawValue] == nil else { return nil }
         #endif
+        if command == .task { return command.usual.shortcut }
         return chord(for: command.rawValue).shortcut
     }
     var styleKeys: [String: KeyChord] {
@@ -188,20 +210,29 @@ extension Desk {
         func show(_ item: Panel) { if !busy { present(item) } }
         switch command {
         case .newNote, .newTab: go()
+        case .newFolder: ask(.newFolder(""))
         case .openNote: show(.library)
         case .search: searchVault()
         case .commands: show(.commands)
         case .save: if panel == .app { saveSource() } else { checkpoint() }
         case .pdf: exportPdf()
+        case .rename: if let entry = savedEntry { ask(.rename(entry)) }
+        case .move: if let entry = savedEntry { ask(.move(entry)) }
+        case .duplicate: if let entry = savedEntry { duplicate(entry) }
+        case .delete: requestDeletion()
         case .closeTab: closeTab(note.path)
         case .reopenTab: reopenTab()
         case .nextTab: cycleTab(1)
         case .previousTab: cycleTab(-1)
+        case .moveTabLeft: shiftTab(-1)
+        case .moveTabRight: shiftTab(1)
+        case .openTabs: show(.openTabs)
         case .back: back()
         case .forward: forward()
         case .live: switchMode(.live)
         case .source: switchMode(.source)
         case .read: switchMode(.read)
+        case .toggleReading: toggleReading()
         case .split: togglePreview()
         case .focus: focusMode.toggle()
         case .outline: show(.outline)
@@ -225,12 +256,10 @@ extension Desk {
         case .usualSize: preferences.resizeText(0, telling: self)
         case .settings: show(.settings)
         case .shortcuts: show(.shortcuts)
-        case .findNext:
-            #if os(macOS)
-            findNext()
-            #endif
-            break
-        case .newWindow, .sidebar: break
+        case .findNext: findMatch(1)
+        case .findPrevious: findMatch(-1)
+        case .sidebar: turnSidebar()
+        case .newWindow: break
         }
     }
 }

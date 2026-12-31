@@ -86,7 +86,7 @@ struct NoteOptionRows: View {
                 }
             }
             choose("Daily Note Template", \.dailyTemplate, empty: "None", notes: true)
-            choose("Template Folder", \.templateFolder, empty: "Automatic")
+            choose("Templates Folder", \.templateFolder, empty: "Automatic")
         } else if book.loading {
             ProgressView()
         } else {

@@ -69,9 +69,17 @@ struct WorkspaceCommands: Commands {
             Group {
                 item(.newNote)
                 if supportsMultipleWindows { item(.newWindow) }
+                item(.newFolder)
                 item(.openNote)
+                Divider()
+            }.disabled(desk == nil)
+            Group {
                 item(.save)
+                item(.rename)
+                item(.move)
+                item(.duplicate)
                 item(.pdf)
+                item(.delete)
             }.disabled(desk == nil)
         }
         CommandGroup(before: .sidebar) {
@@ -80,6 +88,7 @@ struct WorkspaceCommands: Commands {
                 item(.source)
                 item(.split)
                 item(.read)
+                item(.toggleReading)
             }.disabled(desk == nil)
             // iPadOS has this command and its shortcut in the menu of every split view, and
             // ends an app that adds the shortcut a second time.
@@ -104,6 +113,7 @@ struct WorkspaceCommands: Commands {
                 item(.find)
                 #if os(macOS)
                 item(.findNext)
+                item(.findPrevious)
                 #endif
                 item(.replace)
                 item(.search)
@@ -125,6 +135,9 @@ struct WorkspaceCommands: Commands {
                 item(.reopenTab)
                 item(.nextTab)
                 item(.previousTab)
+                item(.moveTabLeft)
+                item(.moveTabRight)
+                item(.openTabs)
                 Divider()
             }.disabled(desk == nil)
             Group {
@@ -160,22 +173,12 @@ struct WorkspaceCommands: Commands {
         }
     }
     @MainActor private func item(_ command: AppCommand) -> some View {
-        Button(tr(command.rawValue)) { run(command) }.keyboardShortcut(preferences.menuKey(command))
+        Button(tr(command.menuName)) { run(command) }.keyboardShortcut(preferences.menuKey(command))
     }
     @MainActor private func run(_ command: AppCommand) {
         if command == .newWindow { openWindow(id: "notes") }
-        #if os(macOS)
-        if command == .sidebar { toggleSidebar() }
-        #endif
         desk?.run(command, preferences)
     }
-    #if os(macOS)
-    @MainActor private func toggleSidebar() {
-        let hidden = desk?.focusMode == true || sidebar == NavigationSplitViewVisibility.detailOnly
-        desk?.focusMode = false
-        sidebar = hidden ? NavigationSplitViewVisibility.all : NavigationSplitViewVisibility.detailOnly
-    }
-    #endif
 }
 
 struct Workspace: View {
@@ -240,7 +243,7 @@ struct Workspace: View {
                 }
             }
         }
-        .modifier(WindowState(desk: desk, wide: !compact))
+        .modifier(WindowState(desk: desk, wide: !compact, sidebar: sidebar))
         #if os(iOS)
         .modifier(QuickEntryGate(desk: desk))
         .background { ChangedKeys(desk: desk) }
@@ -253,18 +256,7 @@ struct Workspace: View {
         .quickLookPreview(Binding(get: { desk.panel == nil ? desk.quickLook : nil },
                                   set: { if $0 == nil { desk.closeQuickLook() } }))
         .sheet(isPresented: Binding(get: { desk.panel != nil }, set: { if !$0 { desk.panel = nil } }),
-               onDismiss: {
-                   desk.returnFocus()
-                   if desk.assistant.waitingForSheet { desk.configureAssistant() }
-                   if let replace = desk.pendingFind {
-                       desk.pendingFind = nil
-                       desk.find(replace: replace)
-                   }
-                   if let way = desk.pendingAttach {
-                       desk.pendingAttach = nil
-                       desk.chooseAttachment(way)
-                   }
-               }) {
+               onDismiss: { desk.panelClosed() }) {
             Panels(desk: desk)
                 #if os(iOS)
                 .environmentObject(store)
@@ -342,11 +334,11 @@ struct Workspace: View {
                         Button(tr("Search Notes")) { desk.searchVault() }
                     } label: {
                         Image(systemName: "textformat")
-                    }.accessibilityLabel(tr("Format"))
+                    }.accessibilityLabel(tr("Formatting"))
                     Spacer()
                     Group {
                         Button { desk.format("tasks") } label: { Image(systemName: "checklist") }
-                            .accessibilityLabel(tr("Task"))
+                            .accessibilityLabel(tr("Insert Task"))
                         Spacer()
                         Menu { AttachItems(desk: desk) } label: { Image(systemName: "paperclip") }
                             .accessibilityLabel(tr("Attach"))
@@ -381,7 +373,7 @@ struct Outline: View {
                 }
             }
             if !desk.choices.isEmpty {
-                Section(tr("Select Destination")) {
+                Section(tr("Choose Link Destination")) {
                     ForEach(desk.choices, id: \.self) { path in Button(path) { desk.chooseLink(path) } }
                 }
             }
@@ -462,16 +454,23 @@ private struct DeletionPrompt: ViewModifier {
 }
 
 /// What the file panel of the system is asked for.
-enum FileChoice: Equatable { case vault(osSync: Bool), export, attachment, plugin }
+enum FileChoice: Equatable {
+    case vault(osSync: Bool), export, attachment, plugin
+    /// A folder that becomes the vault. An iPhone has only the folders of its Files app, which sync by themselves.
+    static var folder: FileChoice {
+        #if os(macOS)
+        return .vault(osSync: false)
+        #else
+        return .vault(osSync: true)
+        #endif
+    }
+}
 
 struct Panels: View {
     @ObservedObject var desk: Desk
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     #if os(iOS)
     @EnvironmentObject private var store: Store
     #endif
-    @State private var name = ""
     @State private var choosing = false
     @State private var choice = FileChoice.vault(osSync: true)
     @State private var pluginChosen: ((Result<URL, Error>) -> Void)?
@@ -533,48 +532,22 @@ struct Panels: View {
         case .bookmarks, .templates: NotePicker(desk: desk, panel: panel)
         case .outline: Outline(desk: desk)
         case .sync: Connection(desk: desk).id(desk.syncID)
-        case .vault:
-            Form {
-                Section(tr("Vaults")) {
-                    VaultList(desk: desk)
-                    Button(tr("Open Scratchpad")) { desk.openScratch() }
-                }
-                Section(tr("New Vault")) {
-                    TextField(tr("Vault Name"), text: $name)
-                    Button(tr("Create")) { desk.local(name) }.disabled(name.isEmpty || desk.localVaults.contains(name))
-                }
-                Section(tr("Folder")) {
-                    if desk.canReconnect {
-                        Button(tr("Reconnect Folder")) { desk.reconnect() }
-                    }
-                    if desk.core.selectedFolder && desk.dirty {
-                        Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
-                    }
-                    #if os(macOS)
-                    Button(tr("Open Folder…")) { choose(.vault(osSync: false)) }
-                    Button(tr("Open a System-Synced Folder…")) { choose(.vault(osSync: true)) }
-                    #else
-                    Button(tr("Open Folder…")) { choose(.vault(osSync: true)) }
-                    #endif
-                    Button(tr("Export Vault…")) { choose(.export) }
-                    Button(tr("HTML Apps and Sources")) { desk.listSources() }
-                }
-                Section(desk.core.name) {
-                    Button(tr("Daily Notes and Templates")) { desk.present(.noteOptions) }
-                    Button(tr("Sync Settings")) { desk.panel = .sync }
-                    if supportsMultipleWindows {
-                        Button(tr("New Window")) { desk.panel = nil; openWindow(id: "notes") }
-                    }
-                }
-                #if os(iOS)
-                Sponsor(store: store, cloud: desk.cloud)
-                #endif
-            }.formStyle(.grouped)
-        case .commands:
-            CommandPalette(desk: desk, attach: { choose(.attachment) }) { chosen in
+        case .vault: VaultPanel(desk: desk, choose: choose)
+        case .newVault: Form { NewVaultFields(desk: desk, autofocus: true) }.formStyle(.grouped)
+        case .openTabs: OpenTabs(desk: desk)
+        case .mentions: List { UnlinkedMentions(desk: desk, expanded: true) }
+        case .about: Form { HelpSection(desk: desk) }.formStyle(.grouped)
+        case .plugins:
+            #if os(macOS)
+            PluginPanel(desk: desk) { chosen in
                 pluginChosen = chosen
                 choose(.plugin)
             }.id(desk.panelSession)
+            #else
+            EmptyView()
+            #endif
+        case .commands:
+            CommandPalette(desk: desk, choose: choose).id(desk.panelSession)
         case .commandList:
             if let list = desk.commandList {
                 List {
@@ -597,7 +570,7 @@ struct Panels: View {
                 }
             }
         case .changes:
-            ProposalReview(desk: desk, single: nil)
+            ProposalReview(desk: desk, single: nil, history: desk.approvalsFirst)
         case .sources: SourceList(desk: desk)
         case .app: HtmlApp(desk: desk)
         case .preview:

@@ -824,7 +824,7 @@ public sealed partial class Workspace
         string[] found = all.Contains(name) ? [name] : exact ? [] : all.Contains(folder + name) ? [folder + name]
             : all.Where(path => path.EndsWith("/" + name, StringComparison.Ordinal)).ToArray();
         if (found.Length == 0) return false;
-        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Select a link target"), found);
+        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Choose link destination"), found);
         if (path != null) await OpenSheet(path);
         return true;
     }

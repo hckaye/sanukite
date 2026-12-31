@@ -25,7 +25,7 @@ public sealed partial class Workspace
             if (items.Length == 0)
             {
                 string empty = applied ? Tr("Nothing to undo. Changes that you approve appear here.")
-                    : Tr("No suggested changes. Those of AI, plugins and apps wait here for your approval.");
+                    : Tr("No suggested changes. They wait here for your approval.");
                 if (await Ask(Tr("Suggested changes"), Label(empty), OtherList(applied), close: Tr("Close")) != ContentDialogResult.Primary) return;
             }
             else if (!await Review(items, applied, true)) return;

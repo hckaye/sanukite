@@ -19,8 +19,8 @@ data class Note(val path: String, val text: String, val version: String)
 internal data class NoteOptions(val dailyFolder: String = "", val dailyTemplate: String = "",
                                 val templateFolder: String = "", val dateFormat: String = "YYYY-MM-DD")
 enum class BundledCommand(val id: String, private val label: String) {
-    MARKDOWN_LIST("markdownList", "Convert bullets to Markdown"),
-    TASK_LIST("taskList", "List open tasks");
+    TASK_LIST("taskList", "Open tasks in selection"),
+    MARKDOWN_LIST("markdownList", "Convert bullets to a Markdown list");
     val title get() = tr(label)
 }
 
@@ -147,7 +147,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     }
 
     fun command(note: Note, command: BundledCommand, start: Int, end: Int): JSONObject {
-        check(start in 0 until end && end <= note.text.length) { tr("Select text first.") }
+        check(start in 0 until end && end <= note.text.length) { tr("Select some text.") }
         return obj("command", "path" to note.path, "version" to note.version, "command" to command.id,
             "start" to utf8Index(note.text, start), "end" to utf8Index(note.text, end))
     }

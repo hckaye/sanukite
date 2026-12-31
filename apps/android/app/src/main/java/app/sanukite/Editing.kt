@@ -19,6 +19,29 @@ internal fun touchedLines(text: CharSequence, from: Int, to: Int): Pair<Int, Edi
     return first to EditLines(text.substring(first, from), text.substring(from, end), text.substring(end, last))
 }
 
+/** The same with the lines around them up to an empty one: Enter and Tab depend on the list or the table that a
+ *  line belongs to. */
+internal fun touchedBlock(text: CharSequence, from: Int, to: Int): Pair<Int, EditLines> {
+    val (start, lines) = touchedLines(text, from, to)
+    val limit = 20_000
+    fun filled(first: Int, last: Int) = last - first < limit && (first until last).any { !text[it].isWhitespace() }
+    var first = start
+    while (first > 0 && from - first < limit) {
+        val above = text.lastIndexOf('\n', first - 2) + 1
+        if (first < 2 || !filled(above, first - 1)) break
+        first = above
+    }
+    val end = start + lines.all.length
+    var last = end
+    while (last < text.length && last - end < limit) {
+        val below = text.indexOf('\n', last + 1).let { if (it < 0) text.length else it }
+        if (!filled(last + 1, below)) break
+        last = below
+    }
+    return first to lines.copy(before = text.substring(first, start) + lines.before,
+        after = lines.after + text.substring(end, last))
+}
+
 /** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
 internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLines? {
     val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
@@ -28,11 +51,11 @@ internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLine
     return EditLines(next.getString("before"), next.getString("selected"), next.getString("after"))
 }
 
-/** Tells most lines from a list item or a quote, so that Enter does not wait for the core in them. */
+/** Tells most lines from a list item, a quote or a row of a table, so that Enter does not wait for the core in them. */
 internal fun startsWithMarker(line: CharSequence): Boolean {
     val start = line.indexOfFirst { it != ' ' && it != '\t' }
     if (start < 0) return false
-    if (line[start] in "-+*>") return true
+    if (line[start] in "-+*>|") return true
     val end = (start until line.length).firstOrNull { line[it] !in '0'..'9' } ?: return false
     return end > start && line[end] in ".)"
 }

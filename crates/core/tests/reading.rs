@@ -74,6 +74,8 @@ fn lists_have_markers_and_depth() {
         .collect();
     assert_eq!(spans(&deep, "item6").len(), 3);
     assert_eq!(spans("- \n- a\n", "bullet"), ["-", "-"]);
+    // Four spaces are more than an item needs here.
+    assert_eq!(spans("- a\n    - b\n", "bullet"), ["-", "-"]);
     assert_eq!(spans("10) a\n", "number"), ["10)"]);
 }
 

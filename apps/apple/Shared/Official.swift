@@ -284,7 +284,7 @@ private struct DeviceLogin: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Text(tr("Sign In with QR Code")).font(.title2)
+            Text(tr("Sign In with a QR Code")).font(.title2)
             ScrollView {
                 if let image {
                     image.resizable().interpolation(.none).scaledToFit().frame(maxWidth: 260, maxHeight: 260)

@@ -150,6 +150,7 @@ public sealed partial class Workspace
         UpdateTitle();
         if (!IsSmoke) prefs.Persist();
     }
+    private string PinLabel(string path) => session.Pinned.Contains(path) ? Tr("Unpin tab") : Tr("Pin tab");
     private void TogglePin(string path)
     {
         if (session.Pinned.Remove(path)) SortTabs();
@@ -184,11 +185,11 @@ public sealed partial class Workspace
         {
             menu.Items.Add(new MenuFlyoutSeparator());
             bool pinned = session.Pinned.Contains(path);
-            MenuAction(menu, pinned ? Tr("Unpin tab") : Tr("Pin tab"), pinned ? "\uE77A" : "\uE718", () => TogglePin(path));
+            MenuAction(menu, PinLabel(path), pinned ? "\uE77A" : "\uE718", () => TogglePin(path));
             menu.Items.Add(new MenuFlyoutSeparator());
             if (!IsSource(path)) MenuAction(menu, Tr("Copy link"), "\uE71B", () => Guard(() => CopyText(LinkFor(new Row(path, "")))));
             MenuAction(menu, Tr("Copy path"), "\uE8C8", () => Guard(() => CopyText(path)));
-            if (!IsSource(path)) MenuAction(menu, Tr("Rename"), "\uE8AC", () => Guard(() => RenameEntry(new Row(path, ""))), "F2");
+            if (!IsSource(path)) MenuAction(menu, Tr("Rename…"), "\uE8AC", () => Guard(() => RenameEntry(new Row(path, ""))), "F2");
         }
         tab.ContextFlyout = menu;
         tab.PointerPressed += (_, e) =>

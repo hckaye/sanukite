@@ -46,7 +46,7 @@ class Folders(private val context: Context) {
     private fun flags(doc: DocumentFile): Int {
         val column = DocumentsContract.Document.COLUMN_FLAGS
         return checkNotNull(resolver.query(doc.uri, arrayOf(column), null, null, null)).use {
-            check(it.moveToFirst()) { tr("Reconnect to the destination.") }
+            check(it.moveToFirst()) { tr("Reconnect to the sync service.") }
             it.getInt(0)
         }
     }

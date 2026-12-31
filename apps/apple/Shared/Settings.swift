@@ -11,7 +11,7 @@ enum SettingGroup: String, CaseIterable {
         case .editor:
             return ["Default View", "Continue Lists on Enter", "Indent Size", "Spell Check", "Auto-Save Delay"] + Self.wrapped
         case .files: return ["Manage Vaults", "New Note Location", "Attachment Folder", "Sort By"]
-        case .daily: return ["Daily Notes Folder", "Date Format", "Daily Note Template", "Template Folder"]
+        case .daily: return ["Daily Notes Folder", "Date Format", "Daily Note Template", "Templates Folder"]
         case .sync: return ["Sync Settings"]
         case .ai: return ["AI Panel", "OpenAI-compatible API", "API Settings"]
         case .keys: return []

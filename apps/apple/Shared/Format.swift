@@ -10,14 +10,32 @@ struct NoteLines: Decodable, Equatable {
         self.selected = selected
         self.after = after
     }
-    /// The lines without the line break at their end, and where they are.
-    static func at(_ selection: NSRange, in text: NSString) -> (lines: NoteLines, place: NSRange)? {
+    /// The lines without the line break at their end, and where they are. With `block`, the lines around them
+    /// up to an empty one come along: Enter and Tab depend on the list or the table that a line belongs to.
+    static func at(_ selection: NSRange, in text: NSString, block: Bool = false) -> (lines: NoteLines, place: NSRange)? {
         guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else { return nil }
         var start = 0, stop = 0
         text.getLineStart(&start, end: nil, contentsEnd: &stop, for: selection)
         // Whole lines that are selected end before the line below them.
         let end = min(NSMaxRange(selection), stop)
         guard start <= selection.location, selection.location <= end else { return nil }
+        if block {
+            let limit = 20_000
+            var line = NSRange(location: 0, length: 0)
+            func filled(at place: Int) -> Bool {
+                var first = 0, contents = 0
+                text.getLineStart(&first, end: nil, contentsEnd: &contents, for: NSRange(location: place, length: 0))
+                line = NSRange(location: first, length: contents - first)
+                return line.length < limit && !text.substring(with: line).allSatisfy(\.isWhitespace)
+            }
+            while start > 0, selection.location - start < limit, filled(at: start - 1) { start = line.location }
+            while stop < text.length, stop - end < limit {
+                var next = 0
+                text.getLineStart(nil, end: &next, contentsEnd: nil, for: NSRange(location: stop, length: 0))
+                guard next > stop, next < text.length, filled(at: next) else { break }
+                stop = NSMaxRange(line)
+            }
+        }
         func part(_ from: Int, _ to: Int) -> String { text.substring(with: NSRange(location: from, length: to - from)) }
         return (NoteLines(before: part(start, selection.location), selected: part(selection.location, end),
                           after: part(end, stop)),
@@ -26,16 +44,22 @@ struct NoteLines: Decodable, Equatable {
     var fields: [String: String] { ["before": before, "selected": selected, "after": after] }
     /// Enter has a meaning of its own only behind one of these marks. The core is not asked about other lines.
     var mayContinue: Bool {
-        guard let first = before.first(where: { $0 != " " && $0 != "\t" }) else { return false }
-        return "-*+>0123456789".contains(first)
+        guard let first = before.split(separator: "\n", omittingEmptySubsequences: false).last?
+            .first(where: { $0 != " " && $0 != "\t" }) else { return false }
+        return "-*+>|0123456789".contains(first)
     }
 }
 
 extension NoteEdit {
     /// Replaces only what differs between the lines of the note and what the core made of them.
+    /// Where nothing differs, only the selection goes to another place.
     static func change(_ old: NoteLines, to new: NoteLines, at place: Int) -> Self? {
         let before = old.before + old.selected + old.after, after = new.before + new.selected + new.after
-        guard !before.utf8.elementsEqual(after.utf8) else { return nil }
+        let selection = NSRange(location: place + new.before.utf16.count, length: new.selected.utf16.count)
+        guard !before.utf8.elementsEqual(after.utf8) else {
+            guard old != new else { return nil }
+            return Self(range: NSRange(location: selection.location, length: 0), replacement: "", selection: selection)
+        }
         var a = before.startIndex, b = after.startIndex
         while a < before.endIndex, b < after.endIndex {
             let x = before.index(after: a), y = after.index(after: b)
@@ -52,16 +76,16 @@ extension NoteEdit {
         }
         let start = place + before[..<a].utf16.count
         return Self(range: NSRange(location: start, length: before[a..<c].utf16.count),
-                    replacement: String(after[b..<d]),
-                    selection: NSRange(location: place + new.before.utf16.count, length: new.selected.utf16.count))
+                    replacement: String(after[b..<d]), selection: selection)
     }
 }
 
 /// The formats of the menus. The core decides what each one does to the text.
 enum NoteStyle: String, CaseIterable, Identifiable {
+    // In the order of the list of commands, which is the same on every client.
     case bold, italic, strike, code
-    case heading1, heading2, heading3, text
-    case bullets, numbers, tasks, quote
+    case text, heading1, heading2, heading3
+    case numbers, bullets, tasks, quote
     case codeblock, table, rule, weblink
 
     static let groups: [[NoteStyle]] = [[.bold, .italic, .strike, .code], [.heading1, .heading2, .heading3, .text],
@@ -79,7 +103,7 @@ enum NoteStyle: String, CaseIterable, Identifiable {
         case .text: return "Plain Text"
         case .bullets: return "Bulleted List"
         case .numbers: return "Numbered List"
-        case .tasks: return "Task List"
+        case .tasks: return "Insert Task"
         case .quote: return "Quote"
         case .codeblock: return "Code Block"
         case .table: return "Table"
@@ -137,7 +161,7 @@ extension Desk {
     /// A key of the editor. Its text is ahead of the desk, so it comes from there. False where the
     /// key keeps its own meaning.
     func format(_ action: String, at place: NSRange, in text: NSString) -> Bool {
-        guard editable, !composing, let editor, let found = NoteLines.at(place, in: text),
+        guard editable, !composing, let editor, let found = NoteLines.at(place, in: text, block: ["enter", "indent", "outdent"].contains(action)),
               action != "enter" || (place.length == 0 && found.lines.mayContinue && writing.continuesLists),
               let answer = try? core.decoded(NoteLines?.self, "edit",
                   ["action": action, "lines": found.lines.fields, "tab": writing.indent]),

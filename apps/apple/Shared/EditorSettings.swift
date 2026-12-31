@@ -232,7 +232,7 @@ struct NoteTypography: Equatable, Codable {
             switch self { case .system: return nil; case .light: return .light; case .dark: return .dark }
         }
         var title: String {
-            switch self { case .system: return tr("System"); case .light: return tr("Light"); case .dark: return tr("Dark") }
+            switch self { case .system: return tr("System Default"); case .light: return tr("Light"); case .dark: return tr("Dark") }
         }
     }
     private let defaults: UserDefaults

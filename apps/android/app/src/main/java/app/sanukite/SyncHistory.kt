@@ -92,7 +92,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (path == null) {
-        if (names.isEmpty() && d.problem.isEmpty()) Hint(tr("No deleted notes. They stay here until you erase them for good."))
+        if (names.isEmpty() && d.problem.isEmpty()) Hint(tr("No deleted notes. The notes that you delete can be restored here."))
         LazyColumn(Modifier.weight(1f)) {
             items(names, key = { it }) { name ->
                 TextButton({ path = name }, Modifier.fillMaxWidth()) { Text(name) }
@@ -129,7 +129,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
         TextButton({ path = null }) { Text(tr("Back to list")) }
         if (note != null) LazyColumn(Modifier.weight(1f)) {
             item { SelectionContainer { Text(note.text.take(4096).ifEmpty { tr("(empty note)") }) } }
-            if (note.text.length > 4096) item { Text(tr("Preview truncated")) }
+            if (note.text.length > 4096) item { Text(tr("Partial preview")) }
         }
     }
 }
@@ -200,7 +200,7 @@ fun SyncHistory(d: Desk) {
             TextButton({ preview = null; body = null }) { Text(tr("Back to list")) }
             if (text != null) LazyColumn {
                 item { SelectionContainer { Text(text.take(4096).ifEmpty { tr("(empty note)") }) } }
-                if (text.length > 4096) item { Text(tr("Preview truncated")) }
+                if (text.length > 4096) item { Text(tr("Partial preview")) }
             }
         }
         else -> {

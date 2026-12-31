@@ -386,7 +386,7 @@ struct Failure: LocalizedError {
     var errorDescription: String? { reason }
 }
 struct Unauthorized: LocalizedError {
-    var errorDescription: String? { tr("Check your sign-in details.") }
+    var errorDescription: String? { tr("Check your credentials.") }
 }
 
 /// A lost connection or a busy server. The next attempt can succeed without the user.

@@ -664,7 +664,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     fun format(action: String): Boolean {
         settle()
         if (showing == Mode.READ || !isEnabled || selectionStart < 0) return false
-        val (first, lines) = touchedLines(text, minOf(selectionStart, selectionEnd), maxOf(selectionStart, selectionEnd))
+        val from = minOf(selectionStart, selectionEnd)
+        val to = maxOf(selectionStart, selectionEnd)
+        val (first, lines) = if (action in listOf("enter", "indent", "outdent")) touchedBlock(text, from, to)
+            else touchedLines(text, from, to)
         val next = editLines(action, lines, desk.preferences.indent) ?: return false
         requestFocus()
         // One replacement is one step to undo, and only what differs is written.

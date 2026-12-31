@@ -168,7 +168,7 @@ class DeskTest {
                 shown(tr("Settings"))
             }
             onMain { desk.listSources() }
-            try { until("the top of the next panel", 10) { shown(tr("HTML apps and sources")) && shown("$name/page-10.html") } }
+            try { until("the top of the next panel", 10) { shown(tr("HTML apps and source")) && shown("$name/page-10.html") } }
             finally { pages.deleteRecursively() }
             onMain { desk.closePanel() }
         }
@@ -177,6 +177,7 @@ class DeskTest {
     @Test fun movingAFolderKeepsTheActiveNoteTabsAndHistory() {
         val folder = "移動-" + UUID.randomUUID()
         val renamed = "$folder-2"
+        val copy = tr("{0} copy", "朝")
         started { desk ->
             fun action(work: () -> Unit) {
                 onMain(work)
@@ -188,25 +189,25 @@ class DeskTest {
             action { desk.createNote("$folder/朝") }
             onMain { desk.toggleBookmark("$folder/朝.md") }
             until("bookmark added") { onMain { "$folder/朝.md" in desk.bookmarks } }
-            action { desk.createNote("$folder/昼", "$folder/朝.md") }
+            action { desk.duplicate("$folder/朝.md") }
             action { desk.pinTab("$folder/朝.md") }
             action { desk.rename(renamed, folder, folder = true) }
             until("bookmark moved") { onMain { "$renamed/朝.md" in desk.bookmarks } }
-            assertEquals("$renamed/昼.md", onMain { desk.note.path })
-            assertEquals(listOf("$renamed/朝.md", "$renamed/昼.md"), onMain { desk.tabs.filter { it.startsWith(renamed) } })
+            assertEquals("$renamed/$copy.md", onMain { desk.note.path })
+            assertEquals(listOf("$renamed/朝.md", "$renamed/$copy.md"), onMain { desk.tabs.filter { it.startsWith(renamed) } })
             assertTrue(onMain { "$renamed/朝.md" in desk.pinned })
             action { desk.back() }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
             action { desk.forward() }
-            assertEquals("$renamed/昼.md", onMain { desk.note.path })
+            assertEquals("$renamed/$copy.md", onMain { desk.note.path })
             action { desk.back() }
-            action { desk.closeTab("$renamed/昼.md") }
-            assertTrue(onMain { desk.canReopen && "$renamed/昼.md" !in desk.tabs })
+            action { desk.closeTab("$renamed/$copy.md") }
+            assertTrue(onMain { desk.canReopen && "$renamed/$copy.md" !in desk.tabs })
             action { desk.reopenTab() }
-            assertEquals("$renamed/昼.md", onMain { desk.note.path })
+            assertEquals("$renamed/$copy.md", onMain { desk.note.path })
             assertTrue(onMain { !desk.canGoForward })
             action { desk.back() }
-            action { desk.trash("$renamed/昼.md") }
+            action { desk.trash("$renamed/$copy.md") }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
             action { desk.trash() }
             assertTrue(onMain { "$renamed/朝.md" !in desk.pinned })
@@ -214,6 +215,36 @@ class DeskTest {
             until("folder and bookmark removed") { onMain {
                 desk.folderPaths.none { it.startsWith(folder) } && desk.bookmarks.none { it.startsWith(folder) }
             } }
+        }
+    }
+
+    @Test fun aCopyLiesBesideTheNoteAndOpensAtOnce() {
+        val folder = "複製-" + UUID.randomUUID()
+        val name = tr("{0} copy", "朝")
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            files.mkdirs()
+            File(files, "朝.md").writeText("# 朝\n")
+            action { desk.go("$folder/朝.md") }
+            for (expected in listOf("$name.md", "$name 1.md", "$name 2.md")) {
+                action { desk.duplicate("$folder/朝.md") }
+                assertEquals("$folder/$expected", onMain { desk.note.path })
+                assertEquals("# 朝\n", File(files, expected).readText())
+            }
+            val tabs = onMain { desk.tabs.toList() }
+            val at = tabs.indexOf("$folder/朝.md")
+            onMain {
+                assertTrue(desk.canMoveTab("$folder/朝.md", at + 1) && !desk.canMoveTab("$folder/朝.md", tabs.size))
+                desk.pinTab("$folder/朝.md")
+                assertTrue("A pinned tab stays among its kind", !desk.canMoveTab("$folder/朝.md", tabs.size - 1))
+            }
+            for (expected in listOf("朝.md", "$name.md", "$name 1.md", "$name 2.md")) action { desk.trash("$folder/$expected") }
+            action { desk.deleteFolder(folder) }
         }
     }
 

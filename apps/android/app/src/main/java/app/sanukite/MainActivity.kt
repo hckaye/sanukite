@@ -185,66 +185,76 @@ class MainActivity : ComponentActivity() {
         if (writes && !editor.hasFocus()) return false
         editor.settle()
         editor.snapshot()
-        when (shortcut) {
-            Shortcut.NEW, Shortcut.NEW_TAB -> desk.go()
-            Shortcut.OPEN -> desk.panel = Panel.OPEN
-            Shortcut.SEARCH -> desk.showNotes(search = true, term = if (editor.hasFocus()) desk.selectedQuery() else null)
-            Shortcut.COMMANDS -> desk.showCommands(focus = true)
-            Shortcut.SETTINGS -> desk.panel = Panel.SETTINGS
-            Shortcut.SHORTCUTS -> desk.panel = Panel.SHORTCUTS
-            Shortcut.MANUAL -> desk.openManual()
-            Shortcut.FIND, Shortcut.REPLACE -> {
-                desk.findOpen = true
-                desk.replaceOpen = shortcut == Shortcut.REPLACE && desk.mode != Mode.READ
-            }
-            Shortcut.NEXT_MATCH -> desk.findNext(1)
-            Shortcut.PREVIOUS_MATCH -> desk.findNext(-1)
-            Shortcut.RENAME -> if (!desk.external) desk.asking = Entry(desk.note.path) to FileAction.RENAME
-            Shortcut.NEW_FOLDER -> if (!desk.external) desk.asking = Entry("", folder = true) to FileAction.FOLDER
-            Shortcut.TAB_LEFT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) - 1)
-            Shortcut.TAB_RIGHT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) + 1)
-            Shortcut.SAVE -> desk.checkpoint(false)
-            Shortcut.CLOSE_TAB -> desk.closeTab()
-            Shortcut.REOPEN_TAB -> if (desk.canReopen) desk.reopenTab()
-            Shortcut.NEXT_TAB -> desk.nextTab(1)
-            Shortcut.PREVIOUS_TAB -> desk.nextTab(-1)
-            Shortcut.BACK -> desk.back()
-            Shortcut.FORWARD -> desk.forward()
-            Shortcut.READING -> desk.toggleReading()
-            Shortcut.ACTIVATE -> if (!editor.hasFocus()) return false else editor.activate()
-            Shortcut.SPLIT -> if (desk.wide) desk.mode = Mode.SPLIT else desk.news = Notice(tr("Not enough space for split view."))
-            Shortcut.FOCUS -> if (desk.wide) {
-                desk.focused = !desk.focused
-                // The fields of the lists leave with them.
-                if (desk.focused) editor.requestFocus()
-            }
-            Shortcut.SIDEBAR -> if (desk.wide) {
-                desk.preferences.showSidebar(desk.focused || !desk.preferences.sidebar)
-                desk.focused = false
-                if (!desk.preferences.sidebar) editor.requestFocus()
-            } else desk.showNotes(search = false)
-            Shortcut.OUTLINE -> if (desk.wide) {
-                desk.preferences.showOutline(desk.focused || !desk.preferences.outline)
-                desk.focused = false
-            } else desk.panel = Panel.OUTLINE
-            Shortcut.LINK -> editor.wikiLink()
-            Shortcut.LARGER -> desk.resizeText(1)
-            Shortcut.SMALLER -> desk.resizeText(-1)
-            Shortcut.DEFAULT_SIZE -> desk.resizeText(0)
-            Shortcut.PROPERTIES -> desk.panel = Panel.PROPERTIES
-            Shortcut.AGENT -> if (desk.agent.shown && desk.wide && !desk.focused) {
-                desk.agent.shown = false
-                editor.requestFocus()
-            } else desk.showAgent()
-            Shortcut.GRAPH -> desk.showIndex(Panel.GRAPH)
-            else -> shortcut.format?.let(editor::format)
-        }
-        return true
+        return perform(desk, editor, shortcut)
     }
+}
+
+/** What a command does, for its keys and for the list of commands. False leaves the keys to the text. */
+private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boolean {
+    when (shortcut) {
+        Shortcut.NEW, Shortcut.NEW_TAB -> desk.go()
+        Shortcut.OPEN -> desk.panel = Panel.OPEN
+        Shortcut.SEARCH -> desk.showNotes(search = true, term = if (editor.hasFocus()) desk.selectedQuery() else null)
+        Shortcut.COMMANDS -> desk.showCommands(focus = true)
+        Shortcut.SETTINGS -> desk.panel = Panel.SETTINGS
+        Shortcut.SHORTCUTS -> desk.panel = Panel.SHORTCUTS
+        Shortcut.MANUAL -> desk.openManual()
+        Shortcut.FIND, Shortcut.REPLACE -> {
+            desk.findOpen = true
+            desk.replaceOpen = shortcut == Shortcut.REPLACE && desk.mode != Mode.READ
+        }
+        Shortcut.NEXT_MATCH -> desk.findNext(1)
+        Shortcut.PREVIOUS_MATCH -> desk.findNext(-1)
+        Shortcut.RENAME -> if (!desk.external) desk.asking = Entry(desk.note.path) to FileAction.RENAME
+        Shortcut.NEW_FOLDER -> if (!desk.external) desk.asking = Entry("", folder = true) to FileAction.FOLDER
+        Shortcut.TAB_LEFT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) - 1)
+        Shortcut.TAB_RIGHT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) + 1)
+        Shortcut.SAVE -> desk.checkpoint(false)
+        Shortcut.CLOSE_TAB -> desk.closeTab()
+        Shortcut.REOPEN_TAB -> if (desk.canReopen) desk.reopenTab()
+        Shortcut.NEXT_TAB -> desk.nextTab(1)
+        Shortcut.PREVIOUS_TAB -> desk.nextTab(-1)
+        Shortcut.BACK -> desk.back()
+        Shortcut.FORWARD -> desk.forward()
+        Shortcut.READING -> desk.toggleReading()
+        Shortcut.ACTIVATE -> if (!editor.hasFocus()) return false else editor.activate()
+        Shortcut.SPLIT -> if (desk.wide) desk.mode = Mode.SPLIT else desk.news = Notice(tr("Not enough space for split view."))
+        Shortcut.FOCUS -> if (desk.wide) {
+            desk.focused = !desk.focused
+            // The fields of the lists leave with them.
+            if (desk.focused) editor.requestFocus()
+        }
+        Shortcut.SIDEBAR -> if (desk.wide) {
+            desk.preferences.showSidebar(desk.focused || !desk.preferences.sidebar)
+            desk.focused = false
+            if (!desk.preferences.sidebar) editor.requestFocus()
+        } else desk.showNotes(search = false)
+        Shortcut.OUTLINE -> if (desk.wide) {
+            desk.preferences.showOutline(desk.focused || !desk.preferences.outline)
+            desk.focused = false
+        } else desk.panel = Panel.OUTLINE
+        Shortcut.LINK -> editor.wikiLink()
+        Shortcut.LARGER -> desk.resizeText(1)
+        Shortcut.SMALLER -> desk.resizeText(-1)
+        Shortcut.DEFAULT_SIZE -> desk.resizeText(0)
+        Shortcut.PROPERTIES -> desk.panel = Panel.PROPERTIES
+        Shortcut.AGENT -> if (desk.agent.shown && desk.wide && !desk.focused) {
+            desk.agent.shown = false
+            editor.requestFocus()
+        } else desk.showAgent()
+        Shortcut.GRAPH -> desk.showIndex(Panel.GRAPH)
+        else -> shortcut.format?.let(editor::format)
+    }
+    return true
 }
 
 /** From this width in dp on, the lists stay beside the text. */
 internal const val WIDE = 800
+
+/** A hardware keyboard is there to be used. */
+@Composable private fun hasKeyboard() = LocalConfiguration.current.let {
+    it.keyboard == Configuration.KEYBOARD_QWERTY && it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
+}
 
 @Composable internal fun Action(label: String, image: ImageVector, run: () -> Unit) =
     IconButton(onClick = run) { Icon(image, label) }
@@ -281,6 +291,14 @@ private enum class EditorTool(val label: String, val glyph: String, private val 
             REDO -> editor.onTextContextMenuItem(android.R.id.redo)
             else -> editor.wikiLink()
         }
+    }
+
+    companion object {
+        /** In the order of the list of commands, which is the same on every system. */
+        val listed = listOf(BOLD, ITALIC, STRIKE, CODE, TEXT, HEADING1, HEADING2, HEADING3, NUMBER, BULLET, TASK,
+            QUOTE, BLOCK, TABLE, RULE, WEB_LINK, LINK)
+        /** Without the buttons above the keyboard, a phone has no other place for these. */
+        val buttons = listOf(UNDO, REDO, INDENT, OUTDENT)
     }
 }
 
@@ -408,7 +426,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             IconButton({ panel(Panel.TABS) }) {
                                 Box(Modifier.border(1.5.dp, color.onSurfaceVariant, RoundedCornerShape(6.dp))
                                     .sizeIn(minWidth = 24.dp, minHeight = 24.dp).padding(horizontal = 4.dp)
-                                    .semantics { contentDescription = tr("Tabs") }, contentAlignment = Alignment.Center) {
+                                    .semantics { contentDescription = tr("All open tabs") }, contentAlignment = Alignment.Center) {
                                     Text(d.tabs.size.toString(), style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -427,10 +445,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                             Box(column) {
                                 AndroidView(factory = { editor }, modifier = Modifier.fillMaxSize(), update = show)
                                 // A hardware keyboard keeps the on-screen keyboard hidden.
-                                val keys = LocalConfiguration.current.let {
-                                    it.keyboard == Configuration.KEYBOARD_QWERTY &&
-                                        it.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
-                                }
+                                val keys = hasKeyboard()
                                 if (d.canComplete && (WindowInsets.isImeVisible || keys)) LinkSuggestions(d, editor)
                             }
                         }
@@ -586,7 +601,7 @@ private fun WordCount(d: Desk) {
     }
     val (words, characters) = count ?: return
     Text(if (from == to) tr("{0} words · {1} characters", words, characters)
-        else tr("Selection: {0} words · {1} characters", words, characters),
+        else tr("Selected: {0} words · {1} characters", words, characters),
         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -605,103 +620,136 @@ private fun WordCount(d: Desk) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
-/** [detail] says a number or a state at the end of the line. */
-private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val run: () -> Unit)
+/** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. */
+private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val run: () -> Unit)
 
 @Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, pickers: Pickers) {
+    val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var action by remember { mutableStateOf<FileAction?>(null) }
+    var naming by remember { mutableStateOf(false) }
+    val openFolder = folderOpener(d)
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        if (it != null) { d.closePanel(); d.export(it) }
+    }
+    val hints: Map<String, Chord?> = if (hasKeyboard()) Shortcut.entries.associate { tr(it.label) to d.preferences.keys.of(it).firstOrNull() }
+        else emptyMap()
     val commands = mutableListOf<PaletteAction>()
-    // The commands that write Markdown are many. They have a list of their own.
-    var formatting by remember { mutableStateOf(false) }
-    fun command(label: String, enabled: Boolean = true, writes: Boolean = false, detail: String = "", run: () -> Unit) {
-        if (formatting && !writes || !label.contains(query.trim(), ignoreCase = true)) return
-        commands.add(PaletteAction(label, enabled && !d.busy, detail, run))
+    fun command(label: String, enabled: Boolean = true, detail: String = "", run: () -> Unit) {
+        if (label.contains(query.trim(), ignoreCase = true))
+            commands.add(PaletteAction(label, enabled && !d.busy, detail, hints[label]?.toString().orEmpty(), run))
     }
-    if (formatting) command(tr("Back"), writes = true) { formatting = false }
-    fun find(replace: Boolean) {
-        d.replaceOpen = replace
-        d.findOpen = true
-        d.closePanel()
-    }
+    fun keyed(shortcut: Shortcut) { command(tr(shortcut.label)) { d.closePanel(); perform(d, editor, shortcut) } }
+    fun write(tool: EditorTool) { command(tr(tool.label)) { d.closePanel(); tool.use(editor) } }
+    val path = d.note.path
+    val saved = d.note.version.isNotEmpty()
+    val writes = d.mode != Mode.READ
     val waiting = d.waitingChanges
     fun changes() = command(tr("Suggested changes"), detail = if (waiting > 0) waiting.toString() else "") { d.openReview(false) }
-    if (waiting > 0) changes()
-    // What waits for the person comes first.
     val attention = d.connection in NEEDS_PERSON
-    fun sync() = command(tr("Sync"), detail = tr(d.connection)) { d.panel = Panel.SYNC }
+    fun sync() = command(tr("Sync and conflicts"), detail = tr(d.connection)) { d.panel = Panel.SYNC }
+    // What waits for the person comes first. The rest has the same order on every system.
+    if (waiting > 0) changes()
     if (attention) sync()
-    if (d.wide) command(tr("Focus mode")) { d.closePanel(); d.focused = !d.focused }
-    command(tr("Find in note")) { find(replace = false) }
-    if (d.mode != Mode.READ) command(tr("Replace")) { find(replace = true) }
-    command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
-    if (d.note.version.isNotEmpty()) command(tr("Move…"), !d.external) { action = FileAction.MOVE }
-    if (d.note.version.isNotEmpty()) command(tr("Duplicate")) { action = FileAction.DUPLICATE }
-    command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
-    if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
-    if (d.note.version.isNotEmpty()) command(tr("Share file…")) { d.shareFile() }
-    if (d.mode != Mode.READ) command(tr("Formatting…")) { query = ""; formatting = true }
-    if (d.mode != Mode.READ) {
-        command(tr("Attach file…")) { d.closePanel(); pickers.file() }
-        command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
-        pickers.photo?.let { command(tr("Take photo…")) { d.closePanel(); it() } }
-    }
-    if (d.mode != Mode.READ) command(tr("Insert template…")) { d.showTemplates() }
+
+    command(tr("New note")) { d.go() }
+    command(tr("New tab")) { d.go() }
+    command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
+    command(tr("Open note")) { d.panel = Panel.OPEN }
+    command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("Open today’s note")) { d.openDailyNote() }
-    if (d.note.version.isNotEmpty()) command(d.bookmarkAction(d.note.path)) { d.toggleBookmark(d.note.path) }
     command(tr("Bookmarks")) { d.panel = Panel.BOOKMARKS }
+    if (saved) command(d.bookmarkAction(path)) { d.toggleBookmark(path) }
+    if (writes) command(tr("Insert template…")) { d.showTemplates() }
     command(tr("Properties")) { d.panel = Panel.PROPERTIES }
     command(tr("Tags")) { d.showIndex(Panel.TAGS) }
     command(tr("Graph")) { d.showIndex(Panel.GRAPH) }
-    command(tr("Outline and links")) { d.panel = Panel.OUTLINE }
-    command(tr("Open note")) { d.panel = Panel.OPEN }
-    command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
-    command(tr("New note")) { d.go() }
-    command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
-    if (d.canGoBack) command(tr("Back")) { d.closePanel(); d.back() }
-    if (d.canGoForward) command(tr("Forward")) { d.forward() }
-    if (d.tabs.isNotEmpty()) command(tr("Tabs")) { d.panel = Panel.TABS }
-    if (d.note.path in d.tabs) {
-        command(if (d.note.path in d.pinned) tr("Unpin tab") else tr("Pin tab")) {
-            d.pinTab(d.note.path)
-            d.closePanel()
-        }
-        if (d.tabs.any { it != d.note.path && it !in d.pinned }) command(tr("Close other tabs")) {
-            d.closeOtherTabs(d.note.path)
+    if (saved) command(tr("Unlinked mentions")) { d.showMentions() }
+
+    keyed(Shortcut.FIND)
+    if (writes) keyed(Shortcut.REPLACE)
+    keyed(Shortcut.NEXT_MATCH)
+    keyed(Shortcut.PREVIOUS_MATCH)
+
+    if (writes) {
+        EditorTool.listed.forEach(::write)
+        command(tr("Attach file…")) { d.closePanel(); pickers.file() }
+        command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
+        pickers.photo?.let { command(tr("Take a photo…")) { d.closePanel(); it() } }
+        command(tr("Toggle task")) { d.closePanel(); editor.activate() }
+        if (!d.preferences.toolbar) EditorTool.buttons.forEach(::write)
+    }
+
+    keyed(Shortcut.SAVE)
+    command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
+    if (saved) {
+        command(tr("Move to…"), !d.external) { action = FileAction.MOVE }
+        command(tr("Duplicate")) { d.duplicate(path) }
+        command(tr("Copy link")) { context.copyText(path, linkTo(path)); d.closePanel() }
+        command(tr("Copy path")) { context.copyText(path, path); d.closePanel() }
+    }
+    if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
+    if (saved) command(tr("Share file…")) { d.shareFile() }
+    command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
+    if (saved) command(tr("Delete…"), !d.external) { action = FileAction.DELETE }
+
+    if (d.tabs.any { it != path }) {
+        keyed(Shortcut.NEXT_TAB)
+        keyed(Shortcut.PREVIOUS_TAB)
+    }
+    val place = d.tabs.indexOf(path)
+    if (d.canMoveTab(path, place - 1)) keyed(Shortcut.TAB_LEFT)
+    if (d.canMoveTab(path, place + 1)) keyed(Shortcut.TAB_RIGHT)
+    if (place >= 0) {
+        command(if (path in d.pinned) tr("Unpin tab") else tr("Pin tab")) { d.pinTab(path); d.closePanel() }
+        if (d.tabs.any { it != path && it !in d.pinned }) command(tr("Close other tabs")) {
+            d.closeOtherTabs(path)
             d.closePanel()
         }
     }
+    if (d.tabs.isNotEmpty()) command(tr("All open tabs")) { d.panel = Panel.TABS }
+    if (saved) command(tr("Close tab")) { d.closeTab() }
     if (d.canReopen) command(tr("Reopen closed tab")) { d.reopenTab() }
-    if (d.note.version.isNotEmpty()) command(tr("Close tab")) { d.closeTab() }
-    val (start, end) = remember(d.display) { minOf(d.cursor, d.cursorEnd) to maxOf(d.cursor, d.cursorEnd) }
-    val selected = start in 0 until end && end <= d.source.length
-    if (query.isNotBlank() || selected || formatting) {
-        if (d.mode != Mode.READ) for (tool in EditorTool.entries) {
-            command(tr(tool.label), writes = true) { d.closePanel(); tool.use(editor) }
-        }
-        if (query.isNotBlank()) for (mode in d.modes) {
-            command(mode.title) { d.mode = mode; d.closePanel() }
-        }
+
+    if (d.canGoBack) keyed(Shortcut.BACK)
+    if (d.canGoForward) keyed(Shortcut.FORWARD)
+    for (mode in d.modes) command(mode.title) { d.mode = mode; d.closePanel() }
+    keyed(Shortcut.READING)
+    if (d.wide) {
+        keyed(Shortcut.FOCUS)
+        keyed(Shortcut.SIDEBAR)
     }
-    if (selected) for (item in BundledCommand.entries) {
-        val canRun = !editor.composing && !d.dirty && !d.busy && (d.mode != Mode.READ || item == BundledCommand.TASK_LIST)
-        command(item.title, canRun) { d.command(item, start, end) }
-    }
-    if (d.lastApproved != null) command(tr("Undo last change")) { d.undoCommand() }
-    if (waiting == 0) changes()
-    command(tr("AI panel")) { d.showAgent() }
-    command(tr("Approval history")) { d.openReview(true) }
+    keyed(Shortcut.OUTLINE)
+    if (d.folderPaths.any { it !in d.collapsedFolders }) command(tr("Collapse all")) { d.collapseAll(true); d.showFolders() }
+    if (d.collapsedFolders.isNotEmpty()) command(tr("Expand all")) { d.collapseAll(false); d.showFolders() }
+    keyed(Shortcut.LARGER)
+    keyed(Shortcut.SMALLER)
+    keyed(Shortcut.DEFAULT_SIZE)
+
+    command(tr("Switch vault…")) { d.panel = Panel.VAULT }
+    command(tr("Open folder…"), run = openFolder)
+    command(tr("New vault…")) { naming = true }
+    command(tr("Export vault…")) { export.launch(null) }
+    command(tr("HTML apps and source")) { d.listSources() }
+    if (!attention) sync()
+    if (d.hasSyncHistory) command(tr("Sync history")) { d.panel = Panel.SYNC_HISTORY }
     command(tr("Drafts and history")) { d.recoveries() }
     command(tr("Restore deleted notes")) { d.panel = Panel.MISSING }
-    if (d.hasSyncHistory) command(tr("Sync history")) { d.panel = Panel.SYNC_HISTORY }
-    if (d.dirty) command(tr("Save a copy")) { d.copyRecovery(d.source) }
-    command(tr("Vaults")) { d.panel = Panel.VAULT }
-    if (!attention) sync()
+    if (waiting == 0) changes()
+    command(tr("Approval history")) { d.openReview(true) }
+    if (d.lastApproved != null) command(tr("Undo last change")) { d.undoCommand() }
+    val (start, end) = remember(d.display) { minOf(d.cursor, d.cursorEnd) to maxOf(d.cursor, d.cursorEnd) }
+    if (start in 0 until end && end <= d.source.length) for (item in BundledCommand.entries) {
+        val canRun = !editor.composing && !d.dirty && (writes || item == BundledCommand.TASK_LIST)
+        command(item.title, canRun) { d.command(item, start, end) }
+    }
+
+    keyed(Shortcut.AGENT)
+    command(tr("AI settings")) { d.panel = Panel.AI }
     command(tr("Settings")) { d.panel = Panel.SETTINGS }
     command(tr("Keyboard shortcuts")) { d.panel = Panel.SHORTCUTS }
     command(tr("Manual")) { d.openManual() }
     command(tr("About Sanukite")) { d.panel = Panel.ABOUT }
-    if (d.note.version.isNotEmpty()) command(tr("Delete"), !d.external) { action = FileAction.DELETE }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }
     LaunchedEffect(Unit) {
@@ -735,13 +783,13 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
         Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (commands.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+    if (commands.isEmpty()) Text(tr("No results"), Modifier.padding(vertical = 16.dp))
     LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
             val highlight = index == i && (keyboard || query.isNotBlank())
             val colour = when {
                 !item.enabled -> LocalContentColor.current.copy(alpha = .38f)
-                item.label == tr("Delete") -> MaterialTheme.colorScheme.error
+                item.label == tr("Delete…") -> MaterialTheme.colorScheme.error
                 highlight -> MaterialTheme.colorScheme.onPrimaryContainer
                 else -> LocalContentColor.current
             }
@@ -752,6 +800,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(item.label, Modifier.weight(1f), color = colour)
                 if (item.detail.isNotEmpty()) Text(item.detail, color = colour, fontWeight = FontWeight.SemiBold)
+                if (item.keys.isNotEmpty()) Text(item.keys, color = colour, style = MaterialTheme.typography.bodyMedium)
             }
         }
     }
@@ -759,6 +808,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         val target = if (it == FileAction.FOLDER) Entry("", folder = true) else Entry(d.note.path)
         FileDialog(d, target, it) { action = null }
     }
+    if (naming) NewVault(d) { naming = false }
 }
 
 @Composable private fun ColumnScope.CommandListPanel(d: Desk) {
@@ -911,7 +961,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
         if (proposals.isEmpty()) item {
-            Text(if (history) tr("No approvals to undo") else tr("No suggested changes. Changes to links after a new name or place wait here for your approval."),
+            Text(if (history) tr("Nothing to undo. Changes that you approve appear here.") else tr("No suggested changes. They wait here for your approval."),
                 Modifier.padding(vertical = 20.dp))
         }
         items(proposals, key = { it.id }) { item ->
@@ -941,7 +991,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
         if (!history) TextButton({ d.processReview("reject") }, enabled = chosen) { Text(tr("Reject selected")) }
         TextButton({ d.selectAllProposals() }, enabled = proposals.isNotEmpty() && !d.busy) { Text(tr("Select or clear all")) }
-        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to changes") else tr("Approval history")) }
+        TextButton({ d.openReview(!history) }, enabled = !d.busy) { Text(if (history) tr("Back to proposals") else tr("Approval history")) }
     }
 }
 
@@ -1028,7 +1078,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
             }
             AlertDialog(onDismissRequest = { saving = null }, title = { Text(title) },
                 text = { Text(if (choice != "manual" && record.isNull(choice))
-                    tr("This will delete the file.") else tr("This will replace both versions.")) },
+                    tr("This file will be deleted.") else tr("This will replace both versions.")) },
                 dismissButton = { TextButton({ saving = null }) { Text(tr("Cancel")) } },
                 confirmButton = { TextButton({ saving = null; d.resolveConflict(id, choice, merged) }) { Text(tr("Apply")) } })
         }

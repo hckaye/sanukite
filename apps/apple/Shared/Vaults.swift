@@ -129,3 +129,62 @@ struct EmptyVault: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
+
+/// The vaults, the ways to another one, and what belongs to the open one.
+struct VaultPanel: View {
+    @ObservedObject var desk: Desk
+    let choose: (FileChoice) -> Void
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
+    #if os(iOS)
+    @EnvironmentObject private var store: Store
+    #endif
+    var body: some View {
+        Form {
+            Section(tr("Vaults")) {
+                VaultList(desk: desk)
+                Button(tr("Open Scratchpad")) { desk.openScratch() }
+            }
+            Section(tr("New Vault")) { NewVaultFields(desk: desk) }
+            Section(tr("Folder")) {
+                if desk.canReconnect {
+                    Button(tr("Reconnect Folder")) { desk.reconnect() }
+                }
+                if desk.core.selectedFolder && desk.dirty {
+                    Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
+                }
+                Button(tr("Open Folder…")) { choose(.folder) }
+                #if os(macOS)
+                Button(tr("Open a System-Synced Folder…")) { choose(.vault(osSync: true)) }
+                #endif
+                Button(tr("Export Vault…")) { choose(.export) }
+                Button(tr("HTML Apps and Source")) { desk.listSources() }
+            }
+            Section(desk.core.name) {
+                Button(tr("Daily Notes and Templates")) { desk.present(.noteOptions) }
+                Button(tr("Sync and Conflicts")) { desk.panel = .sync }
+                if supportsMultipleWindows {
+                    Button(tr("New Window")) { desk.panel = nil; openWindow(id: "notes") }
+                }
+            }
+            #if os(iOS)
+            Sponsor(store: store, cloud: desk.cloud)
+            #endif
+        }.formStyle(.grouped)
+    }
+}
+
+struct NewVaultFields: View {
+    @ObservedObject var desk: Desk
+    var autofocus = false
+    @State private var name = ""
+    @FocusState private var focused: Bool
+    private var allowed: Bool { !name.isEmpty && !desk.localVaults.contains(name) && !desk.busy }
+    var body: some View {
+        TextField(tr("Vault Name"), text: $name)
+            .focused($focused).autocorrectionDisabled()
+            .onSubmit { if allowed { desk.local(name) } }
+            .onAppear { if autofocus { focused = true } }
+        Button(tr("Create")) { desk.local(name) }.disabled(!allowed)
+    }
+}

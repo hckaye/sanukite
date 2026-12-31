@@ -163,7 +163,7 @@ struct Library: View {
         Button(tr("Expand All")) { desk.setFoldersCollapsed(false) }.disabled(desk.collapsed.isEmpty)
         Button(tr("Refresh")) { desk.refreshLibrary() }
         #if os(macOS)
-        Button(tr("Show in Finder")) { reveal("") }
+        Button(tr("Show in Finder")) { desk.showInFinder("") }
         #endif
     }
     @ViewBuilder private func createActions(in folder: String) -> some View {
@@ -182,43 +182,32 @@ struct Library: View {
         }
         if entry.kind == .note || entry.kind == .folder {
             Divider()
-            Button(tr("Rename")) { requested = .rename(entry) }
-            Button(tr("Move…")) { requested = .move(entry) }
+            Button(tr("Rename…")) { requested = .rename(entry) }
+            Button(tr("Move to…")) { requested = .move(entry) }
                 .disabled(entry.parent.isEmpty && desk.tree.destinations(for: entry).isEmpty)
-            if entry.kind == .note {
-                Button(tr("Duplicate")) { requested = .duplicate(entry) }
-                Button(tr("Export as PDF…")) { desk.exportPdf(entry.path) }
-            }
+            if entry.kind == .note { Button(tr("Duplicate")) { desk.duplicate(entry) } }
         }
         Divider()
         if let link = entry.link {
-            Button(tr("Copy Link")) { copy(link) }
+            Button(tr("Copy Link")) { copyText(link) }
         }
-        Button(tr("Copy Path")) { copy(entry.path) }
+        Button(tr("Copy Path")) { copyText(entry.path) }
         #if os(macOS)
-        Button(tr("Show in Finder")) { reveal(entry.path) }
+        Button(tr("Show in Finder")) { desk.showInFinder(entry.path) }
         #endif
+        if entry.kind == .note { sending(entry) }
         if entry.kind != .source {
             Divider()
-            Button(role: .destructive) { desk.requestDeletion(entry) } label: { Label(tr("Delete"), systemImage: "trash") }
+            Button(role: .destructive) { desk.requestDeletion(entry) } label: { Label(tr("Delete…"), systemImage: "trash") }
         }
     }
-    private func copy(_ value: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #else
-        UIPasteboard.general.string = value
+    @ViewBuilder private func sending(_ entry: VaultEntry) -> some View {
+        #if os(iOS)
+        Button(tr("Share Text…")) { desk.shareText(entry.path) }
+        Button(tr("Share File…")) { desk.shareFile(entry.path) }
         #endif
+        Button(tr("Export as PDF…")) { desk.exportPdf(entry.path) }
     }
-    #if os(macOS)
-    private func reveal(_ path: String) {
-        let root = desk.core.root
-        let access = desk.core.selectedFolder && root.startAccessingSecurityScopedResource()
-        defer { if access { root.stopAccessingSecurityScopedResource() } }
-        NSWorkspace.shared.activateFileViewerSelecting([path.isEmpty ? root : root.appendingPathComponent(path)])
-    }
-    #endif
     private var anchor: String? {
         guard let path = desk.resultAnchor, desk.hits.contains(where: { $0.path == path }) else { return nil }
         return path
@@ -279,6 +268,27 @@ struct Library: View {
     }
 }
 
+@MainActor func copyText(_ value: String) {
+    #if os(macOS)
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
+    #else
+    UIPasteboard.general.string = value
+    #endif
+}
+
+#if os(macOS)
+extension Desk {
+    /// Selects an entry in a window of the Finder, or the folder of the vault for an empty path.
+    func showInFinder(_ path: String) {
+        let root = core.root
+        let access = core.selectedFolder && root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        NSWorkspace.shared.activateFileViewerSelecting([path.isEmpty ? root : root.appendingPathComponent(path)])
+    }
+}
+#endif
+
 struct BookmarkButton: View {
     @ObservedObject var desk: Desk
     let path: String
@@ -319,7 +329,7 @@ struct NotePicker: View {
         .overlay {
             if loading { ProgressView() }
             else if files.isEmpty {
-                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one in the menu of a note.")) : tr("No results"))
+                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
                     .foregroundStyle(.muted).multilineTextAlignment(.center).padding()
             }
         }

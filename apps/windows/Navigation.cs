@@ -607,7 +607,7 @@ public sealed partial class Workspace
         MenuAction(menu, Tr("Find in note"), "\uE721", () => ShowFind(false), "Ctrl+F");
         MenuAction(menu, Tr("Replace"), "\uE8AB", () => ShowFind(true), "Ctrl+H");
         Line();
-        MenuAction(menu, Tr("Rename"), "\uE8AC", () => Rename(), "F2");
+        MenuAction(menu, Tr("Rename…"), "\uE8AC", () => Rename(), "F2");
         if (current is { Version.Length: > 0 } note)
         {
             var row = new Row(note.Path, "");

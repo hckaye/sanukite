@@ -201,9 +201,18 @@ public sealed partial class Workspace
         // The panel leaves room for a part of the list, which need not begin at the first note.
         if (visibleRows.FirstOrDefault(row => row.Path == "調べもの 000.md") is { } listed)
         {
-            FileList.ScrollIntoView(listed);
-            await Until(() => Task.FromResult(FileList.ContainerFromItem(listed) is FrameworkElement { ActualHeight: > 0 }), "A note in the list");
+            bool Heard() => Hear(FileList).Any(item => item.Keyboard && item.Name.StartsWith("調べもの 000", StringComparison.Ordinal));
+            for (int turn = 0; turn < 40 && !Heard(); turn++)
+            {
+                FileList.ScrollIntoView(listed);
+                FileList.UpdateLayout();
+                await Task.Delay(50);
+            }
+            var place = FileList.ContainerFromItem(listed) as FrameworkElement;
+            check(Heard(), $"The list reads the note out: {listed}, height {place?.ActualHeight} in {FileList.ActualHeight}, " +
+                string.Join(", ", Hear(FileList).Take(14).Select(item => $"{item.Type} {item.Keyboard} \"{item.Name}\"")));
         }
+        else check(false, $"The note is in the list ({Query.Text}, {displayedQuery}, {visibleRows.Count}: {string.Join(", ", visibleRows.Take(12).Select(row => row.Path))})");
         CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",
             "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AI サービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);
@@ -521,6 +530,8 @@ public sealed partial class Workspace
         Format("bold");
         check(Snapshot() == note.Text, "A second bold command removes the markers");
         CheckFormatting(note.Text, check);
+        var (words, characters) = CountText("one, two\nthree 😀");
+        check((words, characters) == (3, 15), $"The status bar counts words and characters: {words}, {characters}");
         ShowFind(true);
         Replacement.Text = "観察";
         Locate(1);
@@ -854,6 +865,8 @@ public sealed partial class Workspace
         check(!Format("outdent") && Snapshot() == text, "Shift+Tab keeps its own meaning on a line without indentation");
         doc.Selection.SetRange(text.Length, text.Length);
         check(!ContinueList() && Snapshot() == text, "Enter on a line of prose is left to the text control");
+        check(Block("前\n\n- a\n- b\n- c\n \n後", 7, 10) == (3, 14) && Block("a\n", 2, 2) == (0, 2) && Block("\n\n", 1, 1) == (1, 1),
+            "Enter and Tab know the list around the line");
         double size = prefs.FontSize;
         ResizeText(1);
         check(Editor.FontSize == size + 1, "The text gets larger");

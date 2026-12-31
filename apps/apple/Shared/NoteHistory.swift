@@ -128,7 +128,7 @@ struct NoteHistory: View {
                 .buttonStyle(.plain)
             }
             if desk.olderThan != nil {
-                Button(tr("Load Older Versions")) { desk.olderHistory() }
+                Button(tr("Show Older Versions")) { desk.olderHistory() }
             }
         }
     }

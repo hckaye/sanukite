@@ -165,6 +165,100 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(Set(NoteStyle.groups.joined()), Set(NoteStyle.allCases))
     }
 
+    /// The other clients have the same names in the same order, less what their system does not have.
+    @MainActor
+    func testTheListOfCommandsHasTheNamesAndTheOrderOfEveryClient() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), preferences = EditorPreferences(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        var chosen: [FileChoice] = []
+        func list() -> [CommandItem] {
+            CommandList(desk: desk, preferences: preferences, choose: { chosen.append($0) }, openSettings: {}).items
+                .filter { $0.id != "Take a Photo…" }
+        }
+        // A note without a file has no name, no place and no link yet.
+        desk.ready = true
+        let grey = Set(list().filter { !$0.enabled }.map(\.id))
+        XCTAssertTrue(grey.isSuperset(of: ["Rename…", "Move to…", "Duplicate", "Copy Link", "Copy Path", "Share File…",
+                                           "Unlinked Mentions", "Open Tasks in Selection", "Back", "Expand All"]))
+        XCTAssertFalse(list().contains { $0.id == "Add Bookmark" })
+
+        for name in ["a.md", "b.md"] {
+            try await desk.core.run("save", ["path": name, "text": name, "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        let commands = list()
+        XCTAssertEqual(commands.map(\.id), [
+            "New Note", "New Tab", "New Folder", "Open Note", "Search Notes", "Open Today’s Note", "Bookmarks", "Add Bookmark",
+            "Insert Template…", "Properties", "Tags", "Graph", "Unlinked Mentions",
+            "Find in Note", "Replace", "Next Match", "Previous Match",
+            "Bold", "Italic", "Strikethrough", "Inline Code", "Plain Text", "Heading 1", "Heading 2", "Heading 3",
+            "Numbered List", "Bulleted List", "Insert Task", "Quote", "Code Block", "Table", "Horizontal Line", "Web Link",
+            "Insert Link", "Attach File…", "Add Photo…", "Toggle Task",
+            "Save", "Rename…", "Move to…", "Duplicate", "Copy Link", "Copy Path", "Share Text…", "Share File…",
+            "Export as PDF…", "Delete…",
+            "Next Tab", "Previous Tab", "Move Tab Left", "Move Tab Right", "Pin Tab", "Close Other Tabs", "All Open Tabs",
+            "Close Tab", "Reopen Closed Tab",
+            "Back", "Forward", "Live Preview", "Source", "Split View", "Reading View", "Toggle Reading View", "Focus Mode",
+            "Sidebar", "Outline and Links", "Collapse All", "Expand All", "Larger Text", "Smaller Text", "Default Text Size",
+            "Switch Vault…", "Open Folder…", "New Vault…", "Export Vault…", "HTML Apps and Source", "Sync and Conflicts",
+            "Drafts and History", "Restore Deleted Notes", "Suggested Changes", "Approval History", "Open Tasks in Selection",
+            "Convert Bullets to a Markdown List",
+            "AI Panel", "AI Settings", "Settings", "Keyboard Shortcuts", "Manual", "About Sanukite",
+        ])
+        for command in commands { XCTAssertNotNil(AppLanguage.japanese[command.id], command.id) }
+        func run(_ name: String) throws { try XCTUnwrap(list().first { $0.id == name && $0.enabled }, name).perform() }
+        try run("Open Folder…")
+        try run("Export Vault…")
+        XCTAssertEqual(chosen, [.vault(osSync: true), .export])
+        try run("Move Tab Left")
+        XCTAssertEqual(desk.tabs, ["b.md", "a.md"])
+        desk.mode = .source
+        try run("Toggle Reading View")
+        XCTAssertEqual(desk.mode, .read)
+        try run("Toggle Reading View")
+        XCTAssertEqual(desk.mode, .source)
+        // A name is asked for once the sheet with the list has gone.
+        desk.panel = .commands
+        try run("Rename…")
+        XCTAssertNil(desk.panel)
+        XCTAssertNil(desk.fileAction)
+        desk.panelClosed()
+        XCTAssertEqual(desk.fileAction?.entry?.path, "b.md")
+        // An iPhone has neither a second column nor a sidebar.
+        desk.wide = false
+        XCTAssertTrue(Set(list().map(\.id)).isDisjoint(with: ["Split View", "Focus Mode", "Sidebar"]))
+    }
+
+    @MainActor
+    func testACopyIsMadeBesideTheNoteAtOnce() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), copy = tr("{0} copy", "朝")
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        try await desk.core.run("save", ["path": "旅/朝.md", "text": "本文", "version": ""])
+        for name in ["旅/\(copy).md", "旅/\(copy) 1.md"] {
+            desk.duplicate(VaultEntry(path: "旅/朝.md", kind: .note))
+            try await waitForDesk(desk, inventory: true)
+            XCTAssertEqual(desk.problem, "")
+            XCTAssertEqual(desk.note.path, name)
+            XCTAssertEqual(desk.note.text, "本文")
+        }
+    }
+
     @MainActor
     func testEnterGoesOnWithListsAndKeepsItsMeaningElsewhere() {
         func enter(_ text: String) -> String? {
@@ -181,10 +275,33 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(enter("  9. 海"), "  9. 海\n  10. ")
         XCTAssertEqual(enter("- [x] 海"), "- [x] 海\n- [ ] ")
         XCTAssertEqual(enter("> 海"), "> 海\n> ")
-        XCTAssertEqual(enter("- 海\n- "), "- 海\n")
+        XCTAssertEqual(enter("- 海\n- "), "- 海\n\n")
+        XCTAssertEqual(enter("前\n\n- 海\n  - 波\n  - "), "前\n\n- 海\n  - 波\n- ")
         XCTAssertNil(enter("本文"))
         XCTAssertNil(enter("2026年の海"))
         XCTAssertFalse(NoteLines(before: "本文 - ", selected: "", after: "").mayContinue)
+    }
+
+    @MainActor
+    func testTabGoesFromCellToCellOfATable() throws {
+        let desk = Desk(), editor = InsertRecorder()
+        desk.ready = true
+        desk.editor = editor
+        let text = "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n\n後" as NSString
+        func tab(_ word: String, _ action: String = "indent") throws -> NoteEdit {
+            editor.edits = []
+            let place = text.range(of: word)
+            XCTAssertTrue(desk.format(action, at: NSRange(location: place.location, length: 0), in: text))
+            return try XCTUnwrap(editor.edits.first)
+        }
+        let next = try tab("海")
+        XCTAssertEqual(next.range.length, 0)
+        XCTAssertEqual(next.replacement, "")
+        XCTAssertEqual(next.selection, text.range(of: "1"))
+        XCTAssertEqual(try tab("海", "outdent").selection, text.range(of: "数"))
+        let row = try tab("1")
+        XCTAssertEqual(text.replacingCharacters(in: row.range, with: row.replacement),
+                       "前🌙\n\n| 名 | 数 |\n|--|--|\n| 海 | 1 |\n|  |  |\n\n後")
     }
 
     @MainActor
@@ -382,7 +499,7 @@ final class BridgeTests: XCTestCase {
         desk.note = Note(path: "記録.md", text: "", version: "")
         desk.ready = true
         let view = UITextView(usingTextLayoutManager: true)
-        let editor = Editor.Coordinator(desk)
+        let editor = Editor.Coordinator(desk, preview: false)
         editor.view = view
         editor.document = desk.document
         editor.buffer.observe(view.textStorage)
@@ -520,6 +637,12 @@ final class BridgeTests: XCTestCase {
         XCTAssertNil(restored.assign(KeyChord.none, to: "Graph"))
         XCTAssertNil(restored.assign(AppCommand.newNote.usual, to: "New Note"))
         XCTAssertNil(restored.keys["New Note"])
+        // The second key of a task stands in the menu only, and belongs to no other command.
+        XCTAssertEqual(preferences.menuKey(.task)?.key.character, "l")
+        XCTAssertEqual(preferences.assign(AppCommand.task.usual, to: "Graph"), tr("Choose a different shortcut."))
+        // A key that was given to a command under its former name stays with it.
+        defaults.set(try JSONEncoder().encode(["Task List": key, "Toggle a Task or Follow a Link": KeyChord.none]), forKey: "shortcuts")
+        XCTAssertEqual(EditorPreferences(defaults: defaults).keys, ["Insert Task": key, "Toggle Task": KeyChord.none])
         XCTAssertEqual(KeyChord("\u{F700}", [.command, .option]).input, UIKeyCommand.inputUpArrow)
         XCTAssertEqual(KeyChord("x", [.command, .shift]).flags, [.command, .shift])
     }
@@ -1384,7 +1507,7 @@ final class BridgeTests: XCTestCase {
             desk.go(name)
             try await waitForDesk(desk)
         }
-        desk.rename("夜明け")
+        desk.apply(.rename(VaultEntry(path: desk.note.path, kind: .note)), to: "夜明け.md")
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "夜明け.md")
         XCTAssertEqual(desk.panel, .changes)
@@ -1434,7 +1557,7 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.note.path, "朝.md")
         XCTAssertEqual(desk.note.text, "本文")
 
-        desk.rename("夜明け")
+        desk.apply(.rename(VaultEntry(path: desk.note.path, kind: .note)), to: "夜明け.md")
         try await waitForDesk(desk, inventory: true)
         XCTAssertEqual(desk.news?.text, tr("Renamed to {0}.", "夜明け"))
         try await undo()
@@ -1661,7 +1784,7 @@ final class BridgeTests: XCTestCase {
         desk.mode = .read
         desk.note = Note(path: "a.md", text: "", version: "")
         let view = UITextView(usingTextLayoutManager: true)
-        let editor = Editor.Coordinator(desk)
+        let editor = Editor.Coordinator(desk, preview: false)
         editor.view = view
         editor.document = desk.document
         editor.buffer.observe(view.textStorage)
@@ -2205,8 +2328,6 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     func focus() {}
     func find(replace: Bool) {}
-    #if os(macOS)
-    func findNext() {}
-    #endif
+    func findMatch(_ step: Int) {}
     func line(at offset: Int) -> CGRect? { CGRect(x: offset * 10, y: 0, width: 1, height: 20) }
 }

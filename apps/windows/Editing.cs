@@ -28,6 +28,7 @@ public sealed partial class Workspace
         if (end > start && text[end - 1] == '\n') end--;
         int first = text.AsSpan(0, start).LastIndexOf('\n') + 1;
         int last = text.IndexOf('\n', end) is int stop && stop >= 0 ? stop : text.Length;
+        if (action is "enter" or "indent" or "outdent") (first, last) = Block(text, first, last);
         // This needs no Vault and no disk. A key press has to know at once whether it was used.
         var next = Vault.Request<Lines?>(new()
         {
@@ -49,6 +50,26 @@ public sealed partial class Workspace
         return true;
     }
 
+    // The lines around these up to an empty one. Enter and Tab depend on the list or the table that a line belongs to.
+    private static (int First, int Last) Block(string text, int first, int last)
+    {
+        const int limit = 20_000;
+        int from = first, to = last;
+        while (first > 0 && from - first < limit)
+        {
+            int above = first < 2 ? 0 : text.LastIndexOf('\n', first - 2) + 1;
+            if (text.AsSpan(above, first - 1 - above).IsWhiteSpace()) break;
+            first = above;
+        }
+        while (last < text.Length && last - to < limit)
+        {
+            int below = text.IndexOf('\n', last + 1) is int stop && stop >= 0 ? stop : text.Length;
+            if (text.AsSpan(last + 1, below - last - 1).IsWhiteSpace()) break;
+            last = below;
+        }
+        return (first, last);
+    }
+
     // Most lines are prose. They keep the key without a look at the whole note.
     private bool ContinueList()
     {
@@ -57,7 +78,7 @@ public sealed partial class Workspace
         if (caret != Editor.TextDocument.Selection.EndPosition) return false;
         Editor.TextDocument.GetRange(SelectedLines().start, caret).GetText(TextGetOptions.None, out string line);
         return line.AsSpan().TrimStart(" \t") is [var mark, ..] &&
-            (mark is '-' or '*' or '+' or '>' || char.IsAsciiDigit(mark)) && Format("enter");
+            (mark is '-' or '*' or '+' or '>' or '|' || char.IsAsciiDigit(mark)) && Format("enter");
     }
 
     // AltGr arrives as Ctrl+Alt and writes characters such as "@" on many keyboards.

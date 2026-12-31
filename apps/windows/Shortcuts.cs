@@ -22,7 +22,7 @@ public sealed partial class Workspace
         ScheduleSync();
     });
 
-    private string BookmarkLabel(string path) => bookmarks.Contains(path) ? Tr("Remove bookmark") : Tr("Bookmark");
+    private string BookmarkLabel(string path) => bookmarks.Contains(path) ? Tr("Remove bookmark") : Tr("Add bookmark");
     private Task ToggleBookmark(string path) => Navigate(async () =>
     {
         bookmarks = (await vault.Call<string[]>("setBookmark",

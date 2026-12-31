@@ -149,10 +149,10 @@ public sealed partial class Workspace
         if (session.Provider == Official && vault.GetCredentials() is string managed)
         {
             var actions = new List<string> { Tr("Sync"), Tr("Subscription and storage") };
-            if (!status.Review) actions.Add(Tr("Delete older versions…"));
+            if (!status.Review) actions.Add(Tr("Delete old versions…"));
             var menu = await Pick(Official, [.. actions]);
             if (menu == null) return;
-            if (menu == Tr("Delete older versions…"))
+            if (menu == Tr("Delete old versions…"))
             {
                 await CleanUpCloudHistory(selectedVault);
                 return;
@@ -230,7 +230,7 @@ public sealed partial class Workspace
         if (recovery.Length == 0)
         {
             recovery = (await vault.Call<CloudKey>("officialKey")).Key;
-            if (!await Confirm(Tr("Save your recovery key"), Column(
+            if (!await Confirm(Tr("Save recovery key"), Column(
                 Label(Tr("For new vaults only. Losing this key and all your devices makes recovery impossible.")),
                 Body(Tr("Recovery key"), recovery)), Tr("I saved the key"))) return;
         }
@@ -254,8 +254,8 @@ public sealed partial class Workspace
     private Task<Token?> DeviceLogin(JsonNode settings)
     {
         var owner = vault;
-        var preparing = Column(Label(Tr("Getting QR code…")), new ProgressBar { IsIndeterminate = true });
-        return WaitForLogin(Tr("QR sign-in"), preparing, async (dialog, cancel) =>
+        var preparing = Column(Label(Tr("Loading QR code…")), new ProgressBar { IsIndeterminate = true });
+        return WaitForLogin(Tr("Sign in with a QR code"), preparing, async (dialog, cancel) =>
         {
             var step = await owner.Call<JsonElement>("oidcDeviceBegin", new() { ["settings"] = settings }, cancel);
             cancel.ThrowIfCancellationRequested();
@@ -266,7 +266,7 @@ public sealed partial class Workspace
             cancel.ThrowIfCancellationRequested();
             var expires = DateTimeOffset.FromUnixTimeSeconds(step.GetProperty("expires").GetInt64()).ToLocalTime();
             dialog.Content = Column(new Image { Source = bitmap, Width = 248, Height = 248 },
-                Label(Tr("Scan with another device and verify the URL and code before approving.")),
+                Label(Tr("Scan with another device. Check the URL and code before approving.")),
                 Label(step.GetProperty("url").GetString()!),
                 Label(Tr("{0}  ·  Expires at {1}", step.GetProperty("user_code").GetString(), expires.ToString("T"))));
             while (true)
@@ -430,7 +430,7 @@ public sealed partial class Workspace
         var destination = new TextBox { Header = provider switch
         {
             "github" => Tr("Private repository (owner/name)"),
-            "dropbox" or "onedrive" => Tr("Sync folder"),
+            "dropbox" or "onedrive" => Tr("Sync folder name"),
             _ => Tr("Sync folder ID")
         }};
         var broker = new TextBox { Header = Tr("Token endpoint (HTTPS, if required)") };
@@ -504,7 +504,7 @@ public sealed partial class Workspace
         var plan = await owner.Call<HistorySize>("officialHistoryPreview", new() { ["credentials"] = credentials });
         if (!Valid()) return;
         if (plan.Count == 0) { Message(Tr("No older versions")); return; }
-        if (!await Confirm(Tr("Delete older versions?"), Label(Tr(
+        if (!await Confirm(Tr("Delete old versions?"), Label(Tr(
             "Delete {0} older versions ({1} bytes) from “{2}” in Sanukite Sync? Current files and local history will be kept. This cannot be undone.",
             plan.Count.ToString("N0"), plan.Bytes.ToString("N0"), owner.Name)), Tr("Delete")) || !Valid()) return;
         var result = await owner.Call<HistorySize>("officialHistoryCleanup", new()

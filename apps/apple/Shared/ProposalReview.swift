@@ -5,7 +5,7 @@ enum ReviewAction: String { case approve, reject, undo, copy }
 struct ProposalReview: View {
     @ObservedObject var desk: Desk
     let single: Proposal?
-    @State private var history = false
+    @State private var history: Bool
     @State private var reload = 0
     @State private var loading = true
     @State private var items: [Proposal] = []
@@ -16,6 +16,11 @@ struct ProposalReview: View {
     @State private var confirming = false
     private var locked: Bool { desk.busy || loading }
 
+    init(desk: Desk, single: Proposal?, history: Bool = false) {
+        self.desk = desk
+        self.single = single
+        _history = State(initialValue: history)
+    }
     var body: some View {
         VStack {
             if single == nil {
@@ -29,7 +34,7 @@ struct ProposalReview: View {
             }
             if loading { ProgressView().frame(maxHeight: .infinity) }
             else if items.isEmpty {
-                ContentUnavailableView(history ? tr("No approval history.") : tr("No pending changes."),
+                ContentUnavailableView(history ? tr("Nothing to undo. Changes that you approve appear here.") : tr("No suggested changes. They wait here for your approval."),
                                        systemImage: "checkmark.circle")
             } else {
                 #if os(macOS)

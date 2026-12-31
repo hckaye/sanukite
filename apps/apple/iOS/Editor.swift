@@ -362,6 +362,11 @@ struct Editor: UIViewRepresentable {
         func replace(_ edit: NoteEdit) -> Bool {
             guard let view, !applying, document == desk.document, desk.editor === self,
                   desk.editable, view.markedTextRange == nil, NSMaxRange(edit.range) <= view.textStorage.length else { return false }
+            guard edit.range.length > 0 || !edit.replacement.isEmpty else {
+                view.selectedRange = edit.selection
+                view.scrollRangeToVisible(edit.selection)
+                return true
+            }
             let length = view.textStorage.length
             applying = true
             if !view.isEditable { view.isEditable = true }
@@ -409,6 +414,11 @@ struct Editor: UIViewRepresentable {
             guard let view, view.markedTextRange == nil else { return }
             focus()
             view.findInteraction?.presentFindNavigator(showingReplace: replace)
+        }
+        func findMatch(_ step: Int) {
+            // Without its bar there is nothing yet that could be looked for.
+            guard let search = view?.findInteraction, search.isFindNavigatorVisible else { find(replace: false); return }
+            if step > 0 { search.findNext() } else { search.findPrevious() }
         }
         func decorate(force: Bool = true) {
             guard let view, view.markedTextRange == nil, document == desk.document,

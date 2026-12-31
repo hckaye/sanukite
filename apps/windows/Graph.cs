@@ -33,7 +33,7 @@ public sealed partial class Workspace
         graphWindow = frame;
         var filter = new TextBox { PlaceholderText = Tr("Filter notes"), Width = 188, IsSpellCheckEnabled = false };
         AutomationProperties.SetName(filter, Tr("Filter notes"));
-        var nearby = new CheckBox { Content = Tr("Local graph"), MinWidth = 0 };
+        var nearby = new CheckBox { Content = Tr("Current note"), MinWidth = 0 };
         var depth = new ComboBox { ItemsSource = new[] { "1", "2", "3", "4", "5" }, SelectedIndex = 0 };
         AutomationProperties.SetName(depth, Tr("Depth"));
         ToolTipService.SetToolTip(depth, Tr("Depth"));

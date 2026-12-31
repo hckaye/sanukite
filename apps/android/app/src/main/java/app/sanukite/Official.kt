@@ -206,7 +206,7 @@ class Official(private val context: Context) {
             instructions = tr("Sign-in failed. Try again.")
         }
     }
-    AlertDialog(onDismissRequest = cancel, title = { Text(tr("Sign in with QR code")) }, text = {
+    AlertDialog(onDismissRequest = cancel, title = { Text(tr("Sign in with a QR code")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             val bitmap = image
             if (bitmap != null) androidx.compose.foundation.Image(bitmap, tr("Sign-in QR code"), Modifier.fillMaxWidth().aspectRatio(1f))

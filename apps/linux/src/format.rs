@@ -55,6 +55,32 @@ impl Ui {
         if !last.ends_line() {
             last.forward_to_line_end();
         }
+        // Enter and Tab depend on the list or the table that the line belongs to, so the lines
+        // around it up to an empty one come along.
+        if matches!(action, "enter" | "indent" | "outdent") {
+            const LIMIT: i32 = 20_000;
+            let filled = |a: &gtk::TextIter, b: &gtk::TextIter| {
+                !self.text().text(a, b, true).trim().is_empty()
+            };
+            let mut above = first;
+            while start.offset() - first.offset() < LIMIT
+                && above.backward_line()
+                && filled(&above, &first)
+            {
+                first = above;
+            }
+            let mut below = last;
+            while last.offset() - stop.offset() < LIMIT && below.forward_line() {
+                let mut end = below;
+                if !end.ends_line() {
+                    end.forward_to_line_end();
+                }
+                if !filled(&below, &end) {
+                    break;
+                }
+                last = end;
+            }
+        }
         let part = |a: &gtk::TextIter, b: &gtk::TextIter| self.text().text(a, b, true).to_string();
         let lines = Lines {
             before: part(&first, &start),
@@ -71,13 +97,20 @@ impl Ui {
         let base = first.offset();
         let mut end = base;
         let mut changes = vec![];
-        for (old, new) in [
-            (&lines.before, &next.before),
-            (&lines.selected, &next.selected),
-            (&lines.after, &next.after),
-        ] {
-            differences(old, new, end, &mut changes);
-            end += old.chars().count() as i32;
+        let rows = |text: &str| text.matches('\n').count();
+        let whole = |lines: &Lines| [&*lines.before, &lines.selected, &lines.after].concat();
+        if rows(&lines.before) == rows(&next.before) && rows(&lines.after) == rows(&next.after) {
+            for (old, new) in [
+                (&lines.before, &next.before),
+                (&lines.selected, &next.selected),
+                (&lines.after, &next.after),
+            ] {
+                differences(old, new, end, &mut changes);
+                end += old.chars().count() as i32;
+            }
+        } else {
+            // The caret goes to another line.
+            differences(&whole(&lines), &whole(&next), base, &mut changes);
         }
         let at = |n: i32| self.text().iter_at_offset(n);
         self.text().begin_user_action();

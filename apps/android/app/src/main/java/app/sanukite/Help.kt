@@ -56,7 +56,7 @@ internal fun ColumnScope.Shortcuts(d: Desk) {
         color = MaterialTheme.colorScheme.error)
     val words = query.trim().lowercase().split(' ').filter { it.isNotEmpty() }
     val lines = shortcutLines(prefs.keys, d.wide).filter { line -> words.all { it in "${line.label} ${line.keys}".lowercase() } }
-    if (lines.isEmpty()) Hint(tr("No matches"))
+    if (lines.isEmpty()) Hint(tr("No results"))
     LazyColumn(Modifier.weight(1f)) {
         items(lines, key = { it.label }) { line ->
             val shortcut = line.shortcut

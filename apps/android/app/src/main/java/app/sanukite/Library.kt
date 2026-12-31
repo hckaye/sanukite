@@ -6,6 +6,13 @@ internal fun notePath(name: String) = if (name.endsWith(".md", ignoreCase = true
 internal fun folderName(path: String) = path.split('/').all { part ->
     part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
 }
+/** The place of a copy: beside the note, with a number when the name is taken. [taken] are the names there in lower case. */
+internal fun copyPath(path: String, taken: Set<String>): String {
+    val note = Entry(path)
+    val name = tr("{0} copy", note.title)
+    val free = generateSequence(1) { it + 1 }.map { "$name $it.md" }
+    return childPath(note.parent, (sequenceOf("$name.md") + free).first { it.lowercase() !in taken })
+}
 internal fun movedPath(path: String, from: String, to: String, folder: Boolean) = when {
     path == from -> to
     folder && path.startsWith("$from/") -> to + path.removePrefix(from)

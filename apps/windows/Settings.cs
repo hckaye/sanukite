@@ -62,8 +62,12 @@ public sealed partial class Workspace
             Editor.TextWrapping = prefs.WrapLines ? TextWrapping.Wrap : TextWrapping.NoWrap;
             ScrollViewer.SetHorizontalScrollBarVisibility(Editor, prefs.WrapLines ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto);
         }
-        if (Stats != null) Stats.Visibility = Visible(prefs.ShowStats);
-        if (EditingTools != null) EditingTools.Visibility = Visible(prefs.ShowTools);
+        if (Stats != null)
+        {
+            Stats.Visibility = Visible(prefs.ShowStats);
+            CountSoon();
+        }
+        ShowEditingTools();
         if (SourceEditor != null) SourceEditor.FontFamily = new FontFamily(prefs.CodeFont);
         previewState = default;
     }
@@ -276,7 +280,7 @@ public sealed partial class Workspace
         }
 
         Section("Appearance", "\uE790");
-        var language = Choice(Tr("Language"), [Tr("System"), "日本語", "English"],
+        var language = Choice(Tr("Language"), [Tr("System default"), "日本語", "English"],
             prefs.Language switch { "ja" => 1, "en" => 2, _ => 0 }, 0, index =>
             {
                 prefs.Language = index switch { 1 => "ja", 2 => "en", _ => "system" };
@@ -285,7 +289,7 @@ public sealed partial class Workspace
                 // The box that changed is part of what is built again.
                 frame.DispatcherQueue.TryEnqueue(() => { if (settingsWindow == frame) rebuild(wanted, connection.Unfinished); });
             });
-        Choice(Tr("Theme"), [Tr("System"), Tr("Light"), Tr("Dark")], (int)prefs.Theme, 0, index =>
+        Choice(Tr("Theme"), [Tr("System default"), Tr("Light"), Tr("Dark")], (int)prefs.Theme, 0, index =>
         {
             surface.RequestedTheme = Shell.RequestedTheme = prefs.Theme = (ElementTheme)index;
             if (graphWindow?.Content is Grid graph) graph.RequestedTheme = prefs.Theme;

@@ -44,7 +44,7 @@ extension Desk {
 
 /// The folder of the vault gives no answer.
 struct Unresponsive: LocalizedError {
-    var errorDescription: String? { tr("This location isn’t responding.") }
+    var errorDescription: String? { tr("The storage location did not respond.") }
 }
 
 /// Text that could not go into its file when the note was left.

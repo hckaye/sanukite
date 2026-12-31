@@ -35,6 +35,10 @@ extension Desk {
               pinned.contains(tabs[index + step]) == pinned.contains(path) else { return nil }
         return tabs[index + step]
     }
+    /// Moves the tab of the open note by one place.
+    func shiftTab(_ step: Int) {
+        if let other = neighbour(of: note.path, step) { moveTab(note.path, to: other) }
+    }
     /// Closes the tabs beside this one. Those with a fixed place stay.
     func closeOtherTabs(_ path: String) {
         guard panel == nil, !busy else { return }
@@ -69,6 +73,11 @@ extension Desk {
         let folder = newNotesBeside && parts.count == 1 ? (note.path as NSString).deletingLastPathComponent : ""
         return folder.isEmpty ? file : folder + "/" + file
     }
+    /// Whether the tab holds a new note without a file.
+    func isBlank(_ path: String) -> Bool { path == note.path && note.version.isEmpty }
+    func tabTitle(_ path: String) -> String {
+        isBlank(path) ? tr("New Note") : VaultEntry(path: path, kind: .note).title
+    }
     func reopenTab() {
         guard panel == nil, !busy else { return }
         while let last = closed.popLast() {
@@ -77,6 +86,39 @@ extension Desk {
             go(last.path)
             return
         }
+    }
+}
+
+/// Every open tab with the folder of its note, for more tabs than their strip shows.
+struct OpenTabs: View {
+    @ObservedObject var desk: Desk
+    var body: some View {
+        List(desk.visibleTabs, id: \.self) { row($0) }
+    }
+    private func row(_ path: String) -> some View {
+        let selected = desk.note.path == path, folder = VaultEntry(path: path, kind: .note).parent
+        return Button {
+            if selected { desk.closePanel() } else { desk.go(path) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark").foregroundStyle(.jade).opacity(selected ? 1 : 0)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: desk.tabTitle(path)).oneLine()
+                    if !folder.isEmpty { Text(verbatim: folder).font(.caption).foregroundStyle(.muted).oneLine() }
+                }
+                Spacer(minLength: 0)
+                if desk.pinned.contains(path) {
+                    Image(systemName: "pin.fill").font(.caption).foregroundStyle(.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: Look.target, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(desk.busy)
+        .accessibilityLabel(desk.pinned.contains(path) ? tr("{0}, pinned", desk.tabTitle(path)) : desk.tabTitle(path))
+        .accessibilityValue(folder)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -106,8 +148,7 @@ struct NoteTabs: View {
 
     private func tab(_ path: String) -> some View {
         let selected = desk.note.path == path, pinned = desk.pinned.contains(path)
-        let blank = selected && desk.note.version.isEmpty
-        let title = blank ? tr("New Note") : VaultEntry(path: path, kind: .note).title
+        let blank = desk.isBlank(path), title = desk.tabTitle(path)
         return HStack(spacing: 4) {
             Button {
                 if !selected { desk.go(path) }

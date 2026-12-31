@@ -259,7 +259,7 @@ impl Vault {
                 for e in fs::read_dir(&p)? {
                     let name = e?.file_name();
                     if name != part && key(&name.to_string_lossy()) == key(part) {
-                        bail!(crate::t("This name is already in use."))
+                        bail!(crate::t("That name is already in use."))
                     }
                 }
             }

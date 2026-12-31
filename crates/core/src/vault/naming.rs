@@ -48,7 +48,9 @@ impl Vault {
             return None;
         }
         match self.walk(path, true) {
-            Ok(place) if place.exists() => Some(t("That name is already in use.").into()),
+            _ if self.root.join(path).symlink_metadata().is_ok() => {
+                Some(t("That name is already in use.").into())
+            }
             Ok(_) => None,
             Err(problem) => Some(format!("{problem:#}")),
         }

@@ -49,7 +49,12 @@ internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
 internal record FormulaPicture(byte[] Png, double Width, double Height, double Depth, double Whole);
 // Alone: nothing else stands on its lines. Heading: the level of the heading around it, or 0.
 internal record Formula(int Start, int End, bool Display, bool Alone, int Heading, string Tex);
-internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math, WebLink[] Web)
+// The body of a callout that can be folded, as whole lines. Closed ones begin folded.
+internal record Fold(int Start, int End, bool Closed);
+// A picture, a file or a note that stands in the text, and the part of the source that names it.
+internal record Embed(int Start, int End, Part Name);
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math, WebLink[] Web,
+    Part[] Comments, Fold[] Folds, Embed[] Embeds)
 {
 
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
@@ -63,7 +68,7 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
     // A heading, its emphasis and its links can overlap and share byte boundaries.
     internal Parsed ForEditor(string text)
     {
-        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0 && Tables.Length == 0 && Math.Length == 0) return this;
+        if (Spans.Length + Headings.Length + Links.Length + Hidden.Length + Tables.Length + Math.Length == 0) return this;
         var map = new TextMap(text);
         var ordered = Spans.OrderBy(s => s.Start).ToArray();
         for (int i = 0; i < ordered.Length; ++i)
@@ -91,6 +96,15 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
             Web[i] = Web[i] with { Start = map.CharAt(Web[i].Start), End = map.CharAt(Web[i].End) };
         for (int i = 0; i < Math.Length; ++i)
             Math[i] = Math[i] with { Start = map.CharAt(Math[i].Start), End = map.CharAt(Math[i].End) };
+        for (int i = 0; i < Comments.Length; ++i)
+            Comments[i] = new(map.CharAt(Comments[i].Start), map.CharAt(Comments[i].End));
+        for (int i = 0; i < Folds.Length; ++i)
+            Folds[i] = Folds[i] with { Start = map.CharAt(Folds[i].Start), End = map.CharAt(Folds[i].End) };
+        for (int i = 0; i < Embeds.Length; ++i)
+        {
+            var (start, end, name) = Embeds[i];
+            Embeds[i] = new(map.CharAt(start), map.CharAt(end), new(map.CharAt(name.Start), map.CharAt(name.End)));
+        }
         // The properties at the top of a note are no code.
         if (ordered.FirstOrDefault(s => s.Kind == "properties") is { } top)
             ordered = [.. ordered.Where(s => s.Kind is not ("block" or "code") || s.Start != top.Start)];
@@ -424,6 +438,8 @@ internal sealed class VaultSession
     public Dictionary<string, Plugin> Plugins { get; set; } = [];
     public HashSet<string> Pinned { get; set; } = [];
     public HashSet<string> Collapsed { get; set; } = [];
+    // Texts that were merged by hand, by the conflict that they are for, until it is solved.
+    public Dictionary<string, string> Merges { get; set; } = [];
     public bool NewNoteInFolder { get; set; }
     public FileOrder? Order { get; set; }
     public string AttachmentFolder { get; set; } = Tr("Attachments");

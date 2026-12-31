@@ -30,13 +30,22 @@ public sealed partial class Workspace
     private void ToggleReading()
     {
         if (sheetVisible) { Guard(ToggleSheet); return; }
-        if (prefs.Mode != "read") { SelectMode("read"); return; }
-        SelectMode(prefs.LastEditingMode switch
-        {
-            "source" => "source",
-            "split" when Shell.ActualWidth > 640 => "split",
-            _ => "live"
-        });
+        SelectMode(prefs.Mode == "read" ? EditingMode : "read");
+    }
+    // The view for writing that was used last.
+    private string EditingMode => prefs.LastEditingMode switch
+    {
+        "source" => "source",
+        "split" when Shell.ActualWidth > 640 => "split",
+        _ => "live"
+    };
+    // A note without a text is there to be written.
+    private void StartWriting()
+    {
+        if (prefs.Mode != "read" || sheetVisible) return;
+        // The first note opens before the panels, which take the view as it then is.
+        if (panelsReady) SelectMode(EditingMode, focus: false);
+        else prefs.Mode = EditingMode;
     }
     private void ModeMenu(object sender, RoutedEventArgs e)
     {
@@ -82,6 +91,9 @@ public sealed partial class Workspace
             ReleaseHolds();
             ShowPlace(place.At, Aim.Below, Math.Max(0, place.Below));
         }
+        if (Finding) ReplaceToggle.IsEnabled = mode != "read";
+        // Only live preview has to be told which pictures are missing.
+        if (ready && mode == "live" && parsedAt == serial) Guard(CheckLinks);
         if (ready) Schedule(syntax, 1);
         if (ready && focus) FocusEditor();
     }
@@ -112,14 +124,35 @@ public sealed partial class Workspace
     private void AddLink(object? sender = null, RoutedEventArgs? e = null)
     {
         if (!CanEdit) return;
+        if (prefs.Mode == "read") ToggleReading();
         var selection = Editor.TextDocument.Selection;
-        int start = selection.StartPosition, end = Math.Min(selection.EndPosition, Snapshot().Length);
-        if (start < end)
+        var text = Snapshot();
+        var (from, to, name) = Bracketed(text, Math.Min(selection.StartPosition, text.Length), Math.Min(selection.EndPosition, text.Length));
+        undoing = false;
+        if (from == to)
         {
-            string selected = Snapshot()[start..end];
-            Insert("[[" + selected + "]]");
+            // In a link that is there already its name can be chosen again.
+            if (LinkQueryStart(text, from) < 0) Insert("[[");
+            suggests = true;
+            Schedule(syntax, 1);
+            return;
         }
-        else Insert("[[");
+        bool linked = name.Length < to - from;
+        selection.SetRange(from, to);
+        Insert(linked ? name : "[[" + name + "]]");
+        // The name stays selected, so that a second press takes the brackets away again.
+        int start = from + (linked ? 0 : 2);
+        selection.SetRange(start, start + name.Length);
+        suggests = false;
+    }
+    // The range that gets the brackets of a link or loses them, and the name between them.
+    private static (int From, int To, string Name) Bracketed(string text, int from, int to)
+    {
+        string name = text[from..to];
+        if (from == to) return (from, to, name);
+        if (name.Length > 4 && name.AsSpan().StartsWith("[[") && name.AsSpan().EndsWith("]]") && name.IndexOf("]]", StringComparison.Ordinal) == name.Length - 2)
+            return (from, to, name[2..^2]);
+        return from >= 2 && text.AsSpan(0, from).EndsWith("[[") && text.AsSpan(to).StartsWith("]]") ? (from - 2, to + 2, name) : (from, to, name);
     }
     private void AddTask(object sender, RoutedEventArgs e) => Format("tasks");
 
@@ -142,6 +175,7 @@ public sealed partial class Workspace
         Layout();
         FocusEditor();
         Editor.TextDocument.Selection.SetRange(offset, offset + length);
+        UnfoldSoon(offset);
         ShowPlace(offset, Aim.At, 0.12);
         if (prefs.Mode != "read") return;
         Preview?.Focus(FocusState.Programmatic);
@@ -307,13 +341,19 @@ public sealed partial class Workspace
         int caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
         CountSoon();
         if (Finding) Locate(0, select: false);
-        else UpdateCompletions(text, caret);
+        UpdateCompletions(text, caret);
         if (parsedAt != tick || parsed == null)
         {
             var result = await ParseNow(text, tick);
             if (result == null || tick != serial || parsedAt == tick || composing || closed) return;
             parsed = result;
             parsedAt = tick;
+            folds = FoldsOf(text, parsed);
+            if (unfolding is { } hidden)
+            {
+                unfolding = null;
+                if (hidden.Serial == tick) Unfold(hidden.Place);
+            }
             ShowOutline(parsed.Headings);
             ShowLinks(parsed.Links);
         }
@@ -324,6 +364,9 @@ public sealed partial class Workspace
             lookTook = parseTook + Stopwatch.GetElapsedTime(drawing).TotalMilliseconds;
         }
         else if (prefs.Mode is "split" or "read") await DrawPreview(text, parsed);
+        // What can be read is known only now.
+        if (Finding && prefs.Mode == "read" && tick == serial) Locate(0, select: false);
+        MarkFoundSoon();
     }
 
     // One parse at a time, away from the window. Whoever comes while an older text is read waits for
@@ -467,6 +510,7 @@ public sealed partial class Workspace
     private void DrawInline(string text, Parsed parsed)
     {
         ForgetActive();
+        ClearArrows();
         List<LiveTable> known = [.. liveTables];
         liveTables.Clear();
         wantedFormulas.Clear();
@@ -510,15 +554,24 @@ public sealed partial class Workspace
             Layout = parsed.Layout.Where(s => s.Start < last && s.End > first).ToArray(),
             Hidden = parsed.Hidden.Where(h => h.Start < last && h.End > first).ToArray(),
             Tables = parsed.Tables.Where(t => t.Start < last && t.End > first).ToArray(),
-            Math = parsed.Math.Where(m => m.Start < last && m.End > first).ToArray()
+            Math = parsed.Math.Where(m => m.Start < last && m.End > first).ToArray(),
+            Embeds = parsed.Embeds.Where(e => e.Start < last && e.End > first).ToArray()
         };
+        liveClosed = [.. folds.Where(fold => IsClosed(fold, reading: false))];
         DrawFrames(text, near, page);
         int refused = -1, drawn = 0;
         for (int start = first, end; start < last && drawn < 120; start = end + 1)
         {
             end = LineEnd(text, start);
             if (end == start) continue;
-            if (BlockAt(text, near, start, end) is { } block && block.Start != refused && (block.Start > active.end || block.End < active.start))
+            if (ClosedAt(start) is { } fold && fold.Start != refused)
+            {
+                if (CoverFold(text, near, fold, first, page)) { end = fold.Last; ++drawn; continue; }
+                refused = fold.Start;
+            }
+            // A block that holds what someone searches for shows its source, where it is marked.
+            if (BlockAt(text, near, start, end) is { } block && block.Start != refused && (block.Start > active.end || block.End < active.start) &&
+                !Found(block.Start, block.End))
             {
                 if (DrawBlock(text, near, block, first, page, known)) { end = block.End; ++drawn; continue; }
                 refused = block.Start;
@@ -526,6 +579,7 @@ public sealed partial class Workspace
             if (end - start <= 8000 && (start > active.end || end < active.start) && DrawWords(text, near, start, end, page)) ++drawn;
         }
         ShowActive(active, parsed);
+        DrawArrows(first, last, page);
         AskFormulas(page.Width);
     }
     // What makes a drawn line look as it does, or nothing where a picture of a formula is in it.
@@ -538,6 +592,7 @@ public sealed partial class Workspace
         foreach (var piece in pieces)
         {
             look.Append('\n').Append(piece.Start - start).Append(' ').Append(piece.Look.Signs).Append(piece.Look.Tone);
+            if (piece.Added) look.Append('+');
             if (piece.Link && links.FirstOrDefault(l => l.Start <= piece.Start && piece.Start < l.End) is { } link && missing.Contains(link.Target)) look.Append('-');
         }
         return look.ToString();
@@ -547,7 +602,7 @@ public sealed partial class Workspace
     {
         var doc = Editor.TextDocument;
         double width = page.Width;
-        var pieces = LivePieces(text, near, start, end, formula => FittingFormula(formula, width, page) != null);
+        var pieces = LivePieces(text, near, start, end, formula => FittingFormula(formula, width, page) != null, absent);
         if (pieces.Count == 0) return false;
         doc.GetRange(start, start + 1).GetRect(OnPage, out var top, out _);
         doc.GetRange(end - 1, end).GetRect(OnPage, out var bottom, out _);
@@ -584,7 +639,7 @@ public sealed partial class Workspace
         foreach (var piece in pieces)
         {
             var item = LiveItem(piece, near.Links, page);
-            line.Parts.Add((item, piece.Start - start, piece.Text.Length > 0 ? piece.Text.Length : end - start));
+            line.Parts.Add((item, piece.Start - start + piece.Skip, piece.Added ? 0 : piece.Text.Length > 0 ? piece.Text.Length : end - start));
             rich.Inlines.Add(item);
             if (piece.Look.Mark) AddMark(marks, item, marked);
             marked = piece.Look.Mark;
@@ -642,7 +697,9 @@ public sealed partial class Workspace
         return hit;
     }
 
-    private sealed record Piece(int Start, string Text, Look Look, bool Link, bool Task, Formula? Math = null);
+    // Skip counts the signs before the words, as those of an embedded picture. Added words stand
+    // nowhere in the note.
+    private sealed record Piece(int Start, string Text, Look Look, bool Link, bool Task, Formula? Math = null, int Skip = 0, bool Added = false);
 
     // The styles that change how a line of live preview looks.
     private static bool Shown(Span span) => Parsed.Inline(span) || span.Kind is "block" or "bullet" or "footnote" or "callout-title" or "properties" or "property" ||
@@ -651,7 +708,7 @@ public sealed partial class Workspace
     // What live preview draws for one line. Empty when the line looks the same as its source.
     // The delimiters of a table stay visible. `fits` tells whether a formula between words can be
     // drawn. The others stay as they are written.
-    private static List<Piece> LivePieces(string text, Parsed parsed, int start, int end, Func<Formula, bool>? fits = null)
+    private static List<Piece> LivePieces(string text, Parsed parsed, int start, int end, Func<Formula, bool>? fits = null, HashSet<string>? absent = null)
     {
         var pieces = new List<Piece>();
         var spans = parsed.Layout.Where(s => s.Start < end && s.End > start).ToList();
@@ -660,7 +717,9 @@ public sealed partial class Workspace
             properties = spans.Any(s => s.Kind == "properties");
         Formula[] math = fits == null || table || block ? [] : [.. parsed.Math.Where(m => !m.Alone && m.Start >= start && m.End <= end && fits(m))];
         var styles = spans.Where(s => Shown(s) || IsCallout(s)).ToList();
-        if (styles.Count == 0 && math.Length == 0) return pieces;
+        // The backslash before a sign that stands for itself.
+        bool Escapes(Part part, int from) => part.End - Math.Max(from, part.Start) == 1 && text[part.End - 1] == '\\';
+        if (styles.Count == 0 && math.Length == 0 && (table || !parsed.Hidden.Any(h => h.Start >= start && h.End <= end && Escapes(h, start)))) return pieces;
         int at = start;
         // The spaces of code have the width of its letters.
         while (at < end && (block ? quote && " >".Contains(text[at]) : " \t>".Contains(text[at]))) ++at;
@@ -673,7 +732,7 @@ public sealed partial class Workspace
         // Delimiters that touch are one part, also with the marks of a quote in front of them.
         bool Inside(int place) => styles.Any(s => s.Kind is not ("quote" or "task" or "bullet") && !IsCallout(s) && s.Start <= place && place < s.End);
         var hidden = table ? [] : parsed.Hidden.Where(h => h.Start < end && h.End > at &&
-            (block || title || properties || Inside(Math.Max(at, h.Start)) && Inside(h.End - 1))).ToArray();
+            (block || title || properties || Escapes(h, at) || Inside(Math.Max(at, h.Start)) && Inside(h.End - 1))).ToArray();
         while (at < end)
         {
             if (hidden.FirstOrDefault(h => h.Start <= at && h.End > at) is { } gone) { at = gone.End; continue; }
@@ -701,10 +760,12 @@ public sealed partial class Workspace
             }
             bool link = open.Any(s => s.Kind == "link");
             if (link || open.Any(s => s.Kind == "tag")) look = look with { Accent = true };
-            // An embedded note or picture is named by its label.
-            if (!table && open.FirstOrDefault(s => s.Kind == "link" && s.Start == at && s.End <= end) is { } embed && text[at] == '!')
+            // An embedded note or picture stands as its name.
+            if (!table && parsed.Embeds.FirstOrDefault(e => e.Start == at && e.End <= end) is { } embed)
             {
-                pieces.Add(new(at, LinkLabel(text[at..embed.End]), look, true, false));
+                pieces.Add(new(at, text[embed.Name.Start..embed.Name.End], look with { Accent = true }, true, false, Skip: embed.Name.Start - at));
+                if (absent != null && parsed.Links.FirstOrDefault(l => l.Start == at) is { } lost && absent.Contains(lost.Target))
+                    pieces.Add(new(embed.End, "  " + Tr("Image not found."), new Look() with { Muted = true }, false, false, Added: true));
                 at = embed.End;
                 continue;
             }
@@ -717,7 +778,8 @@ public sealed partial class Workspace
             }
             foreach (var part in hidden) if (part.Start > at) next = Math.Min(next, part.Start);
             foreach (var part in math) if (part.Start > at) next = Math.Min(next, part.Start);
-            pieces.Add(new(at, text[at..next], look, link, false));
+            string words = text[at..next];
+            pieces.Add(new(at, open.Any(s => s.Kind == "titlecase" && s.Start == at) ? Capital(words) : words, look, link, false));
             at = next;
         }
         // The marks of a quote and the fences of code are hidden also where nothing else stands.
@@ -778,9 +840,6 @@ public sealed partial class Workspace
         return box;
     }
 
-    private static string LinkLabel(string raw) =>
-        raw.TrimStart('!').Trim('[', ']').Split('|').Last().Split("](").First();
-
     // The box of a task takes the place of the list marker too.
     private static int MarkerStart(string text, int start) =>
         start >= 2 && text[start-1] == ' ' && "-*+".Contains(text[start-2]) ? start - 2 : start;
@@ -793,11 +852,11 @@ public sealed partial class Workspace
     private static bool IsCallout(Span span) => span.Kind.StartsWith("callout-") && span.Kind != "callout-title";
 
     // How a piece of text looks when every span around it is taken together.
-    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone, bool Mark)
+    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone, bool Mark, bool Underline)
     {
         // All of it but the tone, as one number.
         public int Signs => Heading | (Bold ? 8 : 0) | (Italic ? 16 : 0) | (Strike ? 32 : 0) | (Code ? 64 : 0) |
-            (Accent ? 128 : 0) | (Muted ? 256 : 0) | (Small ? 512 : 0) | (Mark ? 1024 : 0);
+            (Accent ? 128 : 0) | (Muted ? 256 : 0) | (Small ? 512 : 0) | (Mark ? 1024 : 0) | (Underline ? 2048 : 0);
 
         public static Look Of(List<Span> open)
         {
@@ -811,8 +870,9 @@ public sealed partial class Workspace
                     "italic" => look with { Italic = true },
                     "strike" => look with { Strike = true },
                     "code" => look with { Code = true },
-                    "quote" or "property" => look with { Muted = true },
+                    "quote" or "property" or "comment" => look with { Muted = true },
                     "mark" => look with { Mark = true },
+                    "underline" => look with { Underline = true },
                     "footnote" => look with { Small = true, Accent = true },
                     "callout-title" => look with { Bold = true },
                     _ when span.Kind.StartsWith("code-") => look with { Tone = span.Kind },
@@ -826,7 +886,8 @@ public sealed partial class Workspace
                 if (IsCallout(span)) callout = span.Kind;
             }
             // The words of a callout are no quotation. Its title has the colour of its kind.
-            if (callout != null) look = look with { Muted = false, Tone = title ? callout : look.Tone };
+            bool comment = open.Any(span => span.Kind == "comment");
+            if (callout != null) look = look with { Muted = comment, Tone = title && !comment ? callout : look.Tone };
             return look with { Accent = look.Accent || look.Code && !block };
         }
     }
@@ -842,6 +903,7 @@ public sealed partial class Workspace
         if (look.Bold) run.FontWeight = FontWeights.Bold;
         if (look.Italic) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
         if (look.Strike) run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
+        if (look.Underline) run.TextDecorations |= Windows.UI.Text.TextDecorations.Underline;
         if (look.Code) run.FontFamily = new FontFamily(prefs.CodeFont);
         if (look.Tone is { } tone && ToneBrush(tone) is { } key) run.Foreground = Themed(key);
         else if (look.Accent) run.Foreground = Themed("JadeBrush");
@@ -961,7 +1023,7 @@ public sealed partial class Workspace
         foreach (var piece in pieces)
         {
             bool Has(string look) => piece.Look.Contains(look);
-            var look = new Look() with { Bold = Has("strong"), Italic = Has("italic"), Strike = Has("strike"), Code = Has("code"), Mark = Has("mark") };
+            var look = new Look() with { Bold = Has("strong"), Italic = Has("italic"), Strike = Has("strike"), Code = Has("code"), Mark = Has("mark"), Underline = Has("underline") };
             if (piece.Target == null && piece.Web == null) line.Add(Styled(piece.Text, look with { Accent = look.Code }));
             // The text control below live preview takes the clicks.
             else if (live) line.Add(LinkRun(piece.Text, look with { Accent = true }, piece.Target));
@@ -1002,6 +1064,7 @@ public sealed partial class Workspace
         previewLinks.Clear();
         previewRules.Clear();
         previewTables.Clear();
+        previewCells.Clear();
         previewFormulas.Clear();
         previewAreas.Clear();
         previewMarked.Clear();
@@ -1009,7 +1072,7 @@ public sealed partial class Workspace
         Preview.FontSize = Editor.FontSize;
         Preview.FontFamily = Editor.FontFamily;
         Preview.MaxWidth = Editor.MaxWidth;
-        var images = new List<(string Path, InlineUIContainer Slot)>();
+        var images = new List<(string Path, string Name, InlineUIContainer Slot)>();
         var embeds = new List<(string Target, Paragraph Line)>();
         foreach (var paragraph in WritePage(text, doc, images, embeds)) Preview.Blocks.Add(paragraph);
         FitPreview();
@@ -1055,7 +1118,7 @@ public sealed partial class Workspace
             DrawAgain();
             Guard(CheckLinks);
         }
-        foreach (var (path, slot) in images)
+        foreach (var (path, name, slot) in images)
         {
             if (Stale()) break;
             try
@@ -1092,11 +1155,16 @@ public sealed partial class Workspace
             {
                 if (Stale()) break;
                 // Without a matching Windows codec, or above the inline size limit, the file
-                // still opens in the OS viewer. A missing file keeps its original Markdown.
+                // still opens in the OS viewer. A missing one is named, and the words after it say so.
                 try { await LocateAttachment(path); }
-                catch (IOException) { continue; }
+                catch (IOException)
+                {
+                    if (Stale()) break;
+                    slot.Child = Unshown(name, lost: true);
+                    continue;
+                }
                 if (Stale()) break;
-                var link = new HyperlinkButton { Content = "📎 " + TargetName(path), Padding = new(2, 0, 2, 0) };
+                var link = new HyperlinkButton { Content = name, Foreground = Themed("JadeBrush"), Padding = new(2, 0, 2, 0) };
                 link.Click += (_, _) => Guard(() => OpenAttachment(path));
                 ToolTipService.SetToolTip(link, Tr("Open in default app"));
                 slot.Child = link;
@@ -1109,13 +1177,19 @@ public sealed partial class Workspace
 
     // Writes a text in the looks of the reading view. Without `embeds` it is a note inside the open
     // one: a note inside of that stays a link, and its boxes tick nothing.
-    private List<Paragraph> WritePage(string text, Parsed doc, List<(string Path, InlineUIContainer Slot)> images,
+    private List<Paragraph> WritePage(string text, Parsed doc, List<(string Path, string Name, InlineUIContainer Slot)> images,
         List<(string Target, Paragraph Line)>? embeds, double inset = 0)
     {
         var page = new List<Paragraph>();
         var accent = Themed("JadeBrush");
         var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
         var web = doc.Web.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Address);
+        var names = doc.Embeds.DistinctBy(e => e.Start).ToDictionary(e => e.Start, e => text[e.Name.Start..e.Name.End]);
+        // Comments and the lines of closed callouts are left out. Every callout of an embedded note is open.
+        var titles = embeds == null ? [] : FoldsOf(text, doc);
+        if (embeds != null) previewFolds = titles;
+        var shut = titles.Where(fold => IsClosed(fold, reading: true)).ToArray();
+        Part[] gone = [.. doc.Comments.Concat(shut.Select(fold => new Part(fold.Start, fold.End))).OrderBy(part => part.Start)];
         var rich = new Paragraph();
         double margin = -1;
         void Begin(double left)
@@ -1168,7 +1242,7 @@ public sealed partial class Workspace
         }
         var layout = doc.Layout;
         var open = new List<Span>();
-        int at = 0, next = 0, hidden = 0, table = 0, math = 0, pieces = 0, cells = 0;
+        int at = 0, next = 0, hidden = 0, table = 0, math = 0, pieces = 0, cells = 0, skipped = 0;
         var callouts = new Dictionary<Span, int>();
         string Shown(int from, int to)
         {
@@ -1192,6 +1266,12 @@ public sealed partial class Workspace
             while (hidden < doc.Hidden.Length && doc.Hidden[hidden].End <= at) ++hidden;
             while (table < doc.Tables.Length && doc.Tables[table].End <= at) ++table;
             while (math < doc.Math.Length && doc.Math[math].End <= at) ++math;
+            while (skipped < gone.Length && gone[skipped].End <= at) ++skipped;
+            if (skipped < gone.Length && gone[skipped].Start <= at)
+            {
+                at = gone[skipped].End;
+                continue;
+            }
             if (fresh)
             {
                 double left = inset + LineMargin(open);
@@ -1211,6 +1291,7 @@ public sealed partial class Workspace
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
                 Place(at, new InlineUIContainer { Child = TableView(found) });
+                if (embeds != null) previewCells.Add((found, previewTables[^1].Grid));
                 at = found.End;
                 continue;
             }
@@ -1246,8 +1327,8 @@ public sealed partial class Workspace
                 }
                 else if (!links.TryGetValue(atom.Start, out var target))
                 {
-                    // A picture of the web is never loaded. Its Markdown leads to it.
-                    string shown = raw.StartsWith('!') ? raw : Shown(atom.Start, atom.End);
+                    // A picture of the web is never loaded. Its name leads to it.
+                    string shown = names.GetValueOrDefault(atom.Start) ?? Shown(atom.Start, atom.End);
                     if (web.TryGetValue(atom.Start, out var address)) Place(position, LinkTo(shown, () => OpenWeb(address), look, address), shown.Length);
                     else Write(position, shown, look);
                 }
@@ -1259,22 +1340,22 @@ public sealed partial class Workspace
                 else
                 {
                     // Never construct a URI from Markdown. Only the Vault bridge may read bytes.
-                    string kind = TargetType(target);
+                    string kind = TargetType(target), name = names.GetValueOrDefault(atom.Start, TargetName(target));
                     if (images.Count < 8 && InlineImages.Contains(kind))
                     {
-                        var slot = new InlineUIContainer { Child = Label(raw) };
-                        images.Add((target, slot));
+                        var slot = new InlineUIContainer { Child = Unshown(name) };
+                        images.Add((target, name, slot));
                         Place(position, slot);
                     }
                     else if (kind is not ("" or "md"))
                     {
                         // PDF, audio, video and images beyond the inline budget open in the OS viewer.
-                        Place(position, LinkTo("📎 " + TargetName(target),
+                        Place(position, LinkTo(name,
                             () => IsSource(TargetName(target)) ? Follow(target) : OpenAttachment(target), look));
                     }
                     else
                     {
-                        Place(position, LinkTo(LinkLabel(raw), () => Follow(target), look, target: target));
+                        Place(position, LinkTo(name, () => Follow(target), look, target: target));
                         // Its text follows the line, so the next line begins a paragraph of its own.
                         if (embeds is { Count: < 8 })
                         {
@@ -1294,6 +1375,8 @@ public sealed partial class Workspace
             }
             if (text[at] == '\n')
             {
+                if (titles.FirstOrDefault(fold => fold.Start - 1 == position) is { } turning)
+                    Place(at, new InlineUIContainer { Child = FoldArrow(turning, shut.Contains(turning), reading: true) });
                 // Nothing stands above the properties of a note.
                 fresh = !open.Any(s => s.Kind == "properties" && text.IndexOf('\n', s.Start) == position);
                 ++at;
@@ -1306,13 +1389,25 @@ public sealed partial class Workspace
             if (hidden < doc.Hidden.Length) end = Math.Min(end, doc.Hidden[hidden].Start);
             if (table < doc.Tables.Length && doc.Tables[table].Start > at) end = Math.Min(end, doc.Tables[table].Start);
             if (math < doc.Math.Length) end = Math.Min(end, doc.Math[math].Start);
-            Write(at, text.AsSpan(at, end - at), look);
+            if (skipped < gone.Length) end = Math.Min(end, gone[skipped].Start);
+            // The name of a kind that stands as a title.
+            bool capital = open.Any(s => s.Kind == "titlecase" && s.Start == position);
+            Write(at, capital ? Capital(text[at..end]) : text.AsSpan(at, end - at), look);
             at = end;
         }
         if (margin < 0) Begin(inset);
         if (at < text.Length) { Flush(); style = default; Write(at, text.AsSpan(at), default); }
         Flush();
         return page;
+    }
+
+    // A picture that is not there yet or cannot be shown stands as its name.
+    private TextBlock Unshown(string name, bool lost = false)
+    {
+        var label = new TextBlock { TextWrapping = TextWrapping.Wrap, FontFamily = Editor.FontFamily, FontSize = Editor.FontSize };
+        label.Inlines.Add(new Run { Text = name, Foreground = Themed("JadeBrush") });
+        if (lost) label.Inlines.Add(new Run { Text = "  " + Tr("Image not found."), Foreground = Themed("MutedBrush") });
+        return label;
     }
 
     private Hyperlink LinkTo(string label, Func<Task> open, Look look, string? hint = null, string? target = null)
@@ -1334,6 +1429,8 @@ public sealed partial class Workspace
 
     // The targets that nothing in the vault answers to yet. A click still offers to make the note.
     private HashSet<string> missing = [];
+    // The pictures of live preview that are not there.
+    private HashSet<string> absent = [];
     private int linksTicket;
     private async Task CheckLinks()
     {
@@ -1347,9 +1444,20 @@ public sealed partial class Workspace
         // The look of a link is a courtesy.
         try { if (targets.Length > 0) found = await owner.Call<string[]>("missingLinks", new() { ["targets"] = new JsonArray(targets) }); }
         catch (IOException) { askedTargets = null; return; }
+        var gone = new HashSet<string>();
+        // The reading view finds out by itself when it draws them.
+        var pictures = prefs.Mode != "live" ? [] : doc.Embeds.Select(e => doc.Links.FirstOrDefault(l => l.Start == e.Start)?.Target).OfType<string>()
+            .Where(target => InlineImages.Contains(TargetType(target))).Distinct().Take(50).ToArray();
+        foreach (var target in pictures)
+        {
+            try { await owner.Call<AttachmentFile>("attachmentFile", new() { ["path"] = target }); }
+            catch (IOException) { gone.Add(target); }
+            if (closed || ticket != linksTicket || owner != vault) return;
+        }
         // The answer is about names, so it stays true while someone goes on writing.
-        if (closed || ticket != linksTicket || owner != vault || missing.SetEquals(found)) return;
+        if (closed || ticket != linksTicket || owner != vault || missing.SetEquals(found) && absent.SetEquals(gone)) return;
         missing = [.. found];
+        absent = gone;
         foreach (var (target, link, words) in previewLinks) PaintLink(target, link, words);
         if (prefs.Mode == "live") Schedule(syntax, 1);
     }
@@ -1373,12 +1481,20 @@ public sealed partial class Workspace
         return parsed.Web.FirstOrDefault(l => Here(l.Start, l.End)) is { } site ? () => OpenWeb(site.Address) : null;
     }
 
-    // Follows the link at the caret, or ticks the task of its line.
+    // Follows the link at the caret, ticks the task of its line, or folds the callout that has its
+    // title there.
     private bool ActivateLine()
     {
-        if (!CanEdit || parsedAt != serial || parsed == null) return false;
+        if (!CanEdit) return false;
+        if (parsedAt != serial || parsed == null)
+        {
+            // The key can come before the parse of the last letter.
+            Guard(async () => { await Render(); if (parsedAt == serial && parsed != null) ActivateLine(); });
+            return true;
+        }
         if (LinkAt(Editor.TextDocument.Selection.StartPosition, behind: true) is { } open) { Guard(open); return true; }
         var (first, last) = SelectedLines();
+        if (prefs.Mode == "live" && folds.FirstOrDefault(fold => fold.Title == first) is { } fold) { TurnFold(fold, reading: false); return true; }
         if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is not { } task) return false;
         ToggleTask(task.Start, serial);
         return true;
@@ -1439,15 +1555,17 @@ public sealed partial class Workspace
         if (owner != vault) return;
         if (options.Length == 0)
         {
+            string? problem = null;
             // An HTML app or one of its source files opens in its own tab.
             if (await FollowSource(target)) return;
             // A link to a PDF, audio, video or image file opens in the OS viewer.
             if (TargetType(target) is not ("" or "md"))
             {
                 try { await OpenAttachment(target); return; }
-                catch (IOException) { }
+                catch (IOException error) { problem = error.Message; }
             }
-            await CreateLinked(target, ask: true);
+            if (owner != vault) return;
+            await CreateLinked(target, ask: true, problem);
             return;
         }
         string? path = options.Length == 1 ? options[0] : await Pick(Tr("Choose link destination"), options, NoteRow);
@@ -1455,14 +1573,14 @@ public sealed partial class Workspace
     }
 
     // Makes the note that a link or a typed name asks for, in the place that the core gives it.
-    private async Task CreateLinked(string target, bool ask = false)
+    private async Task CreateLinked(string target, bool ask = false, string? problem = null)
     {
         var owner = vault;
         var candidate = await owner.Call<System.Text.Json.JsonElement>("newLinkPath", new() { ["target"] = target });
         if (owner != vault) return;
         if (candidate.GetProperty("path").GetString() is not { } path)
         {
-            Message(Tr("Note not found: {0}", target), InfoBarSeverity.Warning);
+            Message(problem ?? Tr("Note not found: {0}", target), InfoBarSeverity.Warning);
             return;
         }
         await Navigate(async () =>
@@ -1472,7 +1590,7 @@ public sealed partial class Workspace
             RememberBack();
             RevealFolder(ParentPath(path));
             LoadNote(note);
-            if (prefs.Mode == "read") ToggleReading();
+            StartWriting();
             await Refresh();
             ScheduleSync();
         });
@@ -1544,9 +1662,12 @@ public sealed partial class Workspace
         }
         return await owner.Call<Candidate[]>("linkCandidates", request);
     }
+    // Names are offered to someone who writes one. A caret that only passes a link, or Undo, asks for none.
+    private bool suggests, undoing;
     private async void UpdateCompletions(string text, int caret)
     {
-        int start = composing || Editor.FocusState == FocusState.Unfocused ? -1 : LinkQueryStart(text, caret);
+        int start = !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
+            Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : LinkQueryStart(text, caret);
         if (start < 0) { CloseCompletions(); return; }
         int ticket = ++completionTicket;
         long tick = serial;
@@ -1578,9 +1699,19 @@ public sealed partial class Workspace
         CloseCompletions();
         var text = Source();
         if (start < 2 || end < start || text.Length < end || text[(start - 2)..start] != "[[") return;
-        if (text.AsSpan(end).StartsWith("]]")) end += 2;
-        Editor.TextDocument.Selection.SetRange(start, end);
-        Insert(chosen + "]]");
+        var (stop, words) = Completion(text, end, chosen);
+        Editor.TextDocument.Selection.SetRange(start, stop);
+        Insert(words);
+        suggests = false;
+    }
+    // A chosen name takes the place of the whole target, also of what stands behind the caret. Another
+    // name for the link stays, unless the chosen one brings its own.
+    private static (int End, string Words) Completion(string text, int caret, string chosen)
+    {
+        int close = text.IndexOf("]]", caret, StringComparison.Ordinal);
+        if (close < 0 || text.AsSpan(caret, close - caret).IndexOfAny('\n', '[') >= 0) return (caret, chosen + "]]");
+        int bar = text.IndexOf('|', caret, close - caret);
+        return (close + 2, chosen + (bar < 0 || chosen.Contains('|') ? "" : text[bar..close]) + "]]");
     }
     private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)((FrameworkElement)e.ClickedItem).Tag);
     private int CharacterAt(Windows.Foundation.Point point)
@@ -1594,6 +1725,7 @@ public sealed partial class Workspace
     private void EditorPointer(object sender, PointerRoutedEventArgs e)
     {
         landing = null;
+        suggests = false;
         if (!CanEdit || parsedAt != serial || parsed == null) return;
         var point = e.GetCurrentPoint(Editor);
         if (!point.Properties.IsLeftButtonPressed) return;
@@ -1624,13 +1756,24 @@ public sealed partial class Workspace
     {
         if (e.Key is not (VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu)) KeyPressed();
         if (composing) return;
-        if (candidates.Length > 0)
+        if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown ||
+            candidates.Length == 0 && e.Key is VirtualKey.Up or VirtualKey.Down) suggests = false;
+        undoing = e.Key is VirtualKey.Z or VirtualKey.Y && IsKeyDown(VirtualKey.Control);
+        // Ctrl+Enter follows the link, whatever is offered for it.
+        if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control))
         {
-            if (e.Key == VirtualKey.Escape) { CloseCompletions(); e.Handled = true; }
+            CloseCompletions();
+            e.Handled = ActivateLine();
+        }
+        else if (candidates.Length > 0)
+        {
+            if (e.Key == VirtualKey.Escape) { suggests = false; CloseCompletions(); e.Handled = true; }
             if (e.Key is VirtualKey.Down or VirtualKey.Up)
             {
                 Completions.SelectedIndex = (Completions.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1) + candidates.Length) % candidates.Length;
                 Completions.ScrollIntoView(Completions.SelectedItem);
+                // The keyboard stays in the text, so a screen reader is told.
+                if (Completions.SelectedItem is FrameworkElement row) Announce(Completions, AutomationProperties.GetName(row));
                 e.Handled = true;
             }
             if (e.Key is VirtualKey.Tab or VirtualKey.Enter && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected)
@@ -1638,7 +1781,6 @@ public sealed partial class Workspace
         }
         else if (e.Key == VirtualKey.Escape) e.Handled = StepBack();
         else if (EditKey(e.Key)) e.Handled = true;
-        else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control)) e.Handled = ActivateLine();
     }
 
     private static bool IsKeyDown(VirtualKey key) =>

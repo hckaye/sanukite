@@ -37,6 +37,7 @@ public sealed partial class Workspace
     // One line of words, and where the text of each run comes from.
     private sealed class DrawnWords(int start, string text, double top, RichTextBlock view) : DrawnLine(start, text, top)
     {
+        public readonly RichTextBlock View = view;
         // A line with the same look is not made again.
         public string Look { get; init; } = "";
         // The places inside the line.
@@ -45,7 +46,7 @@ public sealed partial class Workspace
         public double Shift;
         public override int SourceAt(Point point)
         {
-            int offset = view.GetPositionFromPoint(new(point.X, Math.Max(0, point.Y - Shift)))?.Offset ?? 0;
+            int offset = View.GetPositionFromPoint(new(point.X, Math.Max(0, point.Y - Shift)))?.Offset ?? 0;
             foreach (var (item, from, length) in Parts)
             {
                 if (offset > item.ContentEnd.Offset) continue;
@@ -137,21 +138,26 @@ public sealed partial class Workspace
         }
         else content = new Border { Height = 1, Background = Themed("RuleBrush"), VerticalAlignment = VerticalAlignment.Center };
         content.IsHitTestVisible = false;
-        // Lines that do not wrap reach beyond the page.
+        var box = new Grid { Width = Across(text, Math.Max(block.Start, visible), block.End, page), Height = tall };
+        AddGround(box, near.Layout.Where(s => s.Start < block.End && s.End > block.Start));
+        box.Children.Add(content);
+        PutLine(box, drawn, page);
+        if (drawn is DrawnTable) liveTables[^1] = liveTables[^1] with { Box = box };
+        return true;
+    }
+
+    // How wide the lines between two places are. Those that do not wrap reach beyond the page.
+    private double Across(string text, int start, int end, LiveSheet page)
+    {
         double across = page.Width;
-        for (int at = Math.Max(block.Start, visible); !prefs.WrapLines && at < block.End; at = LineEnd(text, at) + 1)
+        for (int at = start; !prefs.WrapLines && at < end; at = LineEnd(text, at) + 1)
         {
             if (LineEnd(text, at) is var stop && stop == at) continue;
             var edge = Letter(stop - 1);
             if (edge.Y > page.Scroll + Editor.ActualHeight) break;
             across = Math.Max(across, edge.Right);
         }
-        var box = new Grid { Width = across, Height = tall };
-        AddGround(box, near.Layout.Where(s => s.Start < block.End && s.End > block.Start));
-        box.Children.Add(content);
-        PutLine(box, drawn, page);
-        if (drawn is DrawnTable) liveTables[^1] = liveTables[^1] with { Box = box };
-        return true;
+        return across;
     }
 
     private void PutLine(Grid box, DrawnLine line, LiveSheet page)
@@ -184,7 +190,12 @@ public sealed partial class Workspace
         var (first, last) = RowsBetween(count, row, page.Scroll - lines.Top, page.Scroll + Editor.ActualHeight - lines.Top);
         var letter = new TextBlock { Text = "あg", FontFamily = Editor.FontFamily, FontSize = Editor.FontSize };
         letter.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-        var rows = new LiveRows(first, last, row, letter.DesiredSize.Height <= row - 1 ? 0 : Math.Max(1, row - 1), pad);
+        // A cell can have a line break of its own, for which its row has to be high enough.
+        int most = 1;
+        foreach (var cells in table.Rows)
+            foreach (var cell in cells) most = Math.Max(most, cell.Text.AsSpan().Count('\n') + 1);
+        if (most > 1 && row - 1 < most * Editor.FontSize * 1.15) return null;
+        var rows = new LiveRows(first, last, row, letter.DesiredSize.Height * most <= row - 1 ? 0 : Math.Max(1, (row - 1) / most), pad);
         var look = new TableLook(words, rows, left, Shell.ActualTheme, missing);
         Grid grid;
         if (known.FindIndex(old => old.Look == look && old.Box != null) is >= 0 and var same)
@@ -401,7 +412,10 @@ public sealed partial class Workspace
 
     private void DrawFrames(string text, Parsed near, LiveSheet page)
     {
-        var found = near.Layout.Where(s => IsCallout(s) || s.Kind == "block").Take(100).ToArray();
+        // Of a closed callout only its title has the ground.
+        var found = near.Layout.Where(s => (IsCallout(s) || s.Kind == "block") && ClosedAt(s.Start) == null).Take(100)
+            .Select(s => IsCallout(s) && liveClosed.FirstOrDefault(fold => fold.Title == LineStart(text, s.Start)) is { } fold ? s with { End = fold.Start - 1 } : s)
+            .ToArray();
         if (LiveAreas != null && framesLook == pageLook && found.Length == liveFrames.Count && found.Zip(liveFrames).All(pair =>
             pair.First.Kind == pair.Second.Kind && LineStart(text, pair.First.Start) == pair.Second.Start && pair.First.End == pair.Second.End))
         {
@@ -449,12 +463,18 @@ public sealed partial class Workspace
             if (frame.End > frame.Start) PlaceFrame(frame, page);
             else frame.View.Height = 0;
         }
+        foreach (var arrow in liveArrows)
+        {
+            if (arrow.Title > last) arrow.Title += change;
+            PlaceArrow(arrow, page);
+        }
     }
 
     // Takes all that is drawn from the page.
     private void ClearLive()
     {
         ForgetActive();
+        liveArrows.Clear();
         InlineStyles.Children.Clear();
         ClearFrames();
     }

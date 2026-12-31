@@ -17,7 +17,10 @@ public sealed partial class Workspace
     private void ShowFind(bool replace)
     {
         if (!ready || composing || composingFind || sheetVisible || current == null) return;
-        if (prefs.Mode == "read") ToggleReading();
+        // The page that is read is searched as it is. Only a replacement needs the source.
+        string picked = prefs.Mode == "read" ? Preview?.SelectedText.Trim() ?? "" : "";
+        if (prefs.Mode == "read" && replace) ToggleReading();
+        bool reading = prefs.Mode == "read";
         if (FindPanel == null)
         {
             FindName(nameof(FindPanel));
@@ -43,15 +46,15 @@ public sealed partial class Workspace
         CloseCompletions();
         replaced = false;
         FindPanel!.Visibility = Visibility.Visible;
+        ReplaceToggle.IsEnabled = !reading;
         ReplaceToggle.IsChecked = replace;
         ReplacePanel.Visibility = Visible(replace);
         var selection = Editor.TextDocument.Selection;
         var text = Snapshot();
-        if (selection.EndPosition > selection.StartPosition && selection.EndPosition <= text.Length)
-        {
-            string selected = text[selection.StartPosition..selection.EndPosition];
-            if (!selected.Contains('\n')) Needle.Text = selected;
-        }
+        if (picked.Length == 0 && !reading && selection.EndPosition > selection.StartPosition && selection.EndPosition <= text.Length)
+            picked = text[selection.StartPosition..selection.EndPosition];
+        if (picked.Length is > 0 and <= 1024 && !picked.AsSpan().ContainsAny('\n', '\r')) Needle.Text = picked;
+        if (reading) StartAtPage(selection);
         Needle.Focus(FocusState.Keyboard);
         Needle.SelectAll();
         Locate(0);
@@ -61,7 +64,11 @@ public sealed partial class Workspace
     {
         if (!Finding) return;
         FindPanel.Visibility = Visibility.Collapsed;
-        FocusEditor();
+        hits.Clear();
+        MarkFound();
+        // The blocks and the callouts that showed their source for the search are drawn again.
+        if (ready && prefs.Mode == "live") Schedule(syntax, 1);
+        FocusText();
     }
     private void ToggleReplace(object sender, RoutedEventArgs args) => ReplacePanel.Visibility = Visible(ReplaceToggle.IsChecked == true);
     private void FindChanged(object sender, TextChangedEventArgs args) => Locate(0);
@@ -142,31 +149,53 @@ public sealed partial class Workspace
         var text = Snapshot();
         var selection = Editor.TextDocument.Selection;
         int start = selection.StartPosition, end = selection.EndPosition;
-        int hits = 0, index = 0;
+        int index = 0;
         (int At, int Length) first = (-1,0), last = (-1,0), found = (-1,0);
+        hits.Clear();
+        hitsAt = serial;
+        // Signs and addresses that the page for reading leaves out are not found there.
+        bool reading = prefs.Mode == "read" && previewState.Serial == serial && previewNote == current.Path;
         if (!ScanMatches(text, (at, length, _) =>
         {
+            if (reading && !CanBeRead(at, at + length)) return true;
             if (first.At < 0) first = (at, length);
             last = (at, length);
-            hits++;
+            hits.Add(last);
             bool skipEmpty = direction > 0 && length == 0 && at == start && start == end;
             if (direction < 0 ? at < start : found.At < 0 && !skipEmpty && at >= (direction == 0 ? start : end))
-                (found, index) = (last, hits);
+                (found, index) = (last, hits.Count);
             return true;
-        })) return;
-        EnableReplace(hits > 0);
-        if (hits == 0)
+        })) { hits.Clear(); MarkFoundSoon(); return; }
+        // New hits can stand in blocks that live preview has drawn.
+        if (select && prefs.Mode == "live") Schedule(syntax, 1);
+        MarkFoundSoon();
+        EnableReplace(hits.Count > 0 && prefs.Mode != "read");
+        if (hits.Count == 0)
         {
             FindCount.Text = term.Length == 0 ? "" : Tr("No results");
             return;
         }
-        if (found.At < 0) (found, index) = direction < 0 ? (last, hits) : (first, 1);
+        if (found.At < 0) (found, index) = direction < 0 ? (last, hits.Count) : (first, 1);
         if (select)
         {
             selection.SetRange(found.At, found.At + found.Length);
+            Unfold(found.At);
             ShowPlace(found.At, Aim.Show, 0.25);
+            ShowReadSelection();
         }
-        FindCount.Text = $"{index} / {hits}";
+        FindCount.Text = $"{index} / {hits.Count}";
+    }
+
+    // In the page that is read the search begins with what can be seen.
+    private void StartAtPage(ITextSelection selection)
+    {
+        try
+        {
+            if (PageView(true) is not { } view || TopOf(true, view) is not { } top) return;
+            int at = selection.StartPosition;
+            if (LineOn(true, view, at) is not { Below: >= 0 } line || line.Below > view.ViewportHeight) selection.SetRange(top.At, top.At);
+        }
+        catch (System.Runtime.InteropServices.COMException) { }
     }
 
     private void ReplaceMatches(bool all)

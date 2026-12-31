@@ -167,6 +167,7 @@ public sealed partial class Workspace
     private void DrawAreas()
     {
         PreviewAreas.Children.Clear();
+        MarkFoundSoon();
         if (previewAreas.Count + previewMarked.Count == 0 || Preview.ActualWidth <= 0) return;
         double left = Preview.TransformToVisual(PreviewAreas).TransformPoint(default).X;
         foreach (var (kind, first, last, inset) in previewAreas.Take(300))

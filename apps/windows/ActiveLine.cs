@@ -30,10 +30,10 @@ public sealed partial class Workspace
         Editor.TextDocument.GetRange(start, end).GetText(TextGetOptions.None, out string text);
         return text.Replace('\r', '\n');
     }
-    private LiveSheet LivePage()
+    private LiveSheet LivePage(UIElement? area = null)
     {
         var (view, padding) = (Scroller(Editor), Editor.Padding);
-        return new(Editor.TransformToVisual(InlineStyles).TransformPoint(new(padding.Left, padding.Top)),
+        return new(Editor.TransformToVisual(area ?? InlineStyles).TransformPoint(new(padding.Left, padding.Top)),
             view?.VerticalOffset ?? 0, view?.HorizontalOffset ?? 0,
             Editor.ActualWidth - padding.Left - padding.Right, Editor.ActualHeight - padding.Top - padding.Bottom);
     }
@@ -165,12 +165,14 @@ public sealed partial class Workspace
             return;
         }
         // The number of a footnote has the size of its source here.
-        var look = Look.Of(open) with { Muted = false, Small = false };
+        var look = Look.Of(open) with { Muted = open.Any(s => s.Kind == "comment"), Small = false };
         bool link = open.Any(s => s.Kind == "link");
         if (link || open.Any(s => s.Kind == "tag")) look = look with { Accent = true };
         if (look == default) return;
         Run Words(string part, Look style) => LiveRun(new(start, part, style, link, false), liveLinks);
-        if (!touched && (look.Accent || look.Italic || look.Code || look.Tone != null))
+        // What a search found is marked below the letters, so nothing may cover it.
+        touched = touched || Found(start, end);
+        if (!touched && (look.Accent || look.Italic || look.Code || look.Muted || look.Tone != null))
         {
             foreach (var row in Rows(start, end))
             {
@@ -183,8 +185,8 @@ public sealed partial class Workspace
         // Only the title of a callout has its colour also while the caret is in it: the same letters
         // again above the plain ones, without a ground that would hide the caret.
         bool title = caret && open.Any(s => s.Kind == "callout-title");
-        if (look is not ({ Bold: true } or { Strike: true } or { Heading: > 0 }) && !link) return;
-        var below = look with { Italic = false, Code = false, Accent = link };
+        if (look is not ({ Bold: true } or { Strike: true } or { Underline: true } or { Heading: > 0 }) && !link) return;
+        var below = look with { Italic = false, Code = false, Muted = false, Accent = link };
         // Bold letters can be wider. Each word begins where its source does.
         for (int at = 0, stop; at < text.Length; at = stop + 1)
         {
@@ -332,6 +334,7 @@ public sealed partial class Workspace
         foreach (var child in InlineStyles.Children)
             if (child is Grid { Tag: DrawnLine line }) Canvas.SetTop((Grid)child, page.Origin.Y + line.Top - page.Scroll);
         foreach (var frame in liveFrames) Canvas.SetTop(frame.View, page.Origin.Y + frame.Top - page.Scroll);
+        foreach (var arrow in liveArrows) Canvas.SetTop(arrow.View, page.Origin.Y + arrow.Top - page.Scroll);
         foreach (var (view, top) in activeViews) Canvas.SetTop(view, page.Origin.Y + top - page.Scroll);
     }
 }

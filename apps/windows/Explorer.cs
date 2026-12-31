@@ -273,8 +273,8 @@ public sealed partial class Workspace
 
     private static void MenuAction(MenuFlyout menu, string title, string glyph, Action run, string shortcut = "")
     {
-        var item = new MenuFlyoutItem { Text = title, Icon = new FontIcon { Glyph = glyph },
-            KeyboardAcceleratorTextOverride = UiText.Shortcut(shortcut) };
+        var item = new MenuFlyoutItem { Text = title, KeyboardAcceleratorTextOverride = UiText.Shortcut(shortcut) };
+        if (glyph.Length > 0) item.Icon = new FontIcon { Glyph = glyph };
         item.Click += (_, _) => run();
         menu.Items.Add(item);
     }

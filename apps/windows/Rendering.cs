@@ -98,7 +98,7 @@ public sealed partial class Workspace
         }
         else Insert("[[");
     }
-    private void AddTask(object sender, RoutedEventArgs e) => Insert("- [ ] ");
+    private void AddTask(object sender, RoutedEventArgs e) => Format("tasks");
 
     private void Insert(string value)
     {

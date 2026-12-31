@@ -81,6 +81,14 @@ try {
     Send-Text '貼り直し'
     Assert-Saved "本文`n貼り直し" 'undo a paste and paste again'
 
+    Send-Key '{ENTER}'
+    Send-Text '- 牛乳'
+    Send-Key '{ENTER}'
+    Send-Text '卵'
+    Assert-Saved "- 牛乳`n- 卵" 'Enter goes on with a list'
+    Send-Key '^%2'
+    Assert-Saved "- 牛乳`n## 卵" 'Ctrl+Alt+2 makes a heading'
+
     Send-Key '^n' 1200
     Send-Text "新しいノート`r`n"
     Send-Text '[['

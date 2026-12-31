@@ -418,10 +418,12 @@ public sealed partial class Workspace
         await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(6, 8);
-        FormatSelection("**");
-        check(Snapshot() == "- [x] **記録** 🌸\n記録", "Bold wraps the selection as Markdown");
-        FormatSelection("**");
+        Format("bold");
+        check(Snapshot() == "- [x] **記録** 🌸\n記録" && doc.Selection.StartPosition == 8 && doc.Selection.EndPosition == 10,
+            "Bold wraps the selection as Markdown");
+        Format("bold");
         check(Snapshot() == note.Text, "A second bold command removes the markers");
+        CheckFormatting(note.Text, check);
         ShowFind(true);
         Replacement.Text = "観察";
         Locate(1);
@@ -463,6 +465,40 @@ public sealed partial class Workspace
         await DailyNote();
         check(current.Path == today && Source() == "今日の予定", "Opening today's note twice keeps the first entry");
         await CheckOrganization(check);
+    }
+
+    private void CheckFormatting(string text, Action<bool, string> check)
+    {
+        var doc = Editor.TextDocument;
+        int below = text.IndexOf('\n') + 1;
+        void Does(string action, int from, int to, string expected, string title)
+        {
+            doc.Selection.SetRange(from, to);
+            check(Format(action) && Snapshot() == expected, title);
+            doc.Undo();
+            check(Snapshot() == text, title + ", and one Undo takes it back");
+        }
+        Does("heading2", below, below, "- [x] 記録 🌸\n## 記録", "A heading");
+        Does("bullets", below + 1, below + 1, "- [x] 記録 🌸\n- 記録", "A bulleted list");
+        Does("text", 8, 8, "記録 🌸\n記録", "A task becomes a paragraph");
+        Does("quote", 0, text.Length, "> - [x] 記録 🌸\n> 記録", "Both lines of a selection become a quote");
+        Does("codeblock", below, text.Length, "- [x] 記録 🌸\n```\n記録\n```", "A code block");
+        Does("weblink", below, text.Length, "- [x] 記録 🌸\n[記録]()", "A web link around the selection");
+        Does("indent", 6, 6, "    - [x] 記録 🌸\n記録", "Tab indents an item");
+        doc.Selection.SetRange(below, below);
+        check(!Format("outdent") && Snapshot() == text, "Shift+Tab keeps its own meaning on a line without indentation");
+        doc.Selection.SetRange(text.Length, text.Length);
+        check(!ContinueList() && Snapshot() == text, "Enter on a line of prose is left to the text control");
+        double size = prefs.FontSize;
+        ResizeText(1);
+        check(Editor.FontSize == size + 1, "The text gets larger");
+        ResizeText(0);
+        check(Editor.FontSize == Preferences.DefaultFontSize, "The text gets its default size back");
+        var keys = shortcuts.Where(pair => pair.Value.Id is "Heading 1" or "Bulleted list" or "Web link").Select(pair => pair.Key.Display());
+        check(keys.Order().SequenceEqual(["Ctrl+Alt+1", "Ctrl+Shift+8", "Ctrl+Shift+K"]), "The formats have their shortcuts");
+        string[] formats = FormatMenu().Items.OfType<MenuFlyoutItem>().Select(entry => entry.Text).ToArray();
+        check(formats.Length == 16 && formats[0] == "太字" && formats.Contains("見出し 1"), "The menu of formats");
+        doc.Selection.SetRange(6, 8);
     }
 
     private async Task CheckOrganization(Action<bool, string> check)

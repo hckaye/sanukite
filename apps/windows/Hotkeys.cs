@@ -7,14 +7,23 @@ namespace Sanukite.Desktop;
 
 internal readonly record struct KeyChord(VirtualKey Key, VirtualKeyModifiers Modifiers)
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true)]
+    private static extern uint MapVirtualKeyW(uint code, uint type);
+    // The key that writes ";" also writes "+" on a Japanese keyboard, where the plus needs Shift.
+    public static readonly VirtualKey Semicolon = (VirtualKey)(MapVirtualKeyW(187, 2) == ';' ? 187 : 186);
+    public static KeyChord Plus => new((VirtualKey)187, Semicolon == (VirtualKey)187
+        ? VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift : VirtualKeyModifiers.Control);
+
     public string Display()
     {
         if (Key == VirtualKey.None) return "";
+        if (this == Plus) return "Ctrl++";
         string text = Key switch
         {
             VirtualKey.Left => "←", VirtualKey.Right => "→", VirtualKey.Up => "↑", VirtualKey.Down => "↓",
             VirtualKey.PageUp => "Page Up", VirtualKey.PageDown => "Page Down",
             >= VirtualKey.Number0 and <= VirtualKey.Number9 => ((int)Key - (int)VirtualKey.Number0).ToString(),
+            (VirtualKey)186 => ";", (VirtualKey)187 => Semicolon == Key ? ";" : "+", (VirtualKey)189 => "−",
             (VirtualKey)188 => ",", (VirtualKey)192 => ((char)96).ToString(),
             _ => Key.ToString()
         };
@@ -36,7 +45,8 @@ internal readonly record struct KeyChord(VirtualKey Key, VirtualKeyModifiers Mod
         if (Key == VirtualKey.Tab && (Modifiers & alt) != 0) return false;
         return Key is >= VirtualKey.A and <= VirtualKey.Z or >= VirtualKey.Number0 and <= VirtualKey.Number9 or
             VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or
-            VirtualKey.PageDown or VirtualKey.Tab or VirtualKey.Home or VirtualKey.End or (VirtualKey)188 or (VirtualKey)192;
+            VirtualKey.PageDown or VirtualKey.Tab or VirtualKey.Home or VirtualKey.End or
+            (VirtualKey)186 or (VirtualKey)187 or (VirtualKey)188 or (VirtualKey)189 or (VirtualKey)192;
     }
 }
 

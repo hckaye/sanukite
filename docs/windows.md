@@ -46,10 +46,14 @@ Rust の出力を別の場所にするときは `-p:NativeDir=絶対パス` を�
 | 名前を変更、コマンド、設定 | F2、Ctrl+P、Ctrl+, |
 | ノートを開く | Ctrl+O |
 | 保管庫を検索、前後の 50 件 | Ctrl+Shift+F、Ctrl+PageUp／PageDown |
-| グラフを開く | Ctrl+G |
+| グラフ、プロパティ、アウトラインを開く | Ctrl+G、Ctrl+;、Ctrl+Shift+O |
 | ノート内を検索、置換 | Ctrl+F、Ctrl+H |
 | 次を検索、前を検索、閉じる | F3、Shift+F3、Esc |
-| 太字、斜体、取り消し線 | Ctrl+B、Ctrl+I、Ctrl+Shift+X |
+| 太字、斜体、取り消し線、インラインコード | Ctrl+B、Ctrl+I、Ctrl+Shift+X、Ctrl+Shift+C |
+| 見出し 1〜3、標準の段落 | Ctrl+Alt+1〜3、Ctrl+Alt+0 |
+| 番号付きリスト、箇条書き、タスク | Ctrl+Shift+7、8、9 |
+| ウェブのリンク | Ctrl+Shift+K |
+| 文字を大きく、小さく、元の大きさ | Ctrl++、Ctrl+−、Ctrl+0、Ctrl を押しながらホイール |
 | インデントを増減 | Tab、Shift+Tab |
 | リンクを挿入、開く | Ctrl+K、Ctrl+Enter または Ctrl+クリック |
 | 戻る、進む | Alt+左、Alt+右 |
@@ -59,6 +63,8 @@ Rust の出力を別の場所にするときは `-p:NativeDir=絶対パス` を�
 | タブを左、右へ移動 | Ctrl+Shift+PageUp／PageDown |
 | 閲覧切替、分割表示、集中、サイドバー | Ctrl+E、Ctrl+Shift+E、F11、Ctrl+Shift+B |
 | AI パネル | Ctrl とバッククォート |
+
+本文の上の「書式」のボタンには、見出し、リスト、引用、コードブロック、表、区切り線、ウェブのリンクもある。同じ書式をもう一度選ぶと外れる。リスト、タスク、引用の行で Enter を押すと、次の行に同じ印が付き、印だけの行で Enter を押すと終わる。どの操作も Ctrl+Z の 1 回で元に戻る。処理は Rust の `edit` にあり、ほかの OS のアプリと同じ結果になる。
 
 「設定」→「キーボードショートカット」で変更する操作を選び、使いたいキーを押す。すでに割り当てがある場合は操作名を表示する。Backspace で割り当てを解除し、リセットボタンで既定値に戻せる。タブはドラッグでも並べ替えられる。
 

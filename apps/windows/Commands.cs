@@ -15,14 +15,22 @@ public sealed partial class Workspace
         public string Id => Key == VirtualKey.None ? Caption : Caption.Split("  ", 2, StringSplitOptions.TrimEntries)[0];
         public string Title => Key == VirtualKey.None ? Get(Caption) : Get(Caption).Split("  ", 2, StringSplitOptions.TrimEntries)[0];
         public KeyChord Default => Key == VirtualKey.None ? default : new(Key, Mods);
+        // Runs before the text control sees the key, which has rich text of its own on some of them.
+        public bool Early { get; init; }
+        // Needs the caret in the note.
+        public bool Writes { get; init; }
     }
+    private const VirtualKeyModifiers CtrlShift = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+        CtrlAlt = VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu;
+    private ActionItem Writing(string caption, string action, VirtualKey key = VirtualKey.None,
+        VirtualKeyModifiers mods = VirtualKeyModifiers.Control) => new(caption, () => Format(action), key, mods) { Early = true, Writes = true };
 
     private ActionItem[] Commands() => [
         new("New note    Ctrl+N", () => NewNote(), VirtualKey.N),
         new("Open today's note", () => Guard(DailyNote)),
         new("Bookmarks", () => Guard(ShowBookmarks)),
         new("Tags", () => Guard(ShowTags)),
-        new("Properties", () => Guard(EditProperties)),
+        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon),
         new("Graph view    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
         new("Local graph", () => Guard(() => ShowGraph(true))),
         new("Toggle bookmark", () =>
@@ -45,10 +53,25 @@ public sealed partial class Workspace
         new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H),
         new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None),
         new("Previous match    Shift+F3", () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift),
-        new("Bold    Ctrl+B", () => FormatSelection("**"), VirtualKey.B),
-        new("Italic    Ctrl+I", () => FormatSelection("*"), VirtualKey.I),
-        new("Strikethrough    Ctrl+Shift+X", () => FormatSelection("~~"), VirtualKey.X, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Inline code", () => FormatSelection(((char)96).ToString())),
+        Writing("Bold    Ctrl+B", "bold", VirtualKey.B),
+        Writing("Italic    Ctrl+I", "italic", VirtualKey.I),
+        Writing("Strikethrough    Ctrl+Shift+X", "strike", VirtualKey.X, CtrlShift),
+        Writing("Inline code    Ctrl+Shift+C", "code", VirtualKey.C, CtrlShift),
+        Writing("Plain text    Ctrl+Alt+0", "text", VirtualKey.Number0, CtrlAlt),
+        Writing("Heading 1    Ctrl+Alt+1", "heading1", VirtualKey.Number1, CtrlAlt),
+        Writing("Heading 2    Ctrl+Alt+2", "heading2", VirtualKey.Number2, CtrlAlt),
+        Writing("Heading 3    Ctrl+Alt+3", "heading3", VirtualKey.Number3, CtrlAlt),
+        Writing("Numbered list    Ctrl+Shift+7", "numbers", VirtualKey.Number7, CtrlShift),
+        Writing("Bulleted list    Ctrl+Shift+8", "bullets", VirtualKey.Number8, CtrlShift),
+        Writing("Insert task    Ctrl+Shift+9", "tasks", VirtualKey.Number9, CtrlShift),
+        Writing("Quote", "quote"),
+        Writing("Code block", "codeblock"),
+        Writing("Table", "table"),
+        Writing("Horizontal line", "rule"),
+        Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
+        new("Larger text    Ctrl++", () => ResizeText(1), KeyChord.Plus.Key, KeyChord.Plus.Modifiers) { Early = true },
+        new("Smaller text    Ctrl+−", () => ResizeText(-1), (VirtualKey)189) { Early = true },
+        new("Default text size    Ctrl+0", () => ResizeText(0), VirtualKey.Number0) { Early = true },
         new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : Save), VirtualKey.S),
         new("Close tab    Ctrl+W", () =>
         {
@@ -58,14 +81,13 @@ public sealed partial class Workspace
         new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
-        new("Insert checklist", () => Insert("- [ ] ")),
         new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Live preview", () => SelectMode("live")),
         new("Split preview    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E,
             VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Outline and links", () => ToggleRight()),
+        new("Outline and links    Ctrl+Shift+O", () => ToggleRight(), VirtualKey.O, CtrlShift),
         new("HTML apps and source", () => Guard(ChooseSheet)),
         new("Open folder", () => Guard(OpenVault)),
         new("Export as PDF…", () => Guard(() => ExportPdf())),
@@ -91,7 +113,14 @@ public sealed partial class Workspace
         var hints = new Dictionary<string,string>();
         var numbered = Enumerable.Range(1, 9).Select(number =>
             new ActionItem(number.ToString(), () => Guard(() => SelectTab(number)), (VirtualKey)((int)VirtualKey.Number0 + number)));
-        foreach (var command in numbered.Concat(Commands()))
+        // The plus needs Shift on many keyboards, and the block of digits has keys of its own.
+        var others = new (VirtualKey Key, VirtualKeyModifiers Mods, int Steps)[]
+        {
+            ((VirtualKey)187, VirtualKeyModifiers.Control, 1), ((VirtualKey)187, CtrlShift, 1), (VirtualKey.Add, VirtualKeyModifiers.Control, 1),
+            (VirtualKey.Subtract, VirtualKeyModifiers.Control, -1), (VirtualKey.NumberPad0, VirtualKeyModifiers.Control, 0)
+        }.Select(size => new ActionItem("size", () => ResizeText(size.Steps), size.Key, size.Mods) { Early = true });
+        // Keys that someone chose go before those that came with the app.
+        foreach (var command in numbered.Concat(Commands().OrderByDescending(c => prefs.KeyBindings.ContainsKey(c.Id))).Concat(others))
         {
             KeyChord key = prefs.KeyBindings.GetValueOrDefault(command.Id, command.Default);
             if (key != command.Default && !key.CanAssign()) key = command.Default;
@@ -102,8 +131,8 @@ public sealed partial class Workspace
             accel.Invoked += (_, args) =>
             {
                 if (!ready || dialogOpen || composing || composingFind || composingQuery || sourceComposing || closing || navigating) return;
-                if (command.Key is VirtualKey.I or VirtualKey.B && command.Mods == VirtualKeyModifiers.Control &&
-                    Editor.FocusState == FocusState.Unfocused) return;
+                if (WritesCharacter(key.Modifiers)) return;
+                if (command.Writes && Editor.FocusState == FocusState.Unfocused) return;
                 if (Prompt != null && Prompt.FocusState != FocusState.Unfocused && (int)command.Key is not (188 or 192)) return;
                 args.Handled = true;
                 command.Run();

@@ -112,6 +112,8 @@ public sealed partial class Workspace : UserControl
                 Schedule(syntax, 150);
         };
         Editor.PreviewKeyDown += EditorKeys;
+        // No rich text: neither by the keys nor by the buttons of the menu in the text.
+        Editor.DisabledFormattingAccelerators = DisabledFormattingAccelerators.All;
         Editor.AddHandler(PointerPressedEvent, new PointerEventHandler(EditorPointer), true);
         ConfigureDivider(LeftDivider, true);
         ConfigureDivider(RightDivider, false);
@@ -443,6 +445,7 @@ public sealed partial class Workspace : UserControl
         ApplyEditorSettings();
         ConfigureSearch();
         ConfigureExplorer();
+        ConfigureTextSize();
         ConfigureShortcuts();
         if (prefs.KeyBindings.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;

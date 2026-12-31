@@ -295,7 +295,8 @@ internal sealed class Preferences
     public bool ContinueLists { get; set; } = true;
     public Dictionary<string, KeyChord> KeyBindings { get; set; } = [];
     public FileOrder Order { get; set; }
-    public double FontSize { get; set; } = 17;
+    public const double DefaultFontSize = 17;
+    public double FontSize { get; set; } = DefaultFontSize;
     public const int DefaultLeftWidth = 244, DefaultRightWidth = 238;
     public int LeftWidth { get; set; } = DefaultLeftWidth;
     public int RightWidth { get; set; } = DefaultRightWidth;

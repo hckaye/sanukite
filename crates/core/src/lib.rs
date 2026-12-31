@@ -57,6 +57,12 @@ fn dispatch(r: &Value) -> Result<Value> {
             ))?);
         }
         "setProperty" => return markdown::metadata::edit(r),
+        "compare" => {
+            return Ok(sync::compare::change(
+                field(r, "before")?,
+                field(r, "after")?,
+            ));
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         "agentOptions" => return agents::menu(r),
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),

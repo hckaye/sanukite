@@ -42,6 +42,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("save", "Save", "<Ctrl>s"),
     ("close-tab", "Close tab", "<Ctrl>w"),
     ("reopen-tab", "Reopen closed tab", "<Ctrl><Shift>t"),
+    ("close", "Quit", "<Ctrl>q"),
     ("vault", "Switch vault…", "<Ctrl><Shift>o"),
     ("open-folder", "Open folder…", ""),
     ("new-vault", "New vault…", ""),
@@ -181,11 +182,21 @@ impl Ui {
             "save" => {
                 if !self.busy.get() {
                     self.spawn(|ui| async move {
-                        ui.save().await?;
-                        ui.remember()
+                        if ui.save_or_tell().await {
+                            ui.remember()?;
+                        }
+                        Ok(())
                     });
                 }
             }
+            "close" => self.lock_editor(false, |ui| async move {
+                if ui.save_to_close().await? {
+                    // The tabs are forgotten when they cannot be written. The window still closes.
+                    let _ = ui.remember();
+                    ui.command("close").await?;
+                }
+                Ok(())
+            }),
             "search" => self.show_search(None),
             "search-selection" => self.search_selection(),
             "tags" => self.spawn(|ui| async move { ui.browse_tags().await }),
@@ -358,7 +369,9 @@ impl Ui {
         self.spawn(move |ui| async move {
             let result = async {
                 if save_first && !ui.page.borrow().path.is_empty() {
-                    ui.save().await?;
+                    if !ui.save_or_tell().await {
+                        return Ok(());
+                    }
                     ui.remember()?
                 }
                 action(ui.clone()).await
@@ -479,7 +492,12 @@ impl Ui {
         if !other.is_empty() {
             dialog.add_button(other, gtk::ResponseType::No);
         }
-        dialog.add_button(ok, gtk::ResponseType::Accept);
+        let accept = dialog.add_button(ok, gtk::ResponseType::Accept);
+        accept.add_css_class(if [t("Delete"), t("Erase")].contains(&ok) {
+            "destructive-action"
+        } else {
+            "suggested-action"
+        });
         let result = dialog.run_future().await;
         dialog.close();
         result
@@ -754,7 +772,7 @@ impl Ui {
                     t("A source file has unsaved changes.")
                 );
                 self.stop_agent().await?;
-                self.flush_options()?;
+                let _ = self.flush_options();
                 self.close.set(true);
                 self.win.close();
             }
@@ -879,80 +897,6 @@ impl Ui {
         Ok(())
     }
 
-    pub async fn recovery(&self) -> Result<()> {
-        let page = self.page.borrow().clone();
-        let drafts = self.call("drafts", json!({})).await?;
-        let drafts = drafts.as_array().unwrap();
-        let mut before = None;
-        let (kind, value) = loop {
-            let (mut options, more) = self.earlier(&page.path, before.as_ref()).await?;
-            // Drafts and the synced versions belong to the first page.
-            if before.is_none() {
-                options.splice(0..0, drafts.iter().map(|d| ("drafts", d.clone())));
-            }
-            let mut titles: Vec<String> = options
-                .iter()
-                .map(|(k, d)| {
-                    format!(
-                        "{}   {}   {:.32}",
-                        if *k == "drafts" {
-                            t("Drafts")
-                        } else {
-                            t("History")
-                        },
-                        d["path"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .or_else(|| until(d))
-                            .unwrap_or_else(|| page.path.clone()),
-                        d["text"].as_str().unwrap().replace('\n', " ")
-                    )
-                })
-                .collect();
-            if more {
-                titles.push(t("Show older versions").into());
-            }
-            let synced = before.is_none()
-                && self.config.borrow().peer.as_deref() == Some(managed::OFFICIAL)
-                && !page.path.is_empty();
-            if synced {
-                titles.push(tr!("Sanukite Sync · Version history for {0}", page.path));
-            }
-            let Some(i) = self.pick(t("Drafts and history"), titles).await else {
-                return Ok(());
-            };
-            if i < options.len() {
-                break options.swap_remove(i);
-            }
-            if more && i == options.len() {
-                before = options.last().map(|(_, d)| d["id"].clone());
-                continue;
-            }
-            let Some(revision) = self.managed_revision(&page.path).await? else {
-                return Ok(());
-            };
-            break ("official", revision);
-        };
-        let body = viewer(t("Content"), value["text"].as_str().unwrap(), false);
-        if self
-            .ask(t("Create a separate note"), &body, t("Restore"), "")
-            .await
-            == gtk::ResponseType::Accept
-        {
-            let saved = self
-                .call(
-                    "save",
-                    json!({"path":Page::blank().path,"version":"","text":value["text"]}),
-                )
-                .await?;
-            if kind == "drafts" {
-                self.call("discard", json!({"id":value["id"]})).await?;
-            }
-            self.load(serde_json::from_value(saved)?, 0);
-            self.spawn(|ui| async move { ui.refresh().await });
-        }
-        Ok(())
-    }
     /// One page of the versions kept on this device, and whether an older page can follow.
     pub async fn earlier(
         &self,
@@ -1148,6 +1092,7 @@ pub(crate) fn differences(rows: &[Value]) -> gtk::ScrolledWindow {
         .wrap_mode(gtk::WrapMode::WordChar)
         .editable(false)
         .build();
+    pad(&view);
     let buffer = view.buffer();
     for (kind, colour) in [
         ("local", "rgba(214, 120, 30, 0.24)"),
@@ -1182,11 +1127,19 @@ pub(crate) fn differences(rows: &[Value]) -> gtk::ScrolledWindow {
     out
 }
 
+fn pad(view: &gtk::TextView) {
+    view.set_top_margin(8);
+    view.set_bottom_margin(8);
+    view.set_left_margin(10);
+    view.set_right_margin(10);
+}
+
 pub(crate) fn viewer(name: &str, text: &str, edit: bool) -> gtk::ScrolledWindow {
     let v = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .editable(edit)
         .build();
+    pad(&v);
     v.buffer().set_text(text);
     speak_as(&v, name);
     let out = scroll(&v);

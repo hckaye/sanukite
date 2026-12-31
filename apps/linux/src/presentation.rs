@@ -128,6 +128,8 @@ pub(crate) struct Presentation {
     marks: Vec<Style>,
     // Quotes and code blocks look the same on every line of them, also where the caret is.
     frames: Vec<Style>,
+    // Only the editor has these: how deep a list item stands and where its next row begins.
+    lists: Vec<Style>,
     tables: Vec<(i32, i32, markdown::Table)>,
     visible: Option<(i32, i32)>,
     active: Option<(i32, i32)>,
@@ -214,6 +216,7 @@ impl Presentation {
         // A list item can begin on the line of its indentation.
         view.reading.sort_by_key(|s| s.start);
         view.marks.sort_by_key(|s| s.start);
+        view.lists.sort_by_key(|s| s.start);
         view.tables = doc
             .tables
             .into_iter()
@@ -262,6 +265,35 @@ impl Presentation {
         if start < end {
             self.styles.push(Style { tag, start, end });
         }
+    }
+    /// The first line of a list item. Each space before the marker is half as wide as the text is
+    /// high, and a wrapped line begins below the text, in steps of the same width.
+    fn item(&mut self, offsets: &Offsets<'_>, at: usize) {
+        let source = offsets.text;
+        let start = source[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = source[start..].lines().next().unwrap_or_default();
+        let text = line.trim_start_matches([' ', '\t']);
+        let lead = line.len() - text.len();
+        // Spaces inside a quote follow its marks and stay as they are.
+        let marker = match text.split(' ').next().unwrap_or_default() {
+            "-" | "*" | "+" => match text.get(2..5) {
+                Some("[ ]" | "[x]" | "[X]") => 3,
+                _ => 1,
+            },
+            number if number.ends_with(['.', ')']) => number.len(),
+            _ => return,
+        };
+        self.lists.push(Style {
+            tag: "depth",
+            start: offsets.at(start),
+            end: offsets.at(start + lead),
+        });
+        let tabs = line[..lead].matches('\t').count();
+        self.lists.push(Style {
+            tag: HANGS[(lead + tabs + marker - 1).min(HANGS.len() - 1)],
+            start: offsets.at(start),
+            end: offsets.at(start + line.len()),
+        });
     }
     fn quote(&mut self, offsets: &Offsets<'_>, span: &markdown::Span, depth: usize) {
         let text = &offsets.text[span.start..span.end];
@@ -380,6 +412,7 @@ impl Presentation {
                 let depth = kind.strip_prefix("item").and_then(|n| n.parse().ok());
                 if let Some(tag) = depth.and_then(|n: usize| ITEMS.get(n - 1)) {
                     self.reading.push(Style { tag, start, end });
+                    self.item(offsets, a);
                 }
                 return;
             }
@@ -413,6 +446,10 @@ const TAGS: &[&str] = &[
 ];
 // These stay on a line when the caret comes to it.
 const FRAMES: &[&str] = &["quote1", "quote2", "quote3", "block", "listing"];
+pub(crate) const HANGS: [&str; 16] = [
+    "hang1", "hang2", "hang3", "hang4", "hang5", "hang6", "hang7", "hang8", "hang9", "hang10",
+    "hang11", "hang12", "hang13", "hang14", "hang15", "hang16",
+];
 const QUOTES: [&str; 3] = ["quote1", "quote2", "quote3"];
 const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
 
@@ -562,6 +599,9 @@ impl Ui {
                 ("foreground", &clear),
             ],
         );
+        for name in HANGS.iter().chain(&["depth"]) {
+            buffer.create_tag(Some(name), &[]);
+        }
         buffer.create_tag(Some("dot"), &[("foreground", &clear)]);
         buffer.create_tag(Some("line"), &[("foreground", &clear)]);
         buffer.create_tag(Some("footnote"), &[("rise", &5000i32), ("scale", &0.76f64)]);
@@ -1042,7 +1082,7 @@ impl Ui {
     }
     fn clear_frames(buffer: &gtk::TextBuffer, start: i32, end: i32) {
         let (from, to) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
-        for name in FRAMES {
+        for name in FRAMES.iter().chain(&HANGS).chain(&["depth"]) {
             buffer.remove_tag_by_name(name, &from, &to);
         }
     }
@@ -1172,10 +1212,12 @@ impl Ui {
         // A quote, a list or a code block can begin far above the visible lines.
         let more = if live { &view.marks } else { &view.reading };
         let hidden = |s: &&Style| s.start < active.1 && s.end > active.0;
+        let lists: &[Style] = if live { &view.lists } else { &[] };
         for span in view
             .frames
             .iter()
             .take_while(|s| s.start < end)
+            .chain(lists.iter().take_while(|s| s.start < end))
             .chain(
                 more.iter()
                     .take_while(|s| s.start < end)
@@ -1512,6 +1554,22 @@ mod tests {
         assert_eq!(drawn("dot"), ["-", "-"]);
         assert_eq!(drawn("box"), ["[ ]"]);
         assert_eq!(drawn("line"), ["---"]);
+        let lists: Vec<_> = view
+            .lists
+            .iter()
+            .map(|s| (s.tag, s.end - s.start))
+            .collect();
+        assert_eq!(
+            lists,
+            [
+                ("depth", 0),
+                ("hang1", 7),
+                ("depth", 2),
+                ("hang3", 5),
+                ("depth", 0),
+                ("hang3", 8)
+            ]
+        );
         assert_eq!(view.tasks.len(), 1);
         let (start, end, table) = &view.tables[0];
         assert!(text(*start, *end).starts_with("| 名") && text(*start, *end).ends_with("[[次]] |"));

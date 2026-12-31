@@ -905,6 +905,38 @@ sleep 1
 xdotool key --delay 200 ctrl+shift+e ctrl+e
 sleep 1
 cmp -s before-view.md editor/view.md
+echo 'Deleting a note and bringing it back'
+accept() {
+    sleep 1
+    eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+    xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+}
+palette delete Commands
+await focused '^Delete note?$'
+accept
+await test ! -e editor/view.md
+await focused 'Sanukite$'
+sleep 1
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + WIDTH - 64)) $((Y + 58)) click 1
+await cmp -s before-view.md editor/view.md
+await focused '^view\.md .*Sanukite'
+echo 'Closing with text that cannot be saved keeps it as a draft'
+sleep 1
+printf 'outside\n' >> editor/view.md
+cp editor/view.md outside-view.md
+xdotool type --delay 60 mine
+sleep 1
+xdotool key ctrl+q
+await focused '^The note could not be saved$'
+accept
+wait "$client"
+cmp -s outside-view.md editor/view.md
+printf '{"op":"drafts","root":"%s/editor"}' "$work" | "$bin/sanukite" call | grep -q mine
+SANUKITE_LANGUAGE=en "$desktop/sanukite-desktop" "$work/editor" >> editor.log 2>&1 &
+client=$!
+await focused '^view\.md .*Sanukite'
+sleep 1
 echo 'Making a vault, and opening an earlier one from the list'
 palette newvault Commands
 await focused '^New vault$'

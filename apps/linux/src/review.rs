@@ -1,5 +1,5 @@
 use super::*;
-use commands::{message, viewer};
+use commands::{differences, message, viewer};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
@@ -19,32 +19,6 @@ struct Row {
     status: gtk::Label,
 }
 
-// Show the replaced block, excluding unchanged leading and trailing lines.
-// split('\n') keeps the last empty line so a final newline is visible too.
-fn replacement(before: &str, after: &str) -> String {
-    let old: Vec<_> = before.split('\n').collect();
-    let new: Vec<_> = after.split('\n').collect();
-    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let tail = old[start..]
-        .iter()
-        .rev()
-        .zip(new[start..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut result = tr!("Replace from line {0}\n\n", start + 1);
-    for (mark, lines) in [
-        ("− ", &old[start..old.len() - tail]),
-        ("+ ", &new[start..new.len() - tail]),
-    ] {
-        for line in lines {
-            result.push_str(mark);
-            result.push_str(line);
-            result.push('\n');
-        }
-    }
-    result
-}
-
 #[derive(Clone)]
 struct Preview {
     body: gtk::Box,
@@ -61,6 +35,8 @@ impl Preview {
         pane.body.append(&message(t("Checking current version…")));
         ui.spawn(move |ui| async move {
             let current = ui.target(&item.path).await;
+            let texts = json!({"before":item.before,"after":item.after});
+            let changed = ui.call("compare", texts).await?;
             if pane.request.get() != request {
                 return Ok(());
             }
@@ -91,7 +67,12 @@ impl Preview {
                     Some(&gtk::Label::new(Some(title))),
                 );
             };
-            add(t("Diff"), &replacement(&item.before, &item.after));
+            let changes = gtk::Box::new(Vertical, 0);
+            let summary = caption(changed["summary"].as_str().unwrap_or_default());
+            summary.add_css_class("summary");
+            changes.append(&summary);
+            changes.append(&differences(changed["rows"].as_array().unwrap()));
+            tabs.append_page(&changes, Some(&gtk::Label::new(Some(t("Diff")))));
             add(t("Before"), &item.before);
             add(
                 if history {
@@ -270,6 +251,15 @@ impl Ui {
         let mut groups = BTreeMap::<String, Vec<usize>>::new();
         let mut rows = Vec::new();
         let selected = Rc::new(Cell::new(0usize));
+        // The change on the right stands out in the list.
+        let open: Rc<RefCell<Option<gtk::Button>>> = Default::default();
+        let mark = |open: &RefCell<Option<gtk::Button>>, button: &gtk::Button| {
+            button.add_css_class("shown");
+            let before = open.replace(Some(button.clone()));
+            if let Some(before) = before.filter(|before| before != button) {
+                before.remove_css_class("shown");
+            }
+        };
         for item in proposals {
             groups
                 .entry(item.source.clone())
@@ -285,7 +275,11 @@ impl Ui {
             let pane = preview.clone();
             let ui = self.clone();
             let target = item.clone();
-            inspect.connect_clicked(move |_| pane.show(&ui, target.clone(), history));
+            let shown = open.clone();
+            inspect.connect_clicked(move |button| {
+                mark(&shown, button);
+                pane.show(&ui, target.clone(), history);
+            });
             let counter = selected.clone();
             let count = total.clone();
             let weak = dialog.downgrade();
@@ -323,9 +317,29 @@ impl Ui {
             let title = message(&source);
             title.add_css_class("section");
             title.set_max_width_chars(34);
-            list.append(&title);
-            let group = button(t("Toggle selection"), t("Select all pending changes"));
+            title.set_hexpand(true);
+            let group = button(t("Select all"), t("Select all"));
+            group.set_has_tooltip(false);
+            group.set_valign(gtk::Align::Center);
+            let head = gtk::Box::new(Horizontal, 5);
+            head.append(&title);
+            head.append(&group);
+            list.append(&head);
             let checks: Vec<_> = indices.iter().map(|&i| rows[i].check.clone()).collect();
+            // The button says what it does next.
+            for check in &checks {
+                let (all, label) = (checks.clone(), group.downgrade());
+                check.connect_toggled(move |_| {
+                    let left = all.iter().any(|c| c.is_sensitive() && !c.is_active());
+                    if let Some(group) = label.upgrade() {
+                        group.set_label(if left {
+                            t("Select all")
+                        } else {
+                            t("Deselect all")
+                        });
+                    }
+                });
+            }
             group.connect_clicked(move |_| {
                 let enabled = || checks.iter().filter(|c| c.is_sensitive());
                 let select = enabled().any(|c| !c.is_active());
@@ -333,7 +347,6 @@ impl Ui {
                     c.set_active(select)
                 }
             });
-            list.append(&group);
             first.get_or_insert(group);
             for i in indices {
                 let row = &rows[i];
@@ -345,6 +358,7 @@ impl Ui {
             }
         }
         if let Some(row) = rows.first() {
+            mark(&open, &row.inspect);
             preview.show(self, row.item.clone(), history);
         } else {
             list.append(&message(if history {
@@ -398,6 +412,7 @@ impl Ui {
             summary.set_visible(true);
             if let Some(row) = rows.iter().find(|r| r.check.is_active()) {
                 summary.set_text(&tr!("Completed: {0} · Pending: {1}", done, pending));
+                mark(&open, &row.inspect);
                 preview.show(self, row.item.clone(), history);
             } else {
                 summary.set_text(&tr!("Completed: {0}", done));

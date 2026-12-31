@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::{BTreeSet, HashMap};
 
-fn split(path: &str) -> (&str, &str) {
+pub(crate) fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 fn join(dir: &str, name: &str) -> String {
@@ -12,7 +12,7 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
-fn note_title(name: &str) -> &str {
+pub(crate) fn note_title(name: &str) -> &str {
     if let Some((title, ext)) = name.rsplit_once('.')
         && ext.eq_ignore_ascii_case("md")
     {
@@ -719,6 +719,12 @@ impl Ui {
                 if cfg.attachment_folder.as_deref() == Some(path) {
                     cfg.attachment_folder = None;
                 }
+                drop(cfg);
+                self.offer_undo(
+                    tr!("Deleted {0}.", path),
+                    "createFolder",
+                    json!({"path":path}),
+                );
             } else {
                 if !version.is_empty() {
                     let title = if self.config.borrow().peer.is_some() {
@@ -733,6 +739,13 @@ impl Ui {
                         .await?;
                 }
                 self.close_tab(path, false).await?;
+                if !version.is_empty() {
+                    self.offer_undo(
+                        tr!("Deleted {0}.", note_title(path)),
+                        "restoreMissing",
+                        json!({"path":path,"version":version}),
+                    );
+                }
             }
             self.reload_entries(None);
             return self.remember();
@@ -798,14 +811,50 @@ impl Ui {
             }
         }
         self.remember()?;
-        self.reload_entries(Some(to));
+        self.reload_entries(Some(to.clone()));
         if proposals.as_array().is_some_and(|items| !items.is_empty()) {
             self.review_changes(false, Some(proposals)).await?;
+        }
+        if matches!(id, "rename" | "move") && (folder || !version.is_empty()) {
+            let (from, now) = (path.to_owned(), to.clone());
+            let (parent, name) = split(&to);
+            let message = if parent == split(path).0 {
+                tr!("Renamed to {0}.", note_title(name))
+            } else if parent.is_empty() {
+                t("Moved to the top of the vault.").to_owned()
+            } else {
+                tr!("Moved to {0}.", parent)
+            };
+            self.inform_with(&message, t("Undo"), move |ui| {
+                let (from, now) = (from.clone(), now.clone());
+                ui.transition(move |ui| async move {
+                    Box::pin(ui.edit_entry("undo-move", &now, folder, Some(from))).await
+                });
+            });
         }
         if skipped > 0 {
             self.report(&tr!("Could not update links in {0} notes.", skipped));
         }
         Ok(())
+    }
+
+    /// Tells what was deleted, with a button that brings it back.
+    fn offer_undo(&self, message: String, op: &'static str, request: Value) {
+        let root = self.root();
+        self.inform_with(&message, t("Undo"), move |ui| {
+            if ui.root() != root {
+                return;
+            }
+            let request = request.clone();
+            ui.transition(move |ui| async move {
+                let back = ui.call(op, request.clone()).await?;
+                if op == "restoreMissing" {
+                    ui.open_saved(serde_json::from_value(back)?);
+                }
+                ui.reload_entries(request["path"].as_str().map(str::to_owned));
+                ui.remember()
+            });
+        });
     }
 
     fn relocate(&self, path: &str, to: &str) {

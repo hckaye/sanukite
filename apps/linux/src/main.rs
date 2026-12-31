@@ -26,6 +26,7 @@ mod explorer;
 mod find;
 mod format;
 mod graph;
+mod history;
 mod icons;
 mod look;
 mod managed;

@@ -265,6 +265,7 @@ impl Ui {
         self.query.set_text("");
         self.reset_results(search::Position::default());
         self.listed.set(false);
+        self.notice.area.set_visible(false);
         self.filenames.borrow_mut().clear();
         *self.status.borrow_mut() = if self.config.borrow().os_folder {
             t("Saved · OS sync folder")
@@ -312,7 +313,11 @@ impl Ui {
                     .unwrap()
                     .is_empty()
                 {
-                    ui.report(t("Unsaved drafts"));
+                    ui.report_with(
+                        t("There is text that was not saved."),
+                        t("Review drafts"),
+                        |ui| ui.dispatch("recovery"),
+                    );
                 }
                 ui.synchronize().await?;
             }
@@ -915,7 +920,11 @@ impl Ui {
         }
         if self.dirty.get() || self.composing.get() || self.busy.get() {
             self.state.set_label(t("Needs attention"));
-            self.report(t("This note changed externally. Review your draft."));
+            self.report_with(
+                t("Another program changed this note while you were writing. Both texts are kept."),
+                t("Save as another note…"),
+                |ui| ui.dispatch("recovery"),
+            );
             return Ok(());
         }
         if let Some(page) = page {
@@ -928,6 +937,82 @@ impl Ui {
             self.inform(&tr!("{0} was deleted.", path));
         }
         Ok(())
+    }
+    /// Saves the note. When that fails, says why and offers to keep the text in another note.
+    pub async fn save_or_tell(&self) -> bool {
+        let Err(error) = self.save().await else {
+            return true;
+        };
+        if self.composing.get() || !self.dirty.get() {
+            self.report(&error.to_string());
+        } else {
+            self.report_with(
+                &tr!("Could not save: {0}", error),
+                t("Save as another note…"),
+                |ui| ui.dispatch("recovery"),
+            );
+        }
+        false
+    }
+    /// Saves before the window closes. Text that cannot be saved is kept as a draft or written
+    /// to a folder the person chooses, so a full or lost disk does not hold the window open.
+    pub async fn save_to_close(&self) -> Result<bool> {
+        if self.page.borrow().path.is_empty() {
+            return Ok(true);
+        }
+        let Err(error) = self.save().await else {
+            return Ok(true);
+        };
+        if self.composing.get() || !self.dirty.get() {
+            return Err(error);
+        }
+        let page = self.page.borrow().clone();
+        let draft = json!({"path":page.path,"version":page.version,"text":self.contents()});
+        if self.call("draft", draft).await.is_ok() {
+            let kept = t(
+                "Your text is kept as a draft on this device. Next time, it is under “Drafts and history”.",
+            );
+            return Ok(self
+                .confirm(
+                    t("The note could not be saved"),
+                    &format!("{error}\n\n{kept}"),
+                    t("Keep the draft and close"),
+                )
+                .await);
+        }
+        let lost =
+            t("It could not be kept as a draft either. Choose a folder to save the text in.");
+        if !self
+            .confirm(
+                t("The note could not be saved"),
+                &format!("{error}\n\n{lost}"),
+                t("Choose folder…"),
+            )
+            .await
+        {
+            return Ok(false);
+        }
+        let Some(folder) = self.choose(true).await else {
+            return Ok(false);
+        };
+        let (_, name) = explorer::split(&page.path);
+        let stem = name.strip_suffix(".md").unwrap_or(name);
+        let mut place = folder.join(name);
+        for number in 2.. {
+            // An existing file is never replaced.
+            match fs::File::create_new(&place) {
+                Ok(mut file) => {
+                    std::io::Write::write_all(&mut file, self.contents().as_bytes())?;
+                    file.sync_all()?;
+                    return Ok(true);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    place = folder.join(format!("{stem} {number}.md"));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(false)
     }
     pub async fn save(&self) -> Result<()> {
         while self.saving.get() {
@@ -1111,7 +1196,10 @@ impl Ui {
                 }
                 if !ui.composing.get() {
                     ui.spawn(|ui| async move { ui.render().await });
-                    ui.spawn(|ui| async move { ui.save().await });
+                    ui.spawn(|ui| async move {
+                        ui.save_or_tell().await;
+                        Ok(())
+                    });
                 }
             },
         )));

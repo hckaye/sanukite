@@ -280,6 +280,18 @@ impl Ui {
             view.set_pixels_inside_wrap(room);
             view.set_pixels_below_lines(room - room / 2 + 2);
         }
+        // A step of a list is half as wide as the text is high.
+        let space = self.edit.create_pango_layout(Some(" "));
+        space.set_font_description(Some(&description(&prefs.body, size)));
+        let table = self.text.tag_table();
+        if let Some(tag) = table.lookup("depth") {
+            tag.set_letter_spacing((size * gtk::pango::SCALE / 2 - space.size().0).max(0));
+        }
+        for (i, name) in presentation::HANGS.iter().enumerate() {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_indent(-(i as i32 + 1) * size / 2);
+            }
+        }
         self.edit.set_tab_width(prefs.tab_width.clamp(2, 8));
         self.edit.set_show_line_numbers(prefs.line_numbers);
         self.edit.set_wrap_mode(if prefs.wrap {

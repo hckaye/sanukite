@@ -23,7 +23,7 @@ public sealed partial class Workspace
         if (closed) return;
         var notice = Notice ?? MakeNotice();
         leaving.Stop();
-        bool shown = notice.IsOpen, problem = severity is InfoBarSeverity.Warning or InfoBarSeverity.Error;
+        bool shown = notice.IsOpen && notice.Message != text, problem = severity is InfoBarSeverity.Warning or InfoBarSeverity.Error;
         notice.Message = text;
         notice.Severity = severity;
         Button? button = null;

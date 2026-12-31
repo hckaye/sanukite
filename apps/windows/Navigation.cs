@@ -605,7 +605,7 @@ public sealed partial class Workspace
         var menu = new MenuFlyout();
         Item(menu, Tr("New note      Ctrl+N"), () => NewNote());
         Item(menu, Tr("Open today's note"), () => Guard(DailyNote));
-        Item(menu, Tr("Save                Ctrl+S"), () => Guard(Save));
+        Item(menu, Tr("Save                Ctrl+S"), () => Guard(() => SaveOrTell(finished: true)));
         Item(menu, Tr("Insert template"), () => Guard(InsertTemplate));
         Item(menu, Tr("Properties"), () => Guard(EditProperties));
         Item(menu, Tr("Local graph"), () => Guard(() => ShowGraph(true)));

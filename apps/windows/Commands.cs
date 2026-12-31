@@ -72,7 +72,7 @@ public sealed partial class Workspace
         new("Larger text    Ctrl++", () => ResizeText(1), KeyChord.Plus.Key, KeyChord.Plus.Modifiers) { Early = true },
         new("Smaller text    Ctrl+−", () => ResizeText(-1), (VirtualKey)189) { Early = true },
         new("Default text size    Ctrl+0", () => ResizeText(0), VirtualKey.Number0) { Early = true },
-        new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : Save), VirtualKey.S),
+        new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
         new("Close tab    Ctrl+W", () =>
         {
             if ((sheetVisible ? sheet?.Path : current?.Path) is { } path) Guard(() => CloseTab(path));
@@ -153,6 +153,9 @@ public sealed partial class Workspace
             XamlRoot = Shell.XamlRoot, RequestedTheme = prefs.Theme, Title = title, Content = content,
             PrimaryButtonText = primary, SecondaryButtonText = alternate, CloseButtonText = close ?? Tr("Cancel")
         };
+        // What was typed into a form is not thrown away by a click beside it.
+        bool typed = false;
+        content.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => typed = true), true);
         dialog.Opened += (_, _) =>
         {
             // WinUI places the dimmed background in a popup separate from the dialog.
@@ -160,14 +163,17 @@ public sealed partial class Workspace
             {
                 if (popup.Child is not FrameworkElement { Name: "SmokeLayerBackground" } backdrop) continue;
                 backdrop.IsHitTestVisible = backdrop.IsTapEnabled = true;
-                backdrop.Tapped += (_, e) => { e.Handled = true; dialog.Hide(); };
+                backdrop.Tapped += (_, e) => { e.Handled = true; if (!typed || dialog.Tag is FilterTag) dialog.Hide(); };
                 break;
             }
         };
         dialogOpen = true;
+        openDialog = dialog;
         try { init?.Invoke(dialog); return await dialog.ShowAsync(); }
-        finally { dialogOpen = false; }
+        finally { dialogOpen = false; openDialog = null; }
     }
+    private ContentDialog? openDialog;
+    private const string FilterTag = "filter";
     private async Task<bool> Confirm(string title, UIElement content, string action) =>
         await Ask(title, content, action) == ContentDialogResult.Primary;
     private static StackPanel Column(params UIElement[] children)
@@ -204,6 +210,7 @@ public sealed partial class Workspace
             field.TextChanged += (_, _) => Update();
             field.TextCompositionStarted += (_, _) => { typing = true; dialog.IsPrimaryButtonEnabled = false; };
             field.TextCompositionEnded += (_, _) => { typing = false; Update(); };
+            dialog.Tag = FilterTag;
             dialog.DefaultButton = ContentDialogButton.Primary;
             dialog.Opened += (_, _) => field.Focus(FocusState.Keyboard);
             field.KeyDown += (_, e) =>
@@ -376,16 +383,8 @@ public sealed partial class Workspace
             if (dirty)
             {
                 var local = Source();
-                var decision = await Ask(Tr("Unsaved changes"), Body(Tr("Draft"), local), Tr("Save a copy"), Tr("Retry"));
-                if (decision == ContentDialogResult.Primary)
-                {
-                    var old = current!;
-                    await CopyRevision(local);
-                    var drafts = await vault.Call<Revision[]>("drafts");
-                    foreach (var draft in drafts.Where(d => d.Path == old.Path && d.Version == old.Version && d.Text == local))
-                        await vault.Run("discard", new() { ["id"] = draft.Id });
-                    await CheckDrafts();
-                }
+                var decision = await Ask(Tr("Unsaved changes"), Body(Tr("Draft"), local), Tr("Save as another note"), Tr("Retry"));
+                if (decision == ContentDialogResult.Primary) await KeepText();
                 else if (decision == ContentDialogResult.Secondary) await Save();
                 return;
             }

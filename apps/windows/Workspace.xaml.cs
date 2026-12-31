@@ -115,8 +115,8 @@ public sealed partial class Workspace : UserControl
         ConfigureDivider(RightDivider, false);
         Shell.SizeChanged += (_, _) => Layout();
         Shell.Loaded += Start;
-        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => Save(finished: false)); };
-        naming.Tick += (_, _) => { naming.Stop(); Guard(Save); };
+        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => SaveOrTell(finished: false)); };
+        naming.Tick += (_, _) => { naming.Stop(); Guard(() => SaveOrTell(finished: true)); };
         syntax.Tick += (_, _) => { syntax.Stop(); Guard(Render); };
         monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); Guard(CheckSheet); };
         lookup.Tick += (_, _) =>
@@ -270,39 +270,6 @@ public sealed partial class Workspace : UserControl
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
     }
 
-    private void Closing(AppWindow sender, AppWindowClosingEventArgs args)
-    {
-        if (closed) return;
-        args.Cancel = true;
-        if (closing || dialogOpen || navigating || savingSettings) return;
-        if (composing) { Message(Tr("Finish composing text before closing.")); return; }
-        Guard(async () =>
-        {
-            closing = true;
-            Editor.IsReadOnly = true;
-            try
-            {
-                if (!await LeaveSheet()) return;
-                await Save();
-                Remember();
-                if (!IsSmoke) prefs.Persist();
-                await EndAgent();
-                watcher?.Dispose();
-                searchToken?.Cancel();
-                foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer, leaving })
-                    timer.Stop();
-                closed = true;
-                settingsWindow?.Close();
-                graphWindow?.Close();
-                window.Close();
-            }
-            finally
-            {
-                if (!closed) { closing = false; Editor.IsReadOnly = false; }
-            }
-        });
-    }
-
     // Do not allow content switches or an approval to race with native IME or a pending write.
     private async Task Navigate(Func<Task> operation, bool focusEditor = true)
     {
@@ -311,13 +278,15 @@ public sealed partial class Workspace : UserControl
         try
         {
             Editor.IsReadOnly = true;
-            await Save();
+            if (!await SaveToLeave(Tr("Keep the draft and go on"))) return;
             Remember();
             await operation();
         }
         finally
         {
             navigating = false;
+            // The note is still open, and so is its text that is only a draft.
+            if (blockedReason != null) dirty = true;
             Editor.IsReadOnly = false;
             if (focusEditor && !inTree && current != null) FocusEditor();
         }
@@ -527,7 +496,7 @@ public sealed partial class Workspace : UserControl
         HideFind();
         CloseCompletions();
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
-        var previous = !dirty && !composing && current is { Version.Length: > 0 } && current.Path == note.Path
+        var previous = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } && current.Path == note.Path
             ? current : null;
         current = note;
         dirty = false;
@@ -618,7 +587,7 @@ public sealed partial class Workspace : UserControl
     }
     private void AfterEditing()
     {
-        if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Needs attention");
+        if (State != null) State.Text = blockedReason == null ? Tr("Editing") : Tr("Cannot save");
         Schedule(autosave, Math.Clamp(prefs.AutoSaveDelay, 100, 5000));
         Schedule(syntax, 180);
     }
@@ -673,7 +642,7 @@ public sealed partial class Workspace : UserControl
                 catch (Exception error)
                 {
                     blockedReason = error.Message;
-                    State.Text = Tr("Needs attention");
+                    State.Text = Tr("Cannot save");
                     Recovery.Visibility = Visibility.Visible;
                     throw;
                 }
@@ -724,7 +693,8 @@ public sealed partial class Workspace : UserControl
         {
             waitingExternal = latest?.Version ?? "";
             State.Text = Tr("Needs attention");
-            Message(Tr("The file changed on disk. Your draft is available."), InfoBarSeverity.Warning);
+            Message(Tr("Another program changed this note while you were writing. Both texts are kept."), InfoBarSeverity.Warning,
+                Tr("Save as another note…"), SaveAsAnother);
             return;
         }
         var returnFocus = Editor.FocusState != FocusState.Unfocused;

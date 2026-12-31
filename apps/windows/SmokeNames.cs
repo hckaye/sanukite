@@ -537,6 +537,34 @@ public sealed partial class Workspace
         Notice.IsOpen = false;
     }
 
+    // The open note cannot be saved: another program changed its file.
+    private async Task CheckUnsaved(string folder, Action<bool, string> check)
+    {
+        async Task Answer(string choice, Task running)
+        {
+            var dialog = await Opened("ノートを保存できませんでした");
+            ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(b => b.Content as string == choice))).Invoke();
+            await running;
+        }
+        string text = Source(), path = current!.Path;
+        await SaveOrTell(finished: false);
+        check(Notice.Severity == InfoBarSeverity.Error && Notice.ActionButton is Button { Content: "別のノートに保存…" } && State.Text == "保存できません",
+            "A failed save says why and offers another note");
+        bool went = false;
+        await Answer("キャンセル", Navigate(() => { went = true; return Task.CompletedTask; }));
+        check(!went && dirty && Source() == text, "Nothing leaves the note when the person stays");
+        await Answer("下書きに残して続ける", Navigate(() => { went = true; return Task.CompletedTask; }));
+        check(went && dirty && Source() == text && (await vault.Call<Revision[]>("drafts")).Any(d => d.Path == path && d.Text == text),
+            "A note that cannot be saved keeps its draft and holds nobody");
+        await Answer("別のノートに保存", SaveToLeave("閉じる"));
+        check(!dirty && current.Path != path && Source() == text && !(await vault.Call<Revision[]>("drafts")).Any(d => d.Path == path && d.Text == text),
+            "The text becomes a note of its own, and its draft leaves");
+        WriteNew(folder, "退避.md", "一");
+        WriteNew(folder, "退避.md", "二");
+        check(File.ReadAllText(Path.Combine(folder, "退避.md")) == "一" && File.ReadAllText(Path.Combine(folder, "退避 2.md")) == "二",
+            "Text saved to a folder replaces no file");
+    }
+
     private async Task CheckLinks(Action<bool, string> check)
     {
         const string text = "🌸 [頁](https://example.com/a) と https://example.org/b\n- [ ] 切符\n\n| 表 |\n|--|\n| https://example.net/c |\n";

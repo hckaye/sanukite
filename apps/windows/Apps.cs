@@ -206,7 +206,13 @@ public sealed partial class Workspace
         var answer = await Ask(Tr("Unsaved changes"), Label(Tr("Save changes to “{0}”?", s.File.Path)), Tr("Save"), Tr("Discard"));
         if (answer == ContentDialogResult.Primary)
         {
-            await SaveSource();
+            try { await SaveSource(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (!await SaveOutside(Tr("Cannot save"), error.Message, Tr("Choose a folder to save the text in."),
+                    Path.GetFileName(s.File.Path), SourceText())) return false;
+                LoadFile(s, s.File);
+            }
             return s == sheet && !s.Dirty;
         }
         if (answer != ContentDialogResult.Secondary) return false;

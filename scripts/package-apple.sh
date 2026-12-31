@@ -66,6 +66,9 @@ build iOS 'iOS Simulator' 'arm64 x86_64' "$work/simulator"
 sim="$work/simulator/Sanukite.app"
 lipo "$sim/Sanukite" -verify_arch arm64 x86_64
 ditto "$work/ios" "$sim"
+for extension in SanukiteShare SanukiteWidget; do
+  sign "$sim/PlugIns/$extension.appex"
+done
 sign "$sim"
 archive "$sim" "Sanukite-iOS-Simulator-universal-$config.zip"
 if [[ "$config" == Debug ]]; then

@@ -236,6 +236,7 @@ struct Workspace: View {
         .onChange(of: desk.splitPreview) { _, value in splitPreview = value }
         #else
         .onChange(of: compact) { _, narrow in if narrow { desk.focusMode = false } }
+        .modifier(QuickEntryGate(desk: desk))
         #endif
         .focusedSceneValue(\.desk, desk)
         .focusedSceneValue(\.sidebarVisibility, sidebar)

@@ -177,6 +177,12 @@ fn css_family(name: &str) -> String {
     clean.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+impl Preferences {
+    /// The letters of formulas are smaller than those of the text around them.
+    pub fn formula_size(&self) -> i32 {
+        (f64::from(self.size.clamp(10, 48)) * 1.12).round() as i32
+    }
+}
 impl Ui {
     pub fn update_margins(&self) {
         let prefs = self.preferences.borrow();
@@ -227,6 +233,14 @@ impl Ui {
                     tag.set_foreground(Some(accent));
                 }
             }
+            for (name, on_light, on_dark) in crate::presentation::CALLOUTS {
+                let color = if dark { on_dark } else { on_light };
+                let table = self.text.tag_table();
+                if let Some(tag) = table.lookup(&name.replace("callout", "title")) {
+                    tag.set_foreground(Some(color));
+                }
+            }
+            crate::reader::Reader::set_dark(&self.reader, dark);
             for (name, on_light, on_dark) in crate::presentation::CODE {
                 if let Some(tag) = self.text.tag_table().lookup(name) {
                     tag.set_foreground(Some(if dark { on_dark } else { on_light }));
@@ -544,6 +558,8 @@ impl Ui {
             Session::save_preferences(next.clone())?;
             self.preferences.replace(next);
             self.apply_preferences();
+            let ui = self.clone();
+            glib::idle_add_local_once(move || ui.refresh_formulas());
             self.config.borrow_mut().attachment_folder =
                 folders.get(folder.selected() as usize).cloned().flatten();
             self.remember()?;

@@ -218,10 +218,11 @@ struct Markdown: Decodable {
     var headings: [Heading] = []
     var links: [NoteLink] = []
     var tables: [NoteTable] = []
+    var math: [NoteFormula] = []
     // Delimiters that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
     private struct Piece: Decodable { let start, end: Int }
-    private enum CodingKeys: String, CodingKey { case spans, headings, links, tables, hidden }
+    private enum CodingKeys: String, CodingKey { case spans, headings, links, tables, math, hidden }
     private var paintIndex: [Int: [Span]] = [:]
     private static let block = 2048
     // Keep TextKit edits close to the viewport on long notes, with a buffer
@@ -246,7 +247,7 @@ struct Markdown: Decodable {
     }
     // Decode byte offsets in one pass, even with nested spans and decomposed text.
     mutating func toUTF16(in source: String) {
-        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !hidden.isEmpty || !tables.isEmpty else { return }
+        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
         spans += hidden.map { Span(kind: "hidden", start: $0.start, end: $0.end) }
         hidden = []
         var mapping = [Int: Int]()
@@ -255,6 +256,7 @@ struct Markdown: Decodable {
             mapping[table.end] = -1
             for cell in table.rows.joined() { mapping[cell.start] = -1; mapping[cell.end] = -1 }
         }
+        for formula in math { mapping[formula.start] = -1; mapping[formula.end] = -1 }
         for span in spans { mapping[span.start] = -1; mapping[span.end] = -1 }
         for heading in headings { mapping[heading.start] = -1 }
         for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
@@ -279,6 +281,7 @@ struct Markdown: Decodable {
             return NoteLink(target: $0.target, start: a, end: b)
         }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
+        math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         buildPaintIndex(length: units)
     }
     mutating func buildPaintIndex(length: Int) {
@@ -434,7 +437,7 @@ struct Core {
         }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
-        let stateless = ["parse", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite",
+        let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite",
                          "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }
         var request = fields

@@ -54,6 +54,7 @@ struct Editor: NSViewRepresentable {
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         context.coordinator.view = editor
         (editor.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = context.coordinator.glyphs
+        editor.textLayoutManager?.delegate = context.coordinator.glyphs
         if !preview {
             desk.editor?.capture()
             if reading != nil { desk.reader = context.coordinator }
@@ -297,7 +298,9 @@ struct Editor: NSViewRepresentable {
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
                                                      reading: mode == .read, embeds: reading?.blocks ?? [],
-                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0)
+                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0) { [desk] in
+                desk.formulas.picture($0, size: $1, room: $2, core: desk.core)
+            }
         }
     }
 }

@@ -1,0 +1,175 @@
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+
+namespace Sanukite.Desktop;
+
+// Formulas and callouts of the reading view. The core draws a formula, this file places it.
+public sealed partial class Workspace
+{
+    // Sizes in the units of the page.
+    private sealed record DrawnFormula(BitmapImage Source, double Width, double Height, double Depth, double Whole, double Room)
+    {
+        // Where a formula breaks depends on the room, unless it needs only one line.
+        public bool Fits(double room) => Room == room || Whole <= Math.Min(room, Room);
+    }
+    private sealed record FormulaSlot(Formula Formula, Paragraph Line, Inline Item);
+
+    private readonly Dictionary<string, DrawnFormula?> formulas = [];
+    private readonly List<FormulaSlot> previewFormulas = [];
+    private readonly List<(string Kind, Paragraph First, Paragraph Last)> previewCallouts = [];
+    private double formulaRoom;
+
+    private double FormulaSize(Formula formula) =>
+        Editor.FontSize * 1.12 * formula.Heading switch { 0 => 1, 1 => 1.7, 2 => 1.4, _ => 1.15 };
+
+    private double FormulaRoom(Paragraph line) => Math.Max(80, PreviewWidth - line.Margin.Left);
+
+    private string FormulaColor =>
+        Preview.Foreground is SolidColorBrush { Color: var c } ? $"#{c.R:x2}{c.G:x2}{c.B:x2}" : "#000000";
+
+    private string FormulaKey(Formula formula) => string.Join('\n', FormulaSize(formula), FormulaColor,
+        Shell.XamlRoot?.RasterizationScale ?? 1, formula.Display, formula.Tex);
+
+    // A picture from an earlier drawing appears at once. Until then, and for a formula that
+    // the core cannot read, the note shows its source.
+    private void PlaceFormula(Formula formula, string source, Paragraph line)
+    {
+        var item = new Run { Text = source };
+        line.Inlines.Add(item);
+        var slot = new FormulaSlot(formula, line, item);
+        if (!formulas.TryGetValue(FormulaKey(formula), out var known)) previewFormulas.Add(slot);
+        else if (known != null)
+        {
+            if (!known.Fits(FormulaRoom(line))) previewFormulas.Add(slot);
+            else previewFormulas.Add(ShowFormula(slot, known));
+        }
+    }
+
+    private FormulaSlot ShowFormula(FormulaSlot slot, DrawnFormula drawn)
+    {
+        double room = FormulaRoom(slot.Line);
+        // A formula that is still wider than the page becomes smaller as a whole.
+        double scale = Math.Min(1, room / drawn.Width);
+        var picture = new Image
+        {
+            Source = drawn.Source, Width = drawn.Width * scale, Height = drawn.Height * scale, Stretch = Stretch.Fill
+        };
+        AutomationProperties.SetName(picture, slot.Formula.Tex);
+        FrameworkElement child = picture;
+        if (slot.Formula.Alone)
+        {
+            picture.HorizontalAlignment = HorizontalAlignment.Center;
+            var row = new Grid { Width = room, Margin = new(0, 6, 0, 6) };
+            row.Children.Add(picture);
+            child = row;
+        }
+        else
+        {
+            // The part below the baseline hangs into the space between the lines.
+            picture.Margin = new(0, 0, 0, -Math.Min(drawn.Depth * scale, Editor.FontSize * 0.62));
+        }
+        var place = new InlineUIContainer { Child = child };
+        int at = slot.Line.Inlines.IndexOf(slot.Item);
+        slot.Line.Inlines.RemoveAt(at);
+        slot.Line.Inlines.Insert(at, place);
+        return slot with { Item = place };
+    }
+
+    private async Task DrawFormulas(Func<bool> stale)
+    {
+        formulaRoom = PreviewWidth;
+        double zoom = Shell.XamlRoot?.RasterizationScale ?? 1;
+        bool Waits(FormulaSlot slot) => !formulas.TryGetValue(FormulaKey(slot.Formula), out var known) ||
+            known != null && !known.Fits(FormulaRoom(slot.Line));
+        // One request holds formulas of one size and one width.
+        foreach (var group in previewFormulas.Take(1000).Where(Waits)
+            .GroupBy(s => (Size: FormulaSize(s.Formula), Room: FormulaRoom(s.Line))).ToArray())
+            foreach (var part in group.Chunk(40))
+            {
+                var items = new JsonArray(part.Select(s => (JsonNode?)new JsonObject
+                {
+                    ["tex"] = s.Formula.Tex, ["display"] = s.Formula.Display
+                }).ToArray());
+                var pictures = await vault.Call<FormulaPicture?[]>("math", new()
+                {
+                    ["items"] = items, ["size"] = group.Key.Size * zoom, ["color"] = FormulaColor, ["width"] = group.Key.Room * zoom
+                });
+                if (stale()) return;
+                foreach (var (slot, made) in part.Zip(pictures))
+                {
+                    DrawnFormula? drawn = null;
+                    if (made is { Png: var png })
+                    {
+                        var source = new BitmapImage();
+                        using var data = new MemoryStream(png, writable: false);
+                        using var input = data.AsRandomAccessStream();
+                        await source.SetSourceAsync(input);
+                        if (stale()) return;
+                        drawn = new(source, made.Width / zoom, made.Height / zoom, made.Depth / zoom, made.Whole / zoom, group.Key.Room);
+                    }
+                    if (formulas.Count >= 1000) formulas.Clear();
+                    formulas[FormulaKey(slot.Formula)] = drawn;
+                    int at = previewFormulas.IndexOf(slot);
+                    if (drawn != null && at >= 0) previewFormulas[at] = ShowFormula(slot, drawn);
+                }
+            }
+    }
+
+    // A narrower or wider page breaks long formulas at other places.
+    private void FitFormulas()
+    {
+        double width = PreviewWidth;
+        foreach (var slot in previewFormulas)
+            if (slot.Item is InlineUIContainer { Child: Grid row }) row.Width = FormulaRoom(slot.Line);
+        if (previewFormulas.Count == 0 || width == formulaRoom) return;
+        formulaRoom = width;
+        var state = previewState;
+        Guard(async () =>
+        {
+            await Task.Delay(120);
+            if (!closed && width == PreviewWidth && state == previewState)
+                await DrawFormulas(() => closed || state != previewState || width != PreviewWidth);
+        });
+    }
+
+    private static string? ToneBrush(string kind) => kind switch
+    {
+        "code-keyword" or "callout-purple" => "CodeKeywordBrush",
+        "code-string" or "callout-green" => "CodeStringBrush",
+        "code-comment" or "callout-gray" => "CodeCommentBrush",
+        "code-number" or "callout-orange" => "CodeNumberBrush",
+        "code-name" or "callout-blue" => "CodeNameBrush",
+        "code-added" => "CodeAddedBrush",
+        "code-removed" or "callout-red" => "CodeRemovedBrush",
+        "callout-teal" => "JadeBrush",
+        _ => null
+    };
+
+    // The areas stand behind the text, so a selection can still cross them.
+    private void DrawCallouts()
+    {
+        PreviewAreas.Children.Clear();
+        if (previewCallouts.Count == 0 || Preview.ActualWidth <= 0) return;
+        double left = Preview.TransformToVisual(PreviewAreas).TransformPoint(default).X;
+        foreach (var (kind, first, last) in previewCallouts.Take(300))
+        {
+            var top = first.ContentStart.GetCharacterRect(LogicalDirection.Forward);
+            var bottom = last.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
+            double height = bottom.Bottom - top.Top;
+            if (ToneBrush(kind) is not { } key || !(height > 0)) continue;
+            double inset = Math.Max(0, first.Margin.Left - 14);
+            var tone = Themed(key);
+            var tint = tone is SolidColorBrush { Color: var color } ? new SolidColorBrush(color) { Opacity = 0.1 } : tone;
+            var area = new Grid { Width = Math.Max(20, Preview.ActualWidth - inset), Height = height + 10, CornerRadius = new(6), Background = tint };
+            area.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = tone });
+            Canvas.SetLeft(area, left + inset);
+            Canvas.SetTop(area, top.Top - 5);
+            PreviewAreas.Children.Add(area);
+        }
+    }
+}

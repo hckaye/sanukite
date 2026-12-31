@@ -264,7 +264,10 @@
                             AutomationProperties.AccessibilityView="Raw"/>
                         <Border x:Name="PreviewBox" x:Load="False" Grid.Column="1" Visibility="Collapsed" BorderBrush="{ThemeResource RuleBrush}" Padding="16,6,0,0">
                             <ScrollViewer>
-                                <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
+                                <Grid>
+                                    <Canvas x:Name="PreviewAreas" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                    <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
+                                </Grid>
                             </ScrollViewer>
                         </Border>
                         <!-- Below the caret. The editor keeps the keyboard while the list is open. -->

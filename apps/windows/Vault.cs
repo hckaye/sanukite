@@ -41,20 +41,24 @@ internal record Link(string Target, int Start, int End);
 internal record Part(int Start, int End);
 internal record Cell(string Text, string? Target);
 internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
-internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables)
+internal record FormulaPicture(byte[] Png, double Width, double Height, double Depth, double Whole);
+// Alone: nothing else stands on its lines. Heading: the level of the heading around it, or 0.
+internal record Formula(int Start, int End, bool Display, bool Alone, int Heading, string Tex);
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math)
 {
+
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
     [System.Text.Json.Serialization.JsonIgnore]
     public Span[] Layout { get; init; } = [];
     internal static bool Inline(Span span) => span.Kind is not
         ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") &&
-        !span.Kind.StartsWith("item") && !span.Kind.StartsWith("code-");
+        !span.Kind.StartsWith("item") && !span.Kind.StartsWith("code-") && !span.Kind.StartsWith("callout-");
 
     // One stable conversion per parse, before the result reaches the dispatcher.
     // A heading, its emphasis and its links can overlap and share byte boundaries.
     internal Parsed ForEditor(string text)
     {
-        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0 && Tables.Length == 0) return this;
+        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0 && Tables.Length == 0 && Math.Length == 0) return this;
         var map = new TextMap(text);
         var ordered = Spans.OrderBy(s => s.Start).ToArray();
         for (int i = 0; i < ordered.Length; ++i)
@@ -73,6 +77,8 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
             Hidden[i] = new(map.CharAt(Hidden[i].Start), map.CharAt(Hidden[i].End));
         for (int i = 0; i < Tables.Length; ++i)
             Tables[i] = Tables[i] with { Start = map.CharAt(Tables[i].Start), End = map.CharAt(Tables[i].End) };
+        for (int i = 0; i < Math.Length; ++i)
+            Math[i] = Math[i] with { Start = map.CharAt(Math[i].Start), End = map.CharAt(Math[i].End) };
         return this with { Spans = ordered.Where(Inline).ToArray(), Layout = ordered };
     }
 

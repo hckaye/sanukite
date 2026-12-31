@@ -438,6 +438,46 @@ class DeskTest {
         }
     }
 
+    @Test fun theUndoHistoryComesBackWithItsTabUntilTheFileChangesElsewhere() {
+        val names = List(2) { "履歴-$it-" + UUID.randomUUID() + ".md" }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            names.forEach { File(files, it).writeText("# 朝\n") }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            fun open(name: String, text: String) {
+                onMain { desk.go(name) }
+                until(name) { onMain { !desk.busy && editor.isEnabled && desk.note.path == name && editor.text.toString() == text } }
+            }
+            open(names[0], "# 朝\n")
+            onMain { editor.append("食事"); editor.snapshot() }
+            open(names[1], "# 朝\n")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("Another tab has a history of its own", "# 朝\n", onMain { editor.text.toString() })
+            open(names[0], "# 朝\n食事")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo); editor.snapshot() }
+            assertEquals("# 朝\n", onMain { editor.text.toString() })
+            onMain { editor.append("散歩"); editor.snapshot() }
+            onMain { desk.rename("新-" + names[0], names[0]) }
+            until("the new name") { onMain { !desk.busy && desk.note.path == "新-" + names[0] } }
+            open(names[1], "# 朝\n")
+            File(files, "新-" + names[0]).writeText("# ほかの内容\n")
+            open("新-" + names[0], "# ほかの内容\n")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("# ほかの内容\n", onMain { editor.text.toString() })
+            for (name in listOf("新-" + names[0], names[1])) {
+                onMain { desk.trash(name) }
+                until("the deletion of $name") { onMain { !desk.busy && name !in desk.tabs } }
+            }
+        }
+    }
+
     @Test fun theReadingViewTicksTasksAndStaysWhileLinksAreFollowed() {
         val first = "閲覧-" + UUID.randomUUID()
         val second = "$first-2"

@@ -74,6 +74,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private val recentlyClosed = mutableStateListOf<Position>()
     private val tabPositions = mutableMapOf<String, Position>()
     private var restoringTabs = false
+    internal val texts = TabTexts()
     val tabs = mutableStateListOf<String>()
     var pinned by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -570,7 +571,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 return
             }
             forgetUnsaved()
-            if (base.version.isEmpty()) named = base.path to saved.path
+            if (base.version.isEmpty()) {
+                named = base.path to saved.path
+                texts.move(base.path, saved.path)
+            }
             note = saved
             persist()
             if (edit.captured(rev)) {
@@ -674,6 +678,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun forgetTab(path: String) {
         tabs.remove(path)
+        texts.forget(path)
         tabPositions.remove(path)
         pinned = pinned - path
     }
@@ -1376,6 +1381,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val new = moved(old)
             if (new != old) {
                 tabs[i] = new
+                texts.move(old, new)
                 tabPositions.remove(old)?.let { tabPositions[new] = it.copy(path = new) }
             }
         }
@@ -1812,6 +1818,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         recentlyClosed.clear()
         pinned = emptySet()
         tabs.clear()
+        texts.clear()
         tabPositions.clear()
         folderPaths = emptyList()
         bookmarks = emptyList()

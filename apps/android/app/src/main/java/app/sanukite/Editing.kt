@@ -145,6 +145,36 @@ class EditBuffer {
     fun captured(version: Long) = revision == version && !pending
 }
 
+/** The texts of open tabs with what the editor knows of them, above all their undo history. It stays in memory
+ *  and forgets the tab that was shown longest ago when the texts have more than [limit] characters. */
+internal class TabTexts(private val limit: Int = 4_000_000) {
+    private class Kept(val size: Int, val state: Any)
+    private val kept = LinkedHashMap<String, Kept>()
+    /** The note whose text the editor holds. */
+    var shown = ""
+
+    fun keep(path: String, size: Int, state: Any) {
+        kept.remove(path)
+        kept[path] = Kept(size, state)
+        var total = kept.values.sumOf { it.size.toLong() }
+        val oldest = kept.entries.iterator()
+        while (total > limit) {
+            total -= oldest.next().value.size
+            oldest.remove()
+        }
+    }
+    fun take(path: String) = kept.remove(path)?.state
+    fun move(from: String, to: String) {
+        if (shown == from) shown = to
+        kept.remove(from)?.let { kept[to] = it }
+    }
+    fun forget(path: String) { kept.remove(path) }
+    fun clear() {
+        kept.clear()
+        shown = ""
+    }
+}
+
 interface MarkRange { val start: Int; val end: Int }
 
 /** Interval tree over parser ranges. A long outer quote or code block can start

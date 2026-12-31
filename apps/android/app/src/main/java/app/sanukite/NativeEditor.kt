@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcelable
 import android.text.*
 import android.text.style.*
 import android.util.TypedValue
@@ -201,6 +202,8 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         return true
     }
     init {
+        // What an earlier view kept leads back to that view.
+        desk.texts.clear()
         background = null
         gravity = Gravity.TOP or Gravity.START
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -345,15 +348,23 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
             restyleQueued = false
             // Moving to a heading changes display, but keeps the same native undo buffer.
             if (bufferRevision != desk.revision) {
-                setText(desk.source)
+                val texts = desk.texts
+                // A new name of the note does not touch its text either.
+                if (texts.shown != desk.note.path || !text.contentEquals(desk.source)) {
+                    if (texts.shown != desk.note.path) keepText()
+                    if (!bringBack(desk.note.path)) {
+                        setText(desk.source)
+                        owned.clear()
+                    }
+                    embedded = emptyList()
+                    cards.clear()
+                    pictured = emptyList()
+                    pictures.clear()
+                    rows.clear()
+                    formulas.clear()
+                }
+                texts.shown = desk.note.path
                 bufferRevision = desk.revision
-                owned.clear()
-                embedded = emptyList()
-                cards.clear()
-                pictured = emptyList()
-                pictures.clear()
-                rows.clear()
-                formulas.clear()
                 structure = null
             }
             setSelection(index.coerceIn(0, length()), end.coerceIn(0, length()))
@@ -386,6 +397,30 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
         if (pictured !== images || repaint && images.isNotEmpty()) applyPictures(images)
         // A page or a source file over the window takes the keys.
         isEnabled = desk.ready && !desk.busy && desk.panel != Panel.APP
+    }
+    /** The text of a tab as this view held it. [drawn] are the pictures and tables that the text carries along. */
+    private class Kept(val hash: Int, val state: Parcelable, val owned: MutableMap<Span, List<Any>>,
+                       val accent: Int, val code: Typeface, val drawn: List<Any>)
+    /** Puts the text of a tab away before another one takes its place. */
+    private fun keepText() {
+        val path = desk.texts.shown
+        if (path !in desk.tabs) return
+        clearMatch()
+        val state = runCatching { onSaveInstanceState() }.getOrNull() ?: return
+        desk.texts.keep(path, length(), Kept(text.toString().hashCode(), state, owned, paintedAccent, paintedCode,
+            cards + pictures + rows + formulas.values.flatten()))
+    }
+    /** Shows the text of a tab with its undo history. False when the note says something else by now. */
+    private fun bringBack(path: String): Boolean {
+        val kept = desk.texts.take(path) as? Kept ?: return false
+        if (kept.hash != desk.source.hashCode()) return false
+        runCatching { onRestoreInstanceState(kept.state) }
+        if (!text.contentEquals(desk.source)) return false
+        kept.drawn.forEach { text.removeSpan(it) }
+        owned = kept.owned
+        paintedAccent = kept.accent
+        paintedCode = kept.code
+        return true
     }
     private fun applyEmbeds(notes: List<NoteEmbed>) {
         cards.forEach { text.removeSpan(it) }

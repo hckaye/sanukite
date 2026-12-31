@@ -42,6 +42,26 @@ class EditingTest {
         assertEquals("別の版", buffer.text)
     }
 
+    @Test fun theTextsOfTabsFollowTheirNamesAndTheOldestLeaveFirst() {
+        val texts = TabTexts(limit = 10)
+        texts.shown = "a.md"
+        texts.move("a.md", "A/a.md")
+        assertEquals("A/a.md", texts.shown)
+        texts.keep("a.md", 4, "a")
+        texts.keep("b.md", 4, "b")
+        texts.move("a.md", "c.md")
+        assertNull(texts.take("a.md"))
+        texts.keep("d.md", 4, "d")
+        assertNull("The one that was shown longest ago", texts.take("b.md"))
+        assertEquals("a", texts.take("c.md"))
+        assertNull("A text comes back once", texts.take("c.md"))
+        texts.keep("long.md", 11, "long")
+        assertNull(texts.take("long.md"))
+        texts.keep("e.md", 1, "e")
+        texts.forget("e.md")
+        assertNull(texts.take("e.md"))
+    }
+
     @Test fun undoPasteAndDisjointReplacementsRetainBothUntouchedEnds() {
         val buffer = EditBuffer().apply { load("0123456789") }
         buffer.changed(3, 4, 0, 6)

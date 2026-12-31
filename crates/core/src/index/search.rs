@@ -535,8 +535,10 @@ impl Expression {
 }
 
 pub(super) fn result(path: &str, text: &str, location: Match) -> Value {
-    let pos = location.as_ref().map_or(0, |r| r.start);
-    let mut item = json!({"path":path,"snippet":snippet(text,pos)});
+    let place = location.clone().filter(|r| !r.is_empty());
+    let [lead, name, tail] = markdown::found(text, place);
+    let snippet = format!("{lead}{name}{tail}");
+    let mut item = json!({"path":path,"snippet":snippet,"lead":lead,"name":name,"tail":tail});
     if let Some(r) = location.filter(|r| !r.is_empty())
         && let Some(hit) = text.get(r.clone())
     {

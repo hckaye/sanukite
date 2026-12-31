@@ -192,7 +192,14 @@ public sealed partial class Workspace
         dialogOpen = true;
         openDialog = dialog;
         try { init?.Invoke(dialog); return await dialog.ShowAsync(); }
-        finally { dialogOpen = false; openDialog = null; }
+        finally
+        {
+            dialogOpen = false;
+            openDialog = null;
+            ++asked;
+            ReturnFocus();
+            KeepFocus();
+        }
     }
     private ContentDialog? openDialog;
     private const string FilterTag = "filter";

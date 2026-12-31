@@ -202,7 +202,10 @@ public sealed partial class Workspace
             "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AI サービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);
         await ToggleAgent();
+        Query.Focus(FocusState.Keyboard);
+        bool typing = Query.FocusState != FocusState.Unfocused;
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
+        check(!typing || HasFocus(Query), "The keyboard returns to its place after a dialog");
         var settings = Settings();
         var options = await SettingsPage();
         CheckNames("設定", options, check, "外観", "文字サイズ", "設定フォルダーを開く", "ヘルプ");

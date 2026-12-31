@@ -229,6 +229,8 @@ public sealed partial class Workspace : UserControl
         var left = !focused && (width >= 780 ? prefs.Left : showNarrowRail);
         var right = !focused && (width >= 1050 ? prefs.Right : showNarrowDetails);
         if (left && right && width < 870) left = false;
+        bool leaves = Rail is { Visibility: Visibility.Visible } && !left && HasFocus(Rail) ||
+            Inspector is { Visibility: Visibility.Visible } && !right && HasFocus(Inspector);
         if (Rail != null) Rail.Visibility = Visible(left);
         if (Inspector != null && Inspector.Visibility != Visible(right))
         {
@@ -236,6 +238,7 @@ public sealed partial class Workspace : UserControl
             if (right && Mentions.IsExpanded) Guard(() => LoadMentions());
             else if (!right) mentionToken?.Cancel();
         }
+        if (leaves) FocusEditor();
         LeftDivider.Visibility = Visible(left);
         RightDivider.Visibility = Visible(right);
         var space = width - MinimumPageWidth;
@@ -332,6 +335,7 @@ public sealed partial class Workspace : UserControl
     {
         if (closed || composing || sourceComposing || navigating || closing || dialogOpen) return;
         navigating = true;
+        var (shown, dialogs) = (current, asked);
         try
         {
             Editor.IsReadOnly = true;
@@ -345,7 +349,11 @@ public sealed partial class Workspace : UserControl
             // The note is still open, and so is its text that is only a draft.
             if (blockedReason != null) dirty = true;
             Editor.IsReadOnly = false;
-            if (focusEditor && !inTree && current != null) FocusEditor();
+            if (focusEditor && !inTree && current != null)
+            {
+                if (dialogs != asked && current == shown) ReturnFocus();
+                else FocusEditor();
+            }
         }
     }
 
@@ -462,6 +470,7 @@ public sealed partial class Workspace : UserControl
         ConfigureTextSize();
         ConfigureTabs();
         ConfigureContrast();
+        ConfigureFocus();
         ConfigureShortcuts();
         if (prefs.KeyBindings.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;

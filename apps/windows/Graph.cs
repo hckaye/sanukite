@@ -174,6 +174,7 @@ public sealed partial class Workspace
             graphWindow = null;
             selectGraph = null;
             ++revision;
+            if (!closed && !IsSmoke) window.Activate();
         };
         DisplayToolWindow(frame);
         Select(local);

@@ -51,7 +51,7 @@ public sealed partial class Workspace
         var notice = (InfoBar)FindName(nameof(Notice));
         notice.PointerEntered += (_, _) => overNotice = true;
         notice.PointerExited += (_, _) => overNotice = false;
-        notice.Closed += (_, _) => { leaving.Stop(); overNotice = false; };
+        notice.Closed += (_, _) => { leaving.Stop(); overNotice = false; KeepFocus(); };
         leaving.Tick += (_, _) =>
         {
             leaving.Stop();

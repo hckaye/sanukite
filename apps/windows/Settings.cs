@@ -108,6 +108,7 @@ public sealed partial class Workspace
             showSection = null;
             leave();
             done.TrySetResult();
+            if (!closed && !IsSmoke) window.Activate();
         };
         settingsWindow = frame;
         Fill(options, false);

@@ -36,7 +36,7 @@ public partial class App : Application
             if (Workspace.MeasuresVisible) window.AppWindow.Show(false);
             else
             {
-                workspace.Open();
+                workspace.ShowWindow();
                 if (Workspace.IsSmoke) window.AppWindow.Hide();
             }
         }

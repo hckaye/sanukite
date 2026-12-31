@@ -172,7 +172,7 @@ public sealed partial class Workspace : UserControl
         else prefs.Window = new(at.X, at.Y, size.Width, size.Height, false);
     }
 
-    internal void Open()
+    internal void ShowWindow()
     {
         if (maximized) presenter.Maximize();
         window.Activate();

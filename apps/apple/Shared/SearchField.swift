@@ -149,7 +149,7 @@ struct TagBrowser: View {
                 .disabled(loading || desk.busy)
                 .overlay {
                     if loading { ProgressView() }
-                    else if tags.isEmpty { Text(query.isEmpty ? tr("No tags") : tr("No results")).foregroundStyle(.secondary) }
+                    else if tags.isEmpty { Text(query.isEmpty ? tr("No tags yet. Write # and a word in a note.") : tr("No results")).foregroundStyle(.secondary) }
                 }
             }
         }

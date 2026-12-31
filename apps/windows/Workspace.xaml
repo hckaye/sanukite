@@ -20,6 +20,16 @@
                         <SolidColorBrush x:Key="CodeNameBrush" Color="#1D5A9E"/>
                         <SolidColorBrush x:Key="CodeAddedBrush" Color="#2B6A2B"/>
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#B3261E"/>
+                        <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
+                        <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
+                        <SolidColorBrush x:Key="WarningBrush" Color="#7A4F01"/>
+                        <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
+                        <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
+                        <SolidColorBrush x:Key="SidebarDetailBrush" Color="#B7CEC8"/>
+                        <SolidColorBrush x:Key="SidebarRuleBrush" Color="#394A45"/>
+                        <SolidColorBrush x:Key="SidebarDropBrush" Color="#2B6859"/>
+                        <SolidColorBrush x:Key="CreateBrush" Color="#A1F3CD"/>
+                        <SolidColorBrush x:Key="CreateInkBrush" Color="#132421"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Default">
                         <SolidColorBrush x:Key="CanvasBrush" Color="#1A1E21"/>
@@ -34,6 +44,16 @@
                         <SolidColorBrush x:Key="CodeNameBrush" Color="#92C1F5"/>
                         <SolidColorBrush x:Key="CodeAddedBrush" Color="#A3D39C"/>
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="#FF9D94"/>
+                        <SolidColorBrush x:Key="RemovedLineBrush" Color="#3CD6781E"/>
+                        <SolidColorBrush x:Key="AddedLineBrush" Color="#3C288CDC"/>
+                        <SolidColorBrush x:Key="WarningBrush" Color="#F5D48B"/>
+                        <SolidColorBrush x:Key="SidebarBrush" Color="#182322"/>
+                        <SolidColorBrush x:Key="SidebarMutedBrush" Color="#A4B9B4"/>
+                        <SolidColorBrush x:Key="SidebarDetailBrush" Color="#B7CEC8"/>
+                        <SolidColorBrush x:Key="SidebarRuleBrush" Color="#394A45"/>
+                        <SolidColorBrush x:Key="SidebarDropBrush" Color="#2B6859"/>
+                        <SolidColorBrush x:Key="CreateBrush" Color="#A1F3CD"/>
+                        <SolidColorBrush x:Key="CreateInkBrush" Color="#132421"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="HighContrast">
                         <SolidColorBrush x:Key="CanvasBrush" Color="{ThemeResource SystemColorWindowColor}"/>
@@ -48,6 +68,16 @@
                         <SolidColorBrush x:Key="CodeNameBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="CodeAddedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="CodeRemovedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="RemovedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                        <SolidColorBrush x:Key="AddedLineBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                        <SolidColorBrush x:Key="WarningBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="SidebarBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                        <SolidColorBrush x:Key="SidebarMutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="SidebarDetailBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="SidebarRuleBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="SidebarDropBrush" Color="{ThemeResource SystemColorHighlightColor}" Opacity="0.4"/>
+                        <SolidColorBrush x:Key="CreateBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+                        <SolidColorBrush x:Key="CreateInkBrush" Color="{ThemeResource SystemColorHighlightTextColor}"/>
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
                 <Style x:Key="SidebarDivider" TargetType="ContentControl">
@@ -85,7 +115,7 @@
             <ColumnDefinition x:Name="Left" Width="0"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
-        <Grid x:Name="Rail" x:Load="False" Visibility="Collapsed" RequestedTheme="Dark" Background="#182322" Padding="12,0,12,12" RowSpacing="10">
+        <Grid x:Name="Rail" x:Load="False" Visibility="Collapsed" RequestedTheme="Dark" Background="{ThemeResource SidebarBrush}" Padding="12,0,12,12" RowSpacing="10">
             <Grid.RowDefinitions>
                 <RowDefinition Height="48"/>
                 <RowDefinition Height="Auto"/>
@@ -103,15 +133,15 @@
             </StackPanel>
             <Grid Grid.Row="1" ColumnSpacing="6">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="VaultMenu" AutomationProperties.Name="{x:Bind local:UiText.Get('Switch vault')}" Padding="12,9">
+                <Button x:Name="VaultButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Click="VaultMenu" AutomationProperties.Name="{x:Bind local:UiText.Get('Switch vault')}" Padding="12,9">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <FontIcon Glyph="&#xED25;" FontSize="15" Foreground="#A1F3CD"/>
+                        <FontIcon Glyph="&#xED25;" FontSize="15" Foreground="{ThemeResource JadeBrush}"/>
                         <TextBlock x:Name="VaultLabel" Grid.Column="1" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
                         <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="10"/>
                     </Grid>
                 </Button>
-                <Button Grid.Column="1" Background="#A1F3CD" Foreground="#132421" Click="NewNote" AutomationProperties.Name="{x:Bind local:UiText.Get('New note')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('New note  Ctrl+N')}" Width="40" Height="40" Padding="0">
+                <Button Grid.Column="1" Background="{ThemeResource CreateBrush}" Foreground="{ThemeResource CreateInkBrush}" Click="NewNote" AutomationProperties.Name="{x:Bind local:UiText.Get('New note')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('New note  Ctrl+N')}" Width="40" Height="40" Padding="0">
                     <FontIcon Glyph="&#xE710;" FontSize="16"/>
                 </Button>
             </Grid>
@@ -124,7 +154,7 @@
             </Grid>
             <Grid x:Name="TreeHeader" Grid.Row="3" Padding="8,0,0,0" Background="Transparent" CornerRadius="4">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock x:Name="TreeTitle" VerticalAlignment="Center" Foreground="#A4B9B4" FontSize="12" Text="{x:Bind local:UiText.Get('Notes')}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="TreeTitle" VerticalAlignment="Center" Foreground="{ThemeResource SidebarMutedBrush}" FontSize="12" Text="{x:Bind local:UiText.Get('Notes')}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                 <StackPanel x:Name="SearchPages" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed">
                     <Button x:Name="PreviousPage" Style="{StaticResource Tool}" Click="TurnPage" AutomationProperties.Name="{x:Bind local:UiText.Get('Previous results')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Previous results   Ctrl+Page Up')}">
                         <FontIcon Glyph="&#xE76B;" FontSize="13"/>
@@ -143,31 +173,61 @@
                 </StackPanel>
             </Grid>
             <ListView x:Name="FileList" Background="Transparent" Grid.Row="4" IsItemClickEnabled="True" ItemClick="OpenItem" KeyDown="ListKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Vault files')}">
+                <!-- The bar beside the selected row says without colour which one it is. High contrast keeps the colours of the system. -->
                 <ListView.Resources>
-                    <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#31524A"/>
-                    <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#A1F3CD"/>
-                    <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+                    <ResourceDictionary>
+                        <ResourceDictionary.ThemeDictionaries>
+                            <ResourceDictionary x:Key="Default">
+                                <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#31524A"/>
+                                <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#A1F3CD"/>
+                                <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#A1F3CD"/>
+                            </ResourceDictionary>
+                            <ResourceDictionary x:Key="HighContrast">
+                                <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="{ThemeResource SystemColorWindowColor}"/>
+                                <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="{ThemeResource SystemColorHotlightColor}"/>
+                                <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="{ThemeResource SystemColorHotlightColor}"/>
+                            </ResourceDictionary>
+                        </ResourceDictionary.ThemeDictionaries>
+                    </ResourceDictionary>
                 </ListView.Resources>
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="local:Row">
                         <Grid Padding="0,6" Margin="{x:Bind Indent}" Background="Transparent" CornerRadius="4" ColumnSpacing="10">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" Foreground="#B7CEC8"/>
+                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" Foreground="{ThemeResource SidebarDetailBrush}"/>
                             <StackPanel Grid.Column="1" Spacing="4">
                                 <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Path}"/>
-                                <TextBlock Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" Foreground="#ADC4BE" FontSize="12" Visibility="{x:Bind Details}"/>
+                                <TextBlock Text="{x:Bind Detail}" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SidebarDetailBrush}" FontSize="12" Visibility="{x:Bind Details}"/>
                             </StackPanel>
                         </Grid>
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
-            <Border Grid.Row="5" BorderBrush="#394A45" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-                <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="4">
-                    <Button Width="40" Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Commands')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Commands    Ctrl+P')}"><FontIcon Glyph="&#xE756;" FontSize="16"/></Button>
-                    <Button Width="40" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggestions and history')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggestions and history')}"><FontIcon Glyph="&#xE81C;" FontSize="16"/></Button>
-                    <Button Width="40" Style="{StaticResource Tool}" Click="PluginsClick" AutomationProperties.Name="{x:Bind local:UiText.Get('JavaScript plugins')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('JavaScript plugins')}"><FontIcon Glyph="&#xEA86;" FontSize="16"/></Button>
-                    <Button Width="40" Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Settings    Ctrl+,')}"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
+            <StackPanel x:Name="EmptyList" Grid.Row="4" Visibility="Collapsed" VerticalAlignment="Top" Spacing="8" Padding="8,6,8,0">
+                <TextBlock x:Name="EmptyText" TextWrapping="Wrap" Foreground="{ThemeResource SidebarMutedBrush}" FontSize="13"/>
+                <StackPanel x:Name="FirstSteps" Spacing="4">
+                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="NewNote" Content="{x:Bind local:UiText.Get('New note')}"/>
+                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OpenFolderClick" Content="{x:Bind local:UiText.Get('Open folder…')}"/>
+                    <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="SyncClick" Content="{x:Bind local:UiText.Get('Set up sync')}"/>
                 </StackPanel>
+            </StackPanel>
+            <Border Grid.Row="5" BorderBrush="{ThemeResource SidebarRuleBrush}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
+                <Grid ColumnSpacing="4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Button HorizontalAlignment="Left" Style="{StaticResource Tool}" Click="PaletteClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Commands')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Commands    Ctrl+P')}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE756;" FontSize="16"/>
+                            <TextBlock Text="{x:Bind local:UiText.Get('Commands')}" FontSize="13"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="ChangesButton" Grid.Column="1" MinWidth="40" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggested changes')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggested changes')}">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <FontIcon Glyph="&#xE81C;" FontSize="16"/>
+                            <InfoBadge x:Name="ChangesCount" Visibility="Collapsed" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Grid.Column="2" Width="40" Style="{StaticResource Tool}" Click="PreferencesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Settings')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Settings    Ctrl+,')}"><FontIcon Glyph="&#xE713;" FontSize="16"/></Button>
+                </Grid>
             </Border>
         </Grid>
 
@@ -196,7 +256,7 @@
                 <Button Grid.Column="2" x:Name="ModeButton" Style="{StaticResource Tool}" Click="ModeMenu" ToolTipService.ToolTip="{x:Bind local:UiText.Get('View mode  Ctrl+E')}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon x:Name="ModeIcon" Glyph="&#xE70F;" FontSize="14"/>
-                        <TextBlock x:Name="ModeLabel" Text="{x:Bind local:UiText.Get('Edit')}" FontSize="13"/>
+                        <TextBlock x:Name="ModeLabel" Text="{x:Bind local:UiText.Get('Live preview')}" FontSize="13"/>
                         <FontIcon Glyph="&#xE70D;" FontSize="10"/>
                     </StackPanel>
                 </Button>
@@ -211,13 +271,14 @@
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <StackPanel Spacing="8">
                     <Grid x:Name="EditingTools" x:Load="False" ColumnSpacing="4">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <Button Style="{StaticResource Tool}" Click="Rename" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Rename  F2')}">
                             <TextBlock x:Name="Breadcrumb" FontSize="13" Foreground="{ThemeResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
                         </Button>
-                        <Button Grid.Column="1" Style="{StaticResource Tool}" Click="AddTask" AutomationProperties.Name="{x:Bind local:UiText.Get('Insert task')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Insert task')}"><FontIcon Glyph="&#xE73A;" FontSize="16"/></Button>
-                        <Button Grid.Column="2" Style="{StaticResource Tool}" Click="AddLink" AutomationProperties.Name="{x:Bind local:UiText.Get('Insert link')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Insert link  Ctrl+K')}"><FontIcon Glyph="&#xE71B;" FontSize="16"/></Button>
-                        <Button Grid.Column="3" Style="{StaticResource Tool}" Click="Attach" AutomationProperties.Name="{x:Bind local:UiText.Get('Attach')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Attach')}"><FontIcon Glyph="&#xE723;" FontSize="16"/></Button>
+                        <Button Grid.Column="1" Style="{StaticResource Tool}" Click="FormatClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Formatting')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Formatting')}"><FontIcon Glyph="&#xE8D2;" FontSize="16"/></Button>
+                        <Button Grid.Column="2" Style="{StaticResource Tool}" Click="AddTask" AutomationProperties.Name="{x:Bind local:UiText.Get('Insert task')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Insert task  Ctrl+Shift+9')}"><FontIcon Glyph="&#xE73A;" FontSize="16"/></Button>
+                        <Button Grid.Column="3" Style="{StaticResource Tool}" Click="AddLink" AutomationProperties.Name="{x:Bind local:UiText.Get('Insert link')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Insert link  Ctrl+K')}"><FontIcon Glyph="&#xE71B;" FontSize="16"/></Button>
+                        <Button Grid.Column="4" Style="{StaticResource Tool}" Click="Attach" AutomationProperties.Name="{x:Bind local:UiText.Get('Attach file…')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Attach file…')}"><FontIcon Glyph="&#xE723;" FontSize="16"/></Button>
                     </Grid>
                     <StackPanel x:Name="FindPanel" x:Load="False" Visibility="Collapsed" Spacing="5" KeyDown="FindKeys">
                         <Grid ColumnSpacing="4">
@@ -355,7 +416,7 @@
                         <TextBlock Grid.Column="2" x:Name="Activity" VerticalAlignment="Center" Foreground="{ThemeResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
                     </Grid>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
-                        <Button x:Name="AgentChanges" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Changes')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Changes')}"><FontIcon Glyph="&#xE81C;" FontSize="15"/></Button>
+                        <Button x:Name="AgentChanges" Style="{StaticResource Tool}" Click="ChangesClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Suggested changes')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Suggested changes')}"><FontIcon Glyph="&#xE81C;" FontSize="15"/></Button>
                         <Button Style="{StaticResource Tool}" Click="ResetChat" AutomationProperties.Name="{x:Bind local:UiText.Get('New chat')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('New chat')}"><FontIcon Glyph="&#xE710;" FontSize="15"/></Button>
                         <Button Style="{StaticResource Tool}" Click="ExpandAgent" AutomationProperties.Name="{x:Bind local:UiText.Get('Expand AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Expand AI panel')}"><FontIcon Glyph="&#xE740;" FontSize="16"/></Button>
                         <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Close AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Close AI panel')}"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
@@ -378,9 +439,9 @@
                     <Button Style="{StaticResource Tool}" Click="AgentClick" AutomationProperties.Name="{x:Bind local:UiText.Get('AI panel')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('AI panel  Ctrl+`')}"><TextBlock Text="AI" FontWeight="SemiBold"/></Button>
                     <TextBlock x:Name="Stats" Grid.Column="1" FontSize="12" Foreground="{ThemeResource MutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                     <Button Grid.Column="2" Style="{StaticResource Tool}" Click="DraftsClick" x:Name="Recovery" Visibility="Collapsed" Content="{x:Bind local:UiText.Get('Drafts')}" />
-                    <Button Grid.Column="3" Style="{StaticResource Tool}" Click="SyncClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Storage and sync')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Storage and sync')}">
+                    <Button x:Name="SyncButton" Grid.Column="3" Style="{StaticResource Tool}" Click="SyncClick" AutomationProperties.Name="{x:Bind local:UiText.Get('Sync')}" ToolTipService.ToolTip="{x:Bind local:UiText.Get('Sync')}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon Glyph="&#xE72C;" FontSize="14" Foreground="{ThemeResource JadeBrush}"/>
+                            <FontIcon x:Name="StateIcon" Glyph="&#xE72C;" FontSize="14" Foreground="{ThemeResource JadeBrush}"/>
                             <TextBlock x:Name="State" Text="{x:Bind local:UiText.Get('Starting…')}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
                     </Button>

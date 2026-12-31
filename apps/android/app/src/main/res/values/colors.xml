@@ -1,4 +1,6 @@
 <resources>
+    <color name="page">#FCFDF9</color>
+    <color name="accent">#176451</color>
     <color name="quick_note_surface">#F8F8F4</color>
     <color name="quick_note_text">#176451</color>
     <color name="quick_note_button">#176451</color>

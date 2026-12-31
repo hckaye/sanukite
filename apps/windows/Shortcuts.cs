@@ -35,7 +35,7 @@ public sealed partial class Workspace
         var owner = vault;
         var choices = await owner.Call<string[]>("bookmarks");
         if (owner != vault || closed) return;
-        if (choices.Length == 0) { Message(Tr("No bookmarks")); return; }
+        if (choices.Length == 0) { Message(Tr("No bookmarks yet. Add one from the menu of a note.")); return; }
         var path = await Pick(Tr("Bookmarks"), choices);
         if (owner == vault && path != null) await Open(path);
     }
@@ -85,7 +85,7 @@ public sealed partial class Workspace
         if (owner != vault || closed) return;
         var tags = await owner.Call<TagCount[]>("tags", new() { ["limit"] = 5000 });
         if (owner != vault || closed) return;
-        if (tags.Length == 0) { Message(Tr("No tags")); return; }
+        if (tags.Length == 0) { Message(Tr("No tags yet. Write #tag in a note.")); return; }
         var names = tags.ToDictionary(tag => $"#{tag.Tag}    {tag.Count:N0}", tag => tag.Tag);
         var selected = await FilterList(Tr("Tags"), Tr("Filter tags"), filter => names
             .Where(t => t.Value.Contains(filter.TrimStart('#'), StringComparison.CurrentCultureIgnoreCase))
@@ -104,8 +104,8 @@ public sealed partial class Workspace
         bool Valid() => owner == vault && tick == serial && current?.Path == original.Path && CanEdit && !closed;
         var choices = await owner.Call<string[]>("templateList");
         if (!Valid()) return;
-        if (choices.Length == 0) { Message(Tr("No templates")); return; }
-        var path = await Pick(Tr("Insert template"), choices);
+        if (choices.Length == 0) { Message(Tr("No templates yet. A note in the folder “Templates” becomes one.")); return; }
+        var path = await Pick(Tr("Insert template…"), choices);
         if (path == null || !Valid()) return;
         var now = DateTime.Now;
         var template = await owner.Call<JsonElement>("templateText", new JsonObject

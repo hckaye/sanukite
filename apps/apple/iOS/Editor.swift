@@ -1,12 +1,35 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-/// A hardware keyboard moves through the open link candidates. An on-screen Return stays a line break.
+/// A hardware keyboard formats the text and moves through the open link candidates. An on-screen
+/// Return stays a line break there.
 private final class NoteTextView: UITextView {
     weak var desk: Desk?
+    /// Makes the text larger or smaller by steps, or gives it the default size for 0.
+    var resize: ((Int) -> Void)?
+    private lazy var sizeKeys: [UIKeyCommand] = [
+        own("+", .command, tr("Larger Text"), #selector(changeSize(_:)), 1),
+        own("-", .command, tr("Smaller Text"), #selector(changeSize(_:)), -1),
+        own("0", .command, tr("Default Text Size"), #selector(changeSize(_:)), 0),
+    ]
+    private lazy var styleKeys: [UIKeyCommand] = NoteStyle.allCases.compactMap { style -> UIKeyCommand? in
+        guard let key = style.key else { return nil }
+        var flags: UIKeyModifierFlags = .command
+        if key.more.contains(.shift) { flags.insert(.shift) }
+        if key.more.contains(.option) { flags.insert(.alternate) }
+        return own(String(key.input), flags, tr(style.name), #selector(applyFormat(_:)), style.rawValue)
+    } + [own("\t", .shift, tr("Outdent"), #selector(applyFormat(_:)), "outdent"),
+         own("\r", .command, tr("Toggle Task or Follow Link"), #selector(followOrTick), "")]
+
+    private func own(_ input: String, _ flags: UIKeyModifierFlags, _ title: String, _ action: Selector, _ value: Any) -> UIKeyCommand {
+        let command = UIKeyCommand(title: title, action: action, input: input, modifierFlags: flags, propertyList: value)
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+    }
 
     override var keyCommands: [UIKeyCommand]? {
-        let own = super.keyCommands
+        let own = (super.keyCommands ?? []) + sizeKeys + (desk == nil ? [] : styleKeys)
         guard let desk, markedTextRange == nil, desk.canChoose(at: selectedRange) else { return own }
         let keys = [(UIKeyCommand.inputDownArrow, #selector(chooseNext)), (UIKeyCommand.inputUpArrow, #selector(choosePrevious)),
                     ("\r", #selector(acceptChosen)), (UIKeyCommand.inputEscape, #selector(closeCandidates))]
@@ -14,7 +37,29 @@ private final class NoteTextView: UITextView {
             let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
             command.wantsPriorityOverSystemBehavior = true
             return command
-        } + (own ?? [])
+        } + own
+    }
+    @objc private func applyFormat(_ command: UIKeyCommand) {
+        guard let action = command.propertyList as? String, markedTextRange == nil else { return }
+        _ = desk?.format(action, at: selectedRange, in: textStorage.mutableString)
+    }
+    // A text view offers Paste for words only.
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), isEditable, desk != nil, UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+    override func paste(_ sender: Any?) {
+        let sources = isEditable && desk != nil && markedTextRange == nil ? AttachmentSource.fromClipboard() : []
+        if let desk, !sources.isEmpty { desk.attach(sources) } else { super.paste(sender) }
+    }
+    @objc private func followOrTick() { desk?.toggleOrFollow() }
+    @objc private func changeSize(_ command: UIKeyCommand) {
+        if let steps = command.propertyList as? Int { resize?(steps) }
+    }
+    @objc func pinched(_ pinch: UIPinchGestureRecognizer) {
+        guard pinch.state == .changed, abs(pinch.scale - 1) > 0.1 else { return }
+        resize?(pinch.scale > 1 ? 1 : -1)
+        pinch.scale = 1
     }
     @objc private func chooseNext() { _ = desk?.stepMatching(1, at: selectedRange) }
     @objc private func choosePrevious() { _ = desk?.stepMatching(-1, at: selectedRange) }
@@ -31,6 +76,8 @@ struct Editor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let editor = NoteTextView(usingTextLayoutManager: true)
         if reading == nil { editor.desk = desk }
+        editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
+        editor.addGestureRecognizer(UIPinchGestureRecognizer(target: editor, action: #selector(NoteTextView.pinched(_:))))
         editor.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.cancelsTouchesInView = false
@@ -43,6 +90,8 @@ struct Editor: UIViewRepresentable {
         editor.keyboardDismissMode = .interactive
         editor.smartQuotesType = .no
         editor.smartDashesType = .no
+        // A format takes exactly its marks away, not a space beside them.
+        editor.smartInsertDeleteType = .no
         editor.textContainerInset = UIEdgeInsets(top: 20, left: 18, bottom: 80, right: 18)
         desk.editor?.capture()
         context.coordinator.view = editor
@@ -53,6 +102,7 @@ struct Editor: UIViewRepresentable {
             desk.reader = context.coordinator
         } else {
             context.coordinator.buffer.observe(editor.textStorage)
+            editor.addInteraction(UIDropInteraction(delegate: context.coordinator))
             desk.editor = context.coordinator
         }
         return editor
@@ -103,7 +153,7 @@ struct Editor: UIViewRepresentable {
             coordinator.decorate()
         }
     }
-    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, EditorLink {
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIDropInteractionDelegate, EditorLink {
         let desk: Desk
         weak var view: UITextView?
         var document = -1
@@ -143,30 +193,57 @@ struct Editor: UIViewRepresentable {
             guard let character = view.characterRange(at: point), view.firstRect(for: character).contains(point) else { return }
             let index = view.offset(from: view.beginningOfDocument, to: character.start)
             let parsed = reading?.markdown ?? desk.structure
-            if desk.mode != .source,
-               let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
+            guard desk.mode != .source else { return }
+            if let link = parsed.links.first(where: { $0.start <= index && index < $0.end }) {
                 desk.resolve(link.target)
+            } else if let link = parsed.webLink(at: index) {
+                desk.open(link)
             } else if desk.mode == .read, let tag = parsed.tag(at: index, in: view.textStorage.mutableString) {
                 desk.searchTag(tag)
-            } else if desk.mode == .live, view.isEditable,
-                      let (range, value) = desk.structure.taskAt(index, in: view.textStorage.mutableString) {
-                let selection = view.selectedRange
-                view.selectedRange = range
-                view.insertText(value)
-                view.selectedRange = selection
-                capture()
+            } else if parsed.taskAt(index, in: view.textStorage.mutableString) != nil {
+                _ = desk.toggleTask(at: reading?.sourceRange(NSRange(location: index, length: 0)).location ?? index)
             }
         }
-        // Tab accepts the chosen link candidate. Any other input passes through.
-        func textView(_ editor: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            guard text == "\t", !applying, document == desk.document, desk.editor === self,
-                  editor.markedTextRange == nil else { return true }
-            if desk.completeChosen(at: editor.selectedRange) { return false }
-            if editor.selectedRange.length > 0 {
-                desk.editLines(.indent)
-                return false
-            }
+        func tick(_ range: NSRange, _ value: String) -> Bool {
+            guard reading == nil, let view, !applying, document == desk.document, view.markedTextRange == nil,
+                  NSMaxRange(range) <= view.textStorage.length else { return false }
+            let selection = view.selectedRange, editable = view.isEditable
+            applying = true
+            if !editable { view.isEditable = true }
+            view.selectedRange = range
+            view.insertText(value)
+            view.selectedRange = selection
+            if !editable { view.isEditable = false }
+            applying = false
+            desk.changed()
+            buffer.capture(desk, in: view.textStorage, marked: false)
             return true
+        }
+        // Pictures and files of other apps. The entries of the vault have a place of their own to land.
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+            session.localDragSession == nil && desk.editable && session.items.contains { item in
+                item.itemProvider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                    || item.itemProvider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+            }
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+            UIDropProposal(operation: .copy)
+        }
+        func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+            guard let view, let position = view.closestPosition(to: session.location(in: view)) else { return }
+            let place = view.offset(from: view.beginningOfDocument, to: position), page = desk.document
+            AttachmentSource.load(session.items.map { $0.itemProvider }) { [weak self] sources in
+                guard let self, self.desk.document == page else { return }
+                self.desk.attach(sources, at: place)
+            }
+        }
+        // Tab accepts the chosen link candidate or indents, and Return goes on with a list. Any other
+        // input passes through.
+        func textView(_ editor: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard text == "\t" || text == "\n", !applying, document == desk.document, desk.editor === self,
+                  editor.markedTextRange == nil, range == editor.selectedRange else { return true }
+            if text == "\t", desk.completeChosen(at: range) { return false }
+            return !desk.format(text == "\t" ? "indent" : "enter", at: range, in: editor.textStorage.mutableString)
         }
         func textViewDidChange(_ editor: UITextView) {
             guard reading == nil, !applying, document == desk.document, desk.editor === self else { return }
@@ -269,9 +346,9 @@ struct Editor: UIViewRepresentable {
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
                                                      reading: mode == .read, embeds: reading?.blocks ?? [],
-                                                     width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding) { [desk] in
-                desk.formulas.picture($0, size: $1, room: $2, core: desk.core)
-            }
+                                                     width: view.textContainer.size.width - 2 * view.textContainer.lineFragmentPadding,
+                                                     formula: { [desk] in desk.formulas.picture($0, size: $1, room: $2, core: desk.core) },
+                                                     picture: { [desk] in desk.picture($0, room: $1) })
         }
     }
 }

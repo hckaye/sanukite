@@ -10,7 +10,7 @@ extension NSAttributedString.Key {
     static let glyph = NSAttributedString.Key("app.sanukite.glyph")
 }
 
-/// Shows a bullet, a check box or a formula in place of its Markdown. The text storage keeps the source,
+/// Shows a bullet, a check box, a formula or a picture in place of its Markdown. The text storage keeps the source,
 /// and both have the same length, so every offset stays valid.
 final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
     func textContentStorage(_ textContentStorage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
@@ -23,7 +23,11 @@ final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
         source.enumerateAttribute(.formula, in: range) { value, place, _ in
             if let value = value as? PlacedFormula { formulas.append((place.location - range.location, value)) }
         }
-        guard !changes.isEmpty || !formulas.isEmpty else { return nil }
+        var pictures: [(Int, PlacedPicture)] = []
+        source.enumerateAttribute(.picture, in: range) { value, place, _ in
+            if let value = value as? PlacedPicture { pictures.append((place.location - range.location, value)) }
+        }
+        guard !changes.isEmpty || !formulas.isEmpty || !pictures.isEmpty else { return nil }
         let shown = NSMutableAttributedString(attributedString: source.attributedSubstring(from: range))
         for (place, value) in changes {
             shown.replaceCharacters(in: NSRange(location: place.location - range.location, length: place.length), with: value)
@@ -32,6 +36,11 @@ final class GlyphParagraphs: NSObject, NSTextContentStorageDelegate {
             let place = NSRange(location: at, length: 1)
             shown.replaceCharacters(in: place, with: "\u{FFFC}")
             shown.addAttribute(.attachment, value: formula.picture.attachment(in: formula.room), range: place)
+        }
+        for (at, placed) in pictures {
+            let place = NSRange(location: at, length: 1)
+            shown.replaceCharacters(in: place, with: "\u{FFFC}")
+            shown.addAttribute(.attachment, value: placed.attachment, range: place)
         }
         return NSTextParagraph(attributedString: shown)
     }
@@ -232,6 +241,10 @@ extension Desk {
     /// A picture of a formula has the colour of the text around it.
     func pageColour(dark: Bool) {
         formulas.changed = { [weak self] in self?.redrawFormulas() }
+        pictures.changed = { [weak self] in
+            guard let self, self.annotationsReady, self.mode == .read || self.splitPreview, self.structure.hasPictures else { return }
+            self.paint += 1
+        }
         guard formulas.dark != dark else { return }
         formulas.dark = dark
         redrawFormulas()
@@ -241,7 +254,7 @@ extension Desk {
     }
     func widthChanged() {
         guard annotationsReady, mode == .read || splitPreview,
-              !structure.tables.isEmpty || !structure.math.isEmpty || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
+              !structure.tables.isEmpty || !structure.math.isEmpty || structure.hasPictures || structure.spans.contains(where: { $0.kind == "rule" }) else { return }
         paint += 1
     }
 }

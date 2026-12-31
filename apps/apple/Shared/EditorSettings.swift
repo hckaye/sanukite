@@ -63,7 +63,8 @@ struct NoteTypography: Equatable, Codable {
     // Both native editors and the reading pane share the same TextKit attributes.
     @MainActor func apply(to storage: NSTextStorage, in window: NSRange, markdown: Markdown?,
                           reading: Bool, embeds: [EmbeddedReading.Block] = [], width: CGFloat = 0,
-                          formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil }) -> [NSAttributedString.Key: Any] {
+                          formula: (NoteFormula, CGFloat, CGFloat) -> FormulaPicture? = { _, _, _ in nil },
+                          picture: (NoteLink, CGFloat) -> NotePicture.State? = { _, _ in nil }) -> [NSAttributedString.Key: Any] {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
@@ -132,6 +133,16 @@ struct NoteTypography: Equatable, Codable {
                 let room = max(80, (width > 0 ? width : 600) - indent)
                 if let picture = formula(item, body.pointSize * 1.12 * scale, room) {
                     ReadingLayout.draw(item, picture, to: storage, room: room, clear: hidden(foreground))
+                }
+            }
+            for link in markdown?.pictures(in: storage.mutableString) ?? [] {
+                let place = NSRange(location: link.start, length: link.end - link.start)
+                guard NSIntersectionRange(window, place).length == place.length else { continue }
+                let indent = (storage.attribute(.paragraphStyle, at: link.start, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? 0
+                let room = min(NotePicture.widest, max(80, (width > 0 ? width : 600) - indent))
+                if let state = picture(link, room) {
+                    ReadingLayout.draw(link, state, to: storage, room: room, clear: hidden(foreground),
+                                       name: [.font: body, .foregroundColor: accent, .underlineStyle: 1])
                 }
             }
             let breadth = max(width, 120)
@@ -242,6 +253,14 @@ struct NoteTypography: Equatable, Codable {
             try? JSONDecoder().decode(NoteTypography.self, from: $0)
         } ?? NoteTypography()
     }
+    static let textSizes = 10...40
+    /// Makes the text of the notes larger or smaller, or gives it the default size for 0.
+    func resizeText(_ steps: Int, telling desk: Desk?) {
+        let wanted = steps == 0 ? NoteTypography().size : typography.size + steps
+        let size = min(max(wanted, Self.textSizes.lowerBound), Self.textSizes.upperBound)
+        if size != typography.size { typography.size = size }
+        desk?.inform(tr("Text Size: {0}", size))
+    }
     var locale: Locale {
         language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)
     }
@@ -277,8 +296,9 @@ struct EditorSettings: View {
         #if os(macOS)
         let other = matches("AI Panel", "OpenAI-compatible API", "API Settings")
         #else
-        let other = matches("Vaults", "Manage Vaults", "Sync Settings", "Remove Ads or Restore Purchase")
+        let other = matches("Vaults", "Manage Vaults", "Daily Notes and Templates", "Sync Settings", "Remove Ads or Restore Purchase")
         #endif
+        let help = matches("Help", "Keyboard Shortcuts", "Manual", "Licences of the Parts", "Version")
         VStack(spacing: 0) {
             TextField(tr("Search Settings"), text: $search)
                 .textFieldStyle(.roundedBorder).autocorrectionDisabled()
@@ -292,6 +312,9 @@ struct EditorSettings: View {
                 if let desk, other {
                     Section(tr("Vaults")) {
                         if matches("Vaults", "Manage Vaults") { Button(tr("Manage Vaults")) { desk.present(.vault) } }
+                        if matches("Vaults", "Daily Notes and Templates") {
+                            Button(tr("Daily Notes and Templates")) { desk.present(.noteOptions) }
+                        }
                         if matches("Vaults", "Sync Settings") { Button(tr("Sync Settings")) { desk.present(.sync) } }
                         if matches("Remove Ads or Restore Purchase") {
                             Button(tr("Remove Ads or Restore Purchase")) { desk.present(.ads) }
@@ -299,7 +322,8 @@ struct EditorSettings: View {
                     }
                 }
                 #endif
-                if !general && !editor && !other { Text(tr("No results")).foregroundStyle(.secondary) }
+                if help { HelpSection() }
+                if !general && !editor && !other && !help { Text(tr("No results")).foregroundStyle(.secondary) }
             }.formStyle(.grouped)
         }
         .sheet(item: $fontRole) { role in
@@ -335,7 +359,7 @@ struct EditorSettings: View {
             if matches("Editor", "Font Size · {0} pt") {
                 HStack {
                     Stepper(tr("Font Size · {0} pt", preferences.typography.size),
-                            value: $preferences.typography.size, in: 10...40)
+                            value: $preferences.typography.size, in: EditorPreferences.textSizes)
                     reset(tr("Font Size"), preferences.typography.size != defaults.size) {
                         preferences.typography.size = defaults.size
                     }

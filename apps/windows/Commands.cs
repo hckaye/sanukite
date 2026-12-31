@@ -15,22 +15,32 @@ public sealed partial class Workspace
         public string Id => Key == VirtualKey.None ? Caption : Caption.Split("  ", 2, StringSplitOptions.TrimEntries)[0];
         public string Title => Key == VirtualKey.None ? Get(Caption) : Get(Caption).Split("  ", 2, StringSplitOptions.TrimEntries)[0];
         public KeyChord Default => Key == VirtualKey.None ? default : new(Key, Mods);
+        // Runs before the text control sees the key, which has rich text of its own on some of them.
+        public bool Early { get; init; }
+        // Needs the caret in the note.
+        public bool Writes { get; init; }
     }
+    private const VirtualKeyModifiers CtrlShift = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+        CtrlAlt = VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu;
+    private ActionItem Writing(string caption, string action, VirtualKey key = VirtualKey.None,
+        VirtualKeyModifiers mods = VirtualKeyModifiers.Control) => new(caption, () => Format(action), key, mods) { Early = true, Writes = true };
 
     private ActionItem[] Commands() => [
         new("New note    Ctrl+N", () => NewNote(), VirtualKey.N),
         new("Open today's note", () => Guard(DailyNote)),
         new("Bookmarks", () => Guard(ShowBookmarks)),
         new("Tags", () => Guard(ShowTags)),
-        new("Properties", () => Guard(EditProperties)),
-        new("Graph view    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
+        new("Properties    Ctrl+;", () => Guard(EditProperties), KeyChord.Semicolon),
+        new("Graph    Ctrl+G", () => Guard(() => ShowGraph(false)), VirtualKey.G),
         new("Local graph", () => Guard(() => ShowGraph(true))),
         new("Toggle bookmark", () =>
         {
             if (current is { Version.Length: >0 } note && !sheetVisible) Guard(() => ToggleBookmark(note.Path));
         }),
-        new("Insert template", () => Guard(InsertTemplate)),
+        new("Insert template…", () => Guard(InsertTemplate)),
         new("New folder    Ctrl+Shift+N", () => Guard(() => NewFolder("")), VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Collapse all", CollapseAll),
+        new("Expand all", ExpandAll),
         new("Open note    Ctrl+O", () => Guard(QuickOpen), VirtualKey.O),
         new("Search notes    Ctrl+Shift+F", SearchSelection, VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Previous results   Ctrl+Page Up", () => Guard(() => MovePage(false)), VirtualKey.PageUp),
@@ -40,50 +50,86 @@ public sealed partial class Workspace
         new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Move tab left    Ctrl+Shift+Page Up", () => MoveActiveTab(-1), VirtualKey.PageUp, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Move tab right    Ctrl+Shift+Page Down", () => MoveActiveTab(1), VirtualKey.PageDown, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Pin or unpin tab", () => { if (ActiveTab is { } path && !(current is { Version.Length: 0 } && current.Path == path)) TogglePin(path); }),
+        new("Close other tabs", () => { if (ActiveTab is { } path) Guard(() => CloseOthers(path)); }),
         new("Reopen closed tab    Ctrl+Shift+T", () => Guard(ReopenTab), VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
         new("Find in note    Ctrl+F", () => ShowFind(false), VirtualKey.F),
         new("Replace    Ctrl+H", () => ShowFind(true), VirtualKey.H),
         new("Next match    F3", () => { if (Finding) Locate(1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.None),
         new("Previous match    Shift+F3", () => { if (Finding) Locate(-1); else ShowFind(false); }, VirtualKey.F3, VirtualKeyModifiers.Shift),
-        new("Bold    Ctrl+B", () => FormatSelection("**"), VirtualKey.B),
-        new("Italic    Ctrl+I", () => FormatSelection("*"), VirtualKey.I),
-        new("Strikethrough    Ctrl+Shift+X", () => FormatSelection("~~"), VirtualKey.X, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Inline code", () => FormatSelection(((char)96).ToString())),
-        new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : Save), VirtualKey.S),
+        Writing("Bold    Ctrl+B", "bold", VirtualKey.B),
+        Writing("Italic    Ctrl+I", "italic", VirtualKey.I),
+        Writing("Strikethrough    Ctrl+Shift+X", "strike", VirtualKey.X, CtrlShift),
+        Writing("Inline code    Ctrl+Shift+C", "code", VirtualKey.C, CtrlShift),
+        Writing("Plain text    Ctrl+Alt+0", "text", VirtualKey.Number0, CtrlAlt),
+        Writing("Heading 1    Ctrl+Alt+1", "heading1", VirtualKey.Number1, CtrlAlt),
+        Writing("Heading 2    Ctrl+Alt+2", "heading2", VirtualKey.Number2, CtrlAlt),
+        Writing("Heading 3    Ctrl+Alt+3", "heading3", VirtualKey.Number3, CtrlAlt),
+        Writing("Numbered list    Ctrl+Shift+7", "numbers", VirtualKey.Number7, CtrlShift),
+        Writing("Bulleted list    Ctrl+Shift+8", "bullets", VirtualKey.Number8, CtrlShift),
+        Writing("Insert task    Ctrl+Shift+9", "tasks", VirtualKey.Number9, CtrlShift),
+        Writing("Quote", "quote"),
+        Writing("Code block", "codeblock"),
+        Writing("Table", "table"),
+        Writing("Horizontal line", "rule"),
+        Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
+        new("Larger text    Ctrl++", () => ResizeText(1), KeyChord.Plus.Key, KeyChord.Plus.Modifiers) { Early = true },
+        new("Smaller text    Ctrl+−", () => ResizeText(-1), (VirtualKey)189) { Early = true },
+        new("Default text size    Ctrl+0", () => ResizeText(0), VirtualKey.Number0) { Early = true },
+        new("Save    Ctrl+S", () => Guard(sheetVisible ? SaveSource : () => SaveOrTell(finished: true)), VirtualKey.S),
         new("Close tab    Ctrl+W", () =>
         {
             if ((sheetVisible ? sheet?.Path : current?.Path) is { } path) Guard(() => CloseTab(path));
         }, VirtualKey.W),
         new("Rename    F2", () => Rename(), VirtualKey.F2, VirtualKeyModifiers.None),
+        new("Move to…", () => WithNote(ChooseDestination)),
+        new("Duplicate", () => WithNote(row => Duplicate(row.Path))),
+        new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))),
+        new("Copy path", () => WithNote(row => CopyText(row.Path))),
+        new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))),
+        new("Delete…", () => WithNote(DeleteEntry)),
         new("Back    Alt+←", () => GoBack(), VirtualKey.Left, VirtualKeyModifiers.Menu),
         new("Forward    Alt+→", () => GoForward(), VirtualKey.Right, VirtualKeyModifiers.Menu),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
-        new("Insert checklist", () => Insert("- [ ] ")),
-        new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
+        new("Attach file…", () => Attach()),
+        new("Toggle task   Ctrl+Enter", () => ActivateLine()),
         new("Live preview", () => SelectMode("live")),
-        new("Split preview    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E,
-            VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
+        new("Source", () => SelectMode("source")),
+        new("Split view    Ctrl+Shift+E", () => SelectMode("split"), VirtualKey.E, CtrlShift),
+        new("Toggle reading view    Ctrl+E", ToggleReading, VirtualKey.E),
         new("Focus mode    F11", () => ToggleFocus(), VirtualKey.F11, VirtualKeyModifiers.None),
         new("Sidebar    Ctrl+Shift+B", () => ToggleLeft(), VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
-        new("Outline and links", () => ToggleRight()),
+        new("Outline and links    Ctrl+Shift+O", () => ToggleRight(), VirtualKey.O, CtrlShift),
         new("HTML apps and source", () => Guard(ChooseSheet)),
-        new("Open folder", () => Guard(OpenVault)),
+        new("Switch vault…", ChooseVault),
+        new("Open folder…", () => Guard(OpenVault)),
+        new("New vault…", () => Guard(NewVault)),
         new("Export as PDF…", () => Guard(() => ExportPdf())),
         new("Export vault…", () => Guard(ExportVault)),
         new("Sync and conflicts", () => Guard(SyncPanel)),
-        new("Version history", () => Guard(sheetVisible ? SourceHistory : History)),
-        new("Recover deleted notes", () => Guard(MissingNotes)),
-        new("Drafts", () => Guard(Drafts)),
-        new("Review suggestions", () => Guard(Changes)),
+        new("Drafts and history", () => Guard(sheetVisible ? SourceHistory : Versions)),
+        new("Restore deleted notes", () => Guard(MissingNotes)),
+        new("Suggested changes", () => Guard(Changes)),
         new("Approval history", () => Guard(UndoApproval)),
-        new("JavaScript plugins", () => Guard(Plugins)),
+        new("Plugins", () => Guard(Plugins)),
         new("Convert bullets to a Markdown list", () => Guard(() => Transform("markdownList"))),
         new("Open tasks in selection", () => Guard(() => Transform("taskList"))),
         new("AI panel    Ctrl+`", () => Guard(ToggleAgent), (VirtualKey)192),
         new("Settings    Ctrl+,", () => Guard(Settings), (VirtualKey)188),
         new("AI settings", () => Guard(ConfigureEndpoint)),
+        new("Keyboard shortcuts    Ctrl+/", () => Guard(() => ShowSettings("Keyboard shortcuts")), (VirtualKey)191),
+        new("Manual    F1", () => Guard(() => OpenWeb(Manual)), VirtualKey.F1, VirtualKeyModifiers.None),
+        new("About Sanukite", () => Guard(() => ShowSettings("Help"))),
         new("Commands    Ctrl+P", () => Guard(Palette), VirtualKey.P)
     ];
+    // A new note has no file yet that could be moved or copied.
+    private void WithNote(Func<Row, Task> work)
+    {
+        if (sheetVisible || current == null) return;
+        if (current.Version.Length == 0) { Message(Tr("Save the note first.")); return; }
+        var row = new Row(current.Path, "");
+        Guard(() => work(row));
+    }
     private void ConfigureShortcuts()
     {
         shortcuts.Clear();
@@ -91,7 +137,14 @@ public sealed partial class Workspace
         var hints = new Dictionary<string,string>();
         var numbered = Enumerable.Range(1, 9).Select(number =>
             new ActionItem(number.ToString(), () => Guard(() => SelectTab(number)), (VirtualKey)((int)VirtualKey.Number0 + number)));
-        foreach (var command in numbered.Concat(Commands()))
+        // The plus needs Shift on many keyboards, and the block of digits has keys of its own.
+        var others = new (VirtualKey Key, VirtualKeyModifiers Mods, int Steps)[]
+        {
+            ((VirtualKey)187, VirtualKeyModifiers.Control, 1), ((VirtualKey)187, CtrlShift, 1), (VirtualKey.Add, VirtualKeyModifiers.Control, 1),
+            (VirtualKey.Subtract, VirtualKeyModifiers.Control, -1), (VirtualKey.NumberPad0, VirtualKeyModifiers.Control, 0)
+        }.Select(size => new ActionItem("size", () => ResizeText(size.Steps), size.Key, size.Mods) { Early = true });
+        // Keys that someone chose go before those that came with the app.
+        foreach (var command in numbered.Concat(Commands().OrderByDescending(c => prefs.KeyBindings.ContainsKey(c.Id))).Concat(others))
         {
             KeyChord key = prefs.KeyBindings.GetValueOrDefault(command.Id, command.Default);
             if (key != command.Default && !key.CanAssign()) key = command.Default;
@@ -102,9 +155,9 @@ public sealed partial class Workspace
             accel.Invoked += (_, args) =>
             {
                 if (!ready || dialogOpen || composing || composingFind || composingQuery || sourceComposing || closing || navigating) return;
-                if (command.Key is VirtualKey.I or VirtualKey.B && command.Mods == VirtualKeyModifiers.Control &&
-                    Editor.FocusState == FocusState.Unfocused) return;
-                if (Prompt != null && Prompt.FocusState != FocusState.Unfocused && (int)command.Key is not (188 or 192)) return;
+                if (WritesCharacter(key.Modifiers)) return;
+                if (command.Writes && Editor.FocusState == FocusState.Unfocused) return;
+                if (Prompt != null && Prompt.FocusState != FocusState.Unfocused && (int)command.Key is not (112 or 188 or 191 or 192)) return;
                 args.Handled = true;
                 command.Run();
             };
@@ -121,6 +174,9 @@ public sealed partial class Workspace
             XamlRoot = Shell.XamlRoot, RequestedTheme = prefs.Theme, Title = title, Content = content,
             PrimaryButtonText = primary, SecondaryButtonText = alternate, CloseButtonText = close ?? Tr("Cancel")
         };
+        // What was typed into a form is not thrown away by a click beside it.
+        bool typed = false;
+        content.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => typed = true), true);
         dialog.Opened += (_, _) =>
         {
             // WinUI places the dimmed background in a popup separate from the dialog.
@@ -128,14 +184,17 @@ public sealed partial class Workspace
             {
                 if (popup.Child is not FrameworkElement { Name: "SmokeLayerBackground" } backdrop) continue;
                 backdrop.IsHitTestVisible = backdrop.IsTapEnabled = true;
-                backdrop.Tapped += (_, e) => { e.Handled = true; dialog.Hide(); };
+                backdrop.Tapped += (_, e) => { e.Handled = true; if (!typed || dialog.Tag is FilterTag) dialog.Hide(); };
                 break;
             }
         };
         dialogOpen = true;
+        openDialog = dialog;
         try { init?.Invoke(dialog); return await dialog.ShowAsync(); }
-        finally { dialogOpen = false; }
+        finally { dialogOpen = false; openDialog = null; }
     }
+    private ContentDialog? openDialog;
+    private const string FilterTag = "filter";
     private async Task<bool> Confirm(string title, UIElement content, string action) =>
         await Ask(title, content, action) == ContentDialogResult.Primary;
     private static StackPanel Column(params UIElement[] children)
@@ -172,6 +231,7 @@ public sealed partial class Workspace
             field.TextChanged += (_, _) => Update();
             field.TextCompositionStarted += (_, _) => { typing = true; dialog.IsPrimaryButtonEnabled = false; };
             field.TextCompositionEnded += (_, _) => { typing = false; Update(); };
+            dialog.Tag = FilterTag;
             dialog.DefaultButton = ContentDialogButton.Primary;
             dialog.Opened += (_, _) => field.Focus(FocusState.Keyboard);
             field.KeyDown += (_, e) =>
@@ -224,7 +284,7 @@ public sealed partial class Workspace
             var rows = await owner.Call<CloudVersion[]>("officialHistory", new() { ["credentials"] = SyncKey(), ["path"] = path, ["before"] = before });
             if (!Relevant()) return null;
             var options = rows.Select(row =>
-                Tr("{0}  ·  Version {1}  ·  {2} B", (DateTimeOffset.FromUnixTimeMilliseconds(row.Created).LocalDateTime).ToString("yyyy/MM/dd HH:mm:ss"), row.Seq, (row.Size).ToString("N0"))).ToList();
+                Tr("{0}  ·  Version {1}  ·  {2} B", DateTimeOffset.FromUnixTimeMilliseconds(row.Created).LocalDateTime.ToString("G"), row.Seq, (row.Size).ToString("N0"))).ToList();
             if (rows.Length == 64) options.Add(Tr("Older versions"));
             var selected = await Pick(Tr("Sanukite Sync history"), options.ToArray());
             if (selected == null || !Relevant()) return null;
@@ -239,29 +299,12 @@ public sealed partial class Workspace
         return null;
     }
 
-    private async Task History()
-    {
-        if (current is null) return;
-        var owner = vault;
-        var path = current.Path;
-        var source = session.Provider == Official
-            ? await Ask(Tr("Version history"), Label(path), Tr("This device"), Official)
-            : ContentDialogResult.Primary;
-        string? text;
-        if (source == ContentDialogResult.Primary)
-        {
-            text = (await LocalHistory(owner, path, () => owner == vault && current?.Path == path))?.Text;
-        }
-        else if (source == ContentDialogResult.Secondary) text = await CloudHistory(owner, path);
-        else return;
-        if (text == null || owner != vault || current?.Path != path) return;
-        if (await Confirm(Tr("Restore as a copy"), Body(Tr("History"), text), Tr("Restore")) && owner == vault && current?.Path == path)
-            await Navigate(() => CopyRevision(text));
-    }
-    private static string MissingTitle => Tr("Recover deleted notes");
+    private static string MissingTitle => Tr("Restore deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
-        var path = await Pick(MissingTitle, await vault.Call<string[]>("missingNotes"));
+        var missing = await vault.Call<string[]>("missingNotes");
+        if (missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return; }
+        var path = await Pick(MissingTitle, missing);
         if (path == null) return;
         var preview = await vault.Call<Note>("missingNote", new() { ["path"] = path });
         bool erasing = false;
@@ -286,11 +329,6 @@ public sealed partial class Workspace
         else if (choice == ContentDialogResult.Secondary) await CopyRevision(preview.Text);
     });
 
-    private static string Beginning(string text)
-    {
-        var line = text.ReplaceLineEndings(" ").Trim();
-        return line[..Math.Min(line.Length, 52)];
-    }
     // The core hands over 100 versions at a time, the latest first.
     private async Task<Revision?> LocalHistory(Vault owner, string path, Func<bool> relevant)
     {
@@ -299,8 +337,7 @@ public sealed partial class Workspace
         {
             var rows = await owner.Call<Revision[]>("history", new() { ["path"] = path, ["before"] = before });
             if (!relevant()) return null;
-            var options = rows.Select((r, i) => $"{seen + i + 1}  " + (r.Until is { } at
-                ? Tr("Until {0}", DateTimeOffset.FromUnixTimeSeconds(at).LocalDateTime.ToString("yyyy/MM/dd HH:mm")) + "    " : "") + Beginning(r.Text)).ToList();
+            var options = rows.Select((r, i) => $"{When(r)}    {Beginning(r.Text)}    ({seen + i + 1})").ToList();
             if (rows.Length == 100) options.Add(Tr("Older versions"));
             var selected = await Pick(Tr("Version history"), options.ToArray());
             if (selected == null || !relevant()) return null;
@@ -310,12 +347,6 @@ public sealed partial class Workspace
             before = rows[^1].Id;
         }
     }
-    private async Task<Revision?> RevisionChoice(string title, Revision[] revisions)
-    {
-        var options = revisions.Select((r, i) => $"{i + 1}  {r.Path}    {Beginning(r.Text)}").ToArray();
-        var selected = await Pick(title, options);
-        return selected is null ? null : revisions[Array.IndexOf(options, selected)];
-    }
     private async Task CopyRevision(string text)
     {
         var saved = await vault.SaveNew(Blank() with { Text = text });
@@ -324,55 +355,22 @@ public sealed partial class Workspace
         Guard(Refresh);
     }
 
-    private void DraftsClick(object sender, RoutedEventArgs e) => Guard(Drafts);
-    private async Task CheckDrafts()
+    private async Task CheckDrafts() => await CheckDrafts(false);
+    private async Task CheckDrafts(bool tell)
     {
         var owner = vault;
         var drafts = await owner.Call<Revision[]>("drafts");
-        if (owner == vault) Recovery.Visibility = Visible(drafts.Length > 0);
+        if (owner != vault) return;
+        Recovery.Visibility = Visible(drafts.Length > 0);
+        if (tell && drafts.Length > 0)
+            Message(Tr("There is text that was not saved."), InfoBarSeverity.Warning, Tr("Review drafts"), Versions);
     }
 
-    private async Task Drafts()
-    {
-        if (composing || navigating) return;
-        navigating = true;
-        Editor.IsReadOnly = true;
-        try
-        {
-            if (dirty)
-            {
-                var local = Source();
-                var decision = await Ask(Tr("Unsaved changes"), Body(Tr("Draft"), local), Tr("Save a copy"), Tr("Retry"));
-                if (decision == ContentDialogResult.Primary)
-                {
-                    var old = current!;
-                    await CopyRevision(local);
-                    var drafts = await vault.Call<Revision[]>("drafts");
-                    foreach (var draft in drafts.Where(d => d.Path == old.Path && d.Version == old.Version && d.Text == local))
-                        await vault.Run("discard", new() { ["id"] = draft.Id });
-                    await CheckDrafts();
-                }
-                else if (decision == ContentDialogResult.Secondary) await Save();
-                return;
-            }
-            var records = await vault.Call<Revision[]>("drafts");
-            var item = await RevisionChoice(Tr("Recover draft"), records);
-            if (item == null) return;
-            var result = await Ask(Tr("Drafts"), Body(item.Path, item.Text), Tr("Save a copy"), Tr("Discard"));
-            if (result == ContentDialogResult.Primary) await CopyRevision(item.Text);
-            else if (result != ContentDialogResult.Secondary ||
-                !await Confirm(Tr("Discard draft"), Label(Tr("This cannot be undone.")), Tr("Discard"))) return;
-            await vault.Run("discard", new() { ["id"] = item.Id });
-            await CheckDrafts();
-        }
-        finally { navigating = false; Editor.IsReadOnly = false; }
-    }
     private static string TaskListLabel => Tr("Open tasks in selection");
-    private void PluginsClick(object sender, RoutedEventArgs e) => Guard(Plugins);
     private async Task Plugins()
     {
         string[] choices = [Tr("Convert bullets in selection"), TaskListLabel, Tr("Install from folder…"), ..session.Plugins.Keys];
-        var selected = await Pick(Tr("JavaScript plugins"), choices);
+        var selected = await Pick(Tr("Plugins"), choices);
         if (selected == choices[0]) await Transform("markdownList");
         else if (selected == choices[1]) await Transform("taskList");
         else if (selected == choices[2])

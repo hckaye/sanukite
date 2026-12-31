@@ -1,0 +1,149 @@
+import SwiftUI
+
+/// The lines that a selection touches, in three parts. The core takes them and returns what comes
+/// in their place, with the selection in the middle.
+struct NoteLines: Decodable, Equatable {
+    let before, selected, after: String
+
+    init(before: String, selected: String, after: String) {
+        self.before = before
+        self.selected = selected
+        self.after = after
+    }
+    /// The lines without the line break at their end, and where they are.
+    static func at(_ selection: NSRange, in text: NSString) -> (lines: NoteLines, place: NSRange)? {
+        guard selection.location != NSNotFound, NSMaxRange(selection) <= text.length else { return nil }
+        var start = 0, stop = 0
+        text.getLineStart(&start, end: nil, contentsEnd: &stop, for: selection)
+        // Whole lines that are selected end before the line below them.
+        let end = min(NSMaxRange(selection), stop)
+        guard start <= selection.location, selection.location <= end else { return nil }
+        func part(_ from: Int, _ to: Int) -> String { text.substring(with: NSRange(location: from, length: to - from)) }
+        return (NoteLines(before: part(start, selection.location), selected: part(selection.location, end),
+                          after: part(end, stop)),
+                NSRange(location: start, length: stop - start))
+    }
+    var fields: [String: String] { ["before": before, "selected": selected, "after": after] }
+    /// Enter has a meaning of its own only behind one of these marks. The core is not asked about other lines.
+    var mayContinue: Bool {
+        guard let first = before.first(where: { $0 != " " && $0 != "\t" }) else { return false }
+        return "-*+>0123456789".contains(first)
+    }
+}
+
+extension NoteEdit {
+    /// Replaces only what differs between the lines of the note and what the core made of them.
+    static func change(_ old: NoteLines, to new: NoteLines, at place: Int) -> Self? {
+        let before = old.before + old.selected + old.after, after = new.before + new.selected + new.after
+        guard !before.utf8.elementsEqual(after.utf8) else { return nil }
+        var a = before.startIndex, b = after.startIndex
+        while a < before.endIndex, b < after.endIndex {
+            let x = before.index(after: a), y = after.index(after: b)
+            guard before[a..<x].utf8.elementsEqual(after[b..<y].utf8) else { break }
+            a = x
+            b = y
+        }
+        var c = before.endIndex, d = after.endIndex
+        while c > a, d > b {
+            let x = before.index(before: c), y = after.index(before: d)
+            guard before[x..<c].utf8.elementsEqual(after[y..<d].utf8) else { break }
+            c = x
+            d = y
+        }
+        let start = place + before[..<a].utf16.count
+        return Self(range: NSRange(location: start, length: before[a..<c].utf16.count),
+                    replacement: String(after[b..<d]),
+                    selection: NSRange(location: place + new.before.utf16.count, length: new.selected.utf16.count))
+    }
+}
+
+/// The formats of the menus. The core decides what each one does to the text.
+enum NoteStyle: String, CaseIterable, Identifiable {
+    case bold, italic, strike, code
+    case heading1, heading2, heading3, text
+    case bullets, numbers, tasks, quote
+    case codeblock, table, rule, weblink
+
+    static let groups: [[NoteStyle]] = [[.bold, .italic, .strike, .code], [.heading1, .heading2, .heading3, .text],
+                                        [.bullets, .numbers, .tasks, .quote], [.codeblock, .table, .rule, .weblink]]
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .bold: return "Bold"
+        case .italic: return "Italic"
+        case .strike: return "Strikethrough"
+        case .code: return "Inline Code"
+        case .heading1: return "Heading 1"
+        case .heading2: return "Heading 2"
+        case .heading3: return "Heading 3"
+        case .text: return "Plain Text"
+        case .bullets: return "Bulleted List"
+        case .numbers: return "Numbered List"
+        case .tasks: return "Task List"
+        case .quote: return "Quote"
+        case .codeblock: return "Code Block"
+        case .table: return "Table"
+        case .rule: return "Horizontal Line"
+        case .weblink: return "Web Link"
+        }
+    }
+    /// The key without its modifiers, which always include Command.
+    var key: (input: Character, more: EventModifiers)? {
+        switch self {
+        case .bold: return ("b", [])
+        case .italic: return ("i", [])
+        case .strike: return ("x", .shift)
+        #if os(macOS)
+        case .code: return ("e", [])
+        #else
+        case .code: return ("c", .shift)
+        #endif
+        case .heading1: return ("1", .option)
+        case .heading2: return ("2", .option)
+        case .heading3: return ("3", .option)
+        case .text: return ("0", .option)
+        case .numbers: return ("7", .shift)
+        case .bullets: return ("8", .shift)
+        case .tasks: return ("9", .shift)
+        case .weblink: return ("k", .shift)
+        case .quote, .codeblock, .table, .rule: return nil
+        }
+    }
+    var shortcut: KeyboardShortcut? {
+        key.map { KeyboardShortcut(KeyEquivalent($0.input), modifiers: $0.more.union(.command)) }
+    }
+}
+
+/// The formats as items of a menu. The keys belong to the menu bar of a Mac. On iPad the editor has them itself.
+struct FormatItems: View {
+    let desk: Desk?
+    var keys = false
+    var body: some View {
+        ForEach(NoteStyle.groups, id: \.self) { group in
+            ForEach(group) { style in
+                Button(tr(style.name)) { desk?.format(style.rawValue) }
+                    .keyboardShortcut(keys ? style.shortcut : nil)
+            }
+            if group != NoteStyle.groups.last { Divider() }
+        }
+    }
+}
+
+extension Desk {
+    /// A command of a menu.
+    @discardableResult
+    func format(_ action: String) -> Bool {
+        editor?.capture()
+        guard panel == nil else { return false }
+        return format(action, at: selection, in: source as NSString)
+    }
+    /// A key of the editor. Its text is ahead of the desk, so it comes from there. False where the
+    /// key keeps its own meaning.
+    func format(_ action: String, at place: NSRange, in text: NSString) -> Bool {
+        guard editable, !composing, let editor, let found = NoteLines.at(place, in: text),
+              action != "enter" || (place.length == 0 && found.lines.mayContinue),
+              let answer = try? core.decoded(NoteLines?.self, "edit", ["action": action, "lines": found.lines.fields]),
+              let edit = NoteEdit.change(found.lines, to: answer, at: found.place.location) else { return false }
+        return editor.replace(edit)
+    }
+}

@@ -13,7 +13,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -50,17 +52,25 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
         match = hit
         if (hit != null) editor.showMatch(revision, hit.start, hit.start + term.length)
     }
+    var taken by remember(query) { mutableIntStateOf(d.findSteps) }
+    LaunchedEffect(d.findSteps, match) {
+        val found = match ?: return@LaunchedEffect
+        val step = d.findSteps.compareTo(taken)
+        if (step == 0) return@LaunchedEffect
+        taken += step
+        from = if (step > 0) found.next else found.previous
+    }
     val selected = match
     val count = selected?.count ?: 0
     Column(Modifier.padding(start = 10.dp, end = 6.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it; from = 0 },
                 Modifier.weight(1f).focusRequester(focus), singleLine = true,
-                label = { Text(tr("Find")) },
+                label = { Text(tr("Find in note")) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { selected?.let { from = it.next } }))
             if (query.isNotEmpty()) Text((selected?.number ?: 0).toString() + "/" + count,
-                Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelSmall)
+                Modifier.padding(start = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall)
             IconButton({ selected?.let { from = it.previous } }, enabled = count > 0) {
                 Icon(Icons.Default.KeyboardArrowUp, tr("Previous match"))
             }

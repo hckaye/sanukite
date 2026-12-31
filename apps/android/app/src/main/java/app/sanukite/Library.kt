@@ -14,16 +14,20 @@ internal data class Entry(val path: String, val folder: Boolean = false, val sni
     val title get() = if (folder) name else name.dropLast(3)
 }
 
-/** A path-sorted list alone would interleave the children of "A" and "A notes". */
-internal class Library(notes: List<Hit>, folders: List<String>, reverse: Boolean) {
+/** The orders of the list. The core sorts, so that every client agrees. [id] is the name there. */
+internal enum class SortOrder(val id: String, private val label: String) {
+    NAME("name", "Name (A to Z)"),
+    NAME_DESCENDING("nameDescending", "Name (Z to A)"),
+    CHANGED("changed", "Latest change first");
+    val title get() = tr(label)
+}
+
+/** Folders first, each with what it holds. Notes and folders keep the order in which they come. */
+internal class Library(notes: List<Hit>, folders: List<String>) {
     private val children = buildList<Entry> {
         folders.forEach { add(Entry(it, folder = true)) }
         notes.forEach { add(Entry(it.path)) }
-    }.groupBy { it.parent }.mapValues { (_, group) ->
-        val order = compareByDescending<Entry> { it.folder }
-        group.sortedWith(if (reverse) order.thenByDescending { it.name.lowercase() }
-            else order.thenBy { it.name.lowercase() })
-    }
+    }.groupBy { it.parent }
 
     fun visible(collapsed: Set<String>): List<Entry> {
         val visible = mutableListOf<Entry>()

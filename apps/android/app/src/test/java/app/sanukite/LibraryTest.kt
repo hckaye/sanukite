@@ -4,16 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LibraryTest {
-    @Test fun foldersStayTogetherWhenSortedAndCollapsed() {
+    @Test fun foldersComeFirstAndKeepTheOrderOfTheCore() {
         val folders = listOf("A", "A plans", "A/empty")
         val notes = listOf(Hit("A/読書.md"), Hit("A plans/今月.md"), Hit("00.md"))
-        val library = Library(notes, folders, reverse = false)
+        val library = Library(notes, folders)
         assertEquals(listOf("A", "A/empty", "A/読書.md", "A plans", "A plans/今月.md", "00.md"),
             library.visible(emptySet()).map { it.path })
         assertEquals(listOf("A", "A plans", "A plans/今月.md", "00.md"),
             library.visible(setOf("A")).map { it.path })
         assertEquals(listOf("A plans", "A", "00.md"),
-            Library(notes, folders, reverse = true).visible(folders.toSet()).map { it.path })
+            Library(notes.reversed(), folders.reversed()).visible(folders.toSet()).map { it.path })
     }
 
     @Test fun aFolderMoveOnlyChangesDescendantPaths() {

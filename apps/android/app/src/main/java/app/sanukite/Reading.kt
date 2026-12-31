@@ -24,7 +24,10 @@ import kotlin.math.ceil
 /* The reading view changes only how the source is measured and drawn. Every character stays in the
  * buffer, so links, the outline, the selection and the undo history keep their offsets. */
 
-class TableCell(val text: String, val target: String?)
+/** The first link in a cell leads to a note or a file ([target]) or to the web. */
+class TableCell(val text: String, val target: String?, val web: String? = null) {
+    val linked get() = target != null || web != null
+}
 class NoteTable(override val start: Int, override val end: Int, val align: List<String>,
                 val rows: List<List<TableCell>>) : MarkRange
 
@@ -227,11 +230,11 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
     }
     fun height(row: Int) = cells[row].maxOf { it.height } + padding * 2
     fun words(row: Int) = table.rows[row].joinToString(", ") { it.text.trim() }
-    fun targetAt(row: Int, x: Int): String? {
+    fun cellAt(row: Int, x: Int): TableCell? {
         var edge = 0
         for ((column, width) in columns.withIndex()) {
             edge += width
-            if (x < edge) return table.rows[row].getOrNull(column)?.target
+            if (x < edge) return table.rows[row].getOrNull(column)
         }
         return null
     }
@@ -248,7 +251,7 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
         for ((column, cell) in cells[row].withIndex()) {
             val checkpoint = canvas.save()
             canvas.translate((x + padding).toFloat(), padding.toFloat())
-            val linked = table.rows[row].getOrNull(column)?.target != null
+            val linked = table.rows[row].getOrNull(column)?.linked == true
             val color = cell.paint.color
             cell.paint.color = if (linked) accent else color
             cell.paint.isUnderlineText = linked
@@ -266,7 +269,7 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
 internal class TableRowSpan(private val layout: TableLayout, private val row: Int?, private val accent: Int,
                             private val spacing: Float) : ReplacementSpan() {
     init { if (Build.VERSION.SDK_INT >= 30 && row != null) contentDescription = layout.words(row) }
-    fun targetAt(x: Int) = row?.let { layout.targetAt(it, x) }
+    fun cellAt(x: Int) = row?.let { layout.cellAt(it, x) }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
         fm?.hold(row?.let(layout::height) ?: 1, spacing)
         return if (row == null) 0 else layout.width

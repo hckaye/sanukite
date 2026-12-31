@@ -1,6 +1,7 @@
 package app.sanukite
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -9,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -19,9 +21,9 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class Panel { CLOSED, NOTES, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP }
+enum class Panel { CLOSED, NOTES, TABS, BOOKMARKS, TEMPLATES, OUTLINE, TAGS, GRAPH, PROPERTIES, COMMANDS, COMMAND_LIST, SETTINGS, VAULT, SYNC, SYNC_REVIEW, RECOVERY, MISSING, SYNC_HISTORY, CONFLICT, AD, PREVIEW, REVIEW, ATTACHMENT, SOURCES, APP, SHORTCUTS, ABOUT, LICENCES }
 enum class Mode(private val label: String) {
-    LIVE("Edit"), RAW("Source"), READ("Read");
+    LIVE("Live preview"), RAW("Source"), READ("Reading view");
     val title get() = tr(label)
 }
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
@@ -81,6 +83,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     var templates by mutableStateOf<List<String>>(emptyList())
         private set
+    /** The order of the list of notes. Every vault has its own. */
+    internal var order by mutableStateOf(SortOrder.NAME)
+        private set
     var collapsedFolders by mutableStateOf<Set<String>>(emptySet())
         private set
     var findOpen by mutableStateOf(false)
@@ -95,6 +100,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var listing: Job? = null
     private var relations: Job? = null
     private var files by mutableStateOf(emptyList<Hit>(), referentialEqualityPolicy())
+    /** True once the whole list was read. */
+    private var listed by mutableStateOf(false)
+    val emptyVault get() = listed && files.isEmpty()
     internal val notePaths get() = files.map { it.path }
     private var inventoryRevision = 0
     private var syncing: Job? = null
@@ -119,6 +127,33 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** What the person calls the vault. An opened folder keeps its own name. */
     fun title(name: String = vaultName) = titles[name] ?: name
     fun opensFolder(name: String) = folders.linked(name)
+    fun place(name: String) = if (opensFolder(name)) folders.place(name) ?: tr("Device folder") else tr("In this app")
+    /** Vaults that the person took off the list. Their files stay where they are. */
+    var hiddenVaults by mutableStateOf(prefs.getStringSet("hiddenVaults", null).orEmpty().toSet())
+        private set
+    private fun hide(names: Set<String>) {
+        hiddenVaults = names
+        prefs.edit().putStringSet("hiddenVaults", names).apply()
+    }
+    fun hideVault(name: String) {
+        if (name == vaultName || name in hiddenVaults) return
+        hide(hiddenVaults + name)
+        vaults = vaults - name
+        val background = BackgroundSync.enabled(app, name)
+        inform(tr("Removed {0} from the list. Its files stay.", title(name)), tr("Undo")) {
+            showVault(name)
+            if (background) task { keepSynced(name, true) }
+        }
+        // What nobody sees does not transfer anything either.
+        if (background) task { keepSynced(name, false) }
+    }
+    private suspend fun keepSynced(name: String, enabled: Boolean) =
+        BackgroundSync.set(app, withContext(Dispatchers.IO) { Bridge(app, name, create = false) }, enabled)
+    fun showVault(name: String) {
+        if (name !in hiddenVaults) return
+        hide(hiddenVaults - name)
+        vaults = (vaults + name).distinct().sorted()
+    }
     var panel by mutableStateOf(Panel.CLOSED)
     var focusSearch by mutableStateOf(false)
     var focusCommands = false
@@ -137,7 +172,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (!textReady || start < 0 || end > source.length || end - start !in 1..512) return null
         return source.substring(start, end).trim().takeIf { it.isNotEmpty() && '\n' !in it && '\r' !in it }
     }
-    var mode by mutableStateOf(preferences.view)
+    private var chosen by mutableStateOf(preferences.view)
+    private var editing by mutableStateOf(if (preferences.view == Mode.READ) Mode.LIVE else preferences.view)
+    /** A blank note is there to be written, whatever view the notes before it had. */
+    private var writing by mutableStateOf(false)
+    /** The view stays the same from note to note. */
+    var mode: Mode
+        get() = if (writing && chosen == Mode.READ) editing else chosen
+        set(value) {
+            chosen = value
+            if (value != Mode.READ) editing = value
+            writing = false
+        }
+    fun toggleReading() { mode = if (mode == Mode.READ) editing else Mode.READ }
+    /** Makes the text of notes larger or smaller by some steps, or takes the default for 0. */
+    fun resizeText(steps: Int) {
+        preferences.textSize(if (steps == 0) DEFAULT_SIZE else preferences.size + steps)
+        inform(tr("Text size: {0}", preferences.size))
+    }
     var status by mutableStateOf("Loading")
     var linked by mutableStateOf(key.has())
     var external by mutableStateOf(folders.linked(vault.name))
@@ -163,11 +215,18 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var syncFailure by mutableStateOf("")
         private set
     var connection by mutableStateOf(if (external) "Device folder" else if (linked) "Checking connection" else "On this device")
-    var problem by mutableStateOf("")
+    /** Something failed or waits for a decision. */
+    var failure by mutableStateOf(Notice(""))
+        private set
+    var problem: String
+        get() = failure.text
+        set(value) { failure = Notice(value) }
+    var news by mutableStateOf<Notice?>(null)
+    private fun inform(text: String, action: String? = null, run: () -> Unit = {}) { news = Notice(text, action, run) }
     var note by mutableStateOf(Note("", "", ""), referentialEqualityPolicy())
     var ready by mutableStateOf(false)
-    var cursor = 0
-    var cursorEnd = 0
+    var cursor by mutableIntStateOf(0)
+    var cursorEnd by mutableIntStateOf(0)
     var scroll = 0
     val source get() = edit.text
     var display by mutableIntStateOf(0)
@@ -272,6 +331,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val name = vault.name
         restoreTabs(name)
         collapsedFolders = prefs.getStringSet("$name.collapsed", null).orEmpty().toSet()
+        // One direction once held for every vault.
+        order = SortOrder.entries.firstOrNull { it.id == prefs.getString("$name.sort", null) }
+            ?: if (prefs.getBoolean("reverse", false)) SortOrder.NAME_DESCENDING else SortOrder.NAME
         val path = prefs.getString("$name.path", first).orEmpty()
         val cursor = prefs.getInt("$name.cursor", 0)
         val previous = Position(path, cursor, prefs.getInt("$name.scroll", 0), prefs.getInt("$name.end", cursor))
@@ -281,7 +343,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             catch (_: Exception) { problem = tr("Couldn’t reopen the last note. A new local note is open."); null }
             show(saved ?: untitled(), if (saved != null) previous else null)
             refreshLibrary()
-            vaults = io(::available)
+            vaults = io(::available) - hiddenVaults
             titles = io { folders.nameEarlierFolders() }
         }
     }
@@ -297,7 +359,35 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun task(action: suspend () -> Unit) = viewModelScope.launch {
         try { action() }
         catch (cancel: CancellationException) { throw cancel }
+        catch (e: Unsaved) { tellUnsaved(e) }
         catch (e: Exception) { problem = e.forDisplay() }
+    }
+    /** The note could not be saved. [drafted] when its text waits in the drafts of this device. */
+    private class Unsaved(val reason: String, val drafted: Boolean) : Exception(reason)
+    private var unsavedNotice: Notice? = null
+    /** Says it once. Every pause in typing tries to save again. */
+    private fun tellUnsaved(error: Unsaved) {
+        val text = tr("Could not save: {0}", error.reason)
+        if (unsavedNotice?.text == text) return
+        failure = if (error.drafted) Notice(text, tr("Review")) { recoveries() }
+            else Notice(text, tr("Save to a file…")) { rescuing = true }
+        unsavedNotice = failure
+    }
+    private fun forgetUnsaved() {
+        if (failure === unsavedNotice) problem = ""
+        unsavedNotice = null
+    }
+    /** Set while the person chooses a file for a text that not even the drafts could take. */
+    var rescuing by mutableStateOf(false)
+    fun rescue(uri: Uri) = task {
+        val rev = revision
+        val text = source
+        withContext(Dispatchers.IO) {
+            checkNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { it.write(text.toByteArray()) }
+        }
+        if (edit.captured(rev)) dirty = false
+        forgetUnsaved()
+        inform(tr("The text is in the file you chose."))
     }
     private suspend fun <T> io(work: suspend (Bridge) -> T): T {
         val selected = vault
@@ -312,7 +402,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         captureJob?.cancel()
         if (value.path != note.path) {
             findOpen = false
-            mode = if (value.version.isEmpty() && preferences.view == Mode.READ) Mode.LIVE else preferences.view
+            writing = value.version.isEmpty()
+            unsavedNotice = null
         }
         edit.load(value.text)
         note = value
@@ -453,6 +544,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 }
                 return
             }
+            forgetUnsaved()
             if (base.version.isEmpty()) named = base.path to saved.path
             note = saved
             persist()
@@ -463,35 +555,66 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (external) reconcile(saved.path)
             }
             if (base.version.isEmpty()) {
-                inventoryRevision++
                 if (files.none { it.path == saved.path }) files = listOf(Hit(saved.path)) + files
                 search(query)
+                refreshLibrary(index = false)
+            } else if (order == SortOrder.CHANGED && files.firstOrNull()?.path != saved.path) {
+                inventoryRevision++
+                files = listOf(Hit(saved.path)) + files.filter { it.path != saved.path }
+                if (query.isBlank()) search(query)
             }
             refresh()
-        } catch (error: Exception) {
-            status = "Review draft"
-            throw error
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            status = "Cannot save"
+            val drafted = try {
+                io { it.run("draft", "path" to base.path, "version" to base.version, "text" to text) }
+                true
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { false }
+            throw Unsaved(error.forDisplay(), drafted)
         }
     }
-    private fun transition(action: suspend () -> Unit) {
+    /** Saves the open note and then does [action]. With [leaving], a note that cannot be saved does not
+     *  hold the person: its text stays behind as a draft. */
+    private fun transition(leaving: Boolean = false, action: suspend () -> Unit) {
         if (busy) return
         busy = true
         task {
+            var left: Unsaved? = null
+            val generation = display
             try {
                 serial.withLock {
-                    save()
+                    try { save() }
+                    catch (error: Unsaved) {
+                        if (!leaving || !error.drafted) throw error
+                        left = error
+                        dirty = false
+                    }
                     check(!dirty) { tr("Finish typing before trying again.") }
                     if (note.version.isNotEmpty()) tabPositions[note.path] = current
                     action()
                 }
-            } finally { busy = false }
+            } finally {
+                busy = false
+                left?.let {
+                    // Whatever did not leave the note after all has not saved it either.
+                    if (display == generation) { dirty = true; tellUnsaved(it) }
+                    else {
+                        unsavedNotice = null
+                        failure = Notice(tr("Could not save: {0}", it.reason) + "\n" +
+                            tr("Your text is kept as a draft on this device. It is under “Drafts and history”."),
+                            tr("Review")) { recoveries() }
+                    }
+                }
+            }
         }
     }
     private fun rememberVisit(position: Position = current) {
         ahead.clear()
         if (!position.blank || position.search != null) stack.add(position)
     }
-    fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null) = transition {
+    fun go(path: String? = null, origin: SearchPosition? = null, heading: String? = null, mention: Hit? = null) = transition(leaving = true) {
         if (path == note.path && origin == null && heading == null) { closePanel(); return@transition }
         val from = current.copy(search = origin)
         val parent = if (preferences.sameFolder) note.path.substringBeforeLast('/', "") else ""
@@ -509,6 +632,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val at = tabs.indexOf(note.path)
         val next = if (at < 0) tabs.last() else tabs[(at + step).mod(tabs.size)]
         if (next != note.path) go(next)
+    }
+    /** Puts a tab in the place of another. Pinned tabs stay together at the start. */
+    fun moveTab(path: String, to: Int) {
+        val at = tabs.indexOf(path)
+        val other = tabs.getOrNull(to) ?: return
+        if (at < 0 || at == to || (path in pinned) != (other in pinned)) return
+        tabs.add(to, tabs.removeAt(at))
+        saveTabs()
     }
     fun pinTab(path: String) {
         if (path !in tabs || busy) return
@@ -528,7 +659,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (recentlyClosed.size > 20) recentlyClosed.removeAt(0)
         forgetTab(path)
     }
-    fun reopenTab() = transition {
+    fun reopenTab() = transition(leaving = true) {
         while (recentlyClosed.isNotEmpty()) {
             val pos = recentlyClosed.last()
             if (pos.path !in tabs && io { it.vault.resolve(pos.path).isFile }) {
@@ -541,7 +672,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         problem = tr("The previous note was deleted.")
     }
-    fun closeOtherTabs(path: String) = transition {
+    fun closeOtherTabs(path: String) = transition(leaving = true) {
         if (path !in tabs) return@transition
         if (path != note.path) {
             val active = read(path)
@@ -551,7 +682,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         tabs.filter { it != path && it !in pinned }.forEach(::rememberClosed)
         saveTabs()
     }
-    fun closeTab(tab: String = note.path) = transition {
+    fun closeTab(tab: String = note.path) = transition(leaving = true) {
         val path = settled(tab)
         val at = tabs.indexOf(path)
         if (path != note.path) { rememberClosed(path); saveTabs(); return@transition }
@@ -577,6 +708,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         reviewSelected = emptySet()
         reviewStatus = emptyMap()
         reviewDone = emptySet()
+        versions = emptyList()
         attachment = null
         picture = null
         panel = Panel.CLOSED
@@ -588,7 +720,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     fun forward() {
         if (canGoForward) revisit(ahead, stack)
     }
-    private fun revisit(from: MutableList<Position>, to: MutableList<Position>) = transition {
+    private fun revisit(from: MutableList<Position>, to: MutableList<Position>) = transition(leaving = true) {
         // Another device may have deleted a note since.
         while (from.isNotEmpty()) {
             val last = from.last()
@@ -655,6 +787,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         matchingRevision = rev
         matching = found
     }
+    internal fun sortBy(value: SortOrder) {
+        if (order == value) return
+        order = value
+        prefs.edit().putString("$vaultName.sort", value.id).apply()
+        refreshLibrary(index = false)
+    }
     fun refreshLibrary(index: Boolean = true) {
         inventoryRevision++
         if (listing?.isActive == true) return
@@ -666,8 +804,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 var build = index
                 do {
                     val generation = inventoryRevision
+                    val sort = order
                     val (names, dirs, saved) = io { db ->
-                        Triple(db.list("list").strings().map { Hit(it) }, db.list("folders").strings(),
+                        Triple(db.list("list", "sort" to sort.id).strings().map { Hit(it) },
+                            db.list("folders", "sort" to if (sort == SortOrder.CHANGED) SortOrder.NAME.id else sort.id).strings(),
                             db.list("bookmarks").strings())
                     }
                     if (generation == inventoryRevision) {
@@ -685,6 +825,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                                 saveTabs()
                             }
                         }
+                        listed = true
                         folderPaths = dirs
                         bookmarks = saved
                         collapse(collapsedFolders.intersect(dirs.toSet()))
@@ -846,6 +987,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun followHeading(title: String, remember: Boolean = true) {
         val heading = structure.outline.firstOrNull { it.first.equals(title, true) }
         if (heading != null && annotationsReady) jump(heading.second, remember) else problem = tr("Heading not found.")
+    }
+    /** Hands an address to the browser or the mail program. Nothing of it was loaded before. */
+    fun openWeb(address: String) {
+        if (!webAddress(address)) return
+        val action = if (address.startsWith("mailto:", ignoreCase = true)) Intent.ACTION_SENDTO else Intent.ACTION_VIEW
+        val opened = runCatching {
+            app.startActivity(Intent(action, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        if (opened.isFailure) problem = tr("No app can open this link.")
     }
     fun chooseLink(path: String) = go(path, heading = choiceHeading)
     fun settleMissingLink(create: Boolean) {
@@ -1079,6 +1229,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(!external)
         io { it.run("deleteFolder", "path" to path) }
         if (note.version.isEmpty() && note.path.startsWith("$path/")) show(untitled(), keepPanel = true)
+        inform(tr("Deleted {0}.", path), tr("Undo")) { createFolder(path) }
         refreshLibrary(index = false)
     }
     fun bookmarkAction(path: String) = if (path in bookmarks) tr("Remove bookmark") else tr("Add bookmark")
@@ -1098,7 +1249,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         return arrayOf("date" to now.toLocalDate().toString(),
             "time" to now.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)))
     }
-    fun openDailyNote() = transition {
+    fun openDailyNote() = transition(leaving = true) {
         val daily = io { it.obj("dailyNote", *noteTime()).note() }
         if (daily.path == note.path && daily.version == note.version) closePanel()
         else openCreated(daily, editBlank = daily.text.isEmpty())
@@ -1124,16 +1275,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     /** A request from outside the app. The open note is saved first, as before any other note. */
     internal fun receive(request: Inbox.Request) = when (request) {
-        Inbox.Blank -> transition {
+        Inbox.Blank -> transition(leaving = true) {
             if (note.version.isNotEmpty() || dirty) {
                 rememberVisit()
                 show(untitled())
             } else panel = Panel.CLOSED
-            if (mode == Mode.READ) mode = Mode.LIVE
+            writing = true
             typing++
         }
         Inbox.Daily -> openDailyNote()
-        is Inbox.Shared -> transition {
+        is Inbox.Shared -> transition(leaving = true) {
             val target = untitled()
             val attached = mutableListOf<String>()
             val saved = io { db ->
@@ -1155,7 +1306,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun createNote(path: String, duplicate: String? = null) = transition {
+    fun createNote(path: String, duplicate: String? = null) = transition(leaving = true) {
         val to = notePath(path)
         val saved = io { db ->
             if (duplicate == null) db.obj("save", "path" to to, "version" to "", "text" to "").note()
@@ -1169,12 +1320,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private fun openCreated(saved: Note, editBlank: Boolean) {
         if (saved.path != note.path) rememberVisit()
         show(saved, tabPositions[saved.path])
-        if (editBlank && mode == Mode.READ) mode = Mode.LIVE
+        if (editBlank) writing = true
         reveal(saved.path)
         refreshLibrary(index = false)
         if (linked) sync()
     }
-    fun rename(path: String, origin: String = note.path, folder: Boolean = false) = transition {
+    fun rename(path: String, origin: String = note.path, folder: Boolean = false,
+               undoable: Boolean = true): Unit = transition {
         val from = if (folder) origin else settled(origin)
         check(!external) { tr("Rename the file in the original folder, then import it again.") }
         val to = if (folder) path else notePath(path)
@@ -1221,17 +1373,43 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             reviewDone = emptySet()
             panel = Panel.REVIEW
         }
+        if (undoable && base?.version?.isEmpty() != true) inform(when (val parent = Entry(to).parent) {
+            Entry(from).parent -> tr("Renamed to {0}.", Entry(to, folder).title)
+            "" -> tr("Moved to the top of the vault.")
+            else -> tr("Moved to {0}.", parent)
+        }, tr("Undo")) {
+            // The changes to links that wait for approval belong to the new name.
+            if (panel == Panel.REVIEW) closePanel()
+            rename(from, to, folder, undoable = false)
+        }
         if (skipped > 0) problem = tr("Links couldn’t be updated in {0} files.", skipped)
     }
     fun trash(target: String = note.path) = transition {
         val path = settled(target)
         check(!external) { tr("Delete the file in the original folder.") }
-        val base = if (note.path == path) note else read(path)
-        if (base.version.isNotEmpty()) io { it.run("delete", "path" to base.path, "version" to base.version) }
-        if (note.path == path) closeDeleted(keepPanel = panel == Panel.NOTES)
-        else {
-            forgetDeleted(path)
+        val open = note.path == path
+        val base = if (open) note else read(path)
+        val marked = path in bookmarks
+        if (base.version.isNotEmpty()) {
+            io { it.run("delete", "path" to base.path, "version" to base.version) }
+            inform(tr("Deleted {0}.", Entry(path).title), tr("Undo")) { undelete(base, open, marked) }
         }
+        if (open) closeDeleted(keepPanel = panel == Panel.NOTES) else forgetDeleted(path)
+        refreshLibrary(index = false)
+        if (linked) sync()
+    }
+    /** Brings a note back as it was: its text and history, its bookmark, and on the screen when it was there. */
+    private fun undelete(gone: Note, open: Boolean, marked: Boolean) = transition(leaving = true) {
+        val back = io {
+            val saved = it.obj("restoreMissing", "path" to gone.path, "version" to gone.version).note()
+            if (marked) it.run("setBookmark", "path" to gone.path, "enabled" to true)
+            saved
+        }
+        if (open) {
+            rememberVisit()
+            show(back, keepPanel = panel == Panel.NOTES)
+        }
+        reveal(back.path)
         refreshLibrary(index = false)
         if (linked) sync()
     }
@@ -1245,10 +1423,62 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         forgetDeleted(note.path)
         show(untitled(), keepPanel = keepPanel)
     }
-    fun attach(uri: Uri, insert: (String) -> Unit) = transition {
-        val path = io { folders.attach(it, uri) }
-        insert("![[${path}]]")
-        if (external) reconcile(path)
+    /** A file action from the keyboard or a menu whose dialog is open. */
+    internal var asking by mutableStateOf<Pair<Entry, FileAction>?>(null)
+    /** Steps through the matches that the keyboard asked for. The find bar takes them one by one. */
+    var findSteps by mutableIntStateOf(0)
+        private set
+    fun findNext(step: Int) { if (findOpen) findSteps += step else findOpen = true }
+    /** What waits until the editor can take its links. */
+    internal var picked by mutableStateOf(emptyList<Picked>())
+        private set
+    var attaching by mutableStateOf(false)
+        private set
+    internal fun pick(files: Picked) { if (files.photo != null || files.uris.isNotEmpty()) picked = picked + files }
+    /** Keeps the files that wait first and hands their links to the text. Typing goes on meanwhile. */
+    internal fun attachPicked(insert: (String) -> Unit) {
+        val next = picked.firstOrNull() ?: return
+        if (attaching) return
+        picked = picked.drop(1)
+        attaching = true
+        val target = vault
+        val generation = display
+        task {
+            try {
+                val kept = mutableListOf<String>()
+                val failed = mutableListOf<String>()
+                withContext(Dispatchers.IO) {
+                    val photo = next.photo?.let { listOf { Offer(null, "image/jpeg", it.length()) { it.inputStream() } } }
+                    for (file in photo ?: next.uris.map { { app.offer(it) } }) {
+                        var name: String? = null
+                        try {
+                            val offer = file()
+                            name = offer.name
+                            kept += target.attach(offer)
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (e: Exception) {
+                            val reason = e.forDisplay("Couldn’t read the file.")
+                            failed += name?.let { tr("{0}: {1}", it, reason) } ?: reason
+                        }
+                    }
+                }
+                // Leaving the note saves it first. A link that arrives in between would be lost.
+                snapshotFlow { busy }.first { !it }
+                if (kept.isNotEmpty()) {
+                    if (vault === target && display == generation && mode != Mode.READ)
+                        insert(kept.joinToString("\n") { "![[$it]]" })
+                    else inform(tr("Kept in the vault: {0}", kept.joinToString()))
+                    if (vault === target && external) kept.forEach(::reconcile)
+                }
+                val reasons = failed.distinct().joinToString("\n")
+                // A photo that was just taken exists nowhere else.
+                if (failed.isNotEmpty() && next.photo != null) failure = Notice(reasons, tr("Retry")) { pick(next) }
+                else {
+                    if (failed.isNotEmpty()) problem = reasons
+                    next.release()
+                }
+            } finally { attaching = false }
+        }
     }
 
     fun command(command: BundledCommand, start: Int, end: Int) = transition {
@@ -1346,21 +1576,60 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (external) changed.forEach(::reconcile)
         }
     }
+    /** Drafts of the vault, then the versions of the open note from the last to the first. */
+    var versions by mutableStateOf<List<Version>>(emptyList())
+        private set
     /** The last version of a full page of history. An older page can follow it. */
     var olderThan by mutableStateOf<String?>(null)
         private set
     fun recoveries(before: String? = null) = task {
         val path = note.path
-        records = io { db ->
-            val history = db.list("history", "path" to path, "before" to (before ?: JSONObject.NULL)).objects()
-            olderThan = history.lastOrNull()?.getString("id")?.takeIf { history.size == 100 }
-            if (before == null) db.list("drafts").objects() + history else history
+        val (drafts, history) = io { db ->
+            (if (before == null) db.list("drafts").objects() else emptyList()) to
+                db.list("history", "path" to path, "before" to (before ?: JSONObject.NULL)).objects()
         }
+        olderThan = history.lastOrNull()?.getString("id")?.takeIf { history.size == 100 }
+        versions = (if (before == null) emptyList() else versions) + (drafts + history).map { Version(path, it) }
         panel = Panel.RECOVERY
+    }
+    internal suspend fun compare(before: String, after: String) =
+        io { Comparison(it.obj("compare", "before" to before, "after" to after)) }
+    /** The note as it is saved now, or null when it is gone. */
+    internal suspend fun existing(path: String): Note? = try { read(path) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
+    /** Writes an earlier text into its note. What the note says now becomes a version itself. */
+    fun returnTo(version: Version) {
+        if (busy) return
+        // The draft that is chosen holds the text on the screen. Nothing else has to be kept of it.
+        val held = dirty && version.draft != null && version.path == note.path && version.text == source
+        if (held) dirty = false
+        transition(leaving = true) {
+            val (now, saved) = try { read(version.path).let { it to write(it, version.text) } }
+                catch (error: Exception) { if (held) dirty = true; throw error }
+            if (held) forgetUnsaved()
+            if (version.draft != null) io { it.run("discard", "id" to version.draft) }
+            inform(tr("Returned to the earlier version."), tr("Undo")) {
+                transition(leaving = true) {
+                    // Text written since then is not replaced.
+                    val latest = read(saved.path)
+                    check(latest.version == saved.version) { tr("The note changed since then.") }
+                    write(latest, now.text)
+                }
+            }
+        }
+    }
+    private suspend fun write(base: Note, text: String): Note {
+        val saved = io { it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note() }
+        if (saved.path == note.path) show(saved, current) else closePanel()
+        refreshLibrary(index = false)
+        if (linked) sync()
+        if (external) reconcile(saved.path)
+        return saved
     }
     suspend fun missingNotes() = io { it.list("missingNotes").strings() }
     suspend fun missingNote(path: String) = io { it.obj("missingNote", "path" to path).note() }
-    fun restoreMissing(preview: Note) = transition {
+    fun restoreMissing(preview: Note) = transition(leaving = true) {
         check(!external) { tr("Restore as a new note in external folders.") }
         val saved = io { it.obj("restoreMissing", "path" to preview.path, "version" to preview.version).note() }
         show(saved)
@@ -1434,8 +1703,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             db.obj("officialHistoryCleanup", "credentials" to secret, "count" to confirmed.count,
                 "bytes" to confirmed.bytes, "through" to confirmed.through)
         }
-        val message = if (result.getLong("count") == 0L) tr("No old versions") else tr("Old versions deleted")
-        android.widget.Toast.makeText(app, message, android.widget.Toast.LENGTH_LONG).show()
+        inform(if (result.getLong("count") == 0L) tr("No old versions") else tr("Old versions deleted"))
         checkOfficial()
     }
     fun copyRecovery(text: String, draft: String? = null) = task {
@@ -1456,21 +1724,26 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     it.getString("version") == current.version && it.getString("text") == text }
                     .forEach { db.run("discard", "id" to it.getString("id")) }
             }
-            if (edit.captured(generation)) show(saved) else problem = tr("Saved as {0}", saved.path)
+            if (edit.captured(generation)) show(saved) else inform(tr("Saved as {0}", saved.path))
             refreshLibrary(index = false)
         }
     }
 
-    fun openVault(name: String, create: Boolean = false) = transition {
-        check(name.matches(Regex("[\\p{L}\\p{N}_ -]{1,64}")) && name.isNotBlank()) {
+    /** Why a new vault cannot have this name. */
+    fun vaultNameProblem(name: String): String? = when {
+        !name.matches(Regex("[\\p{L}\\p{N}_ -]{1,64}")) || name.isBlank() ->
             tr("Use up to 64 letters, numbers, spaces, hyphens or underscores.")
-        }
-        if (create) check(name !in vaults && name !in titles.values) { tr("A vault with this name already exists.") }
+        name in vaults || name in hiddenVaults || name in titles.values -> tr("A vault with this name already exists.")
+        else -> null
+    }
+    fun openVault(name: String, create: Boolean = false) = transition(leaving = true) {
+        if (create) vaultNameProblem(name)?.let { error(it) }
         switch(Bridge(app, name))
     }
     private fun switch(next: Bridge, first: String? = null) {
         check(!folderLock.isLocked) { tr("Wait for the folder to finish saving.") }
         if (ready) { persist(); saveTabs() }
+        news = null
         syncing?.cancel()
         syncAgain = false
         syncing = null
@@ -1485,6 +1758,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         captureJob?.cancel()
         analysis?.cancel()
         files = emptyList()
+        listed = false
         backlinksFor = null
         backlinks = LinkedMentions()
         restoreList = null
@@ -1510,6 +1784,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         folderPaths = emptyList()
         bookmarks = emptyList()
         collapsedFolders = emptySet()
+        asking = null
         query = ""
         hits = emptyList()
         searchPage = SearchPage.first
@@ -1523,7 +1798,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         closePanel()
         start(first)
     }
-    fun copyIn(uri: Uri? = folders.last(), live: Boolean = false) = transition {
+    fun copyIn(uri: Uri? = folders.last(), live: Boolean = false) = transition(leaving = true) {
+        // A folder that is open already does not get a second copy.
+        val open = if (live && uri != null) folders.openedAs(uri) else null
+        if (open != null) {
+            io { folders.reconnect(open, uri!!) }
+            showVault(open)
+            if (open == vaultName) closePanel() else switch(Bridge(app, open))
+            return@transition
+        }
         val next = folderLock.withLock {
             io { folders.copyIn(checkNotNull(uri), live) }
         }
@@ -1554,11 +1837,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                         if (uri != null) folders.reconnect(selected.name, uri)
                         folders.scan(selected, ::editing)
                     }
-                    connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs review"
+                    connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs attention"
                 }
             } catch (cancel: CancellationException) { connection = "Comparison stopped"; throw cancel }
             catch (e: Exception) {
-                connection = if (e is SecurityException) "Reconnect folder" else "Needs review"
+                connection = if (e is SecurityException) "Reconnect folder" else "Needs attention"
                 problem = if (e is SecurityException) tr("Select the same folder again.") else e.forDisplay("Check the destination.")
             } finally {
                 if (selected === vault) {
@@ -1580,10 +1863,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         check(external && !scanningFolder)
         val copy = folderLock.withLock { checkNotNull(io { folders.reconcile(it, path, keepBoth = true) }) }
         folderIssues = folderIssues.filterNot { it.path == path }
-        connection = if (folderIssues.isEmpty()) "Both versions saved locally" else "Needs review"
+        connection = if (folderIssues.isEmpty()) "Both versions saved locally" else "Needs attention"
         if (path == note.path) show(read(path), current, keepPanel = true)
         refreshLibrary(index = false)
-        problem = tr("Local copy saved as {0}. Compare the entire folder to upload it.", copy)
+        inform(tr("Local copy saved as {0}. Compare the entire folder to upload it.", copy))
     }
     fun restoreFolderFile(issue: FolderIssue) = transition {
         val missing = checkNotNull(issue.missing)
@@ -1591,7 +1874,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             check(external && !scanningFolder && issue in folderIssues) { tr("Files changed. Compare again.") }
             io { folders.reconcile(it, issue.path, restore = missing, skip = ::editing) }
             folderIssues = folderIssues.filterNot { it.path == issue.path }
-            connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs review"
+            connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs attention"
         }
         if (!missing.external) {
             refreshLibrary(index = false)
@@ -1610,20 +1893,22 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 try {
                     io { folders.reconcile(it, path, skip = ::editing) }
                     folderIssues = folderIssues.filterNot { it.path == path }
-                    connection = if (folderIssues.isEmpty()) "Saved to folder" else "Needs review"
+                    connection = if (folderIssues.isEmpty()) "Saved to folder" else "Needs attention"
                     if (path == note.path && !dirty) {
                         refreshCurrent(path)
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (error: Exception) {
-                    connection = if (error is SecurityException) "Reconnect folder" else "Needs review"
+                    connection = if (error is SecurityException) "Reconnect folder" else "Needs attention"
+                    val known = folderIssues.any { it.path == path }
                     val missing = (error as? MissingOriginal)?.copy
                     val reason = if (error is FolderSizeException || missing != null) error.message else null
                     folderIssues = folderIssues.filterNot { it.path == path } +
                         FolderIssue(path, error is FolderConflict, reason, missing)
                     if (error is SecurityException) error(tr("Local copy kept. Select the same folder again in Sync."))
-                    throw error
+                    // The list of the sync panel has it already. The next save does not repeat it.
+                    if (!known) throw error
                 }
             }
         }
@@ -1642,7 +1927,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             output.use { to -> made.file.inputStream().use { it.copyTo(to) } }
         }
         pdf = null
-        android.widget.Toast.makeText(app, tr("Exported to {0}", made.name), android.widget.Toast.LENGTH_LONG).show()
+        inform(tr("Exported to {0}", made.name))
     }
     fun export(uri: Uri) = transition {
         exporting = true
@@ -1650,7 +1935,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             syncing?.join()
             val name = folderLock.withLock { io { folders.export(uri, it) } }
             problem = ""
-            android.widget.Toast.makeText(app, tr("Exported to {0}", name), android.widget.Toast.LENGTH_LONG).show()
+            inform(tr("Exported to {0}", name))
         } finally {
             exporting = false
             if (syncAgain) { syncAgain = false; sync() }
@@ -1825,7 +2110,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 backoff = 2000L
                 delay(300)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Unauthorized) { if (selected === vault && canTransfer) connection = "Reconnect"; return }
+            catch (_: Unauthorized) { if (selected === vault && canTransfer) connection = "Sign in again"; return }
             catch (_: Exception) {
                 delay(backoff)
                 backoff = minOf(60000, backoff * 2)
@@ -1877,26 +2162,28 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 val state = authenticated { db, secret -> db.obj("sync", "credentials" to secret) }
                 if (!applySyncGate(SyncGate.from(state))) return@task
                 BackgroundSync.authenticated(app, selected.name)
+                if (problem == syncFailure) problem = ""
                 syncFailure = ""
                 connection = when {
-                    state.getInt("conflicts") > 0 -> "Needs review"
-                    state.getInt("drafts") > 0 -> "Review draft"
-                    state.getInt("pending") > 0 -> "Pending upload"
-                    state.optInt("held") > 0 -> "Needs review"
+                    state.getInt("conflicts") > 0 || state.getInt("drafts") > 0 -> "Needs attention"
+                    state.getInt("pending") > 0 -> "Waiting to send"
+                    state.optInt("held") > 0 -> "Needs attention"
                     else -> "Synced"
                 }
                 if (state.optInt("received") > 0) refreshLibrary(index = false)
                 reloadCurrent()
             } catch (e: Exception) {
-                if (e !is CancellationException && selected === vault) {
-                    connection = when {
-                        !canTransfer -> "Check connection"
-                        e is TemporaryFailure -> "Upload pending · Retry"
-                        else -> "Needs review"
-                    }
-                    syncFailure = e.forDisplay()
+                if (e is CancellationException || selected !== vault) throw e
+                connection = when {
+                    !canTransfer -> "Check connection"
+                    e is TemporaryFailure -> "Waiting to send"
+                    else -> "Needs attention"
                 }
-                throw e
+                val known = syncFailure
+                syncFailure = e.forDisplay()
+                // Every save tries again. The state beside the title says so, and the reason is in the
+                // sync panel. Only what needs the person interrupts, and only once.
+                if (e !is TemporaryFailure && syncFailure != known) throw e
             } finally {
                 if (selected === vault && currentCoroutineContext().isActive) {
                     syncing = null

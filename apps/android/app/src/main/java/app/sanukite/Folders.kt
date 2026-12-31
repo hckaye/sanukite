@@ -26,6 +26,13 @@ class Folders(private val context: Context) {
     fun last() = trees.getString("last", null)?.let { Uri.parse(it) }
     private fun baseline(name: String) = context.getSharedPreferences("versions-$name", Context.MODE_PRIVATE)
     fun linked(name: String) = trees.contains("folder/$name")
+    /** Where the folder of a vault lies, as far as its provider says so. */
+    fun place(name: String) = trees.getString("folder/$name", null)?.let { Uri.parse(it) }
+        ?.let { folderPlace(it.authority, DocumentsContract.getTreeDocumentId(it)) }
+    /** The vault that this folder is open as. */
+    fun openedAs(uri: Uri) = trees.all.firstNotNullOfOrNull { (key, value) ->
+        key.removePrefix("folder/").takeIf { key.startsWith("folder/") && value is String && sameFolder(Uri.parse(value), uri) }
+    }
     private fun linkedTree(name: String): Uri {
         val tree = Uri.parse(checkNotNull(trees.getString("folder/$name", null)))
         if (resolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission && it.isWritePermission })
@@ -210,17 +217,6 @@ class Folders(private val context: Context) {
     }
     private fun remember(bridge: Bridge, path: String, local: String, remote: String) {
         check(baseline(bridge.name).edit().putString(path, "$local|$remote").commit())
-    }
-    fun attach(bridge: Bridge, uri: Uri): String {
-        val doc = document(uri)
-        val name = checkNotNull(doc.name)
-        check(name.isNotBlank() && !name.contains('/') && !name.contains('\\'))
-        val path = tr("Attachments") + "/" + name
-        checkNotNull(resolver.openInputStream(uri)).use {
-            bridge.saveAttachment(path, "", it, doc.length().takeIf { n -> n > 0 } ?: -1,
-                expected = null, limit = MAX_PICKED_ATTACHMENT)
-        }
-        return path
     }
     private fun pull(bridge: Bridge, path: String, version: String, uri: Uri, length: Long, remoteHash: String) {
         val localHash = if (path.endsWith(".md", true)) {

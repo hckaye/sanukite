@@ -52,6 +52,8 @@ public sealed partial class Workspace
         listRevision++;
         treeDocument = null;
         treeScroll = null;
+        listed = false;
+        ShowEmpty(null);
         visibleRows.Clear();
     }
     private bool UpdateRows(IReadOnlyList<Row> rows, bool keepScroll)
@@ -182,9 +184,11 @@ public sealed partial class Workspace
             PreviousPage.IsEnabled = first > 0;
             NextPage.IsEnabled = nextStart != null;
             displayedQuery = q;
+            if (newPage && Query.FocusState != FocusState.Unfocused) Announce(TreeTitle, TreeTitle.Text);
             var previous = returningTo?.Query.Trim() == q ? returningTo : null;
             returningTo = null;
             string? path = previous?.Result ?? (newPage ? null : (FileList.SelectedItem as Row)?.Path);
+            ShowEmpty(found.Length == 0 ? Tr("No note matches.") : null);
             bool changed = UpdateRows(found, keepScroll: !newPage && previous == null);
             if (found.Length == 0 || (!changed && !newPage && previous == null)) return;
             int selected = visibleRows.IndexOfPath(path);
@@ -224,15 +228,8 @@ public sealed partial class Workspace
         var rows = new List<Row>();
         void List(Branch branch, int depth)
         {
-            var items = branch.Items.OrderByDescending(item => item.Folder != null);
-            items = prefs.Order switch
-            {
-                FileOrder.Descending => items.ThenByDescending(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
-                FileOrder.Modified => items.ThenByDescending(item => modified.GetValueOrDefault(item.Path))
-                    .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase),
-                _ => items.ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
-            };
-            foreach (var (path, name, folder, source) in items)
+            // The core sorted each kind: folders, notes, then the other files.
+            foreach (var (path, name, folder, source) in branch.Items.OrderByDescending(item => item.Folder != null))
             {
                 if (folder == null) { rows.Add(new(path, name, "", depth, Source: source, Bookmarked: bookmarks.Contains(path))); continue; }
                 bool hidden = session.Collapsed.Contains(path);
@@ -243,6 +240,7 @@ public sealed partial class Workspace
         List(root, 0);
         TreeButtons.Visibility = Visibility.Visible;
         TreeTitle.Text = Tr("Notes   {0}", (files.Length).ToString("N0"));
+        ShowEmpty(rows.Count == 0 && listed ? Tr("Write on the right to make the first note of this vault.") : null, start: true);
         bool returning = displayedQuery.Length > 0;
         displayedQuery = "";
         bool keepSelection = !returning && treeDocument == ActiveTab;
@@ -298,6 +296,7 @@ public sealed partial class Workspace
         {
             if (FileList.SelectedIndex < 0 && FileList.Items.Count > 0) FileList.SelectedIndex = 0;
             FileList.Focus(FocusState.Keyboard);
+            justDeleted = false;
             e.Handled = true;
         }
     }
@@ -305,15 +304,21 @@ public sealed partial class Workspace
     {
         if (PageKey(e)) return;
         if (e.Key == VirtualKey.Escape) { Query.Focus(FocusState.Keyboard); e.Handled = true; }
+        if (e.Key != VirtualKey.Delete) justDeleted = false;
         var row = RowAt(e.OriginalSource) ?? FileList.SelectedItem as Row;
         if (row == null || displayedQuery != Query.Text.Trim()) return;
         if (row.Editable && shortcuts.TryGetValue(PressedKey(e.Key), out var action) && action.Key == VirtualKey.F2)
         {
             e.Handled = true;
-            Guard(() => RenameEntry(row));
+            Guard(() => FromTree(() => RenameEntry(row)));
             return;
         }
-        if (e.Key == VirtualKey.Delete && row.Editable) { e.Handled = true; Guard(() => DeleteEntry(row)); }
+        if (e.Key == VirtualKey.Delete && row.Editable)
+        {
+            e.Handled = true;
+            // The list marks another row after a deletion. A second press does not mean that one.
+            if (!justDeleted && !e.KeyStatus.WasKeyDown) Guard(() => FromTree(() => DeleteEntry(row)));
+        }
         if (e.Key is VirtualKey.Left or VirtualKey.Right && PressedKey(e.Key).Modifiers == VirtualKeyModifiers.None)
         {
             e.Handled = true;
@@ -443,7 +448,7 @@ public sealed partial class Workspace
             var parsed = await vault.Parse(current.Text, current.Path);
             var found = parsed.Headings.FirstOrDefault(h => h.Title.Equals(heading, StringComparison.OrdinalIgnoreCase));
             if (found != null) Jump(found.Start);
-            else Message(Tr("Heading not found."));
+            else Message(Tr("Heading not found."), InfoBarSeverity.Warning);
         }
         RevealNotes();
         if (!IsSmoke) prefs.Persist();
@@ -509,12 +514,16 @@ public sealed partial class Workspace
                 FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
             };
             var open = ToolButton(label, path, () => OpenTab(path));
+            // The colours and the pin also stand in the name for a screen reader.
+            string name = label.Text;
+            if (session.Pinned.Contains(path)) name = Tr("{0}, pinned", name);
+            AutomationProperties.SetName(open, active ? Tr("{0}, open now", name) : name);
             if (session.Pinned.Contains(path)) tab.Children.Add(new FontIcon { Glyph = "\uE718", FontSize = 11 });
             SetTabMenu(tab, path);
             EnableTabDrag(tab, open, path);
             if (active) open.Foreground = Themed("JadeBrush");
             tab.Children.Add(open);
-            tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close tab"), () => CloseTab(path)));
+            tab.Children.Add(ToolButton(new FontIcon { Glyph = "\uE711", FontSize = 10 }, Tr("Close {0}", label.Text), () => CloseTab(path)));
             Tabs.Children.Add(tab);
             if (active) tab.Loaded += (_, _) => tab.StartBringIntoView();
         }
@@ -581,60 +590,49 @@ public sealed partial class Workspace
                 await SaveSource();
                 if (source.Dirty || source.Saving) return;
             }
-            Message(Tr("Exporting vault…"));
+            Message(Tr("Exporting vault…"), stays: true);
             var result = await owner.Call<System.Text.Json.JsonElement>("exportVault", new() { ["directory"] = folder });
             if (!closed && owner == vault)
                 Message(Tr("Exported to {0}", Path.Combine(folder, result.GetProperty("folder").GetString()!)), InfoBarSeverity.Success);
         });
     }
-    private void VaultMenu(object sender, RoutedEventArgs e)
-    {
-        var menu = new MenuFlyout();
-        Item(menu, Tr("Open folder…"), () => Guard(OpenVault));
-        Item(menu, Tr("Export vault…"), () => Guard(ExportVault));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        foreach (var entry in prefs.Vaults)
-            Item(menu, entry.Root, () => Guard(() => Navigate(() => Switch(entry.Root))));
-        menu.ShowAt((FrameworkElement)sender);
-    }
-
     private void NoteMenu(object sender, RoutedEventArgs e)
     {
         if (sheetVisible) { SheetMenu((FrameworkElement)sender); return; }
         var menu = new MenuFlyout();
-        Item(menu, Tr("New note      Ctrl+N"), () => NewNote());
-        Item(menu, Tr("Open today's note"), () => Guard(DailyNote));
-        Item(menu, Tr("Save                Ctrl+S"), () => Guard(Save));
-        Item(menu, Tr("Insert template"), () => Guard(InsertTemplate));
-        Item(menu, Tr("Properties"), () => Guard(EditProperties));
-        Item(menu, Tr("Local graph"), () => Guard(() => ShowGraph(true)));
-        Item(menu, Tr("Rename      F2"), () => Rename());
+        void Command(string title, string glyph, Func<Task> action, string key = "") => MenuAction(menu, title, glyph, () => Guard(action), key);
+        void Line() => menu.Items.Add(new MenuFlyoutSeparator());
+        MenuAction(menu, Tr("Find in note"), "\uE721", () => ShowFind(false), "Ctrl+F");
+        MenuAction(menu, Tr("Replace"), "\uE8AB", () => ShowFind(true), "Ctrl+H");
+        Line();
+        MenuAction(menu, Tr("Rename"), "\uE8AC", () => Rename(), "F2");
         if (current is { Version.Length: > 0 } note)
         {
-            Item(menu, BookmarkLabel(note.Path), () => Guard(() => ToggleBookmark(note.Path)));
-            Item(menu, Tr("Move to…"), () => Guard(() => ChooseDestination(new Row(note.Path, ""))));
-            Item(menu, Tr("Duplicate"), () => Guard(() => Duplicate(note.Path)));
+            var row = new Row(note.Path, "");
+            Command(Tr("Move to…"), "\uE8DE", () => ChooseDestination(row));
+            Command(Tr("Duplicate"), "\uE8C8", () => Duplicate(row.Path));
+            Command(BookmarkLabel(row.Path), bookmarks.Contains(row.Path) ? "\uE735" : "\uE734", () => ToggleBookmark(row.Path));
+            Line();
+            Command(Tr("Copy link"), "\uE71B", () => CopyText(LinkFor(row)));
+            Command(Tr("Copy path"), "\uE8C8", () => CopyText(row.Path));
+            Command(Tr("Show in File Explorer"), "\uE838", () => ShowInExplorer(row));
         }
-        Item(menu, Tr("Export as PDF…"), () => Guard(() => ExportPdf()));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Find in note    Ctrl+F"), () => ShowFind(false));
-        Item(menu, Tr("Replace    Ctrl+H"), () => ShowFind(true));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Version history"), () => Guard(History));
-        Item(menu, MissingTitle, () => Guard(MissingNotes));
-        Item(menu, Tr("Drafts"), () => Guard(Drafts));
-        Item(menu, Tr("Delete…"), () => Guard(Delete));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Commands      Ctrl+P"), () => Guard(Palette));
-        Item(menu, Tr("Open vault…"), () => Guard(OpenVault));
-        Item(menu, Tr("Settings"), () => Guard(Settings));
+        else Line();
+        Command(Tr("Export as PDF…"), "\uEA90", () => ExportPdf());
+        Line();
+        Command(Tr("Properties"), "\uE946", EditProperties, "Ctrl+;");
+        Command(Tr("Insert template…"), "\uE8A5", InsertTemplate);
+        Line();
+        Command(Tr("Drafts and history"), "\uE81C", Versions);
+        Line();
+        Command(Tr("Delete…"), "\uE74D", Delete);
         menu.ShowAt((FrameworkElement)sender);
     }
     private void Rename(object? sender = null, RoutedEventArgs? e = null)
     {
         if (FocusedRow() is { } row)
         {
-            if (row.Editable) Guard(() => RenameEntry(row));
+            if (row.Editable) Guard(() => FromTree(() => RenameEntry(row)));
         }
         else if (!sheetVisible && current != null)
             Guard(() => RenameEntry(new Row(current.Path, "")));
@@ -644,23 +642,4 @@ public sealed partial class Workspace
     internal sealed record RenameResult(string Path, string Text, string Version, Proposal[] Proposals, string[] Skipped);
 
     private Task Delete() => current == null ? Task.CompletedTask : DeleteEntry(new Row(current.Path, ""));
-
-    private void Attach(object sender, RoutedEventArgs e) => Guard(async () =>
-    {
-        if (composing || current == null) return;
-        var note = current;
-        var picker = new FileOpenPicker();
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
-        foreach (var ext in await vault.Call<string[]>("attachmentTypes"))
-            picker.FileTypeFilter.Add("." + ext);
-        var file = await picker.PickSingleFileAsync();
-        if (file is null || current?.Path != note.Path || composing) return;
-        if ((await file.GetBasicPropertiesAsync()).Size > 50u*1024*1024)
-            throw new IOException(Tr("Attachments cannot exceed 50 MiB."));
-        var owner = vault;
-        var path = JoinPath(session.AttachmentFolder, file.Name);
-        var base64 = await Task.Run(() => Convert.ToBase64String(File.ReadAllBytes(file.Path)));
-        var result = await owner.Call<Attached>("attach", new() { ["path"] = path, ["base64"] = base64 });
-        if (owner == vault && current?.Path == note.Path && !composing) Insert("![[" + result.Path + "]]");
-    });
 }

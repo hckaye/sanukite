@@ -377,7 +377,7 @@ await saved '- [ ] 4 after the menu' "$vault"
 echo 'Changing the view from the menu: the reading view takes no text, the source view does'
 keys menu '閲覧'
 keys type '5 typed in the reading view'
-keys menu 'ソース編集'
+keys menu 'ソース'
 keys enter
 keys type '6 typed in the source view'
 keys menu '保存'
@@ -577,8 +577,8 @@ await ui press AXButton '選択した変更を承認'
 await saved '- 香川' "$vault"
 await ui press AXButton '閉じる' last
 await closed
-keys menu '変更履歴'
-await ui press AXRadioButton '承認履歴（直近50件）'
+keys menu '変更の提案'
+await ui press AXRadioButton '承認履歴'
 await ui press AXButton '全選択'
 await ui press AXButton '選択した変更を取り消す'
 await ui has AXStaticText '取り消し済み' within
@@ -601,7 +601,8 @@ STAGE
 attempt 'Seeing the earlier versions of the note, renaming it and deleting it' <<'STAGE'
 keys menu 'コマンド'
 await ui press AXButton '下書きと履歴'
-await ui has AXButton '新しいノートとして復元'
+await ui press AXButton 'まで' within
+await ui has AXButton 'この版に戻す'
 await ui press AXButton '閉じる' last
 await closed
 old="$(grep -rlF -- '・香川' "$vault" | head -n 1)"
@@ -627,7 +628,7 @@ attempt 'Inserting a link from the menu, completing it with Tab, opening a note 
 fresh
 keys menu 'リンクを挿入'
 keys type 'from the comm'
-await ui has AXButton 'from the command line　Tab'
+await ui has AXButton 'from the command line'
 keys tab
 keys menu '保存'
 await saved '[[from the command line]]' "$vault"
@@ -691,7 +692,7 @@ printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwA
     base64 --decode > "$work/attached.png"
 fresh
 keys menu 'コマンド'
-await ui press AXButton '添付を挿入'
+await ui press AXButton 'ファイルを添付…'
 choose "$work/attached.png"
 await closed
 keys menu '保存'
@@ -707,7 +708,7 @@ keys menu '保存'
 await saved '- [ ] 14 listed by the extension' "$vault"
 keys all
 keys menu 'コマンド'
-await ui press AXButton 'プラグインフォルダを選択'
+await ui press AXButton 'プラグインフォルダーを選択'
 choose "$PWD/plugins/task-list"
 await ui press AXButton 'この版を許可'
 ui dump
@@ -728,7 +729,7 @@ STAGE
 attempt 'Opening a chosen folder as a Vault, writing there, and exporting it to another folder' <<'STAGE'
 mkdir "$work/folder" "$work/exported"
 ui press AXButton '保管庫'
-await ui press AXButton 'ローカルフォルダを開く'
+await ui press AXButton 'フォルダーを開く…'
 choose "$work/folder"
 # A folder that no note of the app was opened in before opens on the list of its notes.
 await ui has AXTextField 'ノートを検索'
@@ -739,10 +740,10 @@ keys type '13 in the chosen folder'
 keys menu '保存'
 await saved '13 in the chosen folder' "$work/folder"
 ui press AXButton '保管庫'
-await ui press AXButton '保管庫を書き出す'
+await ui press AXButton '保管庫を書き出す…'
 choose "$work/exported"
 await saved '13 in the chosen folder' "$work/exported"
-await ui has AXStaticText 'フォルダを書き出しました。'
+await ui has AXStaticText 'フォルダーを書き出しました。'
 # The line of the message and the panel each have a button that closes, so the panel is left
 # by the Vault that it opens.
 await ui press AXButton 'ノート'
@@ -761,14 +762,14 @@ keys menu '前のタブ'
 await ui has AXTextArea '16 first tab' within
 keys menu '次のタブ'
 await ui has AXTextArea '17 second tab' within
-keys menu 'プレビューを横に表示'
+keys menu '分割表示'
 await ui has AXTextArea 'プレビュー'
 keys menu '集中モード'
 previewHidden() { ! ui has AXTextArea 'プレビュー' > /dev/null 2>&1; }
 await previewHidden
 keys menu '集中モード'
 await ui has AXTextArea 'プレビュー'
-keys menu 'プレビューを横に表示'
+keys menu '分割表示'
 await previewHidden
 STAGE
 if (( failed > 0 )); then echo "$failed stages failed"; exit 1; fi

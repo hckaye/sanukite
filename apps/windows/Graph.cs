@@ -29,7 +29,7 @@ public sealed partial class Workspace
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new());
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        var frame = new Window { Title = Tr("Graph view") + "  ·  " + owner.Name, Content = panel };
+        var frame = new Window { Title = Tr("Graph") + "  ·  " + owner.Name, Content = panel };
         graphWindow = frame;
         var filter = new TextBox { PlaceholderText = Tr("Filter notes"), Width = 188, IsSpellCheckEnabled = false };
         AutomationProperties.SetName(filter, Tr("Filter notes"));
@@ -45,7 +45,7 @@ public sealed partial class Workspace
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Enabled,
             ZoomMode = ZoomMode.Enabled, MinZoomFactor = 0.2f, MaxZoomFactor = 4
         };
-        AutomationProperties.SetName(viewport, Tr("Graph view"));
+        AutomationProperties.SetName(viewport, Tr("Graph"));
         Grid.SetRow(viewport, 1);
         panel.Children.Add(viewport);
         var caption = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -188,9 +188,11 @@ public sealed partial class Workspace
             var pt = locations[i];
             int index = i;
             double size = Math.Clamp(9 + 3 * Math.Sqrt(node.Degree), 10, 26);
-            var dot = new Ellipse { Width = size, Height = size, Fill = node.Path == anchor || node.Path == current?.Path ? accent : muted };
+            bool shown = node.Path == current?.Path;
+            var dot = new Ellipse { Width = size, Height = size, Fill = node.Path == anchor || shown ? accent : muted };
+            // A ring marks the open note, not only a colour.
             var button = new Button { Width = 30, Height = 30, Content = dot, Padding = new(0), Background = Themed("CanvasBrush"),
-                CornerRadius = new(15), BorderThickness = new(0) };
+                CornerRadius = new(15), BorderBrush = accent, BorderThickness = new(shown ? 2 : 0) };
             var label = new Border
             {
                 Child = new TextBlock { Text = node.Label, TextTrimming = TextTrimming.CharacterEllipsis, Width = 104, FontSize = 12,
@@ -205,7 +207,7 @@ public sealed partial class Workspace
             Canvas.SetTop(label, rect.Y);
             Canvas.SetLeft(button, pt.X-15);
             Canvas.SetTop(button, pt.Y-15);
-            AutomationProperties.SetName(button, node.Path);
+            AutomationProperties.SetName(button, shown ? Tr("{0}, open now", node.Path) : node.Path);
             ToolTipService.SetToolTip(button, node.Path);
             void Highlight(bool active)
             {

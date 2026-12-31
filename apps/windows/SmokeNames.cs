@@ -198,20 +198,29 @@ public sealed partial class Workspace
         finally { Environment.SetEnvironmentVariable("PATH", search); }
         if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
             await CaptureFixture("ai", AgentPane);
-        CheckNames("The window with the agent", this, check, "コマンド", "変更案と履歴", "プラグイン", "設定", "ノートを検索", "保管庫のファイル",
-            "調べもの 000", "表示モード", "Markdown本文", Tr("Storage and sync"), "AIパネル", "AIサービス", "モデル", "推論量", "メッセージ", "送信");
+        CheckNames("The window with the agent", this, check, "コマンド", "変更の提案", "設定", "ノートを検索", "保管庫のファイル",
+            "調べもの 000", "表示モード", "Markdown 本文", Tr("Sync"), "AI パネル", "AIサービス", "モデル", "推論量", "メッセージ", "送信");
         await CheckAiPanel(Opened, Inside, check);
         await ToggleAgent();
         await Dialog("コマンド", Palette, "絞り込み", "コマンド", "新規ノート");
         var settings = Settings();
         var options = await SettingsPage();
-        CheckNames("設定", options, check, "外観", "文字サイズ", "設定フォルダーを開く", "保存");
+        CheckNames("設定", options, check, "外観", "文字サイズ", "設定フォルダーを開く", "ヘルプ");
+        await ShowSettings("Help");
+        options.UpdateLayout();
+        CheckNames("ヘルプ", options, check, "使い方", "キーボードショートカット", "使用しているソフトウェアのライセンス");
+        var manual = Inside(options).OfType<Button>().Single(button => button.Content as string == "使い方");
+        ((IInvokeProvider)new ButtonAutomationPeer(manual)).Invoke();
+        await Until(() => Task.FromResult(launched == Manual), "The manual opens in the browser");
+        await ShowSettings("Keyboard shortcuts");
+        options.UpdateLayout();
+        CheckNames("キーボードショートカット", options, check, "新規ノート");
         settingsWindow!.Close();
         await settings;
         await Dialog("名前を変更", () => { Rename(); return Task.CompletedTask; }, "ファイル名");
         await Until(() => Task.FromResult(!dialogOpen && !navigating), "The form for a new name closes");
         foreach (var (name, provider) in Providers)
-            await Dialog(name, () => ConnectProvider(name, provider), "クライアントID");
+            await Dialog(name, () => ConnectProvider(name, provider), "クライアント ID");
 
         // The form of a Server opens from the list of places to synchronize with.
         var connecting = SyncPanel();
@@ -230,10 +239,18 @@ public sealed partial class Workspace
             ["path"] = item.Path, ["version"] = item.Version, ["start"] = 0,
             ["end"] = TextMap.ByteAt(item.Text, item.Text.Length), ["command"] = "markdownList" });
         await Dialog("変更を確認", () => ChooseChanges([proposal], false, true), "提案元", "対象ファイル", "読み上げ.md", "表示内容");
+        await CountSuggestions();
+        int waiting = ChangesCount.Value;
+        check(waiting > 0 && ChangesCount.Visibility == Visibility.Visible &&
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(ChangesButton).Contains(waiting.ToString()),
+            "The button of the suggested changes tells how many wait");
         await vault.Run("reject", new() { ["id"] = proposal.Id });
+        await CountSuggestions();
+        check(ChangesCount.Value == waiting - 1 && ChangesCount.Visibility == (waiting > 1 ? Visibility.Visible : Visibility.Collapsed),
+            "A rejected change no longer counts");
 
         var commands = Commands();
-        var graph = commands.Single(c => c.Id == "Graph view");
+        var graph = commands.Single(c => c.Id == "Graph");
         var shortcutsError = new TextBlock();
         var keyEditor = new ShortcutEditor(commands, prefs, shortcutsError);
         var shortcutButton = keyEditor.EditorFor(graph);
@@ -244,8 +261,10 @@ public sealed partial class Workspace
         keyEditor.Set(graph, shortcutButton, alternate);
         prefs.KeyBindings = keyEditor.Changes;
         ConfigureShortcuts();
+        check(new KeyChord((VirtualKey)191, VirtualKeyModifiers.Control) is { } slash && slash.CanAssign() && slash.Display() == "Ctrl+/" &&
+            shortcuts[slash].Id == "Keyboard shortcuts", "Ctrl+/ shows the shortcuts");
         check(shortcuts[alternate].Id == graph.Id && !shortcuts.ContainsKey(graph.Default) &&
-            Tr("Graph view    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
+            Tr("Graph    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
         keyEditor.Reset(graph, shortcutButton);
         ConfigureShortcuts();
         check(shortcuts.ContainsKey(graph.Default) && !shortcuts.ContainsKey(alternate) &&
@@ -286,10 +305,22 @@ public sealed partial class Workspace
                 Named<TextBox>("Search settings").Text = "";
             }
             font.SelectedItem = english ? "Arial" : Preferences.DefaultFont;
-            language.SelectedIndex = english ? 2 : 1;
             size.Value = english ? 22 : 17;
-            var apply = Inside(box).OfType<Button>().First(b => b.Content as string == Tr("Save"));
-            ((IInvokeProvider)new ButtonAutomationPeer(apply)).Invoke();
+            await Until(() => Task.FromResult(Editor.FontSize == (english ? 22 : 17) && !savingSettings), "Settings apply without a button");
+            if (english)
+            {
+                var background = box.Background;
+                Named<ComboBox>("Theme").SelectedIndex = Shell.ActualTheme == ElementTheme.Dark ? 1 : 2;
+                await Until(() => Task.FromResult(box.Background != background), "The settings take the colours of the new theme");
+                check(box.ActualTheme == Shell.ActualTheme, "The theme changes in both windows");
+                Named<ComboBox>("Theme").SelectedIndex = 0;
+            }
+            language.SelectedIndex = english ? 2 : 1;
+            await Until(() => Task.FromResult(settingsWindow?.Content is Grid { ActualWidth: > 0 } next && next != box), "Settings in the new language");
+            box = (Grid)settingsWindow!.Content;
+            check(settingsWindow.Title.StartsWith(english ? "Settings" : "設定") && Named<NumberBox>("Font size").Value == (english ? 22 : 17),
+                "The open settings change their language and keep the values");
+            settingsWindow.Close();
             await opening;
             var label = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(Query);
             check(label == (english ? "Search notes" : "ノートを検索") &&
@@ -371,6 +402,10 @@ public sealed partial class Workspace
     {
         var root = Directory.CreateDirectory(Path.Combine(folder, "作業")).FullName;
         await Switch(root);
+        await Refresh();
+        check(EmptyList.Visibility == Visibility.Visible && FirstSteps.Visibility == Visibility.Visible && EmptyText.Text.StartsWith("右側に"),
+            "An empty vault says what to do and offers the first steps");
+        await CheckVaults(folder, check);
         await vault.Run("createFolder", new() { ["path"] = "資料" });
         var note = await vault.Save(new("文書.md", "- [x] 記録 🌸\n記録", ""));
         var other = await vault.Save(new("資料/下書き.md", "原文", ""));
@@ -379,6 +414,7 @@ public sealed partial class Workspace
         var rows = (IEnumerable<Row>)FileList.ItemsSource;
         var directory = rows.Single(row => row.Path == "資料");
         var row = rows.Single(row => row.Path == other.Path);
+        check(EmptyList.Visibility == Visibility.Collapsed, "The first steps leave with the first entry");
         bool Has(Row? item, string name) => FileMenu(item).Items.OfType<MenuFlyoutItem>().Any(entry => entry.Text == name);
         check(Has(null, "新規フォルダー") && Has(directory, "新規ノート") && Has(row, "移動…") && Has(row, "複製") && Has(row, "削除…"),
             "Explorer menus distinguish the background, folders and notes");
@@ -415,13 +451,20 @@ public sealed partial class Workspace
         await CloseTab(moved);
         await ReopenTab();
         check(current.Path == moved && Source() == other.Text, "Reopen closed tab");
+        await CheckLinks(check);
+        await CheckUndo(check);
+        await CheckVersions(check);
+        await CheckAttachments(folder, check);
+        await CheckSorting(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
         doc.Selection.SetRange(6, 8);
-        FormatSelection("**");
-        check(Snapshot() == "- [x] **記録** 🌸\n記録", "Bold wraps the selection as Markdown");
-        FormatSelection("**");
+        Format("bold");
+        check(Snapshot() == "- [x] **記録** 🌸\n記録" && doc.Selection.StartPosition == 8 && doc.Selection.EndPosition == 10,
+            "Bold wraps the selection as Markdown");
+        Format("bold");
         check(Snapshot() == note.Text, "A second bold command removes the markers");
+        CheckFormatting(note.Text, check);
         ShowFind(true);
         Replacement.Text = "観察";
         Locate(1);
@@ -465,8 +508,276 @@ public sealed partial class Workspace
         await CheckOrganization(check);
     }
 
+    private async Task CheckVaults(string folder, Action<bool, string> check)
+    {
+        static string Name(DependencyObject item) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(item);
+        var list = ShowVaults();
+        await Until(() => Task.FromResult(list.IsOpen), "The list of vaults opens");
+        var lines = ((StackPanel)list.Content).Children;
+        var names = lines.OfType<Grid>().SelectMany(line => line.Children).Select(Name).ToArray();
+        check(names[0] == "作業、開いています" && names.Contains("active") && names.Contains("active を一覧から外す"),
+            "The list shows the vaults by name and marks the open one");
+        int count = lines.Count;
+        var remove = lines.OfType<Grid>().SelectMany(line => line.Children).OfType<Button>().Single(b => Name(b) == "active を一覧から外す");
+        ((IInvokeProvider)new ButtonAutomationPeer(remove)).Invoke();
+        await Until(() => Task.FromResult(lines.Count == count - 1), "A vault leaves the list");
+        list.Hide();
+        var known = prefs.Vaults.Single(v => v.Root == folder);
+        check(known.Hidden && Directory.Exists(folder), "A vault taken off the list keeps its files and its settings");
+        known.Hidden = false;
+
+        var making = NewVault();
+        var dialog = await Opened("新しい保管庫");
+        CheckNames("新しい保管庫", dialog, check, "名前", "場所");
+        var create = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "作成");
+        var field = Inside(dialog).OfType<TextBox>().Single();
+        field.Text = "作業";
+        await Until(() => Task.FromResult(create.IsEnabled), "A name is there");
+        ((IInvokeProvider)new ButtonAutomationPeer(create)).Invoke();
+        await Until(() => Task.FromResult(Inside(dialog).OfType<TextBlock>().Any(line => line.Text.Contains("はすでにあります"))),
+            "An existing folder is not made again");
+        dialog.Hide();
+        await making;
+        check(vault.Root == Path.Combine(folder, "作業"), "The open vault stays");
+    }
+
+    private async Task CheckUndo(Action<bool, string> check)
+    {
+        void Undo() => ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        var note = await vault.Save(new("取り消し.md", "残す文章", ""));
+        await Refresh();
+        await Open(note.Path);
+        await Navigate(() => RenameNote(current!, "改名.md"));
+        check(Notice.IsOpen && Notice.Message == "名前を「改名」に変えました" && leaving.IsEnabled, "A renamed note offers its old name");
+        Undo();
+        await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo gives a note its name back");
+        await Navigate(() => MoveInto(new Row(note.Path, ""), "書庫"));
+        check(Notice.Message == "「書庫」に移動しました" && current?.Path == "書庫/取り消し.md", "A moved note says where it went");
+        Undo();
+        await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo brings a note back to its folder");
+
+        var deleting = FromTree(() => DeleteEntry(new Row(note.Path, "")));
+        var dialog = await Opened("ノートを削除");
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(b => b.Content as string == "削除"))).Invoke();
+        await deleting;
+        check(!File.Exists(Path.Combine(vault.Root, note.Path)) && current?.Path != note.Path && justDeleted &&
+            Notice.Message == "「取り消し」を削除しました", "A deleted note is offered back, and the Delete key waits for another choice");
+        justDeleted = false;
+        Undo();
+        await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo restores a deleted note");
+        check(Source() == note.Text && File.Exists(Path.Combine(vault.Root, note.Path)), "The restored note has its text");
+        Message("失敗", InfoBarSeverity.Error);
+        check(!leaving.IsEnabled && Notice.ActionButton == null, "A problem stays until it is closed");
+        Notice.IsOpen = false;
+    }
+
+    // The open note cannot be saved: another program changed its file.
+    private async Task CheckUnsaved(string folder, Action<bool, string> check)
+    {
+        async Task Answer(string choice, Task running)
+        {
+            var dialog = await Opened("ノートを保存できませんでした");
+            ((IInvokeProvider)new ButtonAutomationPeer(Inside(dialog).OfType<Button>().Single(b => b.Content as string == choice))).Invoke();
+            await running;
+        }
+        string text = Source(), path = current!.Path;
+        await SaveOrTell(finished: false);
+        check(Notice.Severity == InfoBarSeverity.Error && Notice.ActionButton is Button { Content: "別のノートに保存…" } && State.Text == "保存できません",
+            "A failed save says why and offers another note");
+        bool went = false;
+        await Answer("キャンセル", Navigate(() => { went = true; return Task.CompletedTask; }));
+        check(!went && dirty && Source() == text, "Nothing leaves the note when the person stays");
+        await Answer("下書きに残して続ける", Navigate(() => { went = true; return Task.CompletedTask; }));
+        check(went && dirty && Source() == text && (await vault.Call<Revision[]>("drafts")).Any(d => d.Path == path && d.Text == text),
+            "A note that cannot be saved keeps its draft and holds nobody");
+        await Answer("別のノートに保存", SaveToLeave("閉じる"));
+        check(!dirty && current.Path != path && Source() == text && !(await vault.Call<Revision[]>("drafts")).Any(d => d.Path == path && d.Text == text),
+            "The text becomes a note of its own, and its draft leaves");
+        WriteNew(folder, "退避.md", "一");
+        WriteNew(folder, "退避.md", "二");
+        check(File.ReadAllText(Path.Combine(folder, "退避.md")) == "一" && File.ReadAllText(Path.Combine(folder, "退避 2.md")) == "二",
+            "Text saved to a folder replaces no file");
+    }
+
+    private async Task CheckVersions(Action<bool, string> check)
+    {
+        string old = "# 版\n\n" + string.Concat(Enumerable.Repeat("最初に書いた文章。", 12)), text = "# 版\n\n書き直した文章";
+        var note = await vault.Save(new("版.md", old, ""));
+        note = await vault.Save(note with { Text = text });
+        await Open(note.Path);
+        var browsing = Versions();
+        var dialog = await Opened("下書きと履歴");
+        var back = Inside(dialog).OfType<Button>().Single(button => button.Content as string == "この版に戻す");
+        await Until(() => Task.FromResult(back.IsEnabled), "The first version is compared");
+        CheckNames("下書きと履歴", dialog, check, "下書きと履歴", "表示内容", "この版に戻す", "別のノートに保存");
+        var lines = Inside(dialog).OfType<TextBlock>().Select(line => line.Text).ToArray();
+        check(lines.Contains("− 書き直した文章") && lines.Any(line => line.StartsWith("+ 最初に書いた文章。")),
+            "The differences to an earlier version have marks beside their colours");
+        ((IInvokeProvider)new ButtonAutomationPeer(back)).Invoke();
+        await browsing;
+        check(Source() == old && (await vault.Read(note.Path)).Text == old && Notice.Message == "以前の版に戻しました", "Return to an earlier version in place");
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(() => Task.FromResult(!navigating && Source() == text), "Undo takes the newer text back");
+
+        var item = await vault.Call<Proposal>("command", new() {
+            ["path"] = (await vault.Save(new("提案.md", "・ 観察\n終わり", ""))).Path, ["version"] = (await vault.Read("提案.md")).Version,
+            ["start"] = 0, ["end"] = TextMap.ByteAt("・ 観察", 4), ["command"] = "markdownList" });
+        var choosing = ChooseChanges([item], false, false);
+        var review = await Opened("変更を確認");
+        await Until(() => Task.FromResult(Inside(review).OfType<TextBlock>().Any(line => line.Text == "+ - 観察")), "A proposal shows its lines");
+        check(Inside(review).OfType<TextBlock>().Any(line => line.Text == "− ・ 観察") && Inside(review).OfType<TextBlock>().Any(line => line.Text == "   終わり"),
+            "A proposal is compared line by line");
+        review.Hide();
+        await choosing;
+        await vault.Run("reject", new() { ["id"] = item.Id });
+    }
+
+    private async Task CheckAttachments(string folder, Action<bool, string> check)
+    {
+        var note = await vault.Save(new("添付の確認.md", "絵：", ""));
+        await Open(note.Path);
+        Editor.TextDocument.Selection.SetRange(2, 2);
+        string outside = Directory.CreateDirectory(Path.Combine(folder, "別の場所")).FullName, place = Path.Combine(outside, "報告.pdf");
+        File.WriteAllText(place, "%PDF-1.7\n");
+        await AttachAll([new("報告.pdf", place)]);
+        File.WriteAllText(place, "%PDF-1.7\n%2\n");
+        await AttachAll([new("報告.pdf", place), new("外.md", Path.Combine(outside, "外.md"))]);
+        check(Snapshot() == "絵：![[添付/報告.pdf]]![[添付/報告 2.pdf]]" && File.ReadAllText(Path.Combine(vault.Root, "添付/報告.pdf")) == "%PDF-1.7\n",
+            "Another file of the same name gets a number");
+        check(Notice.IsOpen && Notice.Severity == InfoBarSeverity.Error && Notice.Message.StartsWith("外.md: "), "A file that cannot be attached is named with the reason");
+        while (Editor.TextDocument.CanUndo()) Editor.TextDocument.Undo();
+        await AttachAll([new("報告.pdf", Path.Combine(vault.Root, "添付", "報告.pdf")), new("版.md", Path.Combine(vault.Root, "版.md"))]);
+        check(Snapshot().Contains("![[添付/報告.pdf]]\n[[./版]]"), "A file of the vault is linked where it is");
+        await Save();
+
+        // The clipboard of a test belongs to whoever uses the computer, so the package is read directly.
+        byte[] pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+        using (var writer = new Windows.Storage.Streams.DataWriter(stream.GetOutputStreamAt(0)))
+        {
+            writer.WriteBytes(pixel);
+            await writer.StoreAsync();
+        }
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetBitmap(Windows.Storage.Streams.RandomAccessStreamReference.CreateFromStream(stream));
+        check(Brings(package.GetView()), "A picture of the clipboard is taken");
+        var picture = (await ReadIncoming(package.GetView())).Single();
+        await AttachAll([picture]);
+        check(picture.Name.StartsWith("画像 ") && Snapshot().Contains($"![[添付/{picture.Name}]]") &&
+            File.ReadAllBytes(Path.Combine(vault.Root, "添付", picture.Name)).AsSpan().StartsWith(new byte[] { 0x89, 0x50, 0x4E, 0x47 }),
+            "A pasted picture becomes a file and a link");
+        package.SetText("表");
+        check(!Brings(package.GetView()), "Text goes before a picture of the same text");
+        await Save();
+    }
+
+    private async Task CheckSorting(Action<bool, string> check)
+    {
+        foreach (int number in new[] { 10, 2, 1 })
+        {
+            await vault.Save(new($"並び/{number}.md", "並べる", ""));
+            File.SetLastWriteTimeUtc(Path.Combine(vault.Root, "並び", $"{number}.md"), new DateTime(2026, 1, number == 2 ? 20 : number, 0, 0, 0, DateTimeKind.Utc));
+        }
+        async Task Shows(FileOrder order, string expected)
+        {
+            SortBy(order);
+            await Refresh();
+            check(string.Join(" ", visibleRows.Where(row => row.Path.StartsWith("並び/")).Select(row => row.Title)) == expected && Sorting == order,
+                $"The list in the order {order}");
+        }
+        await Shows(FileOrder.Descending, "10 2 1");
+        await Shows(FileOrder.Modified, "2 10 1");
+        await Shows(FileOrder.Name, "1 2 10");
+        CollapseAll();
+        check(visibleRows.All(row => !row.Path.Contains('/')), "Collapse all shows the top of the vault");
+        ExpandAll();
+        check(visibleRows.Count(row => row.Path.StartsWith("並び/")) == 3 && FileMenu(null).Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "すべて展開"),
+            "Expand all opens every folder");
+    }
+
+    private async Task CheckLinks(Action<bool, string> check)
+    {
+        const string text = "🌸 [頁](https://example.com/a) と https://example.org/b\n- [ ] 切符\n\n| 表 |\n|--|\n| https://example.net/c |\n";
+        var note = await vault.Save(new("リンク.md", text, ""));
+        await Open(note.Path);
+        await Until(async () => { await Render(); return parsed != null && parsedAt == serial; }, "Parse the note with addresses");
+        check(parsed!.Web.Select(w => text[w.Start..w.End]).SequenceEqual(["[頁](https://example.com/a)", "https://example.org/b", "https://example.net/c"]) &&
+            text[parsed.Tables[0].Rows[1][0].Start..parsed.Tables[0].Rows[1][0].End].Trim() == "https://example.net/c",
+            "The addresses of a note follow the text, also behind an emoji and in a table");
+        await LinkAt(text.IndexOf('頁'))!();
+        check(launched == "https://example.com/a" && LinkAt(0) == null && LinkAt(text.IndexOf('切')) == null, "A web link opens in the browser");
+        Editor.TextDocument.Selection.SetRange(text.IndexOf("org", StringComparison.Ordinal), text.IndexOf("org", StringComparison.Ordinal));
+        check(ActivateLine() && launched == "https://example.org/b", "Ctrl+Enter opens an address without Markdown");
+        launched = null;
+        await OpenWeb("file:///C:/Windows");
+        check(launched == null, "No other kind of address leaves the note");
+
+        string mode = prefs.Mode;
+        SelectMode("read");
+        await Until(async () => { await Render(); return previewDone.Serial == serial; }, "Reading view of the tasks");
+        var links = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines)
+            .OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().ToArray();
+        var box = links.Select(l => l.Inlines[0]).OfType<Microsoft.UI.Xaml.Documents.Run>().Single(run => run.Text == TaskMark("[ ]").Text);
+        check(links.Length == 3, "The reading view has the web links and the box of the task");
+        TickPreview(box, text.IndexOf("[ ]", StringComparison.Ordinal));
+        check(Snapshot() == text.Replace("[ ]", "[x]") && dirty && box.Text == TaskMark("[x]").Text && previewState.Serial == serial,
+            "A task can be ticked in the reading view, and the page stays as it is");
+        await Save();
+        check((await vault.Read(note.Path)).Text == text.Replace("[ ]", "[x]"), "The tick is saved");
+        SelectMode(mode);
+    }
+
+    private void CheckFormatting(string text, Action<bool, string> check)
+    {
+        var doc = Editor.TextDocument;
+        int below = text.IndexOf('\n') + 1;
+        void Does(string action, int from, int to, string expected, string title)
+        {
+            doc.Selection.SetRange(from, to);
+            check(Format(action) && Snapshot() == expected, title);
+            doc.Undo();
+            check(Snapshot() == text, title + ", and one Undo takes it back");
+        }
+        Does("heading2", below, below, "- [x] 記録 🌸\n## 記録", "A heading");
+        Does("bullets", below + 1, below + 1, "- [x] 記録 🌸\n- 記録", "A bulleted list");
+        Does("text", 8, 8, "記録 🌸\n記録", "A task becomes a paragraph");
+        Does("quote", 0, text.Length, "> - [x] 記録 🌸\n> 記録", "Both lines of a selection become a quote");
+        Does("codeblock", below, text.Length, "- [x] 記録 🌸\n```\n記録\n```", "A code block");
+        Does("weblink", below, text.Length, "- [x] 記録 🌸\n[記録]()", "A web link around the selection");
+        Does("indent", 6, 6, "    - [x] 記録 🌸\n記録", "Tab indents an item");
+        doc.Selection.SetRange(below, below);
+        check(!Format("outdent") && Snapshot() == text, "Shift+Tab keeps its own meaning on a line without indentation");
+        doc.Selection.SetRange(text.Length, text.Length);
+        check(!ContinueList() && Snapshot() == text, "Enter on a line of prose is left to the text control");
+        double size = prefs.FontSize;
+        ResizeText(1);
+        check(Editor.FontSize == size + 1, "The text gets larger");
+        ResizeText(0);
+        check(Editor.FontSize == Preferences.DefaultFontSize, "The text gets its default size back");
+        var keys = shortcuts.Where(pair => pair.Value.Id is "Heading 1" or "Bulleted list" or "Web link").Select(pair => pair.Key.Display());
+        check(keys.Order().SequenceEqual(["Ctrl+Alt+1", "Ctrl+Shift+8", "Ctrl+Shift+K"]), "The formats have their shortcuts");
+        string[] formats = FormatMenu().Items.OfType<MenuFlyoutItem>().Select(entry => entry.Text).ToArray();
+        check(formats.Length == 16 && formats[0] == "太字" && formats.Contains("見出し 1"), "The menu of formats");
+        doc.Selection.SetRange(6, 8);
+    }
+
     private async Task CheckOrganization(Action<bool, string> check)
     {
+        var (left, right, narrow) = (prefs.Left, prefs.Right, showNarrowRail);
+        foreach (bool shown in new[] { true, false })
+        {
+            prefs.Left = shown;
+            ToggleFocus();
+            check(focused && Rail.Visibility == Visibility.Collapsed, "Focus mode hides the sidebar");
+            ToggleLeft();
+            check(!focused && Rail.Visibility == Visibility.Visible && prefs.Right == right, "The button of the sidebar shows it in focus mode");
+        }
+        (prefs.Left, showNarrowRail) = (left, narrow);
+        Layout();
+        State.Text = Tr("Cannot save");
+        check(StateIcon.Glyph == "\uE7BA" && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(SyncButton).EndsWith("保存できません"),
+            "The state has a sign and stands in the name of its button");
+        UpdateTitle();
         var original = session.Tabs.ToArray();
         MoveActiveTab(-1);
         check(session.Tabs.IndexOf(ActiveTab!) == original.Length - 2, "Move the active tab to the left");
@@ -476,6 +787,17 @@ public sealed partial class Workspace
         check(ActiveTab == original[0], "Numbered tab switch");
         await SelectTab(9);
         check(ActiveTab == original[^1], "The last tab has its own shortcut");
+        var entries = ((MenuFlyout)((StackPanel)Tabs.Children[0]).ContextFlyout).Items.OfType<MenuFlyoutItem>().Select(item => item.Text).ToArray();
+        check(entries[0] == "タブを閉じる" && entries[1] == "他のタブを閉じる" && entries.Contains("タブを固定") && entries.Contains("リンクをコピー"), "The menu of a tab");
+        TogglePin(original[0]);
+        var names = Hear(Tabs).Select(item => item.Name).ToArray();
+        check(names.Contains($"{NoteTitle(original[0])}、固定") && names.Contains($"{NoteTitle(original[^1])}、開いています") &&
+            names.Contains($"「{NoteTitle(original[0])}」を閉じる"), "The tabs tell which one is open and which one is pinned");
+        await CloseOthers(original[^1]);
+        check(session.Tabs.SequenceEqual([original[0], original[^1]]), "Closing the other tabs keeps the pinned one");
+        TogglePin(original[0]);
+        await ReopenTab();
+        check(session.Tabs.Count == 3, "A tab closed with the others comes back");
         var note = await vault.Save(new("旅行.md", "---\naliases: [家族のお出かけ]\n---\n[[文書]] 🌸 #旅/大阪\n- [ ] 切符を買う", ""));
         await Refresh();
         var opening = QuickOpen();
@@ -511,6 +833,9 @@ public sealed partial class Workspace
                 target = Inside(panel).OfType<Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "文書.md");
             return Task.FromResult(target != null);
         }, "Local graph shows the linked note");
+        check(Inside(graphWindow!.Content).OfType<Button>().Count(b => b.BorderThickness.Left == 2 &&
+            Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == Tr("{0}, open now", note.Path)) == 1,
+            "A ring and its name mark the open note in the graph");
         ((IInvokeProvider)new ButtonAutomationPeer(target!)).Invoke();
         await Until(() => Task.FromResult(!navigating && current?.Path == "文書.md"), "Open a linked note from the graph");
         graphWindow!.Close();

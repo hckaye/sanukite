@@ -415,6 +415,7 @@ public sealed partial class Workspace
             Insert("ローカル");
             try { await Save(); } catch (IOException) { }
             Check(dirty && (await vault.Call<Revision[]>("drafts")).Length > 0, "Conflicting save preserves draft");
+            await CheckUnsaved(folder, Check);
             code = 0;
         }
         catch (Exception ex) { output.Add(ex.ToString()); }

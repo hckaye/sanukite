@@ -23,7 +23,8 @@ public sealed partial class Workspace
     private long parsingAt;
     private int linkStart = -1;
     private int completionTicket;
-    private string[] candidates = [];
+    private Candidate[] candidates = [];
+    private (int Caret, long Serial) candidatesAt;
     private void ToggleReading()
     {
         if (sheetVisible) { Guard(ToggleSheet); return; }
@@ -326,7 +327,11 @@ public sealed partial class Workspace
         }
         Editor.SizeChanged += (_, _) => Invalidate(true);
         if (Scroller(Editor) is { } view)
-            view.ViewChanged += (_, args) => Invalidate(!args.IsIntermediate);
+            view.ViewChanged += (_, args) =>
+            {
+                Invalidate(!args.IsIntermediate);
+                PlaceCompletions();
+            };
         Editor.TextCompositionStarted += (_, _) => Invalidate(false);
         Editor.TextCompositionEnded += (_, _) => Invalidate(true);
         Editor.TextChanging += (_, args) =>
@@ -1035,7 +1040,46 @@ public sealed partial class Workspace
         ++completionTicket;
         linkStart = -1;
         candidates = [];
-        if (Completions != null) Completions.Visibility = Visibility.Collapsed;
+        if (CompletionBox != null) CompletionBox.IsOpen = false;
+    }
+    // Below the brackets, so that the list stays in place while the name is typed. Above the
+    // line when the pane has no room left under it.
+    private void PlaceCompletions()
+    {
+        if (CompletionBox is not { IsOpen: true } box || candidates.Length == 0) return;
+        const PointOptions anywhere = PointOptions.ClientCoordinates | PointOptions.AllowOffClient;
+        var doc = Editor.TextDocument;
+        doc.GetRange(linkStart, linkStart).GetRect(anywhere, out var name, out _);
+        doc.GetRange(candidatesAt.Caret, candidatesAt.Caret).GetRect(anywhere, out var caret, out _);
+        double height = Editor.ActualHeight, scroll = Scroller(Editor)?.VerticalOffset ?? 0;
+        double top = Editor.Padding.Top + caret.Y - scroll, bottom = top + caret.Height;
+        if (bottom < 0 || top > height) { CloseCompletions(); return; }
+        var list = (FrameworkElement)box.Child;
+        list.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+        // A name that wrapped continues at the start of the next line.
+        double left = Editor.Padding.Left + (Math.Abs(name.Y - caret.Y) < 1 ? name.X : caret.X);
+        left = Math.Max(0, Math.Min(left, Panes.ActualWidth - list.DesiredSize.Width));
+        double below = bottom + 4;
+        if (below + list.DesiredSize.Height > height && top - 4 - list.DesiredSize.Height >= 0)
+            below = top - 4 - list.DesiredSize.Height;
+        var place = Editor.TransformToVisual(Panes).TransformPoint(new(left, below));
+        box.HorizontalOffset = place.X;
+        box.VerticalOffset = place.Y;
+    }
+    private Grid CandidateRow(Candidate candidate)
+    {
+        var row = new Grid { ColumnSpacing = 14, Tag = candidate.Insert };
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.Children.Add(new TextBlock { Text = candidate.Label, FontSize = 13, MaxWidth = 260,
+            HorizontalAlignment = HorizontalAlignment.Left, TextTrimming = TextTrimming.CharacterEllipsis });
+        // The folder or the note tells candidates of the same name apart.
+        var place = new TextBlock { Text = candidate.Detail, FontSize = 12, MaxWidth = 150,
+            Foreground = Themed("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(place, 1);
+        row.Children.Add(place);
+        AutomationProperties.SetName(row, candidate.Insert);
+        return row;
     }
     // Start of the text typed after an open "[[", or -1 outside a link.
     private static int LinkQueryStart(string text, int caret)
@@ -1046,34 +1090,38 @@ public sealed partial class Workspace
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
     }
     // The core ranks notes, aliases and headings of any note identically on every OS.
-    private async Task<string[]> LinkCandidates(Vault owner, string text, int start, int caret)
+    private async Task<Candidate[]> LinkCandidates(Vault owner, string text, int start, int caret)
     {
-        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 16 };
+        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8 };
         if (current is { } note)
         {
             request["path"] = note.Path;
             // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
             if (text.Length <= 200_000) request["text"] = text;
         }
-        var found = await owner.Call<Candidate[]>("linkCandidates", request);
-        return found.Select(c => c.Insert).ToArray();
+        return await owner.Call<Candidate[]>("linkCandidates", request);
     }
     private async void UpdateCompletions(string text, int caret)
     {
         int start = composing || Editor.FocusState == FocusState.Unfocused ? -1 : LinkQueryStart(text, caret);
         if (start < 0) { CloseCompletions(); return; }
         int ticket = ++completionTicket;
+        long tick = serial;
         var owner = vault;
-        string[] found;
+        Candidate[] found;
         try { found = await LinkCandidates(owner, text, start, caret); }
         catch (Exception e) when (e is IOException or InvalidOperationException) { found = []; }
         if (ticket != completionTicket || owner != vault || composing || closed) return;
+        if (found.Length == 0) { CloseCompletions(); return; }
         linkStart = start;
+        candidatesAt = (caret, tick);
         candidates = found;
-        var list = Completions ?? (ListView)FindName(nameof(Completions));
-        list.ItemsSource = candidates;
-        list.Visibility = Visible(candidates.Length > 0);
-        if (candidates.Length > 0) list.SelectedIndex = 0;
+        var box = CompletionBox ?? (Microsoft.UI.Xaml.Controls.Primitives.Popup)FindName(nameof(CompletionBox));
+        Completions.Items.Clear();
+        foreach (var candidate in found) Completions.Items.Add(CandidateRow(candidate));
+        Completions.SelectedIndex = 0;
+        box.IsOpen = true;
+        PlaceCompletions();
     }
     private void Complete(string chosen)
     {
@@ -1085,11 +1133,7 @@ public sealed partial class Workspace
         Editor.TextDocument.Selection.SetRange(start, end);
         Insert(chosen + "]]");
     }
-    private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)e.ClickedItem);
-    private void CompletionKey(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key == VirtualKey.Escape) { CloseCompletions(); FocusEditor(); e.Handled = true; }
-    }
+    private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)((FrameworkElement)e.ClickedItem).Tag);
     private int CharacterAt(Windows.Foundation.Point point)
     {
         if (DrawnCharacterAt(point) is { } drawn) return Math.Min(drawn, Snapshot().Length);
@@ -1132,8 +1176,8 @@ public sealed partial class Workspace
                 Completions.ScrollIntoView(Completions.SelectedItem);
                 e.Handled = true;
             }
-            if (e.Key is VirtualKey.Tab or VirtualKey.Enter && Completions.SelectedItem is string selected)
-            { Complete(selected); e.Handled = true; }
+            if (e.Key is VirtualKey.Tab or VirtualKey.Enter && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected)
+            { Complete(selected.Insert); e.Handled = true; }
         }
         else if (EditKey(e.Key)) e.Handled = true;
         else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control) && parsedAt == serial && parsed != null)

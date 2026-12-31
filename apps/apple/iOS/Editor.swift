@@ -1,6 +1,27 @@
 import SwiftUI
 import UIKit
 
+/// A hardware keyboard moves through the open link candidates. An on-screen Return stays a line break.
+private final class NoteTextView: UITextView {
+    weak var desk: Desk?
+
+    override var keyCommands: [UIKeyCommand]? {
+        let own = super.keyCommands
+        guard let desk, markedTextRange == nil, desk.canChoose(at: selectedRange) else { return own }
+        let keys = [(UIKeyCommand.inputDownArrow, #selector(chooseNext)), (UIKeyCommand.inputUpArrow, #selector(choosePrevious)),
+                    ("\r", #selector(acceptChosen)), (UIKeyCommand.inputEscape, #selector(closeCandidates))]
+        return keys.map { input, action in
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        } + (own ?? [])
+    }
+    @objc private func chooseNext() { _ = desk?.stepMatching(1, at: selectedRange) }
+    @objc private func choosePrevious() { _ = desk?.stepMatching(-1, at: selectedRange) }
+    @objc private func acceptChosen() { _ = desk?.completeChosen(at: selectedRange) }
+    @objc private func closeCandidates() { desk?.dismissMatching() }
+}
+
 struct Editor: UIViewRepresentable {
     @ObservedObject var desk: Desk
     @EnvironmentObject private var preferences: EditorPreferences
@@ -8,7 +29,8 @@ struct Editor: UIViewRepresentable {
     var reading: EmbeddedReading? = nil
     func makeCoordinator() -> Coordinator { Coordinator(desk) }
     func makeUIView(context: Context) -> UITextView {
-        let editor = UITextView(usingTextLayoutManager: true)
+        let editor = NoteTextView(usingTextLayoutManager: true)
+        if reading == nil { editor.desk = desk }
         editor.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.cancelsTouchesInView = false
@@ -101,7 +123,10 @@ struct Editor: UIViewRepresentable {
             if desk.editor === self { desk.editorFocused = true }
         }
         func textViewDidEndEditing(_ editor: UITextView) {
-            if desk.editor === self { desk.editorFocused = false }
+            if desk.editor === self {
+                desk.editorFocused = false
+                desk.dismissMatching()
+            }
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let view else { return false }
@@ -131,11 +156,11 @@ struct Editor: UIViewRepresentable {
                 capture()
             }
         }
-        // Tab accepts the first link candidate. Any other input passes through.
+        // Tab accepts the chosen link candidate. Any other input passes through.
         func textView(_ editor: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard text == "\t", !applying, document == desk.document, desk.editor === self,
                   editor.markedTextRange == nil else { return true }
-            if desk.completeFirst(at: editor.selectedRange) { return false }
+            if desk.completeChosen(at: editor.selectedRange) { return false }
             if editor.selectedRange.length > 0 {
                 desk.editLines(.indent)
                 return false
@@ -150,10 +175,12 @@ struct Editor: UIViewRepresentable {
             guard !applying, document == desk.document, desk.editor === self else { return }
             desk.selection = reading?.sourceRange(editor.selectedRange) ?? editor.selectedRange
             if desk.composing && editor.markedTextRange == nil { textViewDidChange(editor) }
+            desk.caretMoved()
         }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard !applying, desk.editor === self else { return }
             desk.scroll = scrollView.contentOffset.y
+            desk.locateMatching()
             guard let view, view.textStorage.length > Markdown.windowThreshold, scrollTask == nil else { return }
             scrollTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(45))
@@ -164,6 +191,13 @@ struct Editor: UIViewRepresentable {
                 defer { self.applying = false }
                 self.decorate(force: false)
             }
+        }
+        func line(at offset: Int) -> CGRect? {
+            guard let view, offset <= view.textStorage.length,
+                  let position = view.position(from: view.beginningOfDocument, offset: offset) else { return nil }
+            let rect = view.caretRect(for: position)
+            guard !rect.isNull, !rect.isInfinite, rect.height > 0 else { return nil }
+            return rect.offsetBy(dx: -view.bounds.minX, dy: -view.bounds.minY)
         }
         func capture() {
             guard let view, !applying, document == desk.document, desk.editor === self else { return }

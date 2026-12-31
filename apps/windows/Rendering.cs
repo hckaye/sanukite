@@ -346,7 +346,7 @@ public sealed partial class Workspace
                 FontFamily = Editor.FontFamily, FontSize = Editor.FontSize,
                 VerticalAlignment = VerticalAlignment.Center, Foreground = Editor.Foreground
             };
-            var run = MarkdownRun(item.Kind, raw, accent, inline: true);
+            var run = MarkdownRun(item.Kind, raw, accent);
             label.Inlines.Add(run);
             label.HorizontalAlignment = heading ? HorizontalAlignment.Left : HorizontalAlignment.Center;
             double boxWidth = heading ? width - rect.X : rect.Width;
@@ -390,7 +390,7 @@ public sealed partial class Workspace
         kind == "task" && start >= 2 && text[start-1] == ' ' && "-*+".Contains(text[start-2])
             ? start - 2 : start;
 
-    private Run MarkdownRun(string kind, string raw, Brush accent, bool inline)
+    private Run MarkdownRun(string kind, string raw, Brush accent)
     {
         var run = new Run { Text = raw };
         switch (kind)
@@ -410,7 +410,7 @@ public sealed partial class Workspace
                 break;
             case "tag": run.Foreground = accent; break;
             case "quote": run.Text = raw.TrimStart('>'); run.Foreground = Themed("MutedBrush"); break;
-            case "link" when inline:
+            case "link":
                 run.Text = LinkLabel(raw);
                 run.Foreground = accent;
                 run.TextDecorations = Windows.UI.Text.TextDecorations.Underline;
@@ -419,13 +419,136 @@ public sealed partial class Workspace
                 if (kind.StartsWith("heading"))
                 {
                     run.Text = raw.TrimStart('#').Trim();
-                    run.FontSize = Editor.FontSize * (inline ? kind == "heading1" ? 1.13 : 1.04
-                        : kind switch { "heading1" => 1.7, "heading2" => 1.4, _ => 1.15 });
-                    run.FontWeight = inline ? FontWeights.Bold : FontWeights.SemiBold;
+                    run.FontSize = Editor.FontSize * (kind == "heading1" ? 1.13 : 1.04);
+                    run.FontWeight = FontWeights.Bold;
                 }
                 break;
         }
         return run;
+    }
+
+    // How a piece of text looks when every span around it is taken together.
+    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small)
+    {
+        public static Look Of(List<Span> open)
+        {
+            var look = new Look();
+            bool block = false;
+            foreach (var span in open)
+                look = span.Kind switch
+                {
+                    "strong" => look with { Bold = true },
+                    "italic" => look with { Italic = true },
+                    "strike" => look with { Strike = true },
+                    "code" => look with { Code = true },
+                    "quote" => look with { Muted = true },
+                    "footnote" => look with { Small = true, Accent = true },
+                    _ when span.Kind.StartsWith("heading") => look with { Heading = span.Kind[^1] - '0' },
+                    _ => look
+                };
+            foreach (var span in open) block |= span.Kind == "block";
+            return look with { Accent = look.Accent || look.Code && !block };
+        }
+    }
+    private Run Styled(string text, Look look)
+    {
+        var run = new Run { Text = text };
+        if (look.Heading > 0)
+        {
+            run.FontSize = Editor.FontSize * look.Heading switch { 1 => 1.7, 2 => 1.4, _ => 1.15 };
+            run.FontWeight = FontWeights.SemiBold;
+        }
+        if (look.Small) run.FontSize = Editor.FontSize * 0.75;
+        if (look.Bold) run.FontWeight = FontWeights.Bold;
+        if (look.Italic) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
+        if (look.Strike) run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
+        if (look.Code) run.FontFamily = new FontFamily(prefs.CodeFont);
+        if (look.Accent) run.Foreground = Themed("JadeBrush");
+        else if (look.Muted) run.Foreground = Themed("MutedBrush");
+        return run;
+    }
+
+    // A list item, a quote and a code block stand to the right of the text around them.
+    private static double LineMargin(List<Span> open)
+    {
+        double depth = 0, quotes = 0, extra = 0;
+        foreach (var span in open)
+        {
+            if (span.Kind.StartsWith("item")) depth = Math.Max(depth, span.Kind[^1] - '0');
+            else if (span.Kind == "quote") ++quotes;
+            else if (span.Kind == "continued") extra = 14;
+            else if (span.Kind == "block") extra = 10;
+        }
+        return depth * 20 + quotes * 16 + extra;
+    }
+
+    private readonly List<FrameworkElement> previewRules = [];
+    private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted)> previewTables = [];
+    private bool previewSized;
+    private double PreviewWidth => Preview.ActualWidth > 0 ? Math.Max(80, Preview.ActualWidth - 8) : 480;
+    private void FitPreview()
+    {
+        double width = PreviewWidth;
+        foreach (var rule in previewRules) rule.Width = width;
+        foreach (var (area, grid, wanted) in previewTables)
+        {
+            // The widest columns of a table that does not fit wrap first.
+            double limit = wanted.Max();
+            while (limit > 84 && wanted.Sum(w => Math.Min(w, limit)) > width) limit -= 4;
+            for (int i = 0; i < wanted.Length; ++i)
+                grid.ColumnDefinitions[i].Width = new(Math.Min(wanted[i], limit));
+            area.MaxWidth = width;
+        }
+    }
+
+    private FrameworkElement TableView(Table table)
+    {
+        var grid = new Grid { BorderBrush = Themed("RuleBrush"), BorderThickness = new(1, 1, 0, 0) };
+        var wanted = new double[Math.Max(1, table.Align.Length)];
+        for (int i = 0; i < wanted.Length; ++i) grid.ColumnDefinitions.Add(new());
+        for (int y = 0; y < table.Rows.Length; ++y)
+        {
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            for (int x = 0; x < Math.Min(wanted.Length, table.Rows[y].Length); ++x)
+            {
+                var cell = table.Rows[y][x];
+                var label = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                    FontFamily = Editor.FontFamily, FontSize = Editor.FontSize,
+                    FontWeight = y == 0 ? FontWeights.SemiBold : FontWeights.Normal,
+                    TextAlignment = table.Align[x] switch
+                    {
+                        "center" => TextAlignment.Center, "right" => TextAlignment.Right, _ => TextAlignment.Left
+                    }
+                };
+                if (cell.Target is { } target)
+                {
+                    var link = new Hyperlink { Foreground = Themed("JadeBrush") };
+                    link.Inlines.Add(new Run { Text = cell.Text.Trim() });
+                    link.Click += (_, _) => Guard(() => Follow(target));
+                    label.Inlines.Add(link);
+                }
+                else label.Text = cell.Text.Trim();
+                var box = new Border
+                {
+                    Child = label, Padding = new(10, 5, 10, 5),
+                    BorderBrush = Themed("RuleBrush"), BorderThickness = new(0, 0, 1, 1)
+                };
+                box.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+                wanted[x] = Math.Max(wanted[x], Math.Ceiling(box.DesiredSize.Width) + 1);
+                Grid.SetRow(box, y);
+                Grid.SetColumn(box, x);
+                grid.Children.Add(box);
+            }
+        }
+        var area = new ScrollViewer
+        {
+            Content = grid, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        previewTables.Add((area, grid, wanted));
+        return area;
     }
 
     private (long Serial, ElementTheme Theme, double Size) previewState;
@@ -434,26 +557,107 @@ public sealed partial class Workspace
         var state = (serial, Shell.ActualTheme, Editor.FontSize);
         if (previewState == state) return;
         previewState = state;
+        if (!previewSized)
+        {
+            previewSized = true;
+            Preview.SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) FitPreview(); };
+        }
         Preview.Blocks.Clear();
+        previewRules.Clear();
+        previewTables.Clear();
         Preview.FontSize = Editor.FontSize;
         Preview.FontFamily = Editor.FontFamily;
         Preview.MaxWidth = Editor.MaxWidth;
-        var rich = new Paragraph { LineHeight = Editor.FontSize * 1.7 };
         var accent = Themed("JadeBrush");
-        int offset = 0;
         var images = new List<(string path, InlineUIContainer slot)>();
         var embeds = new List<(string target, Run body)>();
         var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
-        foreach (var span in doc.Spans.Take(2500))
+        var rich = new Paragraph();
+        double margin = -1;
+        void Begin(double left)
         {
-            int start = span.Start, end = span.End;
-            if (start < offset || end <= start) continue;
-            int until = MarkerStart(text, span.Kind, start);
-            if (until > offset) rich.Inlines.Add(new Run { Text = text[offset..until] });
-            var raw = text[start..end];
-            if (span.Kind == "link" && links.TryGetValue(span.Start, out var target))
+            margin = left;
+            rich = new Paragraph { LineHeight = Editor.FontSize * 1.7, Margin = new(left, 0, 0, 0) };
+            Preview.Blocks.Add(rich);
+        }
+        // Neighbouring pieces with the same look become one run.
+        var waiting = new System.Text.StringBuilder();
+        Look style = default;
+        void Flush()
+        {
+            if (waiting.Length > 0) rich.Inlines.Add(Styled(waiting.ToString(), style));
+            waiting.Clear();
+        }
+        void Write(ReadOnlySpan<char> value, Look look)
+        {
+            if (look != style) Flush();
+            style = look;
+            waiting.Append(value);
+        }
+        void Place(Inline item) { Flush(); rich.Inlines.Add(item); }
+        var layout = doc.Layout;
+        var open = new List<Span>();
+        int at = 0, next = 0, hidden = 0, table = 0, pieces = 0, cells = 0;
+        string Shown(int from, int to)
+        {
+            var result = new System.Text.StringBuilder();
+            foreach (var part in doc.Hidden.AsSpan(hidden))
             {
-                if (raw.StartsWith('!'))
+                if (part.End <= from) continue;
+                if (part.Start >= to) break;
+                if (part.Start > from) result.Append(text, from, part.Start - from);
+                from = part.End;
+            }
+            if (from < to) result.Append(text, from, to - from);
+            return result.ToString();
+        }
+
+        bool fresh = true;
+        while (at < text.Length && pieces++ < 20_000)
+        {
+            while (next < layout.Length && layout[next].Start <= at) open.Add(layout[next++]);
+            open.RemoveAll(s => s.End <= at);
+            while (hidden < doc.Hidden.Length && doc.Hidden[hidden].End <= at) ++hidden;
+            while (table < doc.Tables.Length && doc.Tables[table].End <= at) ++table;
+            if (fresh)
+            {
+                double left = LineMargin(open);
+                if (left != margin) { Flush(); Begin(left); }
+                else waiting.Append('\n');
+                fresh = false;
+            }
+            if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
+                (cells += found.Rows.Length * found.Align.Length) <= 3000)
+            {
+                Place(new InlineUIContainer { Child = TableView(found) });
+                at = found.End;
+                continue;
+            }
+            var look = Look.Of(open);
+            int position = at;
+            var atom = open.FirstOrDefault(s => s.Start == position && s.Kind is "link" or "tag" or "task" or "bullet" or "rule");
+            if (atom != null && atom.Start == at)
+            {
+                at = atom.End;
+                var raw = text[atom.Start..atom.End];
+                if (atom.Kind == "bullet") Write("•", look);
+                else if (atom.Kind == "task") Place(MarkdownRun("task", raw, accent));
+                else if (atom.Kind == "rule")
+                {
+                    var rule = new Border { Height = 1, Background = Themed("RuleBrush"), Margin = new(0, 8, 0, 8) };
+                    previewRules.Add(rule);
+                    Place(new InlineUIContainer { Child = rule });
+                }
+                else if (atom.Kind == "tag")
+                {
+                    var tag = new Hyperlink { Foreground = accent };
+                    tag.Inlines.Add(new Run { Text = raw });
+                    tag.Click += (_, _) => Find("tag:" + raw);
+                    Place(tag);
+                }
+                else if (!links.TryGetValue(atom.Start, out var target)) Write(raw.StartsWith('!') ? raw : Shown(atom.Start, atom.End), look);
+                else if (!raw.StartsWith('!')) Place(LinkTo(Shown(atom.Start, atom.End), () => Follow(target), look));
+                else
                 {
                     // Never construct a URI from Markdown. Only the Vault bridge may read bytes.
                     string kind = TargetType(target);
@@ -461,52 +665,51 @@ public sealed partial class Workspace
                     {
                         var slot = new InlineUIContainer { Child = Label(raw) };
                         images.Add((target, slot));
-                        rich.Inlines.Add(slot);
+                        Place(slot);
                     }
                     else if (kind is not ("" or "md"))
                     {
                         // PDF, audio, video and images beyond the inline budget open in the OS viewer.
-                        var attachment = new Hyperlink { Foreground = accent };
-                        attachment.Inlines.Add(new Run { Text = "📎 " + TargetName(target) });
-                        attachment.Click += (_, _) => Guard(() => IsSource(TargetName(target)) ? Follow(target) : OpenAttachment(target));
-                        rich.Inlines.Add(attachment);
+                        Place(LinkTo("📎 " + TargetName(target),
+                            () => IsSource(TargetName(target)) ? Follow(target) : OpenAttachment(target), look));
                     }
                     else
                     {
-                        var link = new Hyperlink { Foreground = accent };
-                        link.Inlines.Add(new Run { Text = LinkLabel(raw) });
-                        link.Click += (_, _) => Guard(() => Follow(target));
-                        rich.Inlines.Add(link);
+                        Place(LinkTo(LinkLabel(raw), () => Follow(target), look));
                         if (embeds.Count < 8)
                         {
                             var body = new Run { Foreground = Themed("MutedBrush") };
                             embeds.Add((target, body));
-                            rich.Inlines.Add(body);
+                            Place(body);
                         }
                     }
                 }
-                else
-                {
-                    var hyperlink = new Hyperlink { Foreground = accent };
-                    hyperlink.Inlines.Add(new Run { Text = LinkLabel(raw) });
-                    hyperlink.Click += (_, _) => Guard(() => Follow(target));
-                    rich.Inlines.Add(hyperlink);
-                }
+                continue;
             }
-            else if (span.Kind == "tag")
+            int soon = next < layout.Length ? layout[next].Start : text.Length;
+            if (hidden < doc.Hidden.Length && doc.Hidden[hidden].Start <= at)
             {
-                var tag = new Hyperlink { Foreground = accent };
-                tag.Inlines.Add(new Run { Text = raw });
-                tag.Click += (_, _) => Find("tag:" + raw);
-                rich.Inlines.Add(tag);
+                // Two delimiters can touch, with a link between their halves.
+                at = Math.Min(doc.Hidden[hidden].End, soon);
+                continue;
             }
-            else rich.Inlines.Add(MarkdownRun(span.Kind, raw, accent, inline: false));
-            offset = end;
+            if (text[at] == '\n') { ++at; fresh = true; continue; }
+            int end = text.IndexOf('\n', at);
+            if (end < 0) end = text.Length;
+            end = Math.Min(end, soon);
+            foreach (var span in open) end = Math.Min(end, span.End);
+            if (hidden < doc.Hidden.Length) end = Math.Min(end, doc.Hidden[hidden].Start);
+            if (table < doc.Tables.Length && doc.Tables[table].Start > at) end = Math.Min(end, doc.Tables[table].Start);
+            Write(text.AsSpan(at, end - at), look);
+            at = end;
         }
-        if (offset < text.Length) rich.Inlines.Add(new Run { Text = text[offset..] });
-        Preview.Blocks.Add(rich);
+        if (margin < 0) Begin(0);
+        if (at < text.Length) { Flush(); style = default; Write(text.AsSpan(at), default); }
+        Flush();
+        FitPreview();
+        var first = Preview.Blocks[0];
         // Decode sequentially and stop when the rendered document is no longer visible.
-        bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != rich;
+        bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != first;
         if (embeds.Count > 0 && current != null)
         {
             var targets = new JsonArray(embeds.Select(e => (JsonNode?)e.target).ToArray());
@@ -563,6 +766,14 @@ public sealed partial class Workspace
                 slot.Child = link;
             }
         }
+    }
+
+    private Hyperlink LinkTo(string label, Func<Task> open, Look look)
+    {
+        var link = new Hyperlink { Foreground = Themed("JadeBrush") };
+        link.Inlines.Add(Styled(label, look with { Accent = true }));
+        link.Click += (_, _) => Guard(open);
+        return link;
     }
 
     // Formats handed to a Windows decoder for inline display. HEIC, AVIF and WebP need

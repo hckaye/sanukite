@@ -270,6 +270,16 @@ public sealed partial class Workspace
                 slots[2].Child is Microsoft.UI.Xaml.Controls.TextBlock &&
                 inlines.OfType<Microsoft.UI.Xaml.Documents.Hyperlink>().Count() == 1,
                 "GIF and SVG render inline, PDF becomes an attachment link, a missing image keeps its Markdown");
+            const string page = "# 表\n\n- **一**\n  - 二\n\n| 名前 | 数 |\n|:--|--:|\n| [[次回]] | 2 |\n\n---\n\n本文[^1]\n\n[^1]: 脚注";
+            previewState = default;
+            await DrawPreview(page, await vault.Parse(page, current!.Path));
+            var shown = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>().SelectMany(p => p.Inlines).ToArray();
+            string words = string.Concat(shown.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text));
+            slots = shown.OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>().ToArray();
+            Check(slots.Length == 2 &&
+                slots[0].Child is Microsoft.UI.Xaml.Controls.ScrollViewer { Content: Microsoft.UI.Xaml.Controls.Grid { Children.Count: 4 } } &&
+                words.Contains("• 一") && words.Contains("• 二") && !words.Contains("**") && !words.Contains('|') && !words.Contains("[^"),
+                "The reading view shows a table, a list, a rule and a footnote without their Markdown");
             var report = await LocateAttachment("報告.pdf#page=2");
             Check(report.Path == "資料/報告.pdf" && report.Type == "pdf" && report.Size == 9 &&
                 File.ReadAllBytes(report.File).AsSpan().SequenceEqual("%PDF-1.7\n"u8),

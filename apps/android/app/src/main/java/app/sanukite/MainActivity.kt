@@ -243,6 +243,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val sidebarList = rememberLazyListState()
     val prefs = d.preferences
     val embeds = readingEmbeds(d)
+    val pictures = readingPictures(d)
     var renaming by remember(d.note.path, d.vaultName) { mutableStateOf(false) }
     fun checked(run: () -> Unit) {
         editor.snapshot()
@@ -316,7 +317,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     if (d.findOpen) FindBar(d, editor)
                     AndroidView(factory = { editor }, modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally)
                         .then(if (prefs.limitWidth) Modifier.widthIn(max = 720.dp) else Modifier).fillMaxWidth()) {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds)
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, embeds, pictures)
                     }
                 }
                 if (outline) {

@@ -2,7 +2,7 @@ use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde::Serialize;
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Serialize, Default)]
@@ -10,6 +10,27 @@ pub struct Document {
     pub spans: Vec<Span>,
     pub headings: Vec<Heading>,
     pub links: Vec<Link>,
+    /// Delimiters and indentation that a reading view leaves out, in document order.
+    pub hidden: Vec<Range<usize>>,
+    pub tables: Vec<Table>,
+}
+#[derive(Serialize)]
+pub struct Table {
+    pub start: usize,
+    pub end: usize,
+    /// One entry for each column: `left`, `center` or `right`.
+    pub align: Vec<&'static str>,
+    /// The first row is the heading.
+    pub rows: Vec<Vec<Cell>>,
+}
+#[derive(Serialize)]
+pub struct Cell {
+    /// The content without Markdown delimiters.
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+    /// Destination of the first link in the cell.
+    pub target: Option<String>,
 }
 #[derive(Serialize)]
 pub struct Span {
@@ -29,7 +50,7 @@ pub struct Link {
     pub start: usize,
     pub end: usize,
     #[serde(skip)]
-    pub destination: Option<std::ops::Range<usize>>,
+    pub destination: Option<Range<usize>>,
     #[serde(skip)]
     pub wiki: bool,
 }
@@ -42,6 +63,7 @@ pub fn target_key(value: &str) -> String {
     s.strip_suffix(".md").unwrap_or(&s).to_owned()
 }
 
+mod layout;
 pub mod metadata;
 mod references;
 pub(crate) use references::{excerpt, mention};
@@ -110,6 +132,7 @@ fn parser(text: &str) -> Parser<'_> {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_WIKILINKS;
     Parser::new_ext(text, opts)
@@ -147,10 +170,23 @@ pub(crate) fn tag_prefix(value: &str) -> Option<&str> {
         .then_some(tag)
 }
 
+/// Styles, headings and links.
 pub fn parse_at(text: &str, origin: Option<&str>) -> Document {
+    parse(text, origin, None)
+}
+
+/// The same, with the tables and the source that a reading view leaves out.
+pub fn layout_at(text: &str, origin: Option<&str>) -> Document {
+    parse(text, origin, Some(layout::Layout::new(text)))
+}
+
+fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>>) -> Document {
     let mut doc = Document::default();
     let mut literal = false;
     for (event, range) in parser(text).into_offset_iter() {
+        if let Some(layout) = &mut layout {
+            layout.event(&event, &range);
+        }
         let start = range.start;
         let end = range.end;
         let raw = &text[range];
@@ -262,6 +298,9 @@ pub fn parse_at(text: &str, origin: Option<&str>) -> Document {
             start,
             end,
         });
+    }
+    if let Some(layout) = layout {
+        layout.finish(&mut doc);
     }
     doc
 }

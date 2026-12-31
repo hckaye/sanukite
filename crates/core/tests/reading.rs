@@ -1,0 +1,165 @@
+use serde_json::{Value, json};
+
+fn parse(text: &str) -> Value {
+    sanukite::execute(&json!({"op":"parse","text":text})).unwrap()
+}
+
+/// The source without everything that a reading view leaves out.
+fn read(text: &str) -> String {
+    let doc = parse(text);
+    let mut out = String::new();
+    let mut at = 0;
+    for part in doc["hidden"].as_array().unwrap() {
+        let start = part["start"].as_u64().unwrap() as usize;
+        assert!(start >= at, "{part} overlaps in {text:?}");
+        out.push_str(&text[at..start]);
+        at = part["end"].as_u64().unwrap() as usize;
+    }
+    out + &text[at..]
+}
+
+fn spans<'a>(text: &'a str, wanted: &str) -> Vec<&'a str> {
+    parse(text)["spans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == wanted)
+        .map(|s| &text[s["start"].as_u64().unwrap() as usize..s["end"].as_u64().unwrap() as usize])
+        .collect()
+}
+
+#[test]
+fn delimiters_are_left_out() {
+    assert_eq!(read("# 見出し\n"), "見出し\n");
+    assert_eq!(read("## 閉じる ##\n"), "閉じる\n");
+    assert_eq!(read("題名\n===\n本文\n"), "題名\n\n本文\n");
+    assert_eq!(read("**太字**と*斜体*と~~消す~~\n"), "太字と斜体と消す\n");
+    assert_eq!(read("***両方***と**中に*斜体*も**\n"), "両方と中に斜体も\n");
+    assert_eq!(read("`a`と`` b`c ``\n"), "aと b`c \n");
+    assert_eq!(
+        read("[[会議]]と[[会議#議題|見る]]と[表](a%20b.md \"題\")\n"),
+        "会議と見ると表\n"
+    );
+    assert_eq!(read("[**太い**表](a.md)\n"), "太い表\n");
+    // A picture or an embedded note takes the place of its source in each client.
+    assert_eq!(read("![[会議]] ![絵](a.png)\n"), "![[会議]] ![絵](a.png)\n");
+    // What looks like a delimiter stays in code and in plain text.
+    assert_eq!(
+        read("```rust\nlet a = \"**b**\";\n```\n"),
+        "\nlet a = \"**b**\";\n\n"
+    );
+    assert_eq!(
+        read("2 * 3 * 4 と #1 と a_b_c\n"),
+        "2 * 3 * 4 と #1 と a_b_c\n"
+    );
+    assert_eq!(read("~~~\n閉じない\n"), "\n閉じない\n");
+    assert_eq!(read("```\n```\n"), "\n\n");
+    assert_eq!(read("---\ntags: [a]\n---\n本文\n"), "\ntags: [a]\n\n本文\n");
+}
+
+#[test]
+fn lists_have_markers_and_depth() {
+    let text = "- 一\n  続き\n  - 二\n    1. 三\n- [ ] 作業\n  - [x] 済み\n";
+    assert_eq!(read(text), "- 一\n続き\n- 二\n1. 三\n[ ] 作業\n[x] 済み\n");
+    assert_eq!(spans(text, "bullet"), ["-", "-"]);
+    assert_eq!(spans(text, "number"), ["1."]);
+    assert_eq!(spans(text, "task"), ["[ ]", "[x]"]);
+    // The spaces in front of a nested item belong to it, so that a line has one depth.
+    assert_eq!(spans(text, "item3"), ["    1. 三"]);
+    assert_eq!(spans(text, "continued"), ["  続き"]);
+    assert_eq!(spans(text, "item1").len(), 2);
+    // Eight levels are drawn like six.
+    let deep: String = (0..8)
+        .map(|n| format!("{}- {n}\n", "  ".repeat(n)))
+        .collect();
+    assert_eq!(spans(&deep, "item6").len(), 3);
+    assert_eq!(spans("- \n- a\n", "bullet"), ["-", "-"]);
+    assert_eq!(spans("10) a\n", "number"), ["10)"]);
+}
+
+#[test]
+fn quotes_lose_their_marks_on_every_line() {
+    assert_eq!(
+        read("> 一\n> > 二\n>\n>三\nまだ引用\n\n外\n"),
+        "一\n二\n\n三\nまだ引用\n\n外\n"
+    );
+    assert_eq!(read("> - 一\n>   続き\n"), "- 一\n続き\n");
+    assert_eq!(read("- 一\n\n  > 引用\n"), "- 一\n\n引用\n");
+    assert_eq!(read("> ```\n>   a > b\n> ```\n"), "\n  a > b\n\n");
+}
+
+#[test]
+fn rules_are_not_headings_or_properties() {
+    let text = "一\n\n---\n\n***\n二\n---\n";
+    assert_eq!(spans(text, "rule"), ["---", "***"]);
+    assert_eq!(spans(text, "heading2"), ["二\n---"]);
+}
+
+#[test]
+fn tables_have_cells_without_delimiters() {
+    let text = "前\n\n| 名前 | **数** | |\n|:--|--:|:-:|\n| [[会議\\|見る]] | `1` ~~2~~ |\n| a \\| b | [表](b.md) | 後 |\n\n後\n";
+    let doc = parse(text);
+    let table = &doc["tables"][0];
+    assert_eq!(table["align"], json!(["left", "right", "center"]));
+    let rows: Vec<Vec<&str>> = table["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            r.as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["text"].as_str().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(rows[0], ["名前", "数", ""]);
+    assert_eq!(rows[1][1], "1 2");
+    assert_eq!(rows[2], ["a | b", "表", "後"]);
+    assert!(rows.iter().all(|r| r.len() == 3));
+    assert_eq!(table["rows"][2][1]["target"], "b.md");
+    assert_eq!(table["rows"][2][0]["target"], Value::Null);
+    let (start, end) = (
+        table["start"].as_u64().unwrap() as usize,
+        table["end"].as_u64().unwrap() as usize,
+    );
+    assert!(text[start..end].starts_with("| 名前") && text[start..end].ends_with("| 後 |"));
+}
+
+#[test]
+fn a_footnote_is_not_a_link_to_a_note() {
+    let text = "本文[^1]と[^無い]\n\n[^1]: 脚注\n";
+    let doc = parse(text);
+    assert_eq!(doc["links"], json!([]));
+    assert_eq!(spans(text, "footnote"), ["[^1]", "[^1]:"]);
+    assert_eq!(read(text), "本文1と[^無い]\n\n1 脚注\n");
+}
+
+#[test]
+fn any_mixture_of_syntax_stays_inside_the_source() {
+    let pieces = [
+        "- ", "1. ", "> ", "  ", "\t", "\n", "\n\n", "#", " ", "**", "*", "~~", "`", "```", "|",
+        "---", "|--|", "[[", "]]", "[^1]", "[^1]:", "[", "](a.md)", "![", "日本", "é", "🗻", "[ ]",
+        "[x] ", "a", "\\", "<b>", "&amp;", "=",
+    ];
+    let mut seed = 7u64;
+    for _ in 0..30_000 {
+        let mut text = String::new();
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let mut bits = seed;
+        for _ in 0..12 {
+            text.push_str(pieces[(bits % pieces.len() as u64) as usize]);
+            bits /= pieces.len() as u64;
+            bits ^= seed.rotate_left(31) >> 20;
+        }
+        read(&text);
+        for table in parse(&text)["tables"].as_array().unwrap() {
+            let columns = table["align"].as_array().unwrap().len();
+            for row in table["rows"].as_array().unwrap() {
+                assert_eq!(row.as_array().unwrap().len(), columns, "{text:?}");
+            }
+        }
+    }
+}

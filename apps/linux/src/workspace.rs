@@ -442,6 +442,11 @@ pub(crate) fn start(app: &gtk::Application) {
     reader.buffer().set_enable_undo(false);
     let source_pane = scroll(&edit);
     let read_pane = scroll(&reader);
+    // The reader sizes its tables to the pane. They must not keep the pane from getting narrower.
+    read_pane.set_hscrollbar_policy(gtk::PolicyType::External);
+    for pane in [&source_pane, &read_pane] {
+        pane.set_size_request(120, -1);
+    }
     read_pane.set_visible(false);
     let document = gtk::Paned::builder()
         .orientation(Horizontal)

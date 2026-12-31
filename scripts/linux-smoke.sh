@@ -873,6 +873,7 @@ echo 'Finding an unlinked alias, then reading embeds without changing Markdown'
 printf '%s\n' '---' 'aliases: [Dispatch]' '---' '# Agenda' 'Minutes body' > editor/minutes.md
 printf 'Start Dispatch end\n' > editor/context.md
 printf '![[minutes]]\n![[minutes#Agenda]]\n![[missing]]\n' > editor/view.md
+printf '\n- **one**\n  1. two\n- [ ] three\n\n| name | note |\n|:--|--:|\n| a | [[minutes]] |\n\n---\n\nend[^1]\n\n[^1]: note\n' >> editor/view.md
 cp editor/view.md before-view.md
 xdotool key F5
 sleep 2

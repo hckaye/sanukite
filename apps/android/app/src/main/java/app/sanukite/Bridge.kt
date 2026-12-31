@@ -71,8 +71,10 @@ data class Span(val kind: String, override val start: Int, override val end: Int
 data class NoteLink(val target: String, override val start: Int, override val end: Int) : MarkRange
 internal data class NoteEmbed(val link: NoteLink, val path: String, val text: String, val truncated: Boolean)
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
-                     val targets: List<NoteLink> = emptyList()) {
+                     val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
+                     val tables: List<NoteTable> = emptyList()) {
     val styles = MarkIndex(spans)
+    val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
     fun taskAt(text: CharSequence, offset: Int): Pair<Int, String>? {
         val task = styles.at(offset) { it.kind == "task" } ?: return null
@@ -225,7 +227,20 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val headings = parsed.getJSONArray("headings").objects().map {
             it.getString("title") to offsets[it.getInt("start")]
         }
-        return Structure(spans, links.map { it.target }.distinct(), headings, links)
+        val hidden = parsed.getJSONArray("hidden").objects().map {
+            Span("hidden", offsets[it.getInt("start")], offsets[it.getInt("end")])
+        }
+        val tables = parsed.getJSONArray("tables").objects().map { table ->
+            val rows = table.getJSONArray("rows")
+            NoteTable(offsets[table.getInt("start")], offsets[table.getInt("end")], table.getJSONArray("align").strings(),
+                List(rows.length()) { row ->
+                    rows.getJSONArray(row).objects().map {
+                        TableCell(it.getString("text"), if (it.isNull("target")) null else it.getString("target"))
+                    }
+                })
+        }
+        return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
+            readingMarks(text, spans, hidden, links, tables), tables)
     }
 }
 

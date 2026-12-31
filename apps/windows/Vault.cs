@@ -34,13 +34,22 @@ internal record NoteEmbed(string Target, string Path, string Text, bool Truncate
 internal record Span(string Kind, int Start, int End);
 internal record Heading(string Title, int Level, int Start);
 internal record Link(string Target, int Start, int End);
-internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links)
+internal record Part(int Start, int End);
+internal record Cell(string Text, string? Target);
+internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables)
 {
+    // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Span[] Layout { get; init; } = [];
+    private static bool Inline(Span span) => span.Kind is not
+        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") && !span.Kind.StartsWith("item");
+
     // One stable conversion per parse, before the result reaches the dispatcher.
     // A heading, its emphasis and its links can overlap and share byte boundaries.
     internal Parsed ForEditor(string text)
     {
-        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0) return this;
+        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0 && Tables.Length == 0) return this;
         var map = new TextMap(text);
         var ordered = Spans.OrderBy(s => s.Start).ToArray();
         for (int i = 0; i < ordered.Length; ++i)
@@ -55,7 +64,11 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links)
             var link = Links[i];
             Links[i] = link with { Start = map.CharAt(link.Start), End = map.CharAt(link.End) };
         }
-        return this with { Spans = ordered };
+        for (int i = 0; i < Hidden.Length; ++i)
+            Hidden[i] = new(map.CharAt(Hidden[i].Start), map.CharAt(Hidden[i].End));
+        for (int i = 0; i < Tables.Length; ++i)
+            Tables[i] = Tables[i] with { Start = map.CharAt(Tables[i].Start), End = map.CharAt(Tables[i].End) };
+        return this with { Spans = ordered.Where(Inline).ToArray(), Layout = ordered };
     }
 
     // Inline formatting needs only spans contained by the viewport.

@@ -53,6 +53,7 @@ struct Editor: NSViewRepresentable {
         NotificationCenter.default.addObserver(context.coordinator, selector: #selector(Coordinator.scrolled(_:)),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         context.coordinator.view = editor
+        (editor.textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate = context.coordinator.glyphs
         if !preview {
             desk.editor?.capture()
             if reading != nil { desk.reader = context.coordinator }
@@ -139,6 +140,7 @@ struct Editor: NSViewRepresentable {
         var covered = false
         var applying = false
         let buffer = EditorBuffer()
+        let glyphs = GlyphParagraphs()
         var painted = Markdown.PaintWindow()
         var scrollTask: Task<Void, Never>?
         init(_ desk: Desk, preview: Bool) { self.desk = desk; self.preview = preview }
@@ -269,7 +271,8 @@ struct Editor: NSViewRepresentable {
             guard let window = target else { return }
             let markdown = mode != .source && desk.annotationsReady ? (reading?.markdown ?? desk.structure) : nil
             view.typingAttributes = typography.apply(to: storage, in: window, markdown: markdown,
-                                                     reading: mode == .read, embeds: reading?.blocks ?? [])
+                                                     reading: mode == .read, embeds: reading?.blocks ?? [],
+                                                     width: view.textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ?? 0)
         }
     }
 }

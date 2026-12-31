@@ -4,6 +4,7 @@ use crate::{
     *,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+mod attached;
 mod graph;
 mod references;
 mod search;
@@ -295,10 +296,7 @@ impl Vault {
         Ok(candidates)
     }
     pub fn rename_preview(&self, path: &str, to: &str) -> Result<Value> {
-        ensure!(
-            note_path(path) && note_path(to),
-            crate::t("Select a Markdown file.")
-        );
+        vault::same_kind(path, to)?;
         ensure!(
             self.locate(path, false)?.is_file(),
             crate::t("Original note not found.")
@@ -327,7 +325,13 @@ impl Vault {
         );
         let db = self.index_db()?;
         let mut result = vec![];
-        let sources = if let Some(path) = single {
+        let attachment = match single {
+            Some(path) if !note_path(path) => Some(attached::Attached::new(self, path)?),
+            _ => None,
+        };
+        let sources = if let Some(attachment) = &attachment {
+            attachment.inbound(&db)?
+        } else if let Some(path) = single {
             let mut sources = self.inbound(&db, path)?;
             sources.insert(path.to_owned());
             sources
@@ -364,6 +368,9 @@ impl Vault {
                 let exact = target.strip_prefix("./").unwrap_or(target);
                 let path = match targets.as_slice() {
                     [path] => path.as_str(),
+                    [] if attachment.as_ref().is_some_and(|a| a.found_by(target)) => {
+                        single.unwrap_or(exact)
+                    }
                     [] if moves.contains_key(exact) || moved => exact,
                     _ => continue,
                 };
@@ -376,6 +383,15 @@ impl Vault {
                         continue;
                     }
                     let original = raw.trim();
+                    if let Some(attachment) = &attachment {
+                        let new = attachment.renamed(original, to);
+                        if new == original {
+                            continue;
+                        }
+                        end = range.start;
+                        after.replace_range(range, &raw.replacen(original, &new, 1));
+                        continue;
+                    }
                     if !note_path(path) {
                         let Some(new) = original
                             .strip_suffix(path)
@@ -573,7 +589,11 @@ impl Vault {
             return Ok(json!(missing));
         }
         if op == "backlinks" {
-            return Ok(json!(self.inbound(&db, field(r, "path")?)?));
+            let path = field(r, "path")?;
+            if !note_path(path) {
+                return Ok(json!(attached::Attached::new(self, path)?.inbound(&db)?));
+            }
+            return Ok(json!(self.inbound(&db, path)?));
         }
         if op == "linkedMentions" {
             return self.linked_mentions(&db, r);

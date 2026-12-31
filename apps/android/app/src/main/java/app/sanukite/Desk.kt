@@ -922,7 +922,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8)
             .mapNotNull { link ->
                 val picture = runCatching { preview(db.attachment(link.target), 1024) }.getOrNull()
-                picture?.let { NotePicture(link, it) }
+                picture?.let { NotePicture(link, it, pictureWidth(text.substring(link.start, link.end))) }
             }
     }
     /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */

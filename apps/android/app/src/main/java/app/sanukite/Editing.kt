@@ -37,8 +37,6 @@ internal fun startsWithMarker(line: CharSequence): Boolean {
     return end > start && line[end] in ".)"
 }
 
-internal data class TextMatch(val start: Int, val number: Int, val count: Int, val previous: Int, val next: Int)
-
 /** Words as the system divides them, also in Japanese, and characters without line breaks. */
 internal fun countText(text: String): Pair<Int, Int> {
     val breaks = BreakIterator.getWordInstance()
@@ -52,36 +50,6 @@ internal fun countText(text: String): Pair<Int, Int> {
         end = breaks.next()
     }
     return words to text.count { it != '\n' && !it.isLowSurrogate() }
-}
-
-/** Keep only the two neighbouring offsets even when a large note has millions of matches. */
-internal fun findText(text: String, query: String, from: Int, matchCase: Boolean): TextMatch? {
-    if (query.isEmpty()) return null
-    var first = -1
-    var second = -1
-    var last = -1
-    var start = -1
-    var previous = -1
-    var next = -1
-    var count = 0
-    var number = 0
-    var offset = 0
-    while (offset <= text.length - query.length) {
-        val at = text.indexOf(query, startIndex = offset, ignoreCase = !matchCase)
-        if (at < 0) break
-        count++
-        if (count == 1) first = at else if (count == 2) second = at
-        if (start < 0 && at >= from) {
-            start = at
-            number = count
-            previous = last
-        } else if (start >= 0 && next < 0) next = at
-        last = at
-        offset = at + query.length
-    }
-    if (count == 0) return null
-    if (start < 0) return TextMatch(first, 1, count, last, if (second < 0) first else second)
-    return TextMatch(start, number, count, if (previous < 0) last else previous, if (next < 0) first else next)
 }
 
 /** The prefix and suffix untouched by every EditText change since the last capture.

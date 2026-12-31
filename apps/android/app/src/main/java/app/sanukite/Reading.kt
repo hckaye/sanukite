@@ -167,13 +167,21 @@ private fun Paint.FontMetricsInt.hold(height: Int, spacing: Float) {
     bottom = 0
 }
 
-internal class NotePicture(val link: NoteLink, val bitmap: Bitmap)
+/** [width] is the one that the note asks for, in dp. */
+internal class NotePicture(val link: NoteLink, val bitmap: Bitmap, val width: Int? = null)
+
+/** The width at the end of `![[picture.png|200]]` or `![name|200x100](picture.png)`. The height follows from the picture. */
+internal fun pictureWidth(link: String): Int? =
+    Regex("\\|\\s*(\\d{1,4})(?:x\\d{1,4})?\\s*(?:\\]\\]$|\\]\\()").find(link)?.groupValues?.get(1)?.toInt()?.takeIf { it > 0 }
+
 internal class PictureSpan(val picture: NotePicture, available: Int, density: Float, private val spacing: Float) : ReplacementSpan() {
     private val width: Int
     private val height: Int
     init {
         val bitmap = picture.bitmap
-        val scale = minOf(density, available / bitmap.width.toFloat(), 320 * density / bitmap.height)
+        val room = available / bitmap.width.toFloat()
+        val scale = if (picture.width != null) minOf(picture.width * density / bitmap.width, room)
+            else minOf(density, room, 320 * density / bitmap.height)
         width = (bitmap.width * scale).toInt().coerceAtLeast(1)
         height = (bitmap.height * scale).toInt().coerceAtLeast(1)
         if (Build.VERSION.SDK_INT >= 30) contentDescription = picture.link.target

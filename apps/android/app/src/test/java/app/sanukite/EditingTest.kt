@@ -211,10 +211,34 @@ class EditingTest {
 
     @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {
         val body = "aAaAあAa"
-        assertEquals(TextMatch(2, 2, 3, 0, 5), findText(body, "aa", 1, false))
-        assertEquals(TextMatch(0, 1, 3, 5, 2), findText(body, "aa", 6, false))
-        assertNull(findText(body, "aa", 0, true))
-        assertEquals(TextMatch(4, 1, 1, 4, 4), findText(body, "あ", 0, true))
+        assertEquals(TextMatch(2, 2, 3, 0, 5, 4), findText(body, TextQuery("aa"), 1))
+        assertEquals(TextMatch(0, 1, 3, 5, 2, 2), findText(body, TextQuery("aa"), 6))
+        assertNull(findText(body, TextQuery("aa", matchCase = true), 0))
+        assertEquals(TextMatch(4, 1, 1, 4, 4, 5), findText(body, TextQuery("あ", matchCase = true), 0))
+        assertNull(findText(body, TextQuery(""), 0))
+        assertNull("Half of a character", findText("a😀", TextQuery("\uDE00"), 0))
+    }
+
+    @Test fun wholeWordsEndAtLettersOfEveryScript() {
+        val body = "note notes _note note\u0301 Note, 𠮷note"
+        assertEquals(TextMatch(0, 1, 2, 23, 23, 4), findText(body, TextQuery("note", words = true), 0))
+        assertEquals(1, findText(body, TextQuery("note", matchCase = true, words = true), 0)!!.count)
+        assertEquals(6, findText(body, TextQuery("NOTE"), 0)!!.count)
+    }
+
+    @Test fun anExpressionFindsLinesAndPutsItsGroupsIntoTheReplacement() {
+        val body = "- 牛乳 2\n- 卵 10\n"
+        val query = TextQuery("^- (\\S+) (?<count>\\d+)$", regex = true)
+        assertEquals(TextMatch(7, 2, 2, 0, 0, 13), findText(body, query, 3))
+        assertEquals("2: 牛乳 $3 ${'$'}{x} $ - 牛乳 2 $", replacementAt(body, query, 0, "${'$'}{count}: $1 $3 ${'$'}{x} $ $& $$"))
+        assertNull(replacementAt(body, query, 1, "x"))
+        assertEquals("牛乳\n卵\n", replaceEvery(body, query, "$1", 100))
+        assertEquals("A price is $1", replaceEvery("A price is x", TextQuery("X"), "$1", 100))
+        assertNull(replaceEvery(body, query, "$1", 4))
+        // An empty match is a place. It does not hold the search.
+        assertEquals("> a\n> b", replaceEvery("a\nb", TextQuery("^", regex = true), "> ", 100))
+        assertEquals(TextMatch(2, 2, 2, 0, 0, 2), findText("a\nb", TextQuery("^", regex = true), 1))
+        assertEquals("Invalid regex", kotlinx.coroutines.runBlocking { searchText { findText("a", TextQuery("(", regex = true), 0) } }.problem)
     }
 
     @Test fun substitutedNamesAreNotInterpretedAsPlaceholders() {
@@ -256,6 +280,14 @@ class ReadingTest {
         assertEquals(listOf("> 引用"), of("quote"))
         assertEquals(3, of("inset").size)
         assertEquals(false, inlineStyle("callout-teal"))
+    }
+
+    @Test fun aPictureTakesTheWidthThatItsLinkNames() {
+        assertEquals(200, pictureWidth("![[添付/図.png|200]]"))
+        assertEquals(200, pictureWidth("![[図.png|200x100]]"))
+        assertEquals(64, pictureWidth("![題|名| 64](図.png)"))
+        for (link in listOf("![[図.png]]", "![[図.png|説明]]", "![[図.png|0]]", "![題](a|20.png)", "![200](図.png)"))
+            assertEquals(link, null, pictureWidth(link))
     }
 
     @Test fun aLineHasRoomForItsFormula() {

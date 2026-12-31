@@ -650,8 +650,9 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     fun clearMatch() { text?.removeSpan(searchHighlight) }
     fun showMatch(revision: Long, start: Int, end: Int) {
-        if (bufferRevision != revision || composing || !desk.findOpen || start !in 0 until end || end > length()) return
-        text.setSpan(searchHighlight, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (bufferRevision != revision || composing || !desk.findOpen || start !in 0..end || end > length()) return
+        // An expression can match a place without a character.
+        if (start < end) text.setSpan(searchHighlight, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         setSelection(start, end)
         bringPointIntoView(start)
     }
@@ -673,7 +674,7 @@ class NativeEditor(context: Context, private val desk: Desk) : EditText(context)
     }
     fun replaceMatch(revision: Long, start: Int, end: Int, value: String): Boolean {
         if (composing || !isEnabled || desk.mode == Mode.READ || !desk.findOpen ||
-            bufferRevision != revision || desk.revision != revision || start !in 0 until end || end > length()) return false
+            bufferRevision != revision || desk.revision != revision || start !in 0..end || end > length()) return false
         beginBatchEdit()
         try {
             clearMatch()

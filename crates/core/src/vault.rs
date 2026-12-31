@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 pub(crate) mod erase;
 mod export;
 mod folders;
+pub(crate) mod naming;
 mod place;
 mod shortcuts;
 mod typing;
@@ -137,17 +138,21 @@ pub fn state_home() -> Result<PathBuf> {
         .data_local_dir()
         .to_owned())
 }
-pub fn db(path: &Path, schema: &str) -> Result<Connection> {
+/// Opens a database, and brings it to the version first. `prepare` gets the version that it
+/// finds, zero for a new file.
+pub(crate) fn db(
+    path: &Path,
+    version: i32,
+    prepare: impl Fn(&Connection, i32) -> rusqlite::Result<()>,
+) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    let new = |db: &Connection| {
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
-            .map(|version| version == 0)
-    };
-    if new(&db)? {
+    let current = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0));
+    if current(&db)? < version {
         // Turning on the write-ahead log reports a busy database at once, without the wait
-        // set above, when another connection opens the same new file. One connection at a
-        // time prepares the file, and the others find it prepared.
+        // set above, when another connection opens the same new file. On a slow disk, the wait
+        // also ends too early for connections that all prepare the file one after another.
+        // One connection at a time does so here, and the others find it prepared.
         let gate = File::options()
             .create(true)
             .truncate(false)
@@ -155,11 +160,15 @@ pub fn db(path: &Path, schema: &str) -> Result<Connection> {
             .write(true)
             .open(path.with_extension("lock"))?;
         gate.lock()?;
-        if new(&db)? {
-            db.execute_batch("PRAGMA journal_mode=WAL;")?;
-            db.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {schema} PRAGMA user_version=1; COMMIT;"
-            ))?;
+        let found = current(&db)?;
+        if found < version {
+            if found == 0 {
+                db.execute_batch("PRAGMA journal_mode=WAL;")?;
+            }
+            let tx = writing(&db)?;
+            prepare(&tx, found)?;
+            tx.pragma_update(None, "user_version", version)?;
+            tx.commit()?;
         }
     }
     Ok(db)
@@ -170,6 +179,9 @@ pub fn db(path: &Path, schema: &str) -> Result<Connection> {
 pub fn writing(db: &Connection) -> rusqlite::Result<Transaction<'_>> {
     Transaction::new_unchecked(db, TransactionBehavior::Immediate)
 }
+/// The photo of a phone has up to about 15 MiB. A larger file opens in the viewer of the OS.
+const MAX_PICTURE: usize = 24 * 1024 * 1024;
+
 impl Vault {
     pub fn open(r: &Value) -> Result<Self> {
         let path = Path::new(field(r, "root")?);
@@ -199,8 +211,7 @@ impl Vault {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
         }
-        let db = db(&state.join("state.sqlite"), include_str!("state.sql"))?;
-        Self::upgrade_state(&db)?;
+        let db = db(&state.join("state.sqlite"), 4, Self::upgrade_state)?;
         let v = Self {
             root,
             state,
@@ -211,6 +222,8 @@ impl Vault {
             let _lock = v.lock()?;
             v.recover()?;
         }
+        // The text stays a draft when it cannot become a file now, as in a folder without access.
+        let _ = v.finish_left_behind();
         Ok(v)
     }
     pub fn lock(&self) -> Result<File> {
@@ -535,6 +548,9 @@ impl Vault {
             crate::t("The note contains invalid characters.")
         );
         let _guard = self.lock()?;
+        self.save_locked(path, version, text)
+    }
+    fn save_locked(&self, path: &str, version: &str, text: &str) -> Result<Value> {
         if version.is_empty() && text.is_empty() {
             // Creating a file from the tree must not replace an unsaved draft
             // or leave an empty draft behind when the name is already taken.
@@ -736,9 +752,13 @@ impl Vault {
             "eraseWarning" => self.erase_warning(p()?),
             "eraseMissing" => self.erase_missing(p()?, version()?),
             "save" => self.save(p()?, version()?, field(r, "text")?),
+            "saveNew" => self.save_new(p()?, field(r, "text")?, r["finished"] == true),
             "draft" => {
                 let _lock = self.lock()?;
-                self.draft(p()?, version()?, field(r, "text")?)?;
+                match version()? {
+                    "" => self.draft_new(p()?, field(r, "text")?)?,
+                    version => self.draft(p()?, version, field(r, "text")?)?,
+                }
                 Ok(Value::Null)
             }
             "drafts" => {
@@ -811,7 +831,7 @@ impl Vault {
                     crate::t("Unsupported image format.")
                 );
                 let bytes = self
-                    .bounded_read(&path, 5 * 1024 * 1024 - 1)?
+                    .bounded_read(&path, MAX_PICTURE)?
                     .context(crate::t("Image not found."))?;
                 ensure!(
                     image_content(&kind, &bytes),

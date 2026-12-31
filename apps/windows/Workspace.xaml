@@ -13,6 +13,13 @@
                         <SolidColorBrush x:Key="RuleBrush" Color="#ECE9E4"/>
                         <SolidColorBrush x:Key="PanelBrush" Color="#F7F6F2"/>
                         <SolidColorBrush x:Key="JadeBrush" Color="#057253"/>
+                        <SolidColorBrush x:Key="CodeKeywordBrush" Color="#8A2FA8"/>
+                        <SolidColorBrush x:Key="CodeStringBrush" Color="#2B6A2B"/>
+                        <SolidColorBrush x:Key="CodeCommentBrush" Color="#5C6763"/>
+                        <SolidColorBrush x:Key="CodeNumberBrush" Color="#8F4300"/>
+                        <SolidColorBrush x:Key="CodeNameBrush" Color="#1D5A9E"/>
+                        <SolidColorBrush x:Key="CodeAddedBrush" Color="#2B6A2B"/>
+                        <SolidColorBrush x:Key="CodeRemovedBrush" Color="#B3261E"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Default">
                         <SolidColorBrush x:Key="CanvasBrush" Color="#1A1E21"/>
@@ -20,6 +27,13 @@
                         <SolidColorBrush x:Key="RuleBrush" Color="#333B3F"/>
                         <SolidColorBrush x:Key="PanelBrush" Color="#20262A"/>
                         <SolidColorBrush x:Key="JadeBrush" Color="#7AE0BA"/>
+                        <SolidColorBrush x:Key="CodeKeywordBrush" Color="#D6A5EF"/>
+                        <SolidColorBrush x:Key="CodeStringBrush" Color="#A3D39C"/>
+                        <SolidColorBrush x:Key="CodeCommentBrush" Color="#9AA7A1"/>
+                        <SolidColorBrush x:Key="CodeNumberBrush" Color="#F0B37E"/>
+                        <SolidColorBrush x:Key="CodeNameBrush" Color="#92C1F5"/>
+                        <SolidColorBrush x:Key="CodeAddedBrush" Color="#A3D39C"/>
+                        <SolidColorBrush x:Key="CodeRemovedBrush" Color="#FF9D94"/>
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="HighContrast">
                         <SolidColorBrush x:Key="CanvasBrush" Color="{ThemeResource SystemColorWindowColor}"/>
@@ -27,6 +41,13 @@
                         <SolidColorBrush x:Key="RuleBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                         <SolidColorBrush x:Key="PanelBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                         <SolidColorBrush x:Key="JadeBrush" Color="{ThemeResource SystemColorHotlightColor}"/>
+                        <SolidColorBrush x:Key="CodeKeywordBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeStringBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeCommentBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeNumberBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeNameBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeAddedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+                        <SolidColorBrush x:Key="CodeRemovedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
                 <Style x:Key="SidebarDivider" TargetType="ContentControl">
@@ -226,7 +247,7 @@
                         </Grid>
                     </StackPanel>
                     </StackPanel>
-                    <Grid Grid.Row="1" ColumnSpacing="14">
+                    <Grid x:Name="Panes" Grid.Row="1" ColumnSpacing="14">
                         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SourceColumn" Width="*"/><ColumnDefinition x:Name="PreviewColumn" Width="0"/></Grid.ColumnDefinitions>
                         <!-- Give RichEdit one family and let DirectWrite handle fallback.
                              A comma-separated family list makes mixed Japanese runs slow to load. -->
@@ -243,11 +264,30 @@
                             AutomationProperties.AccessibilityView="Raw"/>
                         <Border x:Name="PreviewBox" x:Load="False" Grid.Column="1" Visibility="Collapsed" BorderBrush="{ThemeResource RuleBrush}" Padding="16,6,0,0">
                             <ScrollViewer>
-                                <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
+                                <Grid>
+                                    <Canvas x:Name="PreviewAreas" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                    <RichTextBlock x:Name="Preview" FontSize="17" IsTextSelectionEnabled="True" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind local:UiText.Get('Read')}"/>
+                                </Grid>
                             </ScrollViewer>
                         </Border>
+                        <!-- Below the caret. The editor keeps the keyboard while the list is open. -->
+                        <Popup x:Name="CompletionBox" x:Load="False" Grid.ColumnSpan="2">
+                            <Border Background="{ThemeResource PanelBrush}" BorderBrush="{ThemeResource RuleBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
+                                <ListView x:Name="Completions" MinWidth="180" MaxWidth="420" MaxHeight="280" IsItemClickEnabled="True" ItemClick="CompleteLink" AllowFocusOnInteraction="False" IsTabStop="False"
+                                          AutomationProperties.Name="{x:Bind local:UiText.Get('Link suggestions')}">
+                                    <ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                            <Setter Property="AllowFocusOnInteraction" Value="False"/>
+                                            <Setter Property="IsTabStop" Value="False"/>
+                                            <Setter Property="MinHeight" Value="30"/>
+                                            <Setter Property="Padding" Value="10,0,10,0"/>
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                        </Style>
+                                    </ListView.ItemContainerStyle>
+                                </ListView>
+                            </Border>
+                        </Popup>
                     </Grid>
-                    <ListView x:Name="Completions" x:Load="False" Grid.Row="2" MaxHeight="160" Visibility="Collapsed" IsItemClickEnabled="True" ItemClick="CompleteLink" KeyDown="CompletionKey" AutomationProperties.Name="{x:Bind local:UiText.Get('Link suggestions')}"/>
                 </Grid>
                 <Border Grid.Column="1" x:Name="Inspector" x:Load="False" Visibility="Collapsed" Padding="12,0,12,10">
                     <ScrollViewer>
@@ -256,7 +296,7 @@
                             <StackPanel x:Name="Outline" Spacing="2"/>
                             <TextBlock Text="{x:Bind local:UiText.Get('Links')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="Links" Spacing="2"/>
-                            <TextBlock Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
+                            <TextBlock x:Name="ReferenceTitle" Text="{x:Bind local:UiText.Get('Backlinks')}" Style="{StaticResource Group}"/>
                             <StackPanel x:Name="References" Spacing="2"/>
                             <Expander x:Name="Mentions" Margin="0,14,0,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                       Padding="0,4" Header="{x:Bind local:UiText.Get('Unlinked mentions')}">

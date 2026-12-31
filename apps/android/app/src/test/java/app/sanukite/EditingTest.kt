@@ -167,7 +167,30 @@ class ReadingTest {
         assertEquals(listOf("  続き"), of("continued"))
         assertEquals(listOf("- "), of("hidden"))
         assertEquals(emptyList<String>(), of("strong"))
-        assertEquals(listOf(true, false, false, false), listOf("strong", "item3", "bullet", "block").map(::inlineStyle))
+        assertEquals(listOf(true, false, false, false, false), listOf("strong", "item3", "bullet", "block", "code-name").map(::inlineStyle))
+    }
+
+    @Test fun aCalloutHasItsColourAndNoQuotation() {
+        val text = "> [!tip] 名\n> 本文\n> > [!bug] 中\n\n> 引用\n"
+        val marks = readingMarks(text, listOf(
+            Span("quote", 0, text.indexOf("\n\n")), Span("callout-teal", 0, text.indexOf("\n\n")), span("callout-title", text, "名"),
+            span("callout-red", text, "> > [!bug] 中"), span("quote", text, "> [!bug] 中"), span("callout-title", text, "中"), span("quote", text, "> 引用")),
+            emptyList(), emptyList(), emptyList())
+        fun of(kind: String) = marks.filter { it.kind == kind }.map { text.substring(it.start, it.end) }
+        assertEquals(listOf("> [!tip] 名\n> 本文\n> > [!bug] 中"), of("callout0-teal"))
+        assertEquals(listOf("> > [!bug] 中"), of("callout1-red"))
+        assertEquals(listOf("名") to listOf("中"), of("title-teal") to of("title-red"))
+        assertEquals(listOf("> 引用"), of("quote"))
+        assertEquals(3, of("inset").size)
+        assertEquals(false, inlineStyle("callout-teal"))
+    }
+
+    @Test fun aLineHasRoomForItsFormula() {
+        // The view gives the space it adds to the part below the baseline.
+        val (top, bottom) = lineAround(30, 12, 20, 6, 1.5f)
+        assertEquals(30, top)
+        assertEquals(true, (top + bottom) * 1.5f - top >= 12)
+        assertEquals(20 to 6, lineAround(10, 2, 20, 6, 1.5f))
     }
 
     @Test fun everyRowOfATableStaysOnItsLine() {

@@ -15,6 +15,7 @@ import android.text.style.LeadingMarginSpan
 import android.text.style.LineBackgroundSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.ReplacementSpan
+import android.text.style.StyleSpan
 import android.text.style.SuperscriptSpan
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
@@ -32,7 +33,10 @@ private fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it < 0) length
 
 /** Kinds of the parser that say how a line is laid out. Live preview shows the source of these. */
 fun inlineStyle(kind: String) = kind != "bullet" && kind != "number" && kind != "rule" && kind != "block" &&
-    kind != "footnote" && kind != "continued" && !kind.startsWith("item")
+    kind != "footnote" && kind != "continued" && !kind.startsWith("item") && !kind.startsWith("code-") &&
+    !kind.startsWith("callout-")
+
+private val CALLOUTS = listOf("blue", "teal", "green", "orange", "red", "purple", "gray").map { "callout-$it" }
 
 /** Everything the reading view paints outside of tables, with layout given for whole lines. */
 fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: List<NoteLink>,
@@ -41,9 +45,18 @@ fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: Lis
     val result = ArrayList<Span>(spans.size + hidden.size)
     fun add(kind: String, start: Int, end: Int) { if (start < end) result.add(Span(kind, start, end)) }
     fun line(kind: String, at: Int, end: Int = at) = add(kind, text.lineStart(at), text.lineEnd(end))
+    val callouts = spans.filter { it.kind.startsWith("callout-") && it.kind != "callout-title" }
+    var tone = ""
     for (span in spans) {
         if (covered.at(span.start) != null) continue
         when (span.kind) {
+            "callout-title" -> add("title-$tone", span.start, span.end)
+            in CALLOUTS -> {
+                tone = span.kind.removePrefix("callout-")
+                val end = (span.end - 1).coerceAtLeast(span.start)
+                val around = callouts.count { it !== span && it.start <= span.start && it.end >= span.end }
+                line("callout$around-$tone", span.start, end)
+            }
             "bullet", "number" -> {
                 line("hang", span.start)
                 if (span.kind == "bullet") result.add(span)
@@ -54,7 +67,11 @@ fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: Lis
                 add(if (done) "checked" else "unchecked", (span.end - 3).coerceAtLeast(span.start), span.end)
             }
             "continued" -> line("continued", span.start)
-            "quote" -> { line("inset", span.start, (span.end - 1).coerceAtLeast(span.start)); result.add(span) }
+            "quote" -> {
+                line("inset", span.start, (span.end - 1).coerceAtLeast(span.start))
+                // The words of a callout are no quotation.
+                if (callouts.none { it.start <= span.start && span.start < it.end }) result.add(span)
+            }
             else -> result.add(span)
         }
     }
@@ -87,8 +104,19 @@ internal class RuleSpan(private val width: () -> Int, private val thickness: Flo
     }
 }
 
+/** The colour of a piece of code on a light or a dark page. Every client uses the same ones. */
+internal fun codeColor(kind: String, dark: Boolean): Int? = when (kind) {
+    "code-keyword" -> if (dark) 0xFFD6A5EF else 0xFF8A2FA8
+    "code-string", "code-added" -> if (dark) 0xFFA3D39C else 0xFF2B6A2B
+    "code-comment" -> if (dark) 0xFF9AA7A1 else 0xFF5C6763
+    "code-number" -> if (dark) 0xFFF0B37E else 0xFF8F4300
+    "code-name" -> if (dark) 0xFF92C1F5 else 0xFF1D5A9E
+    "code-removed" -> if (dark) 0xFFFF9D94 else 0xFFB3261E
+    else -> null
+}?.toInt()
+
 /** What draws a kind that only the reading view knows. */
-internal fun readingSpans(kind: String, accent: Int, density: Float, room: () -> Int): List<Any>? {
+internal fun readingSpans(kind: String, accent: Int, dark: Boolean, density: Float, room: () -> Int): List<Any>? {
     fun dp(value: Int) = (value * density).toInt()
     return when (kind) {
         "hidden" -> listOf(HiddenSpan())
@@ -102,7 +130,12 @@ internal fun readingSpans(kind: String, accent: Int, density: Float, room: () ->
         "continued" -> listOf(LeadingMarginSpan.Standard(dp(14)))
         "inset" -> listOf(LeadingMarginSpan.Standard(dp(16)))
         "item1", "item2", "item3", "item4", "item5", "item6" -> listOf(LeadingMarginSpan.Standard(dp(20)))
-        else -> null
+        else -> if (kind.startsWith("title-")) {
+            calloutColor(kind.removePrefix("title-"), dark)?.let { listOf(ForegroundColorSpan(it), StyleSpan(Typeface.BOLD)) }
+        } else if (kind.startsWith("callout")) {
+            val depth = kind.removePrefix("callout").substringBefore('-').toIntOrNull() ?: 0
+            calloutColor(kind.substringAfter('-'), dark)?.let { listOf(CalloutSpan(it, dp(16) * depth, dp(3))) }
+        } else codeColor(kind, dark)?.let { listOf(ForegroundColorSpan(it)) }
     }
 }
 
@@ -249,7 +282,7 @@ internal class TableRowSpan(private val layout: TableLayout, private val row: In
 }
 
 /** The line of the source for every row, the one under the heading included. */
-internal fun tableLines(text: CharSequence, table: NoteTable): List<IntRange> {
+internal fun tableLines(text: CharSequence, table: MarkRange): List<IntRange> {
     val lines = mutableListOf<IntRange>()
     var start = table.start
     while (start < table.end) {

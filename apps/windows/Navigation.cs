@@ -530,6 +530,7 @@ public sealed partial class Workspace
 
     private Task CloseTab(string path) => Navigate(async () =>
     {
+        path = Settled(path);
         if (IsSource(path))
         {
             if (sheet?.Path == path && !await LeaveSheet()) return;
@@ -614,6 +615,7 @@ public sealed partial class Workspace
             Item(menu, Tr("Move to…"), () => Guard(() => ChooseDestination(new Row(note.Path, ""))));
             Item(menu, Tr("Duplicate"), () => Guard(() => Duplicate(note.Path)));
         }
+        Item(menu, Tr("Export as PDF…"), () => Guard(() => ExportPdf()));
         menu.Items.Add(new MenuFlyoutSeparator());
         Item(menu, Tr("Find in note    Ctrl+F"), () => ShowFind(false));
         Item(menu, Tr("Replace    Ctrl+H"), () => ShowFind(true));

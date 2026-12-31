@@ -23,7 +23,8 @@ public sealed partial class Workspace
     private long parsingAt;
     private int linkStart = -1;
     private int completionTicket;
-    private string[] candidates = [];
+    private Candidate[] candidates = [];
+    private (int Caret, long Serial) candidatesAt;
     private void ToggleReading()
     {
         if (sheetVisible) { Guard(ToggleSheet); return; }
@@ -80,6 +81,7 @@ public sealed partial class Workspace
         if (Preview != null)
         {
             Preview.Blocks.Clear();
+            PreviewAreas.Children.Clear();
             previewState = default;
         }
         Layout();
@@ -147,7 +149,8 @@ public sealed partial class Workspace
     }
     private int backlinksTicket;
     private (Vault? Vault, string? Path) referencesFor;
-    private string[] displayedBacklinks = [];
+    private Mention[] displayedBacklinks = [];
+    private string? moreBacklinks;
     private async Task UpdateBacklinks()
     {
         var owner = vault;
@@ -157,18 +160,63 @@ public sealed partial class Workspace
         {
             referencesFor = (owner, path);
             displayedBacklinks = [];
+            moreBacklinks = null;
             References.Children.Clear();
+            ReferenceTitle.Text = Tr("Backlinks");
             ClearMentions();
         }
         if (path == null) return;
         if (Mentions.IsExpanded && Inspector.Visibility == Visibility.Visible) Guard(() => LoadMentions());
-        var refs = await owner.Call<string[]>("backlinks", new() { ["path"] = path });
+        // Pages that were already opened stay open when the index changes.
+        var page = await LinkedMentions(owner, path, "", Math.Max(BacklinkPage, displayedBacklinks.Length));
         if (ticket != backlinksTicket || vault != owner || current?.Path != path) return;
-        var links = refs.Take(100);
-        if (displayedBacklinks.SequenceEqual(links)) return;
-        if (displayedBacklinks.Length > 0) References.Children.Clear();
-        displayedBacklinks = links.ToArray();
-        foreach (var entry in displayedBacklinks) LinkButton(References, entry, () => Open(entry));
+        ReferenceTitle.Text = Tr("Backlinks ({0})", page.Notes);
+        if (displayedBacklinks.SequenceEqual(page.Items) && moreBacklinks == page.Next) return;
+        References.Children.Clear();
+        displayedBacklinks = [];
+        ShowBacklinks(page);
+    }
+
+    private const int BacklinkPage = 30;
+    private static Task<MentionPage> LinkedMentions(Vault owner, string path, string cursor, int limit) =>
+        owner.Call<MentionPage>("linkedMentions", new() { ["path"] = path, ["cursor"] = cursor, ["limit"] = limit });
+
+    // The sentences of one note follow its name.
+    private void ShowBacklinks(MentionPage page)
+    {
+        string? note = displayedBacklinks.LastOrDefault()?.Path;
+        foreach (var hit in page.Items)
+        {
+            if (hit.Path != note)
+            {
+                note = hit.Path;
+                LinkButton(References, hit.Path, () => Open(hit.Path));
+            }
+            var words = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 4,
+                TextTrimming = TextTrimming.CharacterEllipsis };
+            words.Inlines.Add(new Run { Text = hit.Lead });
+            words.Inlines.Add(new Run { Text = hit.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            words.Inlines.Add(new Run { Text = hit.Tail });
+            var row = ToolButton(words, hit.Snippet, () => Open(hit.Path, query: hit.MatchText, hit: hit));
+            row.HorizontalAlignment = HorizontalAlignment.Stretch;
+            row.HorizontalContentAlignment = HorizontalAlignment.Left;
+            row.Margin = new(10, 0, 0, 0);
+            References.Children.Add(row);
+        }
+        displayedBacklinks = [.. displayedBacklinks, .. page.Items];
+        moreBacklinks = page.Next;
+        if (page.Next == null) return;
+        Button more = null!;
+        more = ToolButton(Tr("Show more"), Tr("Show more"), async () =>
+        {
+            var (owner, path, ticket) = (vault, current?.Path, backlinksTicket);
+            if (path == null || moreBacklinks is not { } cursor) return;
+            var next = await LinkedMentions(owner, path, cursor, BacklinkPage);
+            if (ticket != backlinksTicket || owner != vault || current?.Path != path || cursor != moreBacklinks) return;
+            References.Children.Remove(more);
+            ShowBacklinks(next);
+        });
+        References.Children.Add(more);
     }
 
     private CancellationTokenSource? mentionToken;
@@ -280,7 +328,11 @@ public sealed partial class Workspace
         }
         Editor.SizeChanged += (_, _) => Invalidate(true);
         if (Scroller(Editor) is { } view)
-            view.ViewChanged += (_, args) => Invalidate(!args.IsIntermediate);
+            view.ViewChanged += (_, args) =>
+            {
+                Invalidate(!args.IsIntermediate);
+                PlaceCompletions();
+            };
         Editor.TextCompositionStarted += (_, _) => Invalidate(false);
         Editor.TextCompositionEnded += (_, _) => Invalidate(true);
         Editor.TextChanging += (_, args) =>
@@ -551,13 +603,16 @@ public sealed partial class Workspace
         Text = raw.Contains(' ') ? "☐" : "☑\uFE0E", FontFamily = new FontFamily("Segoe UI Symbol"), Foreground = Themed("JadeBrush")
     };
 
+    private static bool IsCallout(Span span) => span.Kind.StartsWith("callout-") && span.Kind != "callout-title";
+
     // How a piece of text looks when every span around it is taken together.
-    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small)
+    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone)
     {
         public static Look Of(List<Span> open)
         {
             var look = new Look();
-            bool block = false;
+            bool block = false, title = false;
+            string? callout = null;
             foreach (var span in open)
                 look = span.Kind switch
                 {
@@ -567,10 +622,19 @@ public sealed partial class Workspace
                     "code" => look with { Code = true },
                     "quote" => look with { Muted = true },
                     "footnote" => look with { Small = true, Accent = true },
+                    "callout-title" => look with { Bold = true },
+                    _ when span.Kind.StartsWith("code-") => look with { Tone = span.Kind },
                     _ when span.Kind.StartsWith("heading") => look with { Heading = span.Kind[^1] - '0' },
                     _ => look
                 };
-            foreach (var span in open) block |= span.Kind == "block";
+            foreach (var span in open)
+            {
+                block |= span.Kind == "block";
+                title |= span.Kind == "callout-title";
+                if (IsCallout(span)) callout = span.Kind;
+            }
+            // The words of a callout are no quotation. Its title has the colour of its kind.
+            if (callout != null) look = look with { Muted = false, Tone = title ? callout : look.Tone };
             return look with { Accent = look.Accent || look.Code && !block };
         }
     }
@@ -587,7 +651,8 @@ public sealed partial class Workspace
         if (look.Italic) run.FontStyle = Windows.UI.Text.FontStyle.Italic;
         if (look.Strike) run.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
         if (look.Code) run.FontFamily = new FontFamily(prefs.CodeFont);
-        if (look.Accent) run.Foreground = Themed("JadeBrush");
+        if (look.Tone is { } tone && ToneBrush(tone) is { } key) run.Foreground = Themed(key);
+        else if (look.Accent) run.Foreground = Themed("JadeBrush");
         else if (look.Muted) run.Foreground = Themed("MutedBrush");
         return run;
     }
@@ -595,15 +660,16 @@ public sealed partial class Workspace
     // A list item, a quote and a code block stand to the right of the text around them.
     private static double LineMargin(List<Span> open)
     {
-        double depth = 0, quotes = 0, extra = 0;
+        double depth = 0, quotes = 0, callouts = 0, extra = 0;
         foreach (var span in open)
         {
             if (span.Kind.StartsWith("item")) depth = Math.Max(depth, span.Kind[^1] - '0');
             else if (span.Kind == "quote") ++quotes;
+            else if (IsCallout(span)) ++callouts;
             else if (span.Kind == "continued") extra = 14;
             else if (span.Kind == "block") extra = 10;
         }
-        return depth * 20 + quotes * 16 + extra;
+        return depth * 20 + Math.Max(quotes, callouts) * 16 + extra;
     }
 
     private readonly List<FrameworkElement> previewRules = [];
@@ -684,11 +750,18 @@ public sealed partial class Workspace
         if (!previewSized)
         {
             previewSized = true;
-            Preview.SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) FitPreview(); };
+            Preview.SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitFormulas(); }
+                DrawCallouts();
+            };
         }
         Preview.Blocks.Clear();
         previewRules.Clear();
         previewTables.Clear();
+        previewFormulas.Clear();
+        previewCallouts.Clear();
+        PreviewAreas.Children.Clear();
         Preview.FontSize = Editor.FontSize;
         Preview.FontFamily = Editor.FontFamily;
         Preview.MaxWidth = Editor.MaxWidth;
@@ -721,7 +794,8 @@ public sealed partial class Workspace
         void Place(Inline item) { Flush(); rich.Inlines.Add(item); }
         var layout = doc.Layout;
         var open = new List<Span>();
-        int at = 0, next = 0, hidden = 0, table = 0, pieces = 0, cells = 0;
+        int at = 0, next = 0, hidden = 0, table = 0, math = 0, pieces = 0, cells = 0;
+        var callouts = new Dictionary<Span, int>();
         string Shown(int from, int to)
         {
             var result = new System.Text.StringBuilder();
@@ -743,18 +817,31 @@ public sealed partial class Workspace
             open.RemoveAll(s => s.End <= at);
             while (hidden < doc.Hidden.Length && doc.Hidden[hidden].End <= at) ++hidden;
             while (table < doc.Tables.Length && doc.Tables[table].End <= at) ++table;
+            while (math < doc.Math.Length && doc.Math[math].End <= at) ++math;
             if (fresh)
             {
                 double left = LineMargin(open);
                 if (left != margin) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 fresh = false;
+                foreach (var span in open.Where(IsCallout))
+                {
+                    if (callouts.TryAdd(span, previewCallouts.Count)) previewCallouts.Add((span.Kind, rich, rich));
+                    else previewCallouts[callouts[span]] = previewCallouts[callouts[span]] with { Last = rich };
+                }
             }
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
                 Place(new InlineUIContainer { Child = TableView(found) });
                 at = found.End;
+                continue;
+            }
+            if (math < doc.Math.Length && doc.Math[math] is var formula && formula.Start <= at)
+            {
+                Flush();
+                PlaceFormula(formula, text[formula.Start..formula.End], rich);
+                at = formula.End;
                 continue;
             }
             var look = Look.Of(open);
@@ -824,6 +911,7 @@ public sealed partial class Workspace
             foreach (var span in open) end = Math.Min(end, span.End);
             if (hidden < doc.Hidden.Length) end = Math.Min(end, doc.Hidden[hidden].Start);
             if (table < doc.Tables.Length && doc.Tables[table].Start > at) end = Math.Min(end, doc.Tables[table].Start);
+            if (math < doc.Math.Length) end = Math.Min(end, doc.Math[math].Start);
             Write(text.AsSpan(at, end - at), look);
             at = end;
         }
@@ -831,9 +919,15 @@ public sealed partial class Workspace
         if (at < text.Length) { Flush(); style = default; Write(text.AsSpan(at), default); }
         Flush();
         FitPreview();
+        if (previewCallouts.Count > 0) { Preview.UpdateLayout(); DrawCallouts(); }
         var first = Preview.Blocks[0];
         // Decode sequentially and stop when the rendered document is no longer visible.
         bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != first;
+        if (previewFormulas.Count > 0)
+        {
+            await DrawFormulas(Stale);
+            if (Stale()) return;
+        }
         if (embeds.Count > 0 && current != null)
         {
             var targets = new JsonArray(embeds.Select(e => (JsonNode?)e.target).ToArray());
@@ -931,7 +1025,10 @@ public sealed partial class Workspace
         // The core matched the leading bytes with the extension. Windows picks the codec.
         var decoder = await BitmapDecoder.CreateAsync(random);
         uint width = decoder.PixelWidth, height = decoder.PixelHeight;
-        if (width is 0 or > 8192 || height is 0 or > 8192 || (long)width * height > 16_000_000)
+        // The photos of phones have up to 200 million pixels. The JPEG decoder reads a small
+        // version of them. Other decoders hold every pixel at once.
+        long most = decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId ? 200_000_000 : 50_000_000;
+        if (width == 0 || height == 0 || (long)width * height > most)
             throw new InvalidDataException();
         double factor = Math.Min(1, 960d / Math.Max(width, height));
         var scale = new BitmapTransform
@@ -940,7 +1037,7 @@ public sealed partial class Workspace
             ScaledHeight = Math.Max(1, (uint)(height * factor))
         };
         return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, scale,
-            ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
     }
 
     private async Task Follow(string target)
@@ -989,7 +1086,46 @@ public sealed partial class Workspace
         ++completionTicket;
         linkStart = -1;
         candidates = [];
-        if (Completions != null) Completions.Visibility = Visibility.Collapsed;
+        if (CompletionBox != null) CompletionBox.IsOpen = false;
+    }
+    // Below the brackets, so that the list stays in place while the name is typed. Above the
+    // line when the pane has no room left under it.
+    private void PlaceCompletions()
+    {
+        if (CompletionBox is not { IsOpen: true } box || candidates.Length == 0) return;
+        const PointOptions anywhere = PointOptions.ClientCoordinates | PointOptions.AllowOffClient;
+        var doc = Editor.TextDocument;
+        doc.GetRange(linkStart, linkStart).GetRect(anywhere, out var name, out _);
+        doc.GetRange(candidatesAt.Caret, candidatesAt.Caret).GetRect(anywhere, out var caret, out _);
+        double height = Editor.ActualHeight, scroll = Scroller(Editor)?.VerticalOffset ?? 0;
+        double top = Editor.Padding.Top + caret.Y - scroll, bottom = top + caret.Height;
+        if (bottom < 0 || top > height) { CloseCompletions(); return; }
+        var list = (FrameworkElement)box.Child;
+        list.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+        // A name that wrapped continues at the start of the next line.
+        double left = Editor.Padding.Left + (Math.Abs(name.Y - caret.Y) < 1 ? name.X : caret.X);
+        left = Math.Max(0, Math.Min(left, Panes.ActualWidth - list.DesiredSize.Width));
+        double below = bottom + 4;
+        if (below + list.DesiredSize.Height > height && top - 4 - list.DesiredSize.Height >= 0)
+            below = top - 4 - list.DesiredSize.Height;
+        var place = Editor.TransformToVisual(Panes).TransformPoint(new(left, below));
+        box.HorizontalOffset = place.X;
+        box.VerticalOffset = place.Y;
+    }
+    private Grid CandidateRow(Candidate candidate)
+    {
+        var row = new Grid { ColumnSpacing = 14, Tag = candidate.Insert };
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.Children.Add(new TextBlock { Text = candidate.Label, FontSize = 13, MaxWidth = 260,
+            HorizontalAlignment = HorizontalAlignment.Left, TextTrimming = TextTrimming.CharacterEllipsis });
+        // The folder or the note tells candidates of the same name apart.
+        var place = new TextBlock { Text = candidate.Detail, FontSize = 12, MaxWidth = 150,
+            Foreground = Themed("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(place, 1);
+        row.Children.Add(place);
+        AutomationProperties.SetName(row, candidate.Insert);
+        return row;
     }
     // Start of the text typed after an open "[[", or -1 outside a link.
     private static int LinkQueryStart(string text, int caret)
@@ -1000,34 +1136,38 @@ public sealed partial class Workspace
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
     }
     // The core ranks notes, aliases and headings of any note identically on every OS.
-    private async Task<string[]> LinkCandidates(Vault owner, string text, int start, int caret)
+    private async Task<Candidate[]> LinkCandidates(Vault owner, string text, int start, int caret)
     {
-        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 16 };
+        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8 };
         if (current is { } note)
         {
             request["path"] = note.Path;
             // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
             if (text.Length <= 200_000) request["text"] = text;
         }
-        var found = await owner.Call<Candidate[]>("linkCandidates", request);
-        return found.Select(c => c.Insert).ToArray();
+        return await owner.Call<Candidate[]>("linkCandidates", request);
     }
     private async void UpdateCompletions(string text, int caret)
     {
         int start = composing || Editor.FocusState == FocusState.Unfocused ? -1 : LinkQueryStart(text, caret);
         if (start < 0) { CloseCompletions(); return; }
         int ticket = ++completionTicket;
+        long tick = serial;
         var owner = vault;
-        string[] found;
+        Candidate[] found;
         try { found = await LinkCandidates(owner, text, start, caret); }
         catch (Exception e) when (e is IOException or InvalidOperationException) { found = []; }
         if (ticket != completionTicket || owner != vault || composing || closed) return;
+        if (found.Length == 0) { CloseCompletions(); return; }
         linkStart = start;
+        candidatesAt = (caret, tick);
         candidates = found;
-        var list = Completions ?? (ListView)FindName(nameof(Completions));
-        list.ItemsSource = candidates;
-        list.Visibility = Visible(candidates.Length > 0);
-        if (candidates.Length > 0) list.SelectedIndex = 0;
+        var box = CompletionBox ?? (Microsoft.UI.Xaml.Controls.Primitives.Popup)FindName(nameof(CompletionBox));
+        Completions.Items.Clear();
+        foreach (var candidate in found) Completions.Items.Add(CandidateRow(candidate));
+        Completions.SelectedIndex = 0;
+        box.IsOpen = true;
+        PlaceCompletions();
     }
     private void Complete(string chosen)
     {
@@ -1039,11 +1179,7 @@ public sealed partial class Workspace
         Editor.TextDocument.Selection.SetRange(start, end);
         Insert(chosen + "]]");
     }
-    private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)e.ClickedItem);
-    private void CompletionKey(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key == VirtualKey.Escape) { CloseCompletions(); FocusEditor(); e.Handled = true; }
-    }
+    private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)((FrameworkElement)e.ClickedItem).Tag);
     private int CharacterAt(Windows.Foundation.Point point)
     {
         if (DrawnCharacterAt(point) is { } drawn) return Math.Min(drawn, Snapshot().Length);
@@ -1086,8 +1222,8 @@ public sealed partial class Workspace
                 Completions.ScrollIntoView(Completions.SelectedItem);
                 e.Handled = true;
             }
-            if (e.Key is VirtualKey.Tab or VirtualKey.Enter && Completions.SelectedItem is string selected)
-            { Complete(selected); e.Handled = true; }
+            if (e.Key is VirtualKey.Tab or VirtualKey.Enter && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected)
+            { Complete(selected.Insert); e.Handled = true; }
         }
         else if (EditKey(e.Key)) e.Handled = true;
         else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control) && parsedAt == serial && parsed != null)

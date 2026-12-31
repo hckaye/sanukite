@@ -10,10 +10,13 @@ mod cloud;
 mod commands;
 pub mod i18n;
 use i18n::t;
+mod fonts;
 mod index;
 mod isolate;
 mod login;
 pub mod markdown;
+mod math;
+mod pdf;
 mod sync;
 mod vault;
 pub use commands::evaluate;
@@ -80,6 +83,7 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialDelete" => return cloud::Official::account(op, r),
         "oidcBegin" => return Ok(sanukite_providers::oidc_begin(&r["settings"])?),
         "oidcDeviceBegin" => return login::begin(&r["settings"]),
+        "math" => return math::pictures(r),
         "qr" => return Ok(json!({"png": login::picture(field(r, "text")?)?})),
         "oidcDevicePoll" => return Ok(sanukite_providers::device_poll(field(r, "pending")?)?),
         "oidcComplete" => {
@@ -124,9 +128,10 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialConnect"
         | "officialHistoryPreview"
         | "officialHistoryCleanup" => v.sync_ops(op, r),
-        "index" | "backlinks" | "mentions" | "noteEmbeds" | "resolve" | "newLinkPath"
-        | "search" | "searchPage" | "aliases" | "renamePreview" | "linkCandidates" | "tags"
-        | "graph" => v.index_ops(op, r),
+        "index" | "backlinks" | "linkedMentions" | "mentions" | "noteEmbeds" | "resolve"
+        | "newLinkPath" | "search" | "searchPage" | "aliases" | "renamePreview"
+        | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
+        "exportPdf" => v.export_pdf(r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),
         _ => v.local_ops(op, r),

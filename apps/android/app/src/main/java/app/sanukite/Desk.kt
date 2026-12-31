@@ -2,7 +2,7 @@ package app.sanukite
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Parcelable
 import androidx.compose.runtime.*
@@ -193,7 +193,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var missingLink by mutableStateOf<String?>(null)
         private set
     private var choiceHeading: String? = null
-    var backlinks by mutableStateOf<List<String>>(emptyList())
+    var backlinks by mutableStateOf(LinkedMentions())
     private var backlinksFor: String? = null
     var records by mutableStateOf<List<JSONObject>>(emptyList())
     var proposal by mutableStateOf<JSONObject?>(null)
@@ -243,7 +243,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var matching by mutableStateOf<List<Candidate>>(emptyList())
     /** The typed link text [matching] was computed for. */
     var matchingQuery = ""
+    /** The edit [matching] belongs to. A caret that moves later leaves the link without an edit. */
+    private var matchingRevision = -1L
+    val settledMatching get() = matching.isNotEmpty() && matchingRevision == revision
+    var matchingIndex by mutableIntStateOf(0)
         private set
+    val canComplete get() = matching.isNotEmpty() && mode != Mode.READ && !findOpen && panel == Panel.CLOSED
+    fun stepMatching(step: Int) { matchingIndex = (matchingIndex + step).mod(matching.size) }
+    fun dismissMatching() { matching = emptyList() }
     var hasTree by mutableStateOf(folders.last() != null)
     var busy by mutableStateOf(false)
     val canGoBack get() = stack.isNotEmpty()
@@ -279,6 +286,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The provisional path of the last note that got its name, and that name. */
+    private var named = "" to ""
+    /** A menu or a dialog may still hold the provisional path of a note that was saved meanwhile. */
+    private fun settled(path: String) = if (path == named.first) named.second else path
     private fun untitled(parent: String = ""): Note {
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss-SSS"))
         return Note(childPath(parent, "$stamp.md"), "", "")
@@ -365,7 +376,6 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         idle?.cancel()
         captureJob?.cancel()
         analysis?.cancel()
-        matching = emptyList()
     }
     fun snapshot(size: Int, composing: Boolean, immediate: Boolean, read: (Int, Int) -> String) {
         if (!dirty || (!edit.pending && edit.composing == composing)) return
@@ -385,13 +395,25 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (!edit.accept(rev, text, composing)) return
         if (findOpen && !composing) findRevision = rev
         if (!composing) analyze()
+        else {
+            // Many keyboards compose every word. The name of a link is looked up while it is typed.
+            analysis?.cancel()
+            val offset = cursor.coerceIn(0, text.length)
+            analysis = task { suggest(text, offset, note.path, rev) }
+        }
         idle?.cancel()
         idle = task {
             delay(preferences.saveDelay.toLong())
             // Once Rust has started a commit we must observe the returned version.
             // Later keystrokes can replace the timer but must never cancel that commit.
             idle = null
-            saveCaptured(rev)
+            saveCaptured(rev, finished = false)
+            if (note.version.isNotEmpty() || !dirty) return@task
+            idle = task {
+                delay(30_000)
+                idle = null
+                saveCaptured(rev)
+            }
         }
     }
     fun checkpoint(composing: Boolean) {
@@ -402,24 +424,36 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val rev = revision
         task { saveCaptured(rev, composing) }
     }
-    private suspend fun saveCaptured(rev: Long, draft: Boolean = false) = serial.withLock {
+    private suspend fun saveCaptured(rev: Long, draft: Boolean = false, finished: Boolean = true) = serial.withLock {
         // A delayed writer may have waited for another commit while new keys arrived.
         if (!dirty || !edit.captured(rev)) return@withLock
         if (draft || edit.composing) {
             val base = note
             val body = source
             io { it.run("draft", "path" to base.path, "version" to base.version, "text" to body) }
-        } else save()
+        } else save(finished)
     }
-    private suspend fun save() {
+    /** Leaving a new note finishes it. While it is written it stays a draft until its first line names it. */
+    private suspend fun save(finished: Boolean = true) {
         if (!dirty || edit.pending || edit.composing) return
         val base = note
         val text = source
         val rev = revision
         status = "Saving"
         try {
-            val saved = io { it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note() }
+            val saved = io {
+                if (base.version.isEmpty()) it.saveNew(base.path, text, finished)
+                else it.obj("save", "path" to base.path, "version" to base.version, "text" to text).note()
+            }
             if (base.path != note.path) return
+            if (saved.version.isEmpty()) {
+                if (edit.captured(rev)) {
+                    dirty = text.isNotBlank()
+                    status = if (dirty) "Draft saved" else "New note"
+                }
+                return
+            }
+            if (base.version.isEmpty()) named = base.path to saved.path
             note = saved
             persist()
             if (edit.captured(rev)) {
@@ -517,7 +551,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         tabs.filter { it != path && it !in pinned }.forEach(::rememberClosed)
         saveTabs()
     }
-    fun closeTab(path: String = note.path) = transition {
+    fun closeTab(tab: String = note.path) = transition {
+        val path = settled(tab)
         val at = tabs.indexOf(path)
         if (path != note.path) { rememberClosed(path); saveTabs(); return@transition }
         val candidates = tabs.drop(at + 1) + tabs.take(at.coerceAtLeast(0)).asReversed()
@@ -601,18 +636,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 followHeading(heading, remember = false)
                 return@task
             }
-            val typed = linkQuery(text, offset) ?: return@task
-            if (mode == Mode.READ) return@task
-            // The core ranks notes, aliases and headings of any note identically on every OS.
-            // A very long note uses its saved copy for its own headings.
-            val found = try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }) } }
-                catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { emptyList() }
-            if (revision == rev) {
-                matchingQuery = typed
-                matching = found
-            }
+            suggest(text, offset, path, rev)
         }
+    }
+    /** Candidates for the name after "[[". They keep their place until the next ones arrive. */
+    private suspend fun suggest(text: String, offset: Int, path: String, rev: Long) {
+        val typed = if (mode == Mode.READ) null else linkQuery(text, offset)
+        if (typed == null) { dismissMatching(); return }
+        // The core ranks notes, aliases and headings of any note identically on every OS.
+        // A very long note uses its saved copy for its own headings.
+        val found = try { io { it.linkCandidates(typed, path, text.takeIf { body -> body.length <= 200_000 }) } }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { emptyList() }
+        if (revision != rev) return
+        if (typed != matchingQuery) matchingIndex = 0
+        matchingIndex = matchingIndex.coerceIn(0, found.lastIndex.coerceAtLeast(0))
+        matchingQuery = typed
+        matchingRevision = rev
+        matching = found
     }
     fun refreshLibrary(index: Boolean = true) {
         inventoryRevision++
@@ -661,13 +702,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val file = note.path
         if (backlinksFor != file) {
             backlinksFor = file
-            backlinks = emptyList()
+            backlinks = LinkedMentions()
         }
         relations = task {
             delay(100)
             if (query.isNotBlank()) search(query)
-            val incoming = io { it.list("backlinks", "path" to file).strings() }
+            // Pages that were already opened stay open when the index changes.
+            val shown = backlinks.items.size.coerceAtLeast(30)
+            val incoming = io { it.linkedMentions(file, limit = shown) }
             if (note.path == file) backlinks = incoming
+        }
+    }
+    fun moreBacklinks() {
+        val file = note.path
+        val before = backlinks
+        val cursor = before.next ?: return
+        task {
+            val more = io { it.linkedMentions(file, cursor) }
+            if (note.path == file && backlinks === before) backlinks = before.with(more)
         }
     }
     private fun cancelSearch() {
@@ -698,6 +750,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 val picture = runCatching { preview(db.attachment(link.target), 1024) }.getOrNull()
                 picture?.let { NotePicture(link, it) }
             }
+    }
+    /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */
+    internal val formulas = HashMap<FormulaLook, FormulaPicture?>()
+    private var formulaJob: Job? = null
+    /** Calls [shown] after every part of the pictures. A new request takes the place of the last one. */
+    internal fun drawFormulas(looks: List<Pair<FormulaLook, Int>>, shown: () -> Unit) {
+        formulaJob?.cancel()
+        if (looks.isEmpty()) return
+        formulaJob = viewModelScope.launch {
+            for ((room, group) in looks.distinct().groupBy({ it.second }, { it.first })) for (part in group.chunked(40)) {
+                val drawn = try { io { it.formulas(part, room) } }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { return@launch }
+                if (formulas.size > 500) formulas.clear()
+                part.zip(drawn).forEach { (look, picture) -> formulas[look] = picture }
+                shown()
+            }
+        }
     }
     fun search(term: String) = loadPage(term, if (term == query) searchPage else SearchPage.first)
     internal fun showIndex(view: Panel) = transition { panel = view }
@@ -824,7 +894,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun present(target: String, generation: Int) {
         val (found, image) = io { db ->
             val item = db.attachment(target)
-            item to if (item.type in PREVIEW_IMAGES) preview(item) else null
+            item to if (item.type in PREVIEW_IMAGES) runCatching { preview(item) }.getOrNull() else null
         }
         if (generation != display) return
         attachment = found
@@ -832,14 +902,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         panel = Panel.ATTACHMENT
     }
     private fun preview(item: Attachment, limit: Int = 2048): Bitmap? {
-        if (item.size > 20L * 1024 * 1024) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(item.file.path, bounds)
-        val (width, height) = bounds.outWidth to bounds.outHeight
-        if (width !in 1..8192 || height !in 1..8192 || width.toLong() * height > 16_000_000) return null
-        var sample = 1
-        while (width / sample > limit || height / sample > limit) sample *= 2
-        return BitmapFactory.decodeFile(item.file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (item.size > 50L * 1024 * 1024) return null
+        // Turns a photo the way it was taken, and reads a small version of a large one.
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(item.file)) { decoder, info, _ ->
+            val (width, height) = info.size.width to info.size.height
+            check(width.toLong() * height <= 200_000_000)
+            var sample = 1
+            while (width / sample > limit || height / sample > limit) sample *= 2
+            decoder.setTargetSampleSize(sample)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
     }
     fun listSources() = task {
         sources = io { it.sources() }
@@ -1073,8 +1145,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     attached += path
                 }
                 val parts = listOf(request.text) + attached.map { "![[$it]]" }
-                db.obj("save", "path" to target.path, "version" to "",
-                    "text" to parts.filter { it.isNotEmpty() }.joinToString("\n\n", postfix = "\n")).note()
+                db.saveNew(target.path, parts.filter { it.isNotEmpty() }.joinToString("\n\n", postfix = "\n"))
             }
             withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
             openCreated(saved, editBlank = true)
@@ -1103,7 +1174,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         refreshLibrary(index = false)
         if (linked) sync()
     }
-    fun rename(path: String, from: String = note.path, folder: Boolean = false) = transition {
+    fun rename(path: String, origin: String = note.path, folder: Boolean = false) = transition {
+        val from = if (folder) origin else settled(origin)
         check(!external) { tr("Rename the file in the original folder, then import it again.") }
         val to = if (folder) path else notePath(path)
         if (to == from) return@transition
@@ -1151,7 +1223,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         if (skipped > 0) problem = tr("Links couldn’t be updated in {0} files.", skipped)
     }
-    fun trash(path: String = note.path) = transition {
+    fun trash(target: String = note.path) = transition {
+        val path = settled(target)
         check(!external) { tr("Delete the file in the original folder.") }
         val base = if (note.path == path) note else read(path)
         if (base.version.isNotEmpty()) io { it.run("delete", "path" to base.path, "version" to base.version) }
@@ -1375,7 +1448,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             val body = source
             if (unsaved) io { it.run("draft", "path" to current.path, "text" to body, "version" to current.version) }
             val copy = untitled()
-            val saved = io { it.obj("save", "path" to copy.path, "text" to text, "version" to "").note() }
+            val saved = io { it.saveNew(copy.path, text) }
             // The text is a note now. A draft of it would hold back the sync of the note it was made for.
             if (draft != null) io { it.run("discard", "id" to draft) }
             if (unsaved && body == text) io { db ->
@@ -1413,7 +1486,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         analysis?.cancel()
         files = emptyList()
         backlinksFor = null
-        backlinks = emptyList()
+        backlinks = LinkedMentions()
         restoreList = null
         folderIssues = emptyList()
         vault = next
@@ -1554,6 +1627,22 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+    var pdf by mutableStateOf<PdfFile?>(null)
+    /** A note as PDF. The open note is taken with its unsaved text. */
+    fun exportPdf(path: String = note.path) = task {
+        problem = ""
+        val text = source.takeIf { path == note.path }
+        val font = preferences.font
+        pdf = io { db -> db.exportPdf(path, text, font, app.cacheDir) { preview(db.attachment(it), 2400) } }
+    }
+    fun savePdf(made: PdfFile, uri: Uri) = task {
+        withContext(Dispatchers.IO) {
+            val output = app.contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException(tr("Export incomplete. Check {0}.", made.name))
+            output.use { to -> made.file.inputStream().use { it.copyTo(to) } }
+        }
+        pdf = null
+        android.widget.Toast.makeText(app, tr("Exported to {0}", made.name), android.widget.Toast.LENGTH_LONG).show()
     }
     fun export(uri: Uri) = transition {
         exporting = true

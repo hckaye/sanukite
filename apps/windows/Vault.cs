@@ -30,6 +30,10 @@ internal record GraphNode(string Path, string Label, double X, double Y, int Deg
 internal record GraphEdge(int Source, int Target);
 internal record LinkGraph(GraphNode[] Nodes, GraphEdge[] Edges, bool Truncated);
 internal record MatchPage(Match[] Items, string? Next);
+// A sentence of another note, split around the words of its link to the open note.
+internal record Mention(string Path, string Snippet, string Lead, string Name, string Tail,
+    int? MatchStart, int? MatchEnd, string? MatchText) : Match(Path, Snippet, MatchStart, MatchEnd, MatchText);
+internal record MentionPage(Mention[] Items, string? Next, int Notes);
 internal record NoteEmbed(string Target, string Path, string Text, bool Truncated);
 internal record Span(string Kind, int Start, int End);
 internal record Heading(string Title, int Level, int Start);
@@ -37,19 +41,24 @@ internal record Link(string Target, int Start, int End);
 internal record Part(int Start, int End);
 internal record Cell(string Text, string? Target);
 internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
-internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables)
+internal record FormulaPicture(byte[] Png, double Width, double Height, double Depth, double Whole);
+// Alone: nothing else stands on its lines. Heading: the level of the heading around it, or 0.
+internal record Formula(int Start, int End, bool Display, bool Alone, int Heading, string Tex);
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math)
 {
+
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
     [System.Text.Json.Serialization.JsonIgnore]
     public Span[] Layout { get; init; } = [];
     internal static bool Inline(Span span) => span.Kind is not
-        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") && !span.Kind.StartsWith("item");
+        ("bullet" or "number" or "rule" or "block" or "footnote" or "continued") &&
+        !span.Kind.StartsWith("item") && !span.Kind.StartsWith("code-") && !span.Kind.StartsWith("callout-");
 
     // One stable conversion per parse, before the result reaches the dispatcher.
     // A heading, its emphasis and its links can overlap and share byte boundaries.
     internal Parsed ForEditor(string text)
     {
-        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0 && Tables.Length == 0) return this;
+        if (Spans.Length == 0 && Headings.Length == 0 && Links.Length == 0 && Tables.Length == 0 && Math.Length == 0) return this;
         var map = new TextMap(text);
         var ordered = Spans.OrderBy(s => s.Start).ToArray();
         for (int i = 0; i < ordered.Length; ++i)
@@ -68,6 +77,8 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
             Hidden[i] = new(map.CharAt(Hidden[i].Start), map.CharAt(Hidden[i].End));
         for (int i = 0; i < Tables.Length; ++i)
             Tables[i] = Tables[i] with { Start = map.CharAt(Tables[i].Start), End = map.CharAt(Tables[i].End) };
+        for (int i = 0; i < Math.Length; ++i)
+            Math[i] = Math[i] with { Start = map.CharAt(Math[i].Start), End = map.CharAt(Math[i].End) };
         return this with { Spans = ordered.Where(Inline).ToArray(), Layout = ordered };
     }
 
@@ -200,6 +211,9 @@ internal sealed class Vault(string root)
     public Task<Note> Target(string path) => Call<Note>("proposalTarget", new() { ["path"] = path });
     public async Task<string> InviteOrigin(string invite) =>
         (await Call<JsonElement>("inspectInvite", new() { ["invite"] = invite })).GetProperty("origin").GetString()!;
+    // Keeps a note without a name. The reply has no version until the first line names the file.
+    public Task<Note> SaveNew(Note note, bool finished = true) =>
+        Call<Note>("saveNew", new() { ["path"] = note.Path, ["text"] = note.Text, ["finished"] = finished });
     public Task<Note> Save(Note note) => Call<Note>("save", new() { ["path"] = note.Path, ["text"] = note.Text, ["version"] = note.Version });
     public async Task<Parsed> Parse(string text, string path)
     {

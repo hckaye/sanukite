@@ -265,7 +265,7 @@ public sealed partial class Workspace
     {
         if (!DropTarget(row, header, point, out var folder, out _)) return false;
         EndDrag();
-        Guard(() => Navigate(() => MoveInto(row, folder), focusEditor: false));
+        Guard(() => Navigate(() => MoveInto(Settled(row), folder), focusEditor: false));
         return true;
     }
     private static bool CanMoveInto(Row row, string folder) =>
@@ -312,6 +312,7 @@ public sealed partial class Workspace
                 {
                     Command(BookmarkLabel(row.Path), bookmarks.Contains(row.Path) ? "\uE735" : "\uE734", () => ToggleBookmark(row.Path));
                     Command(Tr("Duplicate"), "\uE8C8", () => Duplicate(row.Path));
+                    Command(Tr("Export as PDF…"), "\uEA90", () => ExportPdf(row.Path));
                 }
                 Command(Tr("Copy link"), "\uE71B", () => CopyText(LinkFor(row)));
             }
@@ -411,6 +412,7 @@ public sealed partial class Workspace
     }
     private Task Duplicate(string path) => Navigate(async () =>
     {
+        path = Settled(path);
         var note = await EntryNote(path);
         var to = AvailableName(ParentPath(path), Tr("{0} copy", Path.GetFileNameWithoutExtension(path)), ".md");
         var copy = await vault.Call<Note>("duplicate", new() { ["path"] = path, ["to"] = to, ["version"] = note.Version });
@@ -423,6 +425,7 @@ public sealed partial class Workspace
     private Task<Note> EntryNote(string path) => current?.Path == path ? Task.FromResult(current) : vault.Read(path);
     private Task RenameEntry(Row row) => Navigate(async () =>
     {
+        row = Settled(row);
         var note = row.IsFolder ? null : await EntryNote(row.Path);
         var links = note is { Version.Length: > 0 } ? await vault.Call<string[]>("backlinks", new() { ["path"] = row.Path }) : null;
         var to = await AskName(Tr("Rename"), row.Path, row.IsFolder, Tr("Save"), links);
@@ -432,6 +435,7 @@ public sealed partial class Workspace
     });
     private Task ChooseDestination(Row row) => Navigate(async () =>
     {
+        row = Settled(row);
         var parents = await vault.Call<string[]>("folders");
         var options = parents.Prepend("").Where(folder => CanMoveInto(row, folder)).Select(folder => "/" + folder).ToArray();
         if (await Pick(Tr("Move to…"), options) is string target) await MoveInto(row, target[1..]);
@@ -532,6 +536,7 @@ public sealed partial class Workspace
 
     private Task DeleteEntry(Row row) => Navigate(async () =>
     {
+        row = Settled(row);
         if (row.IsFolder)
         {
             if (!await Confirm(Tr("Delete empty folder"), Label(Tr("Delete “{0}”?", row.Path)), Tr("Delete"))) return;

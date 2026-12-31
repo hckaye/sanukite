@@ -74,7 +74,7 @@ data class NoteLink(val target: String, override val start: Int, override val en
 internal data class NoteEmbed(val link: NoteLink, val path: String, val text: String, val truncated: Boolean)
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Pair<String, Int>>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
-                     val tables: List<NoteTable> = emptyList()) {
+                     val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList()) {
     val styles = MarkIndex(spans)
     val read = MarkIndex(reading)
     val destinations = MarkIndex(targets)
@@ -143,13 +143,20 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     internal fun mentions(path: String, searchId: String, cursor: String = "", limit: Int = 16) =
         searchResults(obj("mentions", "path" to path, "searchId" to searchId, "cursor" to cursor, "limit" to limit))
 
-    private fun searchResults(response: JSONObject): SearchResults {
-        val items = response.getJSONArray("items").objects().map {
-            Hit(it.getString("path"), it.optString("snippet"), it.optInt("matchStart", -1),
-                it.optInt("matchEnd", -1), it.opt("matchText") as? String)
+    internal fun linkedMentions(path: String, cursor: String = "", limit: Int = 30): LinkedMentions {
+        val page = obj("linkedMentions", "path" to path, "cursor" to cursor, "limit" to limit)
+        val items = page.getJSONArray("items").objects().map {
+            LinkingSentence(hit(it), it.getString("lead"), it.getString("name"), it.getString("tail"))
         }
-        return SearchResults(items, if (response.isNull("next")) null else response.getString("next"))
+        return LinkedMentions(items, if (page.isNull("next")) null else page.getString("next"), page.getInt("notes"))
     }
+
+    private fun hit(item: JSONObject) = Hit(item.getString("path"), item.optString("snippet"),
+        item.optInt("matchStart", -1), item.optInt("matchEnd", -1), item.opt("matchText") as? String)
+
+    private fun searchResults(response: JSONObject) = SearchResults(
+        response.getJSONArray("items").objects().map(::hit),
+        if (response.isNull("next")) null else response.getString("next"))
 
     internal fun noteEmbeds(path: String, text: String, parsed: Structure): List<NoteEmbed> {
         // Use parsed ranges so an example inside code or escaped markup never becomes an embed.
@@ -183,6 +190,9 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             File(found.getString("file")))
     }
     fun sources() = list("sourceList").strings()
+    /** Keeps a note without a name. The reply has no version until its first line names the file. */
+    fun saveNew(path: String, text: String, finished: Boolean = true) =
+        obj("saveNew", "path" to path, "text" to text, "finished" to finished).note()
     fun source(path: String) = obj("sourceRead", "path" to path).note()
     fun saveSource(file: Note, text: String) =
         obj("sourceSave", "path" to file.path, "version" to file.version, "text" to text).note()
@@ -242,8 +252,12 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
                     }
                 })
         }
+        val math = parsed.getJSONArray("math").objects().map {
+            Formula(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("display"),
+                it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
+        }
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links, tables), tables)
+            readingMarks(text, spans, hidden, links, tables), tables, math)
     }
 }
 

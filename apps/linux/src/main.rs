@@ -29,6 +29,7 @@ mod measure;
 mod oauth;
 mod presentation;
 mod properties;
+mod reader;
 mod review;
 mod search;
 mod settings;

@@ -546,7 +546,7 @@ fn preview_only_small_matching_local_images() {
     fs::write(d.root.join(path), b"not a png").unwrap();
     assert!(read(path).is_err());
     let big = fs::File::create(d.root.join("large.jpg")).unwrap();
-    big.set_len(5 * 1024 * 1024).unwrap();
+    big.set_len(24 * 1024 * 1024 + 1).unwrap();
     assert!(read("large.jpg").is_err());
 }
 
@@ -1205,4 +1205,84 @@ fn everyday_note_actions_survive_reopen_and_keep_source_files() {
     request(json!({"op":"delete","path":"Templates/日記.md","version":template["version"]}))
         .unwrap();
     assert_eq!(request(json!({"op":"bookmarks"})).unwrap(), json!([]));
+}
+
+#[test]
+fn a_new_note_gets_its_name_from_the_first_line_once() {
+    let one = Device::new();
+    let place = "仕事/新しいノート.md";
+    let new = |text: &str, finished: bool| {
+        one.call(json!({"op":"saveNew","path":place,"text":text,"finished":finished}))
+    };
+    let drafts = || one.call(json!({"op":"drafts"})).as_array().unwrap().len();
+    one.call(json!({"op":"createFolder","path":"仕事"}));
+    // The text is safe before the first line is finished, and there is no file yet.
+    let waiting = new("# 会議", false);
+    assert_eq!(
+        (&waiting["path"], &waiting["version"]),
+        (&json!(place), &json!(""))
+    );
+    assert_eq!(drafts(), 1);
+    assert_eq!(one.call(json!({"op":"list"})), json!([]));
+    let saved = new("# 会議メモ\n", false);
+    assert_eq!(saved["path"], "仕事/会議メモ.md");
+    assert_eq!(saved["text"], "# 会議メモ\n");
+    assert_eq!(drafts(), 0);
+    // A later first line renames nothing.
+    let later = one.call(json!({"op":"save","path":"仕事/会議メモ.md","version":saved["version"],"text":"# 別の題\n"}));
+    assert_eq!(later["path"], "仕事/会議メモ.md");
+    // Leaving the note finishes a line without a line break.
+    assert_eq!(new("会議メモ", true)["path"], "仕事/会議メモ 2.md");
+    let unnamed = new("- [ ] ", true);
+    assert!(["仕事/無題.md", "仕事/Untitled.md"].contains(&unnamed["path"].as_str().unwrap()));
+    // An empty note leaves neither a file nor a draft.
+    new("消す", false);
+    // The note that is being written is no draft to review.
+    assert_eq!(one.call(json!({"op":"status"}))["drafts"], 0);
+    assert_eq!(new(" \n", true)["version"], "");
+    assert_eq!(drafts(), 0);
+    assert_eq!(one.call(json!({"op":"list"})).as_array().unwrap().len(), 3);
+    // A name in another folder, or an alias, keeps its short links.
+    one.call(json!({"op":"save","path":"旅.md","version":"","text":"---\naliases: [Trip]\n---\n"}));
+    one.call(json!({"op":"index"}));
+    assert_eq!(new("旅\n", false)["path"], "仕事/旅 2.md");
+    assert_eq!(new("trip\n", false)["path"], "仕事/trip 2.md");
+    // An unresolved draft of the same name is not touched.
+    one.call(json!({"op":"draft","path":"仕事/案.md","version":"","text":"前の案"}));
+    assert_eq!(new("案\n", false)["path"], "仕事/案 2.md");
+    assert_eq!(drafts(), 1);
+    // A system that ignores case sees one name.
+    fs::write(one.root.join("仕事/Plan.md"), "").unwrap();
+    assert_eq!(new("plan\n", false)["path"], "仕事/plan 2.md");
+    assert_eq!(new("CON\n", false)["path"], "仕事/CON 2.md");
+}
+
+#[test]
+fn an_unnamed_note_of_an_app_that_ended_gets_its_name_later() {
+    let one = Device::new();
+    let state = one.state.clone();
+    let place =
+        json!({"op":"saveNew","path":"新しいノート.md","text":"途中の一行","finished":false});
+    one.call(place);
+    let find = || {
+        let mut found = vec![state.clone()];
+        while let Some(at) = found.pop() {
+            for entry in fs::read_dir(at).unwrap().flatten() {
+                match entry.path() {
+                    path if path.is_dir() => found.push(path),
+                    path if path.ends_with("state.sqlite") => return path,
+                    _ => (),
+                }
+            }
+        }
+        unreachable!()
+    };
+    let db = rusqlite::Connection::open(find()).unwrap();
+    let age = "UPDATE drafts SET id='new-0000000000001-' || id";
+    db.execute(age, []).unwrap();
+    // This app still has the note open.
+    assert_eq!(one.call(json!({"op":"list"})), json!([]));
+    db.execute("UPDATE drafts SET path='前の.md'", []).unwrap();
+    assert_eq!(one.call(json!({"op":"list"})), json!(["途中の一行.md"]));
+    assert_eq!(one.call(json!({"op":"drafts"})), json!([]));
 }

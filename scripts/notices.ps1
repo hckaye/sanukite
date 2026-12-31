@@ -29,8 +29,14 @@ function Add-SanukiteRustNotices([string]$Manifest, [string[]]$Packages) {
         if ($lib.name -eq 'rquickjs-sys') { Add-SanukiteNotices (Join-Path $dir 'quickjs') }
     }
 }
+# The font of formulas is part of the core, so every client carries it.
+function Add-SanukiteFontNotice {
+    $notices.WriteLine('=== STIX Two Math (subset)  OFL-1.1  https://github.com/stipub/stixfonts ===')
+    $notices.WriteLine([IO.File]::ReadAllText((Join-Path $root 'crates/core/fonts/STIXTwoMath-OFL.txt')))
+}
 try {
     Push-Location $root
+    if (!$Server) { Add-SanukiteFontNotice }
     if ($ClientTargets) {
         foreach ($hostTriple in $ClientTargets) {
             Add-SanukiteRustNotices 'Cargo.toml' @('-p','sanukite')

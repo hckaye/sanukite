@@ -6,7 +6,7 @@ import UIKit
 
 enum Panel: String, Identifiable {
     case library, vault, commands, commandList, outline, sync, conflicts, preview, changes, history, syncHistory, ads
-    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties
+    case sources, app, missing, settings, bookmarks, templates, noteOptions, tags, graph, properties, pdf
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -32,6 +32,7 @@ enum Panel: String, Identifiable {
         case .tags: return tr("Tags")
         case .graph: return tr("Graph View")
         case .properties: return tr("Properties")
+        case .pdf: return tr("Export as PDF…")
         }
     }
 }
@@ -111,6 +112,8 @@ private struct VaultSnapshot {
     func redo()
     func focus()
     func find(replace: Bool)
+    /// The line at a UTF-16 offset of the text, in the visible part of the editor.
+    func line(at offset: Int) -> CGRect?
 }
 
 @MainActor final class Desk: ObservableObject {
@@ -161,6 +164,7 @@ private struct VaultSnapshot {
     @Published var document = 0
     private(set) var textGeneration = 0
     @Published var paint = 0
+    let formulas = FormulaBook()
     @Published var structure = Markdown()
     @Published var reading: EmbeddedReading?
     @Published private(set) var searchPosition = SearchPosition(query: "")
@@ -172,13 +176,18 @@ private struct VaultSnapshot {
     }
     var hasNextPage: Bool { nextCursor?.isEmpty == false }
     @Published var hits: [Hit] = []
-    @Published var incoming: [String] = []
+    @Published var incoming = LinkedMentions()
+    private var incomingPath: String?
     @Published var choices: [String] = []
     @Published var missingLink: String?
     @Published var deletion: PendingDeletion?
     private var choiceHeading: String?
     @Published private(set) var matching: [LinkCandidate] = []
+    @Published private(set) var matchingIndex = 0
+    /// The line where the typed name begins. The candidates open next to it.
+    @Published private(set) var suggestionLine: CGRect?
     private var matchingCaret = 0
+    private var matchingQuery = ""
     // Quick Look reads the file after the bridge call returns. A selected folder
     // stays accessible until the preview closes.
     @Published private(set) var quickLook: URL?
@@ -480,7 +489,7 @@ private struct VaultSnapshot {
         saving = nil
         perform {
             defer { self.busy = false }
-            let copy = try await target.get(Note.self, "save", ["path": path, "text": text, "version": ""])
+            let copy = try await target.get(Note.self, "saveNew", ["path": path, "text": text, "finished": true])
             self.defaults.set(try JSONEncoder().encode(Position(path: copy.path, index: 0, scroll: 0)),
                               forKey: "position." + target.root.path)
             try await self.open(target)
@@ -494,12 +503,43 @@ private struct VaultSnapshot {
             try await self.open(Core(root: Core.local.appendingPathComponent(name), external: false))
         }
     }
+    @Published private(set) var pdf: PdfFile?
+    /// A note as PDF. The open note is taken with its unsaved text.
+    func exportPdf(_ path: String? = nil) {
+        editor?.capture()
+        guard ready else { return }
+        guard !composing else { problem = tr("Finish text input first."); return }
+        let path = path ?? note.path
+        let text = path == note.path ? source : nil
+        leaveSource {
+            self.problem = ""
+            self.pdf = nil
+            self.panel = .pdf
+            let session = self.panelSession, core = self.core, typography = EditorPreferences().typography
+            Task {
+                let made = await Task.detached(priority: .userInitiated) {
+                    Result { try PdfFile.make(core, path: path, text: text, typography: typography) }
+                }.value
+                guard self.panel == .pdf, self.panelSession == session else { return }
+                switch made {
+                case .success(let pdf): self.pdf = pdf
+                case .failure(let error):
+                    self.panel = nil
+                    self.problem = error.localizedDescription
+                }
+            }
+        }
+    }
     func export(_ url: URL) {
         transition {
             try await self.core.export(to: url)
             self.problem = tr("Folder exported.")
         }
     }
+    /// The provisional path of the last note that got its name, and that name.
+    private var named = (from: "", to: "")
+    /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile.
+    private func settled(_ path: String) -> String { path == named.from ? named.to : path }
     private func untitled() -> Note {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
@@ -566,7 +606,7 @@ private struct VaultSnapshot {
         ready = true
         if !keepPanel || panel == .commandList { panel = nil }
         composing = false
-        matching = []
+        dismissMatching()
         choices = []
         missingLink = nil
         deletion = nil
@@ -602,7 +642,7 @@ private struct VaultSnapshot {
         guard panel == nil, !busy else { return }
         guard path == note.path else { forget(path); return }
         transition {
-            let current = self.core
+            let current = self.core, path = self.settled(path)
             let index = self.tabs.firstIndex(of: path) ?? self.tabs.count
             let candidates = Array(self.tabs.dropFirst(index + 1)) + Array(self.tabs.prefix(index).reversed())
             for other in candidates {
@@ -680,7 +720,6 @@ private struct VaultSnapshot {
         if reading != nil { reading = nil }
         revision += 1
         if !dirty { dirty = true }
-        if !matching.isEmpty { matching = [] }
         if status != "Editing" { status = "Editing" }
     }
     func snapshot(_ text: String, marked: Bool) {
@@ -695,11 +734,17 @@ private struct VaultSnapshot {
             do {
                 try await Task.sleep(for: .milliseconds(300))
                 guard revision == rev else { return }
+                checkpoint(finished: false)
+                // A new note whose first line rests gets its name without another key.
+                guard !marked, note.version.isEmpty else { return }
+                try await Task.sleep(for: .seconds(30))
+                guard revision == rev else { return }
                 checkpoint()
             } catch { }
         }
     }
-    func checkpoint() {
+    /// Leaving a new note finishes it. Until then it stays a draft while its first line is written.
+    func checkpoint(finished: Bool = true) {
         remember()
         guard dirty else { return }
         if needsSnapshot { editor?.capture() }
@@ -709,10 +754,10 @@ private struct VaultSnapshot {
             let fields = ["path": note.path, "text": source, "version": note.version]
             perform { try await current.run("draft", fields) }
         } else {
-            perform { try await self.flush() }
+            perform { try await self.flush(finished: finished) }
         }
     }
-    func flush() async throws {
+    func flush(finished: Bool = true) async throws {
         while let saving { try await saving.value }
         guard dirty && !composing else { return }
         saveGeneration += 1
@@ -720,25 +765,34 @@ private struct VaultSnapshot {
         let job = Task {
             defer { if generation == saveGeneration { saving = nil } }
             try Task.checkCancellation()
-            try await saveRevision()
+            try await saveRevision(finished: finished)
         }
         saving = job
         try await job.value
     }
-    private func saveRevision() async throws {
+    private func saveRevision(finished: Bool) async throws {
         // A previous write can finish between a keystroke and the delayed capture.
         // Never label the earlier buffer with the newer TextKit revision.
         if needsSnapshot { editor?.capture() }
         guard !needsSnapshot, !composing else { throw CancellationError() }
         let rev = revision
         let current = core
-        let created = note.version.isEmpty
-        let fields = ["path": note.path, "text": source, "version": note.version]
+        let created = note.version.isEmpty, path = note.path, text = source
+        let fields: [String: Any] = created ? ["path": path, "text": text, "finished": finished]
+            : ["path": path, "text": text, "version": note.version]
         status = "Saving…"
         do {
-            let result = try await current.get(Note.self, "save", fields)
+            let result = try await current.get(Note.self, created ? "saveNew" : "save", fields)
             try Task.checkCancellation()
-            guard current.root == core.root && result.path == note.path else { throw CancellationError() }
+            guard current.root == core.root && path == note.path else { throw CancellationError() }
+            if result.version.isEmpty {
+                if revision == rev {
+                    dirty = text.contains { !$0.isWhitespace }
+                    status = dirty ? "Draft saved" : "New Note"
+                }
+                return
+            }
+            if created { named = (path, result.path) }
             note = result
             if revision == rev {
                 dirty = false
@@ -772,17 +826,18 @@ private struct VaultSnapshot {
                     try Task.checkCancellation()
                     parsed.toUTF16(in: text)
                     try Task.checkCancellation()
-                    var options: [LinkCandidate] = []
+                    var options: [LinkCandidate] = [], typed = ""
                     // The core ranks notes, aliases and headings identically on every OS.
                     if completing, let query = Markdown.completionQuery(in: text as NSString, caret: caret) {
+                        typed = query
                         var request: [String: Any] = ["query": query, "path": path, "limit": 8]
                         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
                         if text.utf16.count <= 200_000 { request["text"] = text }
                         options = (try? current.decoded([LinkCandidate].self, "linkCandidates", request)) ?? []
                     }
-                    return (parsed, options)
+                    return (parsed, options, typed)
                 }
-                let (parsed, options) = try await withTaskCancellationHandler {
+                let (parsed, options, typed) = try await withTaskCancellationHandler {
                     try await parse.value
                 } onCancel: { parse.cancel() }
                 guard !Task.isCancelled, revision == rev, !needsSnapshot, !composing else { return }
@@ -792,20 +847,58 @@ private struct VaultSnapshot {
                 if let heading { followHeading(heading, remember: false); return }
                 if selection.location == caret {
                     matchingCaret = caret
+                    if typed != matchingQuery { matchingIndex = 0 }
+                    matchingQuery = typed
                     if matching != options { matching = options }
-                }
+                    if !matching.indices.contains(matchingIndex) { matchingIndex = 0 }
+                    locateMatching()
+                } else { dismissMatching() }
             } catch { }
         }
     }
+    var canComplete: Bool { !matching.isEmpty && mode != .read && panel == nil && !busy }
     func complete(_ candidate: LinkCandidate) {
+        guard canComplete else { return }
         editor?.insert("[[" + candidate.insert + "]]", completion: true)
+        dismissMatching()
     }
-    // Tab accepts the first candidate only at the caret it was computed for.
-    func completeFirst(at caret: NSRange) -> Bool {
-        guard let first = matching.first, caret.length == 0, caret.location == matchingCaret,
-              !composing, !busy, mode != .read, panel == nil else { return false }
-        complete(first)
+    // A key accepts the chosen candidate only at the caret it was computed for.
+    func completeChosen(at caret: NSRange) -> Bool {
+        guard canChoose(at: caret) else { return false }
+        complete(matching[matchingIndex])
         return true
+    }
+    func stepMatching(_ step: Int, at caret: NSRange) -> Bool {
+        guard canChoose(at: caret) else { return false }
+        matchingIndex = (matchingIndex + step + matching.count) % matching.count
+        return true
+    }
+    func canChoose(at caret: NSRange) -> Bool {
+        canComplete && !composing && caret.length == 0 && caret.location == matchingCaret
+            && matching.indices.contains(matchingIndex)
+    }
+    func dismissMatching() {
+        if !matching.isEmpty { matching = [] }
+        if matchingIndex != 0 { matchingIndex = 0 }
+        if suggestionLine != nil { suggestionLine = nil }
+    }
+    /// The candidates follow the line of the link while the note scrolls.
+    func locateMatching() {
+        guard canComplete else { return }
+        let line = editor?.line(at: max(0, matchingCaret - matchingQuery.utf16.count))
+        let caret = editor?.line(at: matchingCaret)
+        // A name that wrapped continues on the next line.
+        let place = line.flatMap { start in caret.map { start.midY < $0.minY ? $0 : start } }
+        if suggestionLine != place { suggestionLine = place }
+    }
+    /// A caret that moves without an edit leaves the link that the candidates are for.
+    func caretMoved() {
+        guard !matching.isEmpty else { return }
+        Task {
+            // An edit moves the caret first and reports its change right after.
+            guard annotationsReady, !composing, selection.length > 0 || selection.location != matchingCaret else { return }
+            dismissMatching()
+        }
     }
     func toggleFolder(_ path: String) {
         if !collapsed.insert(path).inserted { collapsed.remove(path) }
@@ -878,16 +971,31 @@ private struct VaultSnapshot {
     }
     private func refresh() {
         refreshJob?.cancel()
-        incoming = []
         let current = core, path = note.path
+        if incomingPath != path { incoming = LinkedMentions() }
+        incomingPath = path
+        // Pages that were already opened stay open when the index changes.
+        let shown = max(30, incoming.items.count)
         refreshJob = Task {
             do {
                 try await Task.sleep(for: .milliseconds(100))
                 if !query.isEmpty { search() }
-                let entries = try await current.get([String].self, "backlinks", ["path": path])
+                let entries = try await current.get(LinkedMentions.self, "linkedMentions", ["path": path, "limit": shown])
                 try Task.checkCancellation()
                 incoming = entries
             } catch is CancellationError { } catch { problem = error.localizedDescription }
+        }
+    }
+    func moreIncoming() {
+        guard let cursor = incoming.next else { return }
+        let current = core, path = note.path, before = incoming
+        Task {
+            do {
+                let page = try await current.get(LinkedMentions.self, "linkedMentions",
+                                                 ["path": path, "limit": 30, "cursor": cursor])
+                guard note.path == path, incoming == before else { return }
+                incoming = LinkedMentions(items: before.items + page.items, next: page.next, notes: page.notes)
+            } catch { problem = error.localizedDescription }
         }
     }
     func previousPage() {
@@ -1016,6 +1124,7 @@ private struct VaultSnapshot {
         }
     }
     private func read(_ path: String) async throws -> Note {
+        let path = settled(path)
         if path == note.path { return note }
         return try await core.get(Note.self, "read", ["path": path])
     }
@@ -1078,6 +1187,7 @@ private struct VaultSnapshot {
         guard ready, deletion == nil, entry.kind == .note || entry.kind == .folder else { return }
         let vault = syncID, session = panelSession, generation = document
         transition {
+            let entry = entry.kind == .note ? VaultEntry(path: self.settled(entry.path), kind: .note) : entry
             let version: String
             if entry.kind == .folder { version = "" }
             else { version = try await self.read(entry.path).version }
@@ -1179,8 +1289,8 @@ private struct VaultSnapshot {
                             ["path": tr("Attachments/") + file.lastPathComponent, "base64": data])
                         parts.append("![[" + result.path + "]]")
                     }
-                    let saved = try await self.core.get(Note.self, "save",
-                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "version": ""])
+                    let saved = try await self.core.get(Note.self, "saveNew",
+                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "finished": true])
                     SharedInbox.remove(item)
                     self.openInTab(saved)
                 } catch { problem = error }
@@ -1266,9 +1376,9 @@ private struct VaultSnapshot {
                         try await current.run("reject", ["id": item.id])
                         message = tr("Rejected")
                     case .copy:
-                        let name = tr("Restored-") + UUID().uuidString + ".md"
-                        try await current.run("save", ["path": name, "version": "", "text": item.before])
-                        message = tr("Saved as ") + name
+                        let copy = try await current.get(Note.self, "saveNew",
+                            ["path": self.untitled().path, "text": item.before, "finished": true])
+                        message = tr("Saved as ") + copy.path
                         refresh = true
                     case .approve, .undo:
                         guard protected != item.path, self.note.path != item.path || !self.hasUnfinishedEdits else {
@@ -1370,8 +1480,8 @@ private struct VaultSnapshot {
             if unsaved {
                 try await self.core.run("draft", ["path": old.path, "text": body, "version": old.version])
             }
-            let copy = try await self.core.get(Note.self, "save",
-                ["path": self.untitled().path, "version": "", "text": text])
+            let copy = try await self.core.get(Note.self, "saveNew",
+                ["path": self.untitled().path, "finished": true, "text": text])
             // The text is a note now. A draft of it would hold back the sync of the note it was made for.
             if let draft { try await self.core.run("discard", ["id": draft]) }
             if unsaved && body.utf8.elementsEqual(text.utf8) {

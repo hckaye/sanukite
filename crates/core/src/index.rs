@@ -60,19 +60,18 @@ CREATE TABLE IF NOT EXISTS links(path TEXT, target TEXT, PRIMARY KEY(path,target
 CREATE INDEX IF NOT EXISTS targets ON links(target);
 ";
 impl Vault {
-    fn index_db(&self) -> Result<Connection> {
-        let index = db(&self.state.join("search.sqlite"), SCHEMA)?;
-        if index.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))? < 4 {
+    pub(crate) fn index_db(&self) -> Result<Connection> {
+        let index = db(&self.state.join("search.sqlite"), 4, |db, found| {
+            if found < 1 {
+                db.execute_batch(SCHEMA)?;
+            }
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
-            let tx = writing(&index)?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
+            db.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
                 CREATE INDEX IF NOT EXISTS alias_keys ON aliases(target);
                 CREATE TABLE IF NOT EXISTS tags(path TEXT, name TEXT, label TEXT, PRIMARY KEY(path,name));
                 CREATE INDEX IF NOT EXISTS tag_names ON tags(name,path);
-                UPDATE files SET modified='';
-                PRAGMA user_version=4")?;
-            tx.commit()?;
-        }
+                UPDATE files SET modified='';")
+        })?;
         // Only the disposable search index can use relaxed fsync, never drafts or the outbox.
         index.pragma_update(None, "synchronous", "NORMAL")?;
         Ok(index)
@@ -226,7 +225,7 @@ impl Vault {
     fn resolve(&self, db: &Connection, target: &str) -> Result<Vec<String>> {
         Self::resolve_key(db, &target_key(target))
     }
-    fn resolve_key(db: &Connection, k: &str) -> Result<Vec<String>> {
+    pub(crate) fn resolve_key(db: &Connection, k: &str) -> Result<Vec<String>> {
         if k.is_empty() {
             return Ok(vec![]);
         }
@@ -266,22 +265,31 @@ impl Vault {
             Ok(format!("./{stem}"))
         }
     }
-    fn inbound(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
+    // The link keys that lead to exactly this note.
+    fn keys_of(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
         let stem = target_key(path);
         let title = stem.rsplit('/').next().unwrap_or("");
-        let mut keys = vec![format!("./{stem}"), stem.clone(), title.to_owned()];
-        keys.extend(
-            db.prepare("SELECT target FROM aliases WHERE path=?")?
-                .query_map([path], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?,
-        );
+        let mut keys = BTreeSet::from([format!("./{stem}"), stem.clone(), title.to_owned()]);
+        for alias in db
+            .prepare("SELECT target FROM aliases WHERE path=?")?
+            .query_map([path], |r| r.get::<_, String>(0))?
+        {
+            keys.insert(alias?);
+        }
+        let mut exact = BTreeSet::new();
+        for key in keys {
+            if self.resolve(db, &key)? == [path] {
+                exact.insert(key);
+            }
+        }
+        Ok(exact)
+    }
+    fn inbound(&self, db: &Connection, path: &str) -> Result<BTreeSet<String>> {
         let mut candidates = BTreeSet::new();
         let mut q = db.prepare("SELECT path FROM links WHERE target=?")?;
-        for target in keys {
-            if self.resolve(db, &target)? == [path] {
-                for entry in q.query_map([target], |r| r.get::<_, String>(0))? {
-                    candidates.insert(entry?);
-                }
+        for target in self.keys_of(db, path)? {
+            for entry in q.query_map([target], |r| r.get::<_, String>(0))? {
+                candidates.insert(entry?);
             }
         }
         Ok(candidates)
@@ -556,6 +564,9 @@ impl Vault {
         }
         if op == "backlinks" {
             return Ok(json!(self.inbound(&db, field(r, "path")?)?));
+        }
+        if op == "linkedMentions" {
+            return self.linked_mentions(&db, r);
         }
         if op == "noteEmbeds" {
             return self.note_embeds(&db, r);

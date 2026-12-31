@@ -1356,7 +1356,7 @@ extension EditorLink {
                 try Task.checkCancellation()
                 guard current.root == core.root, position == searchPosition else { return }
                 // Rust ranks and deduplicates names, aliases and body matches across pages.
-                hits = page.items
+                hits = Hit.joined(named: named, page: page.items, first: position.pages.isEmpty)
                 nextCursor = page.next
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
@@ -1443,6 +1443,7 @@ extension EditorLink {
             }
         }
     }
+                let named = try await notes(named: term)
     private func read(_ path: String) async throws -> Note {
         let path = settled(path)
         if path == note.path { return note }
@@ -1450,6 +1451,18 @@ extension EditorLink {
     }
     private func reviewLinks(_ proposals: [Proposal], skipped: [String]) {
         if !proposals.isEmpty { panel = .changes }
+    /// The notes whose names have all of several words. The core finds the words anywhere in a note, in no order.
+    private func notes(named term: String) async throws -> [String] {
+        let filter = CommandFilter(term)
+        guard filter.isSeveralWords else { return [] }
+        let current = core, paths = tree.notes
+        let found = await Task.detached(priority: .userInitiated) { () -> [String] in
+            let names = (try? current.decoded([NoteAlias].self, "aliases", [:])) ?? []
+            return filter.notes(paths, others: Dictionary(grouping: names, by: \.path).mapValues { $0.map(\.title) })
+        }.value
+        try Task.checkCancellation()
+        return found
+    }
         if !skipped.isEmpty { problem = tr("Notes whose links could not be updated: {0}", skipped.count) }
     }
     /// Makes a copy beside the note and opens it. It gets a number where the name is taken.
@@ -1465,7 +1478,12 @@ extension EditorLink {
     }
     func apply(_ action: FileAction, to name: String) {
         var leaving = false
-        if case .newNote = action { leaving = true }
+        switch action {
+        case .newNote: leaving = true
+        // A copy of another note takes the place of the open one too.
+        case .duplicate(let entry): leaving = entry.path != note.path
+        default: break
+        }
         transition(leaving: leaving) {
             switch action {
             case .newFolder:
@@ -1599,7 +1617,7 @@ extension EditorLink {
                     self.ahead.removeAll { $0.position.path == entry.path }
                 }
                 if !request.version.isEmpty {
-                    self.offerUndo(tr("Deleted {0}.", entry.title)) {
+                    self.offerUndo(tr("Deleted {0}.", entry.title), leaving: true) {
                         let back = try await self.core.get(Note.self, "restoreMissing",
                             ["path": entry.path, "version": request.version])
                         self.openInTab(back)

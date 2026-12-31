@@ -27,6 +27,20 @@ struct Hit: Decodable, Identifiable {
         return NSRange(lower..<upper, in: text)
     }
 }
+extension Hit {
+    /// Notes that were found by the words of their names stand before the others, and only once.
+    static func joined(named: [String], page: [Hit], first: Bool) -> [Hit] {
+        guard !named.isEmpty else { return page }
+        let known = Set(named), rest = page.filter { !known.contains($0.path) }
+        guard first else { return rest }
+        let found = Dictionary(page.map { ($0.path, $0) }, uniquingKeysWith: { one, _ in one })
+        return named.map { path in
+            found[path] ?? Hit(path: path, snippet: "", lead: "", name: "", tail: "", matchStart: nil, matchEnd: nil, matchText: nil)
+        } + rest
+    }
+}
+/// Another name of a note, from its properties.
+struct NoteAlias: Decodable { let path, title: String }
 struct SearchPage: Decodable {
     let items: [Hit]
     let next: String?
@@ -499,7 +513,7 @@ struct Core {
         let coordinator = NSFileCoordinator()
         if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
             "tags", "graph", "status",
-            "index", "history", "backlinks", "noteOptions",
+            "index", "history", "backlinks", "aliases", "noteOptions",
             "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",
             "image", "exportPdf", "attachmentFile", "sourceList", "sourceRead", "proposalTarget", "appOpen", "appStatus", "appAsset",
             "appClose", "missingNotes", "missingNote", "eraseWarning", "proposals", "appliedProposals"]

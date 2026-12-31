@@ -309,10 +309,11 @@ struct NotePicker: View {
     let panel: Panel
     @State private var templates: [String] = []
     @State private var loading = true
+    /// No folder is set for the templates, and the vault has none with their name.
+    @State private var homeless = false
     @State private var query = ""
     private var matches: [String] {
-        let paths = panel == .templates ? templates : desk.bookmarks
-        return query.isEmpty ? paths : paths.filter { VaultEntry(file: $0).shown.localizedCaseInsensitiveContains(query) }
+        CommandFilter(query).notes(panel == .templates ? templates : desk.bookmarks, most: .max)
     }
     var body: some View {
         let files = matches
@@ -331,6 +332,13 @@ struct NotePicker: View {
         }
         .overlay {
             if loading { ProgressView() }
+            else if homeless {
+                VStack(spacing: 12) {
+                    Text(tr("No template folder is set.")).foregroundStyle(.muted).multilineTextAlignment(.center)
+                    Button(tr("Choose a folder…")) { desk.present(.noteOptions) }
+                }
+                .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             else if files.isEmpty {
                 EmptyLine(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
             }
@@ -339,12 +347,15 @@ struct NotePicker: View {
         .task(id: desk.panelSession) {
             guard desk.panel == panel else { return }
             loading = true
+            homeless = false
             query = ""
             do {
                 if panel == .templates {
                     let paths = try await desk.core.get([String].self, "templateList")
+                    let options = try await desk.core.get(NoteOptions.self, "noteOptions")
                     try Task.checkCancellation()
-                    templates = paths
+                    homeless = !options.hasTemplates(paths)
+                    templates = homeless ? [] : paths
                 } else {
                     try await desk.refreshBookmarks()
                 }
@@ -425,9 +436,11 @@ struct FileActionEditor: View {
                 if case .rename = action {
                     if !folder.isEmpty { LabeledContent(tr("Folder"), value: folder) }
                 } else if !folders.isEmpty {
-                    Picker(tr("Folder"), selection: $folder) {
-                        Text(tr("Vault Root")).tag("")
-                        ForEach(folders, id: \.self) { path in Text(verbatim: path).tag(path) }
+                    NavigationLink {
+                        NotePathPicker(desk: desk, selection: $folder, empty: tr("Vault Root"), folders: folders)
+                            .navigationTitle(tr("Folder"))
+                    } label: {
+                        LabeledContent(tr("Folder")) { Text(verbatim: folder.isEmpty ? tr("Vault Root") : folder).oneLine() }
                     }
                 }
             }
@@ -447,7 +460,7 @@ struct FileActionEditor: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 380, minHeight: 180)
+        .frame(minWidth: 380, minHeight: 300)
         #else
         .presentationDetents([.medium, .large])
         #endif

@@ -33,11 +33,11 @@ extension Desk {
         }
     }
     /// Tells what was done, with a button that takes it back.
-    func offerUndo(_ text: String, _ body: @escaping @MainActor () async throws -> Void) {
+    func offerUndo(_ text: String, leaving: Bool = false, _ body: @escaping @MainActor () async throws -> Void) {
         let root = core.root
         inform(text) { [weak self] in
             guard let self, self.core.root == root else { return }
-            self.transition(body)
+            self.transition(leaving: leaving, body)
         }
     }
 }
@@ -157,7 +157,7 @@ struct Notice: View {
             Button(tr("Save as Another Note")) { desk.recover(desk.source) }
             if desk.core.selectedFolder { Button(tr("Save a Local Copy")) { desk.saveLocally() } }
         } else if desk.draftsWait {
-            Button(tr("Review Drafts")) {
+            Button(tr("Review")) {
                 desk.problem = ""
                 desk.history()
             }

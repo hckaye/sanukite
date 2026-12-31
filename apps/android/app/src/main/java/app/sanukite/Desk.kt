@@ -96,6 +96,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private var listing: Job? = null
     private var relations: Job? = null
     private var files by mutableStateOf(emptyList<Hit>(), referentialEqualityPolicy())
+    /** True once the whole list was read. */
+    private var listed by mutableStateOf(false)
+    val emptyVault get() = listed && files.isEmpty()
     internal val notePaths get() = files.map { it.path }
     private var inventoryRevision = 0
     private var syncing: Job? = null
@@ -120,6 +123,33 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** What the person calls the vault. An opened folder keeps its own name. */
     fun title(name: String = vaultName) = titles[name] ?: name
     fun opensFolder(name: String) = folders.linked(name)
+    fun place(name: String) = if (opensFolder(name)) folders.place(name) ?: tr("Device folder") else tr("In this app")
+    /** Vaults that the person took off the list. Their files stay where they are. */
+    var hiddenVaults by mutableStateOf(prefs.getStringSet("hiddenVaults", null).orEmpty().toSet())
+        private set
+    private fun hide(names: Set<String>) {
+        hiddenVaults = names
+        prefs.edit().putStringSet("hiddenVaults", names).apply()
+    }
+    fun hideVault(name: String) {
+        if (name == vaultName || name in hiddenVaults) return
+        hide(hiddenVaults + name)
+        vaults = vaults - name
+        val background = BackgroundSync.enabled(app, name)
+        inform(tr("Removed {0} from the list. Its files stay.", title(name)), tr("Undo")) {
+            showVault(name)
+            if (background) task { keepSynced(name, true) }
+        }
+        // What nobody sees does not transfer anything either.
+        if (background) task { keepSynced(name, false) }
+    }
+    private suspend fun keepSynced(name: String, enabled: Boolean) =
+        BackgroundSync.set(app, withContext(Dispatchers.IO) { Bridge(app, name, create = false) }, enabled)
+    fun showVault(name: String) {
+        if (name !in hiddenVaults) return
+        hide(hiddenVaults - name)
+        vaults = (vaults + name).distinct().sorted()
+    }
     var panel by mutableStateOf(Panel.CLOSED)
     var focusSearch by mutableStateOf(false)
     var focusCommands = false
@@ -306,7 +336,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             catch (_: Exception) { problem = tr("Couldn’t reopen the last note. A new local note is open."); null }
             show(saved ?: untitled(), if (saved != null) previous else null)
             refreshLibrary()
-            vaults = io(::available)
+            vaults = io(::available) - hiddenVaults
             titles = io { folders.nameEarlierFolders() }
         }
     }
@@ -710,6 +740,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                                 saveTabs()
                             }
                         }
+                        listed = true
                         folderPaths = dirs
                         bookmarks = saved
                         collapse(collapsedFolders.intersect(dirs.toSet()))
@@ -1494,11 +1525,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openVault(name: String, create: Boolean = false) = transition {
-        check(name.matches(Regex("[\\p{L}\\p{N}_ -]{1,64}")) && name.isNotBlank()) {
+    /** Why a new vault cannot have this name. */
+    fun vaultNameProblem(name: String): String? = when {
+        !name.matches(Regex("[\\p{L}\\p{N}_ -]{1,64}")) || name.isBlank() ->
             tr("Use up to 64 letters, numbers, spaces, hyphens or underscores.")
-        }
-        if (create) check(name !in vaults && name !in titles.values) { tr("A vault with this name already exists.") }
+        name in vaults || name in hiddenVaults || name in titles.values -> tr("A vault with this name already exists.")
+        else -> null
+    }
+    fun openVault(name: String, create: Boolean = false) = transition {
+        if (create) vaultNameProblem(name)?.let { error(it) }
         switch(Bridge(app, name))
     }
     private fun switch(next: Bridge, first: String? = null) {
@@ -1519,6 +1554,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         captureJob?.cancel()
         analysis?.cancel()
         files = emptyList()
+        listed = false
         backlinksFor = null
         backlinks = LinkedMentions()
         restoreList = null
@@ -1558,6 +1594,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         start(first)
     }
     fun copyIn(uri: Uri? = folders.last(), live: Boolean = false) = transition {
+        // A folder that is open already does not get a second copy.
+        val open = if (live && uri != null) folders.openedAs(uri) else null
+        if (open != null) {
+            io { folders.reconnect(open, uri!!) }
+            showVault(open)
+            if (open == vaultName) closePanel() else switch(Bridge(app, open))
+            return@transition
+        }
         val next = folderLock.withLock {
             io { folders.copyIn(checkNotNull(uri), live) }
         }

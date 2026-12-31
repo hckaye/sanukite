@@ -170,7 +170,7 @@ internal fun ColumnScope.Tags(d: Desk) {
     PanelTitle(tr("Tags"), d::closePanel)
     SearchBox(tr("Search tags"), query) { query = it }
     IndexResults(d, query, load = { d.tags(query.trim().removePrefix("#")) }) { tags ->
-        if (tags.isEmpty()) Text(tr("No matches"), Modifier.padding(vertical = 16.dp))
+        if (tags.isEmpty()) Hint(if (query.isBlank()) tr("No tags yet. Write #tag in a note, and it appears here.") else tr("No matches"))
         LazyColumn(Modifier.weight(1f)) {
             items(tags, key = { it.name }) { tag ->
                 Row(Modifier.fillMaxWidth().clickable { d.showNotes(false, "tag:#" + tag.name) }

@@ -92,7 +92,7 @@ fun ColumnScope.MissingNotes(d: Desk) {
     val note = preview
     if (loading || d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (path == null) {
-        if (names.isEmpty() && d.problem.isEmpty()) Text(tr("No notes to restore"))
+        if (names.isEmpty() && d.problem.isEmpty()) Hint(tr("No deleted notes. They stay here until you erase them for good."))
         LazyColumn(Modifier.weight(1f)) {
             items(names, key = { it }) { name ->
                 TextButton({ path = name }, Modifier.fillMaxWidth()) { Text(name) }

@@ -48,7 +48,7 @@ internal fun PathPicker(title: String, paths: List<String>, default: String, clo
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
             SearchBox(if (notes) tr("Search notes") else tr("Search folders"), query) { query = it }
-            if (choices.isEmpty()) Text(if (notes) tr("No matches") else tr("No folders"), Modifier.padding(vertical = 16.dp))
+            if (choices.isEmpty()) Text(if (notes || paths.size > 1) tr("No matches") else tr("No folders"), Modifier.padding(vertical = 16.dp))
             LazyColumn(Modifier.heightIn(max = 300.dp)) {
                 items(choices, key = { it }) { path ->
                     Item(path.ifEmpty { default }) { choose(path); close() }
@@ -373,6 +373,7 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, open: (String, 
             rows.getOrNull(selected)?.let(::choose)
         }
     }
+    if (!searching && d.emptyVault) EmptyVault(d)
     LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), state = list) {
         items(rows, key = { it.path }) { row ->
             EntryRow(d, row, searching, suggested = searching && rows.getOrNull(selected) == row,
@@ -400,8 +401,8 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (rows.isEmpty()) Text(when {
         paths.isNotEmpty() -> tr("No matches")
-        template -> tr("No templates")
-        else -> tr("No bookmarks")
+        template -> tr("No templates yet. Notes in the folder “Templates” appear here.")
+        else -> tr("No bookmarks yet. Choose “Add bookmark” in the menu of a note.")
     })
     LazyColumn(Modifier.weight(1f)) {
         items(rows, key = { it }) { path ->

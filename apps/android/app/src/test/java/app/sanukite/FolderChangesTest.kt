@@ -127,4 +127,13 @@ class FolderChangesTest {
             assertTrue(vault.listFiles()!!.isEmpty())
         } finally { vault.delete() }
     }
+
+    @Test fun aFolderShowsItsPlaceWhereAndroidTellsIt() {
+        val storage = "com.android.externalstorage.documents"
+        assertEquals("Documents/ノート", folderPlace(storage, "primary:Documents/ノート"))
+        assertEquals("1A2B-3C4D/ノート", folderPlace(storage, "1A2B-3C4D:ノート"))
+        assertEquals(null, folderPlace(storage, "primary:"))
+        assertEquals(null, folderPlace("com.example.cloud", "primary:Documents"))
+        assertEquals(null, folderPlace(null, "x"))
+    }
 }

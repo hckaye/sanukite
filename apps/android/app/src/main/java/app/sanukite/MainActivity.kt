@@ -388,6 +388,8 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 }
             }
         }
+        if (d.emptyVault && d.note.version.isEmpty() && !d.dirty && d.panel == Panel.CLOSED && !(wide && prefs.sidebar) &&
+            !WindowInsets.isImeVisible) EmptyVault(d, Modifier.padding(horizontal = 20.dp))
         // A sheet covers this place and shows them itself.
         if (d.panel == Panel.CLOSED) Notices(d)
         Surface(color = color.surfaceContainer) {
@@ -474,12 +476,14 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
 @Composable
 private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
     PanelTitle(tr("Outline"), close)
+    if (d.structure.outline.isEmpty()) Hint(tr("Headings of the note appear here."))
     for ((title, start) in d.structure.outline) Item(title) { checked { d.jump(start) } }
     if (d.choices.isNotEmpty()) {
         Header(tr("Choose link destination"))
         d.choices.forEach { path -> Item(path) { checked { d.chooseLink(path) } } }
     }
     Header(tr("Links"))
+    if (d.structure.links.isEmpty() && d.structure.web.isEmpty()) Hint(tr("Links of the note appear here."))
     d.structure.links.forEach { link -> Item(link) { checked { d.resolve(link) } } }
     d.structure.web.map { it.target }.distinct().forEach { address -> Item(address) { d.openWeb(address) } }
     Backlinks(d, checked)
@@ -491,6 +495,10 @@ private fun Outline(d: Desk, checked: (() -> Unit) -> Unit, close: () -> Unit) {
 @Composable internal fun Header(title: String) {
     Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(vertical = 8.dp).semantics { heading() })
+}
+/** Says what belongs in a list that is empty. */
+@Composable internal fun Hint(text: String) {
+    Text(text, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 @Composable internal fun Item(title: String, subtitle: String? = null, run: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = run).padding(vertical = 13.dp)) {
@@ -649,56 +657,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val run: ()
     TextButton(d::closePanel, Modifier.align(Alignment.End)) { Text(tr("Close")) }
 }
 
-@Composable private fun Vault(d: Desk, store: PlayStore) {
-    val live = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
-        if (it != null) d.copyIn(it, live = true)
-    }
-    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.copyIn(it) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) d.export(it) }
-    var creating by remember { mutableStateOf(false) }
-    var choosingFolder by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(tr("Vaults"), Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
-            style = MaterialTheme.typography.titleLarge)
-        Action(tr("New vault"), Icons.Default.Add) { creating = true }
-    }
-    d.vaults.forEach { name ->
-        Row(Modifier.fillMaxWidth().clickable { if (name == d.vaultName) d.closePanel() else d.openVault(name) }
-            .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(d.title(name))
-                if (d.opensFolder(name)) Text(tr("Device folder"), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (name == d.vaultName) Icon(Icons.Default.Check, tr("Current vault"))
-        }
-    }
-    if (creating) {
-        var name by rememberSaveable { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { creating = false }, title = { Text(tr("New vault")) },
-            text = { OutlinedTextField(name, { name = it }, singleLine = true, label = { Text(tr("Name")) }) },
-            confirmButton = { TextButton({
-                d.openVault(name.trim(), true)
-                creating = false
-            }, enabled = name.isNotBlank() && !d.busy) { Text(tr("Create")) } },
-            dismissButton = { TextButton({ creating = false }) { Text(tr("Cancel")) } })
-    }
-    HorizontalDivider()
-    Item(tr("Open folder")) { choosingFolder = true }
-    if (choosingFolder) AlertDialog(onDismissRequest = { choosingFolder = false },
-        title = { Text(tr("Open folder")) },
-        text = { Text(tr("Your storage provider may also sync settings and other files in this folder.")) },
-        confirmButton = { TextButton({ choosingFolder = false; live.launch(null) }) { Text(tr("Choose folder")) } },
-        dismissButton = { TextButton({ choosingFolder = false }) { Text(tr("Cancel")) } })
-    Item(tr("Import a copy")) { choose.launch(null) }
-    if (d.hasTree) Item(tr("Import last folder again")) { d.copyIn() }
-    Item(tr("Export vault")) { export.launch(null) }
-    Item(tr("HTML apps and sources")) { d.listSources() }
-    Item(tr("Sync"), tr(d.connection)) { d.panel = Panel.SYNC }
-    Item(tr("Settings")) { d.panel = Panel.SETTINGS }
-    if (store.confirmed && !store.removed && d.official.canShowSponsor) Sponsor()
-}
-@Composable private fun Sponsor() {
+@Composable internal fun Sponsor() {
     val context = LocalContext.current
     val contact = BuildConfig.SPONSOR_REPORT
     if (BuildConfig.SPONSOR.isBlank() || contact.isBlank()) return

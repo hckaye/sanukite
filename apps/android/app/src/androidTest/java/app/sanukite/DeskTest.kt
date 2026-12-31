@@ -157,6 +157,34 @@ class DeskTest {
         }
     }
 
+    @Test fun aVaultLeavesTheListButKeepsItsFiles() {
+        val name = "片付け-" + UUID.randomUUID().toString().take(8)
+        started { desk ->
+            val first = onMain { desk.vaultName }
+            onMain { desk.openVault(name, create = true) }
+            until("the new vault") { onMain { desk.ready && !desk.busy && desk.vaultName == name && name in desk.vaults } }
+            until("an empty list") { onMain { desk.emptyVault } }
+            assertTrue(onMain { desk.vaultNameProblem(name) } != null)
+            onMain { desk.hideVault(name) }
+            assertTrue("The open vault stays", onMain { name in desk.vaults })
+            onMain { desk.openVault(first) }
+            until("the first vault") { onMain { desk.ready && !desk.busy && desk.vaultName == first && name in desk.vaults } }
+            onMain { desk.hideVault(name) }
+            assertTrue(onMain { name !in desk.vaults && name in desk.hiddenVaults })
+            assertTrue(File(instrumentation.targetContext.filesDir, "vaults/$name").isDirectory)
+            onMain { desk.news!!.run() }
+            assertTrue(onMain { name in desk.vaults && desk.hiddenVaults.isEmpty() })
+            onMain { desk.hideVault(name) }
+        }
+        started { desk ->
+            until("the list") { onMain { desk.vaults.isNotEmpty() && !desk.indexing } }
+            assertTrue(onMain { name !in desk.vaults && name in desk.hiddenVaults })
+            onMain { desk.showVault(name) }
+            assertTrue(onMain { name in desk.vaults })
+            File(instrumentation.targetContext.filesDir, "vaults/$name").deleteRecursively()
+        }
+    }
+
     @Test fun openTabsAndPinsSurviveARestart() {
         val first = "固定-" + UUID.randomUUID() + ".md"
         val second = "作業-" + UUID.randomUUID() + ".md"

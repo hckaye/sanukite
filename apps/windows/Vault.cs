@@ -101,6 +101,8 @@ internal record Conflict(string Id, string Path, string? Local, string? Remote, 
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
 internal record AgentOptions(string[] Models, string[] Efforts);
 internal record Reading(string Text, bool Closed, bool Success, string Session, string[]? Files = null);
+internal record EraseNotice(string Warning);
+internal record Erased(bool Complete, string? Note = null);
 internal record ResourceId(string Id);
 internal record Attached(string Path);
 internal record Candidate(string Insert, string Label, string Detail, string Kind);

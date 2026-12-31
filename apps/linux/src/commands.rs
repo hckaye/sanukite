@@ -721,8 +721,33 @@ impl Ui {
                 {
                     let path = &paths[i];
                     let preview = self.call("missingNote", json!({"path":path})).await?;
-                    let body = viewer(t("Local copy"), preview["text"].as_str().unwrap(), false);
-                    let saved = match self.ask(path, &body, t("Restore in place"), t("Save as new note")).await {
+                    let body = gtk::Box::new(Vertical, 10);
+                    body.append(&viewer(
+                        t("Local copy"),
+                        preview["text"].as_str().unwrap(),
+                        false,
+                    ));
+                    let erase = gtk::Button::with_label(t("Erase for good…"));
+                    erase.add_css_class("destructive-action");
+                    erase.set_halign(gtk::Align::End);
+                    let erasing = Rc::new(Cell::new(false));
+                    erase.connect_clicked({
+                        let erasing = erasing.clone();
+                        move |button| {
+                            erasing.set(true);
+                            if let Some(window) = button.root().and_downcast::<gtk::Window>() {
+                                window.close();
+                            }
+                        }
+                    });
+                    body.append(&erase);
+                    let answer = self
+                        .ask(path, &body, t("Restore in place"), t("Save as new note"))
+                        .await;
+                    if erasing.get() {
+                        return self.erase_missing(path, &preview["version"]).await;
+                    }
+                    let saved = match answer {
                         gtk::ResponseType::Accept => self.call("restoreMissing",
                             json!({"path":path,"version":preview["version"]})).await?,
                         gtk::ResponseType::No => self.call("save",
@@ -742,6 +767,29 @@ impl Ui {
         if !self.close.get() {
             self.remember()?;
         }
+        Ok(())
+    }
+
+    async fn erase_missing(&self, path: &str, version: &Value) -> Result<()> {
+        let notice = self.call("eraseWarning", json!({"path":path})).await?;
+        if !self
+            .confirm(
+                t("Erase for good?"),
+                notice["warning"].as_str().unwrap_or_default(),
+                t("Erase"),
+            )
+            .await
+        {
+            return Ok(());
+        }
+        let result = self
+            .call("eraseMissing", json!({"path":path,"version":version}))
+            .await?;
+        self.report(
+            result["note"]
+                .as_str()
+                .unwrap_or(t("Erased from this device.")),
+        );
         Ok(())
     }
 

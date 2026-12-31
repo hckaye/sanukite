@@ -6,6 +6,7 @@ struct MissingNotes: View {
     @State private var path: String?
     @State private var preview: Note?
     @State private var loading = true
+    @State private var warning: String?
     var body: some View {
         List {
             if loading {
@@ -15,6 +16,12 @@ struct MissingNotes: View {
                     if let preview, preview.path == path {
                         Button(tr("Restore to Original Location")) { desk.restoreMissing(preview) }
                         Button(tr("Restore as New Note")) { desk.recover(preview.text) }
+                        Button(tr("Erase for Good…"), role: .destructive) { ask(path) }
+                            .alert(tr("Erase for good?"), isPresented: Binding(
+                                get: { warning != nil }, set: { if !$0 { warning = nil } }), presenting: warning) { _ in
+                                Button(tr("Erase"), role: .destructive) { erase(preview) }
+                                Button(tr("Cancel"), role: .cancel) {}
+                            } message: { text in Text(text) }
                     }
                     Button(tr("Back to List")) { self.path = nil }
                 }
@@ -48,6 +55,23 @@ struct MissingNotes: View {
                 desk.problem = error.localizedDescription
             }
             loading = false
+        }
+    }
+    private func ask(_ path: String) {
+        let session = desk.panelSession
+        desk.perform {
+            let notice = try await desk.core.get(EraseNotice.self, "eraseWarning", ["path": path])
+            guard session == desk.panelSession, self.path == path else { return }
+            warning = notice.warning
+        }
+    }
+    private func erase(_ note: Note) {
+        let session = desk.panelSession
+        desk.perform {
+            let result = try await desk.core.get(Erased.self, "eraseMissing", ["path": note.path, "version": note.version])
+            guard session == desk.panelSession else { return }
+            path = nil
+            if let note = result.note { throw Failure(note) }
         }
     }
 }

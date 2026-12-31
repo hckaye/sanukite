@@ -49,7 +49,8 @@ extension LookChange {
             for span in come { parts.append(NSRange(location: span.start, length: span.end - span.start)) }
             return true
         }
-        guard compare(old.shapes, new.shapes), compare(old.signs, new.signs), compare(old.drawings, new.drawings) else { return nil }
+        guard compare(old.shapes, new.shapes), compare(old.signs, new.signs), compare(old.drawings, new.drawings),
+              compare(old.foldings, new.foldings) else { return nil }
         self.edit = edit
         self.delta = delta
         self.parts = Self.joined(parts)
@@ -58,7 +59,7 @@ extension LookChange {
 
 private extension Markdown {
     // The signs that a page leaves out stand behind all the others.
-    var firstSign: Int { spans.firstIndex { $0.kind == "hidden" } ?? spans.count }
+    var firstSign: Int { spans.firstIndex { $0.kind == "hidden" || $0.kind == "unread" } ?? spans.count }
     var shapes: [Span] { Array(spans[..<firstSign]) }
     var signs: [Span] { Array(spans[firstSign...]) }
     var drawings: [Span] {
@@ -69,9 +70,13 @@ private extension Markdown {
             case .formula: kind = "formula"
             case .picture: kind = "picture"
             case .note: kind = "note"
+            case .name: kind = "name"
             case .properties: kind = "properties"
             }
             return Span(kind: kind, start: block.start, end: block.end)
         }
+    }
+    var foldings: [Span] {
+        callouts.map { Span(kind: $0.closed ? "closed" : "open", start: $0.title, end: NSMaxRange($0.body)) }
     }
 }

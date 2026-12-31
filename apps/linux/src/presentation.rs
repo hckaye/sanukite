@@ -45,12 +45,14 @@ struct Style {
 }
 
 #[derive(Clone)]
-struct Link {
+pub(crate) struct Link {
     start: i32,
     end: i32,
-    target: String,
-    image: bool,
-    note_embed: bool,
+    pub target: String,
+    pub image: bool,
+    pub note_embed: bool,
+    /// The width that the source asks for, as in `![[a.png|300]]`.
+    pub width: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -128,16 +130,21 @@ pub(crate) struct Presentation {
     marks: Vec<Style>,
     // Quotes and code blocks look the same on every line of them, also where the caret is.
     frames: Vec<Style>,
+    // Only the editor has these: the look of callouts, also on the line of the caret.
+    tints: Vec<Style>,
     // Only the editor has these: how deep a list item stands and where its next row begins.
     lists: Vec<Style>,
     tables: Vec<(i32, i32, markdown::Table)>,
+    // The part of the source that makes a table, and where its cells begin in it.
+    grids: Vec<(String, Vec<Vec<i32>>)>,
     math: Vec<(i32, i32, markdown::Formula)>,
     pub callouts: Vec<crate::reader::Area>,
     // The colour of the callout whose title comes next.
     tone: usize,
     visible: Option<(i32, i32)>,
     // The lines of the selection, and the marker of a list item that the caret touches.
-    active: Option<(i32, i32, i32)>,
+    // Then which pictures and formulas it touches.
+    active: Option<(i32, i32, i32, i64)>,
 }
 
 // Sparse UTF-8 checkpoints bound each conversion to about 256 bytes. A 1 MiB
@@ -180,6 +187,20 @@ impl Presentation {
             }
         }
         self.styles.sort_by_key(|style| style.start);
+    }
+    /// What tells apart which pictures and formulas between other words the caret or the
+    /// selection touches. Those show their source.
+    fn touched(&self, from: i32, to: i32) -> i64 {
+        let first = self.links.partition_point(|link| link.end < from);
+        let links = self.links[first..]
+            .iter()
+            .take_while(|link| link.start <= to);
+        let links = links.filter(|link| link.image).map(|link| link.start);
+        let first = self.math.partition_point(|math| math.1 < from);
+        let math = self.math[first..].iter().take_while(|math| math.0 <= to);
+        links
+            .chain(math.map(|math| math.0))
+            .fold(0, |all, start| all * 31 + i64::from(start) + 1)
     }
     // Where the bullet or the box begins that the caret touches, or -1.
     fn marker_at(&self, caret: i32) -> i32 {
@@ -224,6 +245,29 @@ impl Presentation {
                 });
             }
         }
+        // The marks of the title of a callout, and those of a footnote.
+        let titles = doc.spans.iter().filter(|s| s.kind == "callout-title");
+        let notes = doc.spans.iter().filter(|s| s.kind == "footnote");
+        let lines = titles.map(|s| {
+            let start = source[..s.start].rfind('\n').map_or(0, |i| i + 1);
+            let lead = source[start..].trim_start_matches([' ', '\t', '>']);
+            let end = source[s.end..]
+                .find('\n')
+                .map_or(source.len(), |i| s.end + i);
+            source.len() - lead.len()..end
+        });
+        for part in lines.chain(notes.map(|s| s.start..s.end)) {
+            let first = doc.hidden.partition_point(|r| r.end <= part.start);
+            let inside = doc.hidden[first..].iter().take_while(|r| r.end <= part.end);
+            for range in inside {
+                // One range can hold the mark of the quote and that of the title.
+                view.marks.push(Style {
+                    tag: "syntax",
+                    start: offsets.at(range.start.max(part.start)),
+                    end: offsets.at(range.end),
+                });
+            }
+        }
         // The ends of the quotes around the current place.
         let mut quotes: Vec<usize> = vec![];
         for span in doc.spans {
@@ -244,8 +288,28 @@ impl Presentation {
         }
         // A list item can begin on the line of its indentation.
         view.reading.sort_by_key(|s| s.start);
+        for style in &view.reading {
+            let Style { tag, start, end } = *style;
+            if tag == "footnote" {
+                view.marks.push(Style { tag, start, end });
+            } else if tag.starts_with("callout-") || INNER.contains(&tag) || TITLES.contains(&tag) {
+                view.tints.push(Style { tag, start, end });
+            }
+        }
         view.marks.sort_by_key(|s| s.start);
         view.lists.sort_by_key(|s| s.start);
+        view.grids = doc
+            .tables
+            .iter()
+            .map(|t| {
+                let start = offsets.at(t.start);
+                let cells = t.rows.iter().map(|row| {
+                    let place = |cell: &markdown::Cell| offsets.at(cell.end) - start;
+                    row.iter().map(place).collect()
+                });
+                (source[t.start..t.end].to_owned(), cells.collect())
+            })
+            .collect();
         view.tables = doc
             .tables
             .into_iter()
@@ -271,6 +335,7 @@ impl Presentation {
                 note_embed: link.wiki
                     && source[link.start..link.end].starts_with("![[")
                     && loader_for(&kind_of(&link.target)).is_none(),
+                width: picture_width(&source[link.start..link.end]),
                 target: link.target,
                 image: source[link.start..link.end].starts_with('!'),
             })
@@ -862,6 +927,18 @@ impl Ui {
         let ui = self.clone();
         click.connect_pressed(move |gesture, count, x, y| {
             press.take();
+            let plain = gesture.current_event_state() & gtk::accelerator_get_default_mod_mask();
+            if count == 1
+                && plain.is_empty()
+                && let Some(place) = ui.block_at(x as i32, y as i32)
+                && gesture.set_state(gtk::EventSequenceState::Claimed)
+            {
+                // The source comes back with the caret in it.
+                ui.edit.grab_focus();
+                ui.text().place_cursor(&ui.text().iter_at_offset(place));
+                ui.hold_at(place, y);
+                return;
+            }
             let modifiers = gesture.current_event_state() & gtk::accelerator_get_default_mod_mask();
             if count == 1
                 && (modifiers.is_empty() || modifiers == gdk::ModifierType::CONTROL_MASK)
@@ -1211,7 +1288,11 @@ impl Ui {
         Ok(())
     }
     pub fn present_source(&self, mut view: Presentation) {
-        self.clear_live();
+        // In the live preview the new look takes the place of the old one between two frames.
+        let live = self.mode.get() == Mode::Live;
+        if !live {
+            self.clear_live();
+        }
         view.mark_missing(&self.missing.borrow());
         let old = self.display.replace(view);
         {
@@ -1253,6 +1334,9 @@ impl Ui {
         if self.mode.get().shows_reader() {
             self.render_reader(self.snapshot().as_str());
         }
+        if live {
+            self.decorate_visible();
+        }
         self.schedule_styles();
     }
 
@@ -1284,6 +1368,7 @@ impl Ui {
             );
             Self::clear_styles(buffer, start, end);
             Self::clear_frames(buffer, start, end);
+            self.clear_blocks(&buffer.iter_at_offset(start), &buffer.iter_at_offset(end));
             self.text().delete_mark(&from);
             self.text().delete_mark(&to);
         }
@@ -1298,6 +1383,14 @@ impl Ui {
         end.forward_line();
         (start, end)
     }
+    fn chosen(&self) -> (i32, i32) {
+        let caret = self.text().cursor_position();
+        let bounds = self.text().selection_bounds();
+        bounds.map_or((caret, caret), |(a, b)| (a.offset(), b.offset()))
+    }
+    pub fn forget_visible(&self) {
+        self.display.borrow_mut().visible = None;
+    }
     pub fn reveal_selection(&self) {
         let marks = self.live_marks.borrow();
         let Some((from, to)) = marks.as_ref() else {
@@ -1305,8 +1398,10 @@ impl Ui {
         };
         let (a, b) = self.selected_lines();
         let caret = self.text().cursor_position();
+        let (low, high) = self.chosen();
         let mut view = self.display.borrow_mut();
-        let active = Some((a.line(), b.line(), view.marker_at(caret)));
+        let touched = view.touched(low, high);
+        let active = Some((a.line(), b.line(), view.marker_at(caret), touched));
         if view.active == active {
             return;
         }
@@ -1325,7 +1420,7 @@ impl Ui {
         let start = buffer.iter_at_offset(a.offset().max(buffer.iter_at_mark(from).offset()));
         let end = buffer.iter_at_offset(b.offset().min(buffer.iter_at_mark(to).offset()));
         if start < end {
-            for name in ["syntax", "line"] {
+            for name in ["syntax", "line", "footnote"] {
                 buffer.remove_tag_by_name(name, &start, &end);
             }
         }
@@ -1365,10 +1460,23 @@ impl Ui {
         // Keep both edges on logical lines. Wrapped display indices can change
         // as Markdown delimiters become invisible, even without a text edit.
         let (lo, _) = widget.line_at_y((area.y() - margin).max(0));
-        let (mut hi, _) = widget.line_at_y(area.y() + area.height() + margin);
+        let (mut lo, mut hi) = (lo, widget.line_at_y(area.y() + area.height() + margin).0);
         hi.forward_line();
-        let (start, end) = (lo.offset(), hi.offset());
         let mut view = self.display.borrow_mut();
+        if live {
+            // A table that can be seen in part has its room on its first line.
+            for (start, end, _) in &view.tables {
+                if *start < lo.offset() && *end > lo.offset() {
+                    lo = buffer.iter_at_offset(*start);
+                    lo.set_line_offset(0);
+                }
+                if *start < hi.offset() && *end > hi.offset() {
+                    hi = buffer.iter_at_offset(*end);
+                    hi.forward_line();
+                }
+            }
+        }
+        let (start, end) = (lo.offset(), hi.offset());
         let old = view.visible.replace((start, end));
         if old == Some((start, end)) {
             return;
@@ -1378,7 +1486,9 @@ impl Ui {
             self.clear_live();
             let (a, b) = self.selected_lines();
             let marker = view.marker_at(self.text().cursor_position());
-            view.active = Some((a.line(), b.line(), marker));
+            let (from, to) = self.chosen();
+            let source = view.touched(from, to);
+            view.active = Some((a.line(), b.line(), marker, source));
             touched = marker;
             self.live_marks.replace(Some((
                 self.text().create_mark(None, &lo, false),
@@ -1391,6 +1501,16 @@ impl Ui {
                 Self::clear_frames(&buffer, first, last);
             }
             (0, 0)
+        };
+        // The source of these is out of sight, and so nothing else is shown of it.
+        let folded = if live {
+            self.fold_blocks(&view, (start, end), active)
+        } else {
+            vec![]
+        };
+        let covered = |s: &Style| {
+            let after = folded.partition_point(|range| range.0 <= s.start);
+            after > 0 && folded[after - 1].1 >= s.end
         };
         let first = view
             .styles
@@ -1408,7 +1528,7 @@ impl Ui {
                 "lead" => span.end == touched,
                 _ => false,
             };
-            if span.end <= start || mark {
+            if span.end <= start || mark || covered(span) {
                 continue;
             }
             buffer.apply_tag_by_name(
@@ -1421,17 +1541,19 @@ impl Ui {
         let more = if live { &view.marks } else { &view.reading };
         let hidden = |s: &&Style| s.start < active.1 && s.end > active.0;
         let lists: &[Style] = if live { &view.lists } else { &[] };
+        let tints: &[Style] = if live { &view.tints } else { &[] };
         for span in view
             .frames
             .iter()
             .take_while(|s| s.start < end)
             .chain(lists.iter().take_while(|s| s.start < end))
+            .chain(tints.iter().take_while(|s| s.start < end))
             .chain(
                 more.iter()
                     .take_while(|s| s.start < end)
                     .filter(|s| !hidden(s)),
             )
-            .filter(|s| s.end > start)
+            .filter(|s| s.end > start && !covered(s))
             .take(2000)
         {
             buffer.apply_tag_by_name(
@@ -1440,6 +1562,108 @@ impl Ui {
                 &buffer.iter_at_offset(span.end.min(end)),
             );
         }
+    }
+
+    /// Puts pictures, tables, formulas and notes in the place of their source, but where the caret
+    /// is. Returns what they cover.
+    fn fold_blocks(
+        &self,
+        view: &Presentation,
+        (start, end): (i32, i32),
+        active: (i32, i32),
+    ) -> Vec<(i32, i32)> {
+        let buffer = self.text();
+        let (from, to) = self.chosen();
+        let seen = |a: i32, b: i32| a < end && b > start;
+        let open = |a: i32, b: i32| a < active.1 && b > active.0;
+        let touched = |a: i32, b: i32| a <= to && b >= from;
+        let mut wanted = live::Wanted::default();
+        let look = self.formula_look();
+        let mut folded = vec![];
+        let mut cells = 0;
+        for ((a, b, table), (source, offsets)) in view.tables.iter().zip(&view.grids) {
+            if !seen(*a, *b) || open(*a, *b) {
+                continue;
+            }
+            cells += table.rows.len() * table.align.len();
+            if cells > 3000 {
+                break;
+            }
+            let place = live::Place {
+                start: *a,
+                end: *b,
+                block: true,
+                cells: offsets.clone(),
+            };
+            self.place_block(place, self.table_art(table, source));
+            folded.push((*a, *b));
+        }
+        // Whether nothing but spaces and marks stands beside it on its lines.
+        let alone = |a: i32, b: i32| {
+            let (first, last) = (buffer.iter_at_offset(a), buffer.iter_at_offset(b));
+            let (mut left, mut right) = (first, last);
+            left.set_line_offset(0);
+            if !right.ends_line() {
+                right.forward_to_line_end();
+            }
+            let blank = |text: glib::GString| text.trim_matches([' ', '\t', '>']).is_empty();
+            blank(buffer.text(&left, &first, true)) && blank(buffer.text(&last, &right, true))
+        };
+        let in_table = |a: i32| view.tables.iter().any(|t| t.0 <= a && a < t.1);
+        let first = view.math.partition_point(|math| math.1 <= start);
+        for (a, b, math) in view.math[first..].iter().take_while(|math| math.0 < end) {
+            let shut = if math.alone {
+                open(*a, *b)
+            } else {
+                touched(*a, *b)
+            };
+            if shut || in_table(*a) || b - a < 3 {
+                continue;
+            }
+            if let Some(art) = self.formula_art(math, &look, &mut wanted) {
+                let place = live::Place {
+                    start: *a,
+                    end: *b,
+                    block: math.alone,
+                    cells: vec![],
+                };
+                self.place_block(place, art);
+                folded.push((*a, *b));
+            }
+        }
+        let first = view.links.partition_point(|link| link.end <= start);
+        for link in view.links[first..]
+            .iter()
+            .take_while(|link| link.start < end)
+        {
+            let (a, b) = (link.start, link.end);
+            if !live::drawable(link) || in_table(a) || b - a < 3 {
+                continue;
+            }
+            let alone = alone(a, b);
+            // A note between other words stays a link, as there is no room for it.
+            if link.note_embed && !alone || (if alone { open(a, b) } else { touched(a, b) }) {
+                continue;
+            }
+            let art = if link.note_embed {
+                self.note_art(&link.target, &mut wanted)
+            } else {
+                self.picture_art(&link.target, link.width, &mut wanted)
+            };
+            if let Some(art) = art {
+                let place = live::Place {
+                    start: a,
+                    end: b,
+                    block: link.note_embed,
+                    cells: vec![],
+                };
+                self.place_block(place, art);
+                folded.push((a, b));
+            }
+        }
+        self.load_live(wanted, look);
+        folded.sort_unstable();
+        folded
     }
 
     /// The shapes below the visible text of a view. The tags say where they are, since those
@@ -1465,6 +1689,12 @@ impl Ui {
             palette: self.palette.get(),
             size: self.preferences.borrow().size() as f32,
         };
+        let live = self.mode.get() == Mode::Live && view == self.edit.upcast_ref::<gtk::TextView>();
+        if live {
+            let areas = self.display.borrow().callouts.clone();
+            crate::reader::draw(view, snapshot, &areas, self.palette.get().dark());
+            self.paint_blocks(snapshot);
+        }
         let mark = buffer.tag_table().lookup("syntax");
         for &name in FRAMES.iter().chain(&["code", "box", "dot", "line"]) {
             let Some(tag) = buffer.tag_table().lookup(name) else {
@@ -1654,7 +1884,7 @@ impl Ui {
         let margins = self.reader.left_margin() + self.reader.right_margin();
         (width > 1).then(|| (width - margins - 4).max(120))
     }
-    fn place_formula(&self, place: (i32, i32, bool), page: &Page, room: i32) {
+    fn place_formula(&self, place: (i32, i32, bool), page: &Drawing, room: i32) {
         let widest = self.widest_formula.get().max(page.whole.ceil() as i32);
         self.widest_formula.set(widest);
         show_formula(&self.reader.buffer(), place, page, room);
@@ -1697,14 +1927,8 @@ impl Ui {
         self.shown_room.set(room.unwrap_or_default());
         let mut formulas = vec![];
         for (start, end, m) in view.math.iter().take(1000) {
-            let scale = match m.heading {
-                1 => 1.5,
-                2 => 1.24,
-                _ => 1.,
-            };
-            let item = json!({"tex": m.tex, "display": m.display, "scale": scale});
-            let key = format!("{look:?}{item}");
-            match FORMULAS.with_borrow(|known| known.get(&key).cloned()) {
+            let (item, key) = formula_key(m, &look);
+            match known_formula(&key) {
                 Some(Some(page)) if room.is_some_and(|room| page.fits(room)) => {
                     self.place_formula((*start, *end, m.alone), &page, room.unwrap_or_default())
                 }
@@ -1753,16 +1977,9 @@ impl Ui {
                 for ((place, _, key), picture) in
                     part.iter().zip(pictures.as_array().into_iter().flatten())
                 {
-                    let made = formula(picture, *zoom, room);
-                    if let Some(page) = &made {
+                    if let Some(page) = &keep_formula(key, picture, *zoom, room) {
                         ui.place_formula(*place, page, room);
                     }
-                    FORMULAS.with_borrow_mut(|known| {
-                        if known.len() >= 1000 {
-                            known.clear();
-                        }
-                        known.insert(key.clone(), made);
-                    });
                 }
             }
             if !notes.is_empty() {
@@ -1809,10 +2026,11 @@ impl Ui {
                     continue;
                 };
                 let sides = ui.reader.left_margin() + ui.reader.right_margin();
-                let width = (ui.reader.width() - sides).clamp(180, 720);
+                let room = (ui.reader.width() - sides).clamp(180, 720);
+                let wanted = image.width.map(|width| width.min(room));
                 let scale = ui.reader.scale_factor();
                 let Ok(Some((texture, size))) =
-                    gio::spawn_blocking(move || thumbnail(data, kind, width, scale)).await
+                    gio::spawn_blocking(move || thumbnail(data, kind, room, wanted, scale)).await
                 else {
                     // Without the gdk-pixbuf loader for this format the Markdown stays,
                     // and a click on it opens the file in the OS viewer.
@@ -1830,35 +2048,61 @@ impl Ui {
 }
 
 /// Size, colour, and pixels for one unit of the page.
-type Look = (i32, String, i32);
+pub(crate) type Look = (i32, String, i32);
 #[derive(Clone)]
-struct Page {
-    texture: gdk::Texture,
-    width: f64,
-    height: f64,
-    depth: f64,
+pub(crate) struct Drawing {
+    pub texture: gdk::Texture,
+    pub width: f64,
+    pub height: f64,
+    pub depth: f64,
     /// Its width on one line, and the room that it was drawn for.
     whole: f64,
     room: i32,
 }
-impl Page {
+impl Drawing {
     // Where a formula breaks depends on the room, unless it needs only one line.
-    fn fits(&self, room: i32) -> bool {
+    pub fn fits(&self, room: i32) -> bool {
         self.room == room || self.whole <= f64::from(room.min(self.room))
     }
 }
 thread_local! {
-    static FORMULAS: RefCell<std::collections::HashMap<String, Option<Page>>> = RefCell::default();
+    static FORMULAS: RefCell<std::collections::HashMap<String, Option<Drawing>>> = RefCell::default();
+}
+
+/// What the core needs to draw a formula, and the name that its picture is kept under.
+pub(crate) fn formula_key(math: &markdown::Formula, look: &Look) -> (Value, String) {
+    let scale = match math.heading {
+        1 => 1.5,
+        2 => 1.24,
+        _ => 1.,
+    };
+    let item = json!({"tex": math.tex, "display": math.display, "scale": scale});
+    let key = format!("{look:?}{item}");
+    (item, key)
+}
+/// None is not known yet, and an inner None is a formula that cannot be drawn.
+pub(crate) fn known_formula(key: &str) -> Option<Option<Drawing>> {
+    FORMULAS.with_borrow(|known| known.get(key).cloned())
+}
+pub(crate) fn keep_formula(key: &str, picture: &Value, zoom: i32, room: i32) -> Option<Drawing> {
+    let made = formula(picture, zoom, room);
+    FORMULAS.with_borrow_mut(|known| {
+        if known.len() >= 1000 {
+            known.clear();
+        }
+        known.insert(key.to_owned(), made.clone());
+    });
+    made
 }
 
 /// A picture of a formula in the size of the page, and how far it reaches below the line.
-fn formula(picture: &Value, zoom: i32, room: i32) -> Option<Page> {
+fn formula(picture: &Value, zoom: i32, room: i32) -> Option<Drawing> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(picture["png"].as_str()?)
         .ok()?;
     let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok()?;
     let zoom = f64::from(zoom);
-    Some(Page {
+    Some(Drawing {
         width: f64::from(texture.width()) / zoom,
         height: f64::from(texture.height()) / zoom,
         depth: picture["depth"].as_f64()? / zoom,
@@ -1870,7 +2114,7 @@ fn formula(picture: &Value, zoom: i32, room: i32) -> Option<Page> {
 fn show_formula(
     buffer: &gtk::TextBuffer,
     (start, end, alone): (i32, i32, bool),
-    page: &Page,
+    page: &Drawing,
     room: i32,
 ) {
     // A formula that is wider than the page becomes smaller as a whole.
@@ -1905,6 +2149,22 @@ fn show_formula(
     }
 }
 
+/// The width at the end of `![[picture.png|200]]` or `![name|200x100](picture.png)`. The height
+/// follows from the picture.
+fn picture_width(raw: &str) -> Option<i32> {
+    let name = raw.strip_prefix('!')?;
+    let words = match name.strip_prefix("[[") {
+        Some(wiki) => wiki.strip_suffix("]]")?,
+        None => name.strip_prefix('[')?.split_once("](")?.0,
+    };
+    let size = words.rsplit_once('|')?.1.trim();
+    let width = size.split_once('x').map_or(size, |(width, _)| width);
+    width
+        .parse()
+        .ok()
+        .filter(|width| (1..=4000).contains(width))
+}
+
 // Lowercase extension of a link target, without a "#fragment" or "|size" suffix.
 pub(crate) fn kind_of(target: &str) -> String {
     let name = target.split(['#', '|']).next().unwrap_or_default();
@@ -1916,7 +2176,7 @@ pub(crate) fn kind_of(target: &str) -> String {
 
 // gdk-pixbuf loader name for an image type. WebP, SVG, HEIC and AVIF need the
 // matching loader package; PixbufLoader::with_type fails without it.
-fn loader_for(kind: &str) -> Option<&'static str> {
+pub(crate) fn loader_for(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "png" => "png",
         "jpg" | "jpeg" => "jpeg",
@@ -1941,10 +2201,16 @@ pub(crate) fn png(data: Value) -> Option<Vec<u8>> {
 pub(crate) fn thumbnail(
     data: Value,
     kind: &str,
-    width: i32,
+    room: i32,
+    wanted: Option<i32>,
     dots: i32,
 ) -> Option<(gdk::Texture, (i32, i32))> {
-    decoded(data, kind, width, 480, dots)
+    let Some(width) = wanted else {
+        return decoded(data, kind, room, 480, dots);
+    };
+    let (texture, (w, h)) = decoded(data, kind, width, 4000, dots)?;
+    let height = (f64::from(width) * f64::from(h) / f64::from(w)).round() as i32;
+    Some((texture, (width, height.max(1))))
 }
 fn decoded(
     data: Value,
@@ -2005,6 +2271,55 @@ fn decoded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_says_how_wide_it_wants_to_be() {
+        for (raw, width) in [
+            ("![[a.png|300]]", Some(300)),
+            ("![[a.png|x|40x20]]", Some(40)),
+            ("![名|200](b.png)", Some(200)),
+            ("![[a.png]]", None),
+            ("![[a.png|題]]", None),
+            ("![[a.png|0]]", None),
+            ("[[a.png|300]]", None),
+        ] {
+            assert_eq!(picture_width(raw), width, "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_live_preview_knows_callouts_and_footnotes() {
+        let source = "> [!warning] 満潮\n> 岩場[^1]\n\n[^1]: 注\n\n文 $x$ と ![[a.png|40]]\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let text = |s: &Style| -> String {
+            let length = (s.end - s.start) as usize;
+            source.chars().skip(s.start as usize).take(length).collect()
+        };
+        let marks: Vec<_> = view.marks.iter().map(|s| (s.tag, text(s))).collect();
+        for mark in [
+            ("syntax", "> "),
+            ("syntax", "[!warning] "),
+            ("footnote", "[^1]"),
+        ] {
+            assert!(
+                marks.iter().any(|m| (m.0, &*m.1) == mark),
+                "{mark:?} in {marks:?}"
+            );
+        }
+        let tints: Vec<_> = view.tints.iter().map(|s| (s.tag, text(s))).collect();
+        assert!(
+            tints.contains(&("title-orange", "満潮".to_owned())),
+            "{tints:?}"
+        );
+        let at = |words: &str| source[..source.find(words).unwrap()].chars().count() as i32;
+        let none = view.touched(0, 0);
+        assert_eq!(view.touched(at("文 $"), at("文 $")), none);
+        assert_ne!(view.touched(at("$x$"), at("$x$")), none);
+        assert_ne!(
+            view.touched(at("$x$"), at("$x$")),
+            view.touched(at("![["), at("![["))
+        );
+    }
 
     #[test]
     fn wiki_note_embeds_exclude_images_and_plain_links() {

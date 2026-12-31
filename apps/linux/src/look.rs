@@ -71,6 +71,9 @@ const DARK_CONTRAST: Palette = Palette {
 };
 
 impl Palette {
+    pub fn dark(&self) -> bool {
+        *self == DARK || *self == DARK_CONTRAST
+    }
     pub fn choose(dark: bool, contrast: bool) -> Self {
         match (dark, contrast) {
             (false, false) => LIGHT,

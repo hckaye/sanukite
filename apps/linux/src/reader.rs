@@ -65,14 +65,21 @@ mod area {
     }
     impl Reader {
         fn draw(&self, snapshot: &gtk::Snapshot) {
-            let reader = self.obj();
-            let view: &gtk::TextView = reader.upcast_ref();
+            let areas = self.areas.borrow();
+            super::draw(self.obj().upcast_ref(), snapshot, &areas, self.dark.get());
+        }
+    }
+}
+
+/// The ground and the bar of the callouts that can be seen.
+pub fn draw(view: &gtk::TextView, snapshot: &gtk::Snapshot, areas: &[Area], dark: bool) {
+    {
+        {
             let buffer = view.buffer();
             let seen = view.visible_rect();
             let (first, _) = view.line_at_y(seen.y());
             let (last, _) = view.line_at_y(seen.y() + seen.height());
             let (first, last) = (first.offset(), last.offset());
-            let areas = self.areas.borrow();
             for &(start, end, tone) in areas.iter().take_while(|a| a.0 <= last) {
                 if end <= first {
                     continue;
@@ -88,8 +95,8 @@ mod area {
                     (right - left).max(1.),
                     (bottom + height - top + 10) as f32,
                 );
-                let (_, light, dark) = CALLOUTS[tone];
-                let Ok(color) = gdk::RGBA::parse(if self.dark.get() { dark } else { light }) else {
+                let (_, light, dim) = CALLOUTS[tone];
+                let Ok(color) = gdk::RGBA::parse(if dark { dim } else { light }) else {
                     continue;
                 };
                 snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(area, 6.));

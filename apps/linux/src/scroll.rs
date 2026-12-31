@@ -210,6 +210,11 @@ impl Ui {
         Some(hold)
     }
 
+    /// Brings a line of the editor below the pointer.
+    pub fn hold_at(&self, line: i32, y: f64) {
+        self.hold(false, line, Aim::Below((y - 14.).max(0.)));
+    }
+
     /// Shows a place of the note in every view that is open.
     pub fn show_spot(&self, line: i32, aim: Aim) {
         let mode = self.mode.get();

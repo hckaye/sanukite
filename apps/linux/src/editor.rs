@@ -1214,6 +1214,7 @@ impl Ui {
         self.call("index", json!({})).await?;
         if root == self.root() {
             self.refresh_embeds();
+            self.renew_live();
             if !self.query.text().trim().is_empty() {
                 self.search().await?;
             }

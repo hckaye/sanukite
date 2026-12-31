@@ -819,7 +819,8 @@ setting() {
 kept() { grep -Fq "$1" data/sanukite/desktop.json; }
 setting 'character count' space
 await kept '"show_count":false'
-setting 'character count' Tab space
+# The arrow that takes a changed setting back stands before its control.
+setting 'character count' space
 await kept '"show_count":true'
 echo 'Changing the keys of a command, being told of a clash, and taking them back'
 setting 'suggested changes' space ctrl+b
@@ -831,15 +832,15 @@ await focused '^Suggested changes$'
 sleep 1
 xdotool key Escape
 await focused 'Sanukite$'
-setting 'suggested changes' Tab space
+setting 'suggested changes' space
 await kept '"keys":{}'
 setting 'auto-save' space Down Down Return
 await kept '"save_delay":1000'
-setting 'auto-save' Tab space
+setting 'auto-save' space
 await kept '"save_delay":300'
 setting 'new note location' space Down Return
 await kept '"new_note_in_folder":true'
-setting 'new note location' space Up Return
+setting 'new note location' Tab space Up Return
 await kept '"new_note_in_folder":false'
 palette graph Commands
 await focused '^Graph$'

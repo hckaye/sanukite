@@ -33,6 +33,7 @@ mod help;
 mod history;
 mod icons;
 mod keys;
+mod live;
 mod look;
 mod managed;
 mod measure;

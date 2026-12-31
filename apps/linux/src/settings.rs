@@ -158,6 +158,8 @@ impl Ui {
             view.set_right_margin(margin);
         }
         self.size_note_previews();
+        drop(prefs);
+        self.redraw_live();
     }
 
     pub fn apply_preferences(&self) {

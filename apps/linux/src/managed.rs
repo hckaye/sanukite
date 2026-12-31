@@ -247,7 +247,7 @@ impl Ui {
                 .call("oidcDeviceBegin", json!({"settings":settings}))
                 .await?;
             let (texture, _) =
-                crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320, 1)
+                crate::presentation::thumbnail(json!({"base64":step["qr"]}), "png", 320, None, 1)
                     .context(t("Cannot display QR code."))?;
             form.prepend(&named(
                 gtk::Picture::for_paintable(&texture),

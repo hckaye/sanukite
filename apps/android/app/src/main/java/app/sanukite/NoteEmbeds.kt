@@ -23,29 +23,17 @@ internal fun readingEmbeds(d: Desk): Drawn<NoteEmbed> =
  *  that are left. */
 internal class Excerpt(val text: String, val marks: List<Span>, val tables: List<NoteTable>)
 
-/** What a person called a picture or a note that is embedded, or its target. */
-internal fun embedName(text: String, link: NoteLink): Pair<Int, Int> {
-    fun until(start: Int, vararg ends: Char) = start to text.indexOfAny(ends, start).let { if (it < 0 || it > link.end) link.end else it }
-    if (text.startsWith("![[", link.start)) return until(link.start + 3, '|', ']')
-    val name = until(link.start + 2, ']')
-    return if (name.first < name.second || !text.startsWith("(", name.second + 1)) name else until(name.second + 2, ')', ' ')
-}
-
 internal fun excerpt(text: String, parsed: Structure): Excerpt {
-    val tables = MarkIndex(parsed.tables)
     val cuts = ArrayList<Pair<Int, Int>>()
     // The end of a line whose only words go. Its break goes with it.
     fun after(end: Int) = if (end < text.length) end + 1 else end
     for (mark in parsed.reading) when (mark.kind) {
         "properties" -> cuts.add(mark.start to after(text.lineEnd(mark.end)))
+        "gone" -> cuts.add(mark.start to mark.end)
+        // A picture or a note inside this one stays a link with its name.
+        "tail" -> cuts.add(mark.start to mark.end)
         "hidden" -> cuts.add(mark.start to
             if (mark.start == text.lineStart(mark.start) && mark.end == text.lineEnd(mark.end)) after(mark.end) else mark.end)
-    }
-    // A picture or a note inside this one stays a link.
-    for (link in parsed.targets + parsed.web) if (text.startsWith("!", link.start) && tables.at(link.start) == null) {
-        val (start, end) = embedName(text, link)
-        cuts.add(link.start to start)
-        cuts.add(end to link.end)
     }
     val kept = StringBuilder()
     // Where every kept part began, and how many letters went before it.
@@ -69,7 +57,7 @@ internal fun excerpt(text: String, parsed: Structure): Excerpt {
         return (minOf(old - gone[part], next) - first).coerceIn(0, words.length)
     }
     return Excerpt(words, parsed.reading.mapNotNull { mark ->
-        if (mark.kind == "hidden" || mark.kind == "properties") null
+        if (mark.kind in setOf("hidden", "tail", "gone", "properties")) null
         else Span(mark.kind, place(mark.start), place(mark.end)).takeIf { it.start < it.end }
     }, parsed.tables.map { NoteTable(place(it.start), place(it.end), it.align, it.rows) }.filter { it.start < it.end })
 }

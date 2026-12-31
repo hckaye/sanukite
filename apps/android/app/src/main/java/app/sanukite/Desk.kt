@@ -491,8 +491,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             writing = value.version.isEmpty()
             unsavedNotice = null
             liveNotes.clear()
+            turned = emptyMap()
         }
         vaultAge++
+        wanted = -1
         edit.load(value.text)
         note = value
         cursor = position?.offset?.coerceIn(0, source.length) ?: 0
@@ -717,6 +719,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             ?: tabPositions[destination.path]?.takeIf { heading == null && origin?.query.isNullOrBlank() }
         rememberVisit(from)
         show(destination, selected, heading)
+        if (match != null) wanted = match.first
     }
     fun nextTab(step: Int) {
         if (tabs.isEmpty()) return
@@ -844,6 +847,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         cursorEnd = cursor
         scroll = 0
         place = null
+        unfold(cursor)
         display++
         panel = Panel.CLOSED
     }
@@ -866,6 +870,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (revision != rev) return@task
                 parsedRevision = rev
                 structure = parsed
+                if (wanted >= 0) unfold(wanted)
+                wanted = -1
                 checkLinks()
             }
             if (heading != null) {
@@ -874,6 +880,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
             suggest(text, offset, path, rev)
         }
+    }
+    /** The callouts that the person folded or opened in the open note, by their keys. */
+    internal var turned by mutableStateOf<Map<String, Boolean>>(emptyMap())
+        private set
+    /** A place that has to be seen once the callouts of its text are known, or -1. */
+    private var wanted = -1
+    internal fun turn(key: String, closed: Boolean) { turned = turned + (key to closed) }
+    /** Opens the callouts that hide a place. */
+    internal fun unfold(place: Int) {
+        val shut = structure.folds.shut(turned).filter { place in it.start until it.end }
+        if (shut.isNotEmpty()) turned = turned + shut.associate { it.key to false }
     }
     /** Targets of the open note that no note or file answers to yet. */
     internal var missing by mutableStateOf<Set<String>>(emptySet())

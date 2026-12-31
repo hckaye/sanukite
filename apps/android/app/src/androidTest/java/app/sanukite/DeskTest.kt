@@ -856,6 +856,36 @@ class DeskTest {
         }
     }
 
+    @Test fun aCalloutFoldsWithoutAChangeToTheNoteAndCommentsAreNotRead() {
+        val text = "前\n\n> [!tip]-\n> 中身\n>\n> 次\n\n%%\n私用\n%%\n\n終わり\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun height(part: String) = onMain { editor.layout?.let { lines ->
+                val line = lines.getLineForOffset(text.indexOf(part))
+                lines.getLineBottom(line) - lines.getLineTop(line)
+            } ?: -1 }
+            try {
+                onMain { desk.mode = Mode.READ }
+                until("the folded lines", 10) { height("> 中身") == 0 && height(">\n") == 0 && height("私用") == 0 && height("終") > 0 }
+                assertTrue(onMain { editor.text.getSpans(0, text.length, CapitalSpan::class.java).size == 1 })
+                onMain { editor.setSelection(text.indexOf("[!tip]")); assertTrue(editor.activate()) }
+                until("the open lines", 10) { height("> 中身") > 0 && height(">\n") > 0 }
+                onMain { assertTrue(editor.activate()) }
+                until("the folded lines again", 10) { height("> 中身") == 0 }
+                onMain { desk.mode = Mode.LIVE; editor.requestFocus(); editor.setSelection(text.indexOf("終")) }
+                until("the comment", 10) { height("私用") > 0 && height("> 中身") == 0 }
+                onMain { editor.setSelection(text.indexOf("次")) }
+                until("the callout around the caret", 10) { height("> 中身") > 0 }
+                onMain { editor.setSelection(text.indexOf("終")) }
+                until("the callout without it", 10) { height("> 中身") == 0 }
+                onMain { desk.findOpen = true }
+                until("everything that can be found", 10) { height("> 中身") > 0 }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally { onMain { desk.findOpen = false; desk.mode = mode } }
+        }
+    }
+
     @Test fun aLinkIsMarkedUntilItsNoteExists() {
         val target = "未作成-" + UUID.randomUUID()
         withNote("[[$target]]\n") { desk, _, file ->

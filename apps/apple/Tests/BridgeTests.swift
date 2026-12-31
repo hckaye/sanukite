@@ -2454,6 +2454,44 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAnEarlierVersionStaysWithItsNoteWhenAnotherOneComesToTheScreen() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        let long = String(repeating: "夏の海の記録。", count: 20)
+        let first = try await desk.core.get(Note.self, "save", ["path": "海.md", "text": long, "version": ""])
+        try await desk.core.run("save", ["path": "海.md", "text": "短い", "version": first.version])
+        let other = try await desk.core.get(Note.self, "save", ["path": "山.md", "text": "山の記録", "version": ""])
+        desk.ready = true
+        desk.go("海.md")
+        try await waitForDesk(desk)
+        desk.history()
+        let deadline = ContinuousClock.now + .seconds(15)
+        while desk.panel != .history && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let version = try XCTUnwrap(desk.records.first)
+        XCTAssertEqual(desk.home(of: version), "海.md")
+        // Another device took the note away, and its neighbour came under the open sheet.
+        desk.show(other, keepPanel: true, byHand: false)
+        XCTAssertEqual(desk.panel, .history)
+        XCTAssertEqual(desk.home(of: version), "海.md")
+        desk.returnTo(version, instead: other)
+        try await waitForDesk(desk)
+        let untouched = try await desk.core.get(Note.self, "read", ["path": "山.md"])
+        XCTAssertEqual(untouched.text, "山の記録")
+        let sea = try await desk.core.get(Note.self, "read", ["path": "海.md"])
+        desk.returnTo(version, instead: sea)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "海.md")
+        XCTAssertEqual(desk.note.text, long)
+    }
+
+    @MainActor
     func testARenamedNoteOffersTheLinksToItAndIsFoundOnTheWayBack() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

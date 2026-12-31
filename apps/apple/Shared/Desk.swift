@@ -331,6 +331,8 @@ extension EditorLink {
     var sourceVault: Core?
     private var quickLookScope: URL?
     @Published var records: [Version] = []
+    /// The note that the versions in the list are from. Another one can come to the screen while they are read.
+    private(set) var historyOf = ""
     @Published private(set) var olderThan: String?
     @Published var proposal: Proposal?
     @Published private(set) var commandList: CommandList?
@@ -2041,14 +2043,18 @@ extension EditorLink {
         }
     }
     func history() {
-        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
+        let current = core, vault = syncID, session = panelSession, generation = document
         perform {
             // The list then has the text as it is. One that cannot be saved is among the drafts.
             try? await self.flush()
+            // A new note got its name just now.
+            guard self.syncID == vault, self.document == generation else { return }
+            let file = self.note.path
             let drafts = try await current.get([Version].self, "drafts")
             let history = try await current.get([Version].self, "history", ["path": file])
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
             self.records = drafts + history
+            self.historyOf = file
             self.olderThan = history.count == 100 ? history.last?.id : nil
             self.panel = .history
         }
@@ -2057,10 +2063,10 @@ extension EditorLink {
     func olderHistory() {
         guard let before = olderThan else { return }
         olderThan = nil
-        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
+        let current = core, vault = syncID, session = panelSession, file = historyOf
         perform {
             let page = try await current.get([Version].self, "history", ["path": file, "before": before])
-            guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
+            guard self.syncID == vault, self.panelSession == session, self.historyOf == file else { return }
             self.records += page
             self.olderThan = page.count == 100 ? page.last?.id : nil
         }

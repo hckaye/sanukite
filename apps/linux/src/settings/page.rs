@@ -39,7 +39,7 @@ impl Form {
         content.add_css_class("preferences");
         let page = self.pages.add_titled(&scroll(&content), Some(name), title);
         self.sections.borrow_mut().push(Section {
-            title: title.to_lowercase(),
+            title: format!("{title} {}", sanukite::i18n::other_words(title)).to_lowercase(),
             page,
             rows: vec![],
             groups: vec![],
@@ -73,7 +73,7 @@ impl Form {
             title,
             control,
         );
-        let name = title.to_lowercase();
+        let name = format!("{title} {}", sanukite::i18n::other_words(title)).to_lowercase();
         section.rows.push((name, row.clone().upcast()));
         row
     }

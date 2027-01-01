@@ -356,8 +356,11 @@ impl Ui {
             let why = taken.clone();
             let set = move |button: &gtk::Button, chord: Option<Chord>| {
                 let result = ui.choose_keys(name, chord);
-                show(button);
+                if result.is_ok() {
+                    show(button);
+                }
                 why.set_visible(result.is_err());
+                let taken = result.is_ok();
                 match result {
                     Ok(()) => {
                         if let Some(form) = owner.upgrade() {
@@ -369,6 +372,7 @@ impl Ui {
                         notice::announce(&why, &problem, true);
                     }
                 }
+                taken
             };
             let (ui, restore) = (self.clone(), set.clone());
             let item = form.setting(
@@ -376,7 +380,9 @@ impl Ui {
                 &button,
                 "label",
                 move |_| !ui.preferences.borrow().keys.contains_key(name),
-                move |button| restore(button, usual(name)),
+                move |button| {
+                    restore(button, usual(name));
+                },
             );
             item.insert_child_after(&taken, item.first_child().as_ref());
             speak(&button);
@@ -427,11 +433,18 @@ impl Ui {
                 if part.is_some_and(|event| event.is_modifier()) {
                     return glib::Propagation::Stop;
                 }
-                waiting.take();
-                match key {
-                    gdk::Key::Escape if alone => shown(&button),
+                let taken = match key {
+                    gdk::Key::Escape if alone => {
+                        taken.set_visible(false);
+                        shown(&button);
+                        true
+                    }
                     gdk::Key::BackSpace | gdk::Key::Delete if alone => set(&button, None),
                     _ => set(&button, Some(chord)),
+                };
+                // After keys that something else has, it waits for others.
+                if taken {
+                    waiting.take();
                 }
                 glib::Propagation::Stop
             });

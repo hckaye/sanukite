@@ -53,10 +53,21 @@ class LocalTest {
         assertEquals(listOf(CellPiece("日誌", emptyList(), target = "日誌"), CellPiece("と", emptyList()), CellPiece("6:15", listOf("code"))),
             table.rows[1][1].pieces)
         assertEquals(emptyList<CellPiece>(), table.rows[0][0].pieces)
+        assertEquals(emptyList<String>(), table.formulas)
         assertEquals(listOf("| **北**の浜", "`6:15`"), listOf(text.substring(text.indexOf("| **"), table.ends[1][0]),
             text.substring(text.indexOf("`6"), table.ends[1][1])))
         assertEquals(listOf(text.substring(0, text.indexOf("\n\n")), "\$x\$", "\$\$\ny\n\$\$", "![[旅]]"),
             parsed.drawable.map { text.substring(it.start, it.end) })
+    }
+
+    @Test fun aCellTellsItsFormulasAndTheCoreDrawsThem() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "formulas-" + UUID.randomUUID())
+        val table = db.parse("| 式 \$a\$ |\n|--|\n| \$\\frac{1}{2}\$ と `\$b\$` |\n", "旅.md").tables.single()
+        assertEquals(listOf("a", "\\frac{1}{2}"), table.formulas)
+        assertEquals("式 a", table.rows[0][0].text)
+        val drawn = db.formulas((table.formulas + "\\nope{").map { FormulaLook(it, false, 40f, 0xFF112233.toInt()) }, 300)
+        assertEquals(listOf(true, true, false), drawn.map { it != null })
+        assertTrue(drawn[1]!!.bitmap.height > drawn[0]!!.bitmap.height)
     }
 
     @Test fun aMovedNoteIsFoundByWhatTheIndexKnowsAndADeletedOneIsNot() {

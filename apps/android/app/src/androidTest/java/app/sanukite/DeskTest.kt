@@ -970,6 +970,27 @@ class DeskTest {
         }
     }
 
+    @Test fun aFormulaInACellIsDrawnInBothViews() {
+        val text = "| 場所 |\n|--|\n| 浜 |\n| \$\\begin{matrix}1\\\\2\\\\3\\\\4\\end{matrix}\$ と |\n\n終わり\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun heights() = onMain {
+                editor.text.getSpans(0, editor.length(), TableRowSpan::class.java).filter { it.row != null }.sortedBy { it.row }.map {
+                    val lines = android.graphics.Paint.FontMetricsInt()
+                    it.getSize(editor.paint, editor.text, editor.text.getSpanStart(it), editor.text.getSpanEnd(it), lines)
+                    lines.descent - lines.ascent
+                }
+            }
+            try {
+                for (view in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = view; desk.formulas.clear(); editor.setSelection(editor.length()) }
+                    until("the picture in the cell: $view") { heights().let { it.size == 3 && it[2] > it[1] * 3 / 2 } }
+                    assertEquals(text, onMain { editor.text.toString() })
+                }
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
     @Test fun aCalloutFoldsWithoutAChangeToTheNoteAndCommentsAreNotRead() {
         val text = "前\n\n> [!tip]-\n> 中身\n>\n> 次\n\n%%\n私用\n%%\n\n終わり\n"
         withNote(text) { desk, editor, _ ->

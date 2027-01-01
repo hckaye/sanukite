@@ -1438,8 +1438,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (more) show()
         }
     }
-    /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */
-    internal val formulas = HashMap<FormulaLook, FormulaPicture?>()
+    /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. Those that nobody
+     *  looked at for the longest time go first. */
+    internal val formulas = object : LinkedHashMap<FormulaLook, FormulaPicture?>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FormulaLook, FormulaPicture?>) = size > 500
+    }
     private var formulaJob: Job? = null
     /** Calls [shown] after every part of the pictures. A new request takes the place of the last one. */
     internal fun drawFormulas(looks: List<Pair<FormulaLook, Int>>, shown: () -> Unit) {
@@ -1454,7 +1457,6 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun keepFormulas(looks: List<Pair<FormulaLook, Int>>, shown: () -> Unit) {
         for ((room, group) in looks.distinct().groupBy({ it.second }, { it.first })) for (part in group.chunked(40)) {
             val drawn = io { it.formulas(part, room) }
-            if (formulas.size > 500) formulas.clear()
             part.zip(drawn).forEach { (look, picture) -> formulas[look] = picture }
             shown()
         }

@@ -21,7 +21,10 @@ internal fun readingEmbeds(d: Desk): Drawn<NoteEmbed> =
 
 /** A text as another note shows it: without marks and properties, and with what the reading view paints at the places
  *  that are left. */
-internal class Excerpt(val text: String, val marks: List<Span>, val tables: List<NoteTable>)
+internal class Excerpt(val text: String, val marks: List<Span>, val tables: List<NoteTable>) {
+    /** The formulas in the cells of its tables. */
+    val formulas by lazy { tables.flatMap { it.formulas }.distinct().take(MOST_CELL_FORMULAS) }
+}
 
 internal fun excerpt(text: String, parsed: Structure): Excerpt {
     // Each part that goes, and the letters that stand there instead.
@@ -89,9 +92,10 @@ private fun insideFormula(text: String, formula: Formula): Pair<Int, Int>? {
     return if (start < end) start to end else null
 }
 
-/** Only affects measurement and drawing. The EditText buffer keeps its source and offsets. */
+/** Only affects measurement and drawing. The EditText buffer keeps its source and offsets. [formulas] are the pictures for
+ *  the cells of its tables. */
 internal class NoteEmbedSpan(val note: NoteEmbed, private val width: Int, base: TextPaint, accent: Int, muted: Int,
-                             code: Typeface, lineSpacing: Float) : ReplacementSpan() {
+                             code: Typeface, lineSpacing: Float, formulas: Map<String, FormulaPicture>) : ReplacementSpan() {
     private val inset = (12 * base.density).toInt().coerceAtLeast(1)
     private val stripe = Paint().apply { color = accent }
     private val layout: StaticLayout
@@ -114,7 +118,7 @@ internal class NoteEmbedSpan(val note: NoteEmbed, private val width: Int, base: 
                 val marks = MarkIndex(shown.marks)
                 for (table in shown.tables) {
                     val free = (room - marks.margin(table.start) * base.density).toInt().coerceAtLeast(1)
-                    val cells = TableLayout(TableLook(table.align, table.rows, free, shrinks = true), base, code)
+                    val cells = TableLayout(TableLook(table.align, table.rows, free, shrinks = true, formulas), base, code)
                     for ((line, range) in tableLines(words, table).withIndex()) {
                         val row = if (line == 0) 0 else line - 1
                         mark(TableRowSpan(cells, row.takeIf { line != 1 && it < table.rows.size }, { accent }, lineSpacing),

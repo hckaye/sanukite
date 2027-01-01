@@ -19,6 +19,8 @@ struct CommandItem: Identifiable {
         }
     }
     let id, title: String
+    /// Other words that somebody may look for.
+    var words: [String] = []
     let part: Part
     let enabled: Bool
     /// It is about the table with the caret. Such commands come behind the others, and elsewhere only when somebody
@@ -49,9 +51,10 @@ struct CommandItem: Identifiable {
         addChanges()
         addApp(openSettings)
     }
-    private mutating func add(_ part: CommandItem.Part, _ key: String, title: String? = nil, enabled: Bool = true,
-                              ofTable: Bool = false, _ action: @escaping () -> Void) {
-        items.append(CommandItem(id: key, title: title ?? tr(key), part: part, enabled: enabled, ofTable: ofTable, perform: action))
+    private mutating func add(_ part: CommandItem.Part, _ key: String, title: String? = nil, words: [String] = [],
+                              enabled: Bool = true, ofTable: Bool = false, _ action: @escaping () -> Void) {
+        items.append(CommandItem(id: key, title: title ?? tr(key), words: words, part: part, enabled: enabled,
+                                 ofTable: ofTable, perform: action))
     }
 
     private mutating func addNotes() {
@@ -83,7 +86,7 @@ struct CommandItem: Identifiable {
     private mutating func addWriting(_ choose: @escaping (FileChoice) -> Void) {
         let desk = self.desk, editable = desk.editable
         for style in NoteStyle.allCases {
-            add(.writing, style.name, enabled: editable) {
+            add(.writing, style.name, words: style.otherName.map { [tr($0), $0] } ?? [], enabled: editable) {
                 desk.closePanel()
                 desk.format(style.rawValue)
                 desk.editor?.focus()

@@ -223,8 +223,13 @@ final class BridgeTests: XCTestCase {
         let found = CommandFilter("delete").commands(commands).map(\.id)
         XCTAssertEqual(found, ["Delete…", "Restore Deleted Notes", "Delete Row", "Delete Column"])
         XCTAssertEqual(CommandFilter("insert").commands(commands).map(\.id),
-                       ["Insert Template…", "Insert Task", "Insert Link", "Insert Row Above", "Insert Row Below",
-                        "Insert Column Before", "Insert Column After"])
+                       ["Insert Template…", "Insert Task", "Insert Link", "Quote", "Code Block", "Table", "Horizontal Line",
+                        "Insert Row Above", "Insert Row Below", "Insert Column Before", "Insert Column After"])
+        // Who wants to put something in finds it by that word too, and its name stays.
+        for (words, name) in [("insert table", "Table"), ("insert quote", "Quote"), ("code insert", "Code Block"), ("insert line", "Horizontal Line")] {
+            XCTAssertEqual(CommandFilter(words).commands(commands).first?.id, name, words)
+        }
+        for style in NoteStyle.allCases { if let name = style.otherName { XCTAssertNotNil(AppLanguage.japanese[name], name) } }
         func run(_ name: String) throws { try XCTUnwrap(list().first { $0.id == name && $0.enabled }, name).perform() }
         try run("Open Folder…")
         try run("Export Vault…")

@@ -135,6 +135,16 @@ enum NoteStyle: String, CaseIterable, Identifiable {
         case .weblink: return "Web Link"
         }
     }
+    /// What somebody may look for who wants to put one in.
+    var otherName: String? {
+        switch self {
+        case .quote: return "Insert Quote"
+        case .codeblock: return "Insert Code"
+        case .table: return "Insert Table"
+        case .rule: return "Insert Line"
+        default: return nil
+        }
+    }
     /// The key that the app begins with.
     var usual: KeyChord {
         switch self {

@@ -194,6 +194,9 @@ pub fn plain(error: anyhow::Error) -> anyhow::Error {
 fn failure(error: &anyhow::Error) -> Option<&'static str> {
     use sanukite_providers::Error as Provider;
     use sanukite_transport::Error as Server;
+    if error.is::<sync::Busy>() {
+        return Some("temporary");
+    }
     let (unauthorized, temporary) = if let Some(error) = error.downcast_ref::<Server>() {
         (matches!(error, Server::Unauthorized), error.temporary())
     } else if let Some(error) = error.downcast_ref::<Provider>() {
@@ -334,6 +337,7 @@ mod tests {
         for error in [Provider::Network, Provider::Retry(5), Provider::Http(500)] {
             assert_eq!(code(error.into()), Some("temporary"));
         }
+        assert_eq!(code(sync::Busy.into()), Some("temporary"));
         assert_eq!(code(Server::Unauthorized.into()), Some("unauthorized"));
         assert_eq!(code(Provider::Unauthorized.into()), Some("unauthorized"));
         for error in [

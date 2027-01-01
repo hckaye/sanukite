@@ -1866,25 +1866,27 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         Inbox.Daily -> openDailyNote()
         is Inbox.Shared -> transition(leaving = true) {
-            val target = untitled()
             val attached = mutableListOf<String>()
+            val saved = mutableListOf<Note>()
             val folder = attachmentFolder
-            val saved = io { db ->
-                for (file in request.files) {
-                    val path = childPath(folder, file.name)
-                    file.inputStream().use {
-                        db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+            try {
+                io { db ->
+                    for (file in request.files) {
+                        val path = childPath(folder, file.name)
+                        file.inputStream().use {
+                            db.saveAttachment(path, "", it, file.length(), expected = null, limit = MAX_PICKED_ATTACHMENT)
+                        }
+                        attached += path
                     }
-                    attached += path
+                    val first = (request.texts.take(1) + attached.map { "![[$it]]" }).joinToString("\n\n")
+                    for (text in listOf(first) + request.texts.drop(1)) saved += db.saveNew(untitled().path, text + "\n")
                 }
-                val parts = listOf(request.text) + attached.map { "![[$it]]" }
-                db.saveNew(target.path, parts.filter { it.isNotEmpty() }.joinToString("\n\n", postfix = "\n"))
-            }
-            withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
-            openCreated(saved, editBlank = true)
-            if (external) {
-                attached.forEach(::reconcile)
-                reconcile(saved.path)
+                withContext(Dispatchers.IO) { request.files.forEach { it.parentFile?.deleteRecursively() } }
+                openCreated(saved.last(), editBlank = true)
+            } finally {
+                // One that cannot be kept does not hold back those before it.
+                if (external) (attached + saved.map { it.path }).forEach(::reconcile)
+                if (saved.size < request.texts.size) refreshLibrary(index = false)
             }
         }
     }

@@ -1812,6 +1812,26 @@ class DeskTest {
         }
     }
 
+    @Test fun filesWithWordsThatAreSharedTogetherBecomeOneNoteEach() {
+        val name = "共有-" + UUID.randomUUID()
+        val context = instrumentation.targetContext
+        started { desk ->
+            val vault = File(context.filesDir, "vaults/" + onMain { desk.vaultName })
+            val photo = File(context.cacheDir, "shared/${UUID.randomUUID()}/$name.jpg").apply { parentFile!!.mkdirs(); writeText(name) }
+            onMain { desk.receive(Inbox.Shared(listOf("# $name 朝\n\n本文", "# $name 昼"), listOf(photo))) }
+            until("the last note") { onMain { !desk.busy && desk.note.path == "$name 昼.md" } }
+            val link = onMain { desk.attachmentFolder }.let { if (it.isEmpty()) "$name.jpg" else "$it/$name.jpg" }
+            assertEquals("# $name 朝\n\n本文\n\n![[$link]]\n", File(vault, "$name 朝.md").readText())
+            assertEquals("# $name 昼\n", File(vault, "$name 昼.md").readText())
+            until("the list") { onMain { desk.entries.any { it.path == "$name 朝.md" } } }
+            for (path in listOf("$name 朝.md", "$name 昼.md")) {
+                onMain { desk.trash(path) }
+                until("the deletion of $path") { onMain { !desk.busy } && !File(vault, path).exists() }
+            }
+            File(vault, link).delete()
+        }
+    }
+
     @Test fun aNameIsCheckedBeforeItIsUsedAndANoteWithoutOneCanBeClosed() {
         val name = "名前-" + UUID.randomUUID()
         started { desk ->

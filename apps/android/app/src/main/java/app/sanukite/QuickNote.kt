@@ -30,7 +30,8 @@ internal object Inbox {
     sealed interface Request
     data object Blank : Request
     data object Daily : Request
-    class Shared(val text: String, val files: List<File>) : Request
+    /** Every one of the [texts] becomes a note. The [files] go into the first one. */
+    class Shared(val texts: List<String>, val files: List<File>) : Request
 
     var waiting by mutableStateOf(emptyList<Request>())
         private set
@@ -52,6 +53,13 @@ internal fun sharedNote(subject: String?, text: String?): String {
         return "[$label](<${body.replace("<", "%3C").replace(">", "%3E")}>)"
     }
     return if (body.isEmpty()) title else "$title\n\n$body"
+}
+
+/** The notes for what was shared: one for the words of each file. What came [along] stays with the first. */
+internal fun sharedTexts(along: String, words: List<String>): List<String> {
+    val texts = words.filter { it.isNotBlank() }
+    val first = listOf(along, texts.firstOrNull().orEmpty()).filter { it.isNotBlank() }.joinToString("\n\n")
+    return (listOf(first) + texts.drop(1)).filter { it.isNotEmpty() }
 }
 
 /** A name for a shared file that every system can store. The time keeps two files with one name apart. */
@@ -96,10 +104,9 @@ class ShareActivity : ComponentActivity() {
                         if (subject == offer.name || subject == offer.name?.substringBeforeLast('.')) subject = null
                     }
                 }
-                val text = (listOf(sharedNote(subject, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())) + words)
-                    .filter { it.isNotBlank() }.joinToString("\n\n")
-                check(text.isNotEmpty() || files.isNotEmpty()) { tr("There is nothing to add.") }
-                Inbox.add(Inbox.Shared(text, files))
+                val texts = sharedTexts(sharedNote(subject, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()), words)
+                check(texts.isNotEmpty() || files.isNotEmpty()) { tr("There is nothing to add.") }
+                Inbox.add(Inbox.Shared(texts, files))
                 startActivity(Intent(this@ShareActivity, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             } catch (cancel: CancellationException) { throw cancel }

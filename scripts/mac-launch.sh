@@ -649,6 +649,25 @@ await closed
 await ui has AXTextArea '[[from the command line]]' within
 STAGE
 
+attempt 'Opening the first result of a search with Return, and closing the list with Escape' <<'STAGE'
+fresh
+keys menu 'ノートを開く'
+await opened
+await ui has AXTextField 'ノートを検索'
+keys all
+keys type 'written by the command'
+await ui has AXButton 'from the command line, written by the command line'
+keys enter
+await closed
+await ui has AXTextArea 'written by the command line' within
+keys menu 'ノートを開く'
+await opened
+keys all
+keys type 'written'
+keys escape
+await closed
+STAGE
+
 attempt 'Opening an HTML app of the Vault, changing its source, and seeing the change' <<'STAGE'
 mkdir "$vault/Board"
 printf '<!doctype html>\n<title>Board</title>\n<h1>11 drawn by the page</h1>\n' > "$vault/Board/index.html"

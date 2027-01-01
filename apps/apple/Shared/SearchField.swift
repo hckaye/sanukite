@@ -130,6 +130,9 @@ struct ResultSearch: View {
     @FocusState private var focused: Bool
     /// Return was pressed before the rows came.
     @State private var hurried = false
+    /// Counts up with every Return. A text field of a Mac keeps the action for it from the moment when its words
+    /// changed, which knows only the rows from before. So the action counts, and the present view does the rest.
+    @State private var returns = 0
     /// The words changed since the rows came, and this row was the chosen one then.
     @State private var outdated = false
     @State private var former: String?
@@ -177,11 +180,13 @@ struct ResultSearch: View {
             }
             .onKeyPress(.upArrow) { move(-1) }
             .onKeyPress(.downArrow) { move(1) }
-            .onSubmit {
-                if searching, paths.isEmpty || (outdated && selected == former) { hurried = true }
-                else if let selected, paths.contains(selected) { open(selected) }
-                else if let first = paths.first { open(first) }
-            }
+            .onSubmit { returns += 1 }
+            .onChange(of: returns) { _, _ in submit() }
+    }
+    private func submit() {
+        if searching, paths.isEmpty || (outdated && selected == former) { hurried = true }
+        else if let selected, paths.contains(selected) { open(selected) }
+        else if let first = paths.first { open(first) }
     }
     /// The rows for new words begin at the first one, unless somebody has chosen another since.
     private func arrive() {

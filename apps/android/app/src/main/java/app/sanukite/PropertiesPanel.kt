@@ -69,9 +69,9 @@ internal fun ColumnScope.PropertiesPanel(d: Desk, editor: NativeEditor) {
     if (error != null) Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
     else if (fields == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     else {
-        if (writable) TextButton({ edit = page to null }) {
+        if (writable) TextButton({ edit = page to null }, Modifier.offset(x = (-12).dp)) {
             Icon(Icons.Default.Add, null)
-            Text(tr("Add property"))
+            Text(tr("Add property"), Modifier.padding(start = 8.dp))
         }
         if (fields.orEmpty().isEmpty() && !writable) EmptyPlace(tr("No properties"))
         LazyColumn(Modifier.weight(1f)) {

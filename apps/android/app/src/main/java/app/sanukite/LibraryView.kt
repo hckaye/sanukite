@@ -311,10 +311,10 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
     val color = MaterialTheme.colorScheme
     if (entry.hidden > 0) {
         // Says that a folder is not as empty as it looks.
-        Row(Modifier.fillMaxWidth()
+        Row(Modifier.reach(6.dp).fillMaxWidth()
             .background(if (suggested) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
             .clickable(onClickLabel = tr("Show attachments"), onClick = open)
-            .heightIn(min = 48.dp).padding(start = ((entry.path.count { it == '/' }.coerceAtMost(5)) * 14).dp),
+            .heightIn(min = 48.dp).padding(start = (6 + entry.path.count { it == '/' }.coerceAtMost(5) * 14).dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.attach), null, Modifier.size(22.dp).padding(2.dp), tint = color.onSurfaceVariant)
             Text(entry.title, Modifier.padding(start = 7.dp), color = color.onSurfaceVariant)
@@ -330,10 +330,10 @@ private fun EntryRow(d: Desk, entry: Entry, searching: Boolean, suggested: Boole
     val label = tr("Options for {0}", entry.title)
     val state = if (collapsed) tr("Collapsed") else tr("Expanded")
     val click = if (entry.folder) ({ d.toggleFolder(entry.path) }) else open
-    Row(Modifier.fillMaxWidth()
+    Row(Modifier.reach(6.dp).fillMaxWidth()
         .background(if (selected || target) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
         .then(if (target) Modifier.border(2.dp, color.primary, MaterialTheme.shapes.small) else Modifier)
-        .heightIn(min = 48.dp).padding(start = (depth * 14).dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = 48.dp).padding(start = (6 + depth * 14).dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 48.dp)
             .opensMenu(entry.path) { menu = true }
             .combinedClickable(onClick = click, onLongClickLabel = label, onLongClick = { menu = true })
@@ -435,9 +435,9 @@ internal fun ResultField(label: String, value: String, change: (String) -> Unit,
     OutlinedTextField(field, {
         edit = it
         if (it.text != value) change(it.text)
-    }, singleLine = true, modifier = Modifier.fillMaxWidth().semantics {
+    }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics {
         if (chosen.isNotEmpty()) stateDescription = chosen
-    }.focusRequester(focus).onPreviewKeyEvent {
+    }.field().focusRequester(focus).onPreviewKeyEvent {
         val event = it.nativeKeyEvent
         if (event.action != KeyEvent.ACTION_DOWN || edit.composition != null) return@onPreviewKeyEvent false
         when (event.keyCode) {
@@ -449,7 +449,7 @@ internal fun ResultField(label: String, value: String, change: (String) -> Unit,
         }
         true
     }, shape = MaterialTheme.shapes.medium,
-        label = { Text(label) }, leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = trailing,
+        placeholder = { FieldName(label) }, leadingIcon = { Icon(Icons.Default.Search, label) }, trailingIcon = trailing,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { if (edit.composition == null) submit() }))
 }
@@ -464,10 +464,13 @@ internal fun Notes(d: Desk, list: LazyListState, sheet: Boolean, editor: NativeE
         }
     }
     val root = Entry("", folder = true)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.reach(12.dp).fillMaxWidth().then(if (sheet) Modifier.afterContent() else Modifier),
+        verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { d.panel = Panel.VAULT }, modifier = Modifier.weight(1f)) {
-            Text(d.title(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-            Icon(Icons.Default.ArrowDropDown, tr("Switch vault…"))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(d.title(), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                Icon(Icons.Default.ArrowDropDown, tr("Switch vault…"))
+            }
         }
         Action(tr("New note"), Icons.Default.Edit) { d.asking = root to FileAction.NOTE }
         IconButton({ d.asking = root to FileAction.FOLDER }) {
@@ -718,7 +721,7 @@ internal fun ColumnScope.OpenNote(d: Desk) {
         if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { query = "" }
     }
     Waiting(d.busy || !d.listed)
-    @Composable fun row(title: String, subtitle: String, at: Int) = Column(Modifier.fillMaxWidth()
+    @Composable fun row(title: String, subtitle: String, at: Int) = Column(Modifier.reach(8.dp).fillMaxWidth()
         .background(if (at == selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
         .clickable { choose(at) }.semantics { this.selected = at == selected }
         .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.Center) {
@@ -743,8 +746,7 @@ internal fun ColumnScope.NotePicker(d: Desk, editor: NativeEditor) {
     val paths = if (template) d.templates else d.bookmarks
     var query by rememberSaveable(d.panel) { mutableStateOf("") }
     PanelTitle(if (template) tr("Insert template") else tr("Bookmarks"), d::closePanel)
-    if (paths.size > 1) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text(tr("Search notes")) }, leadingIcon = { Icon(Icons.Default.Search, null) })
+    if (paths.size > 1) SearchBox(tr("Search notes"), query) { query = it }
     val rows = namesFor(paths, if (paths.size > 1) query else "", ::noteName)
     if (d.busy || !template && d.indexing) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (template && d.templatesNowhere) {
@@ -834,7 +836,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
             val color = MaterialTheme.colorScheme
             var menu by remember { mutableStateOf(false) }
             val pinned = path in d.pinned
-            Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp).followsMouse(d, path, state))
+            Row((if (vertical) Modifier.reach(12.dp).fillMaxWidth() else Modifier.widthIn(max = 200.dp).followsMouse(d, path, state))
                 .background(if (active) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (pinned) Icon(painterResource(R.drawable.pin), tr("Pinned"),
@@ -862,7 +864,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
         if (unnamed) item {
             val color = MaterialTheme.colorScheme
             val title = tr("New note")
-            Row((if (vertical) Modifier.fillMaxWidth() else Modifier.widthIn(max = 200.dp))
+            Row((if (vertical) Modifier.reach(12.dp).fillMaxWidth() else Modifier.widthIn(max = 200.dp))
                 .background(color.primaryContainer, MaterialTheme.shapes.small),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f, fill = vertical).clickable { d.closePanel() }.semantics { selected = true }
@@ -876,7 +878,7 @@ internal fun Tabs(d: Desk, vertical: Boolean) {
         }
     }
     if (vertical) {
-        PanelTitle(tr("All open tabs"), d::closePanel) { Action(tr("New note"), Icons.Default.Add) { d.go() } }
+        PanelTitle(tr("Tabs"), d::closePanel) { Action(tr("New note"), Icons.Default.Add) { d.go() } }
         LazyColumn(state = state, content = content)
-    } else LazyRow(state = state, content = content)
+    } else LazyRow(state = state, contentPadding = PaddingValues(horizontal = 8.dp), content = content)
 }

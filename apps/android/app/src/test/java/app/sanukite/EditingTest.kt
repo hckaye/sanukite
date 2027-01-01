@@ -823,6 +823,14 @@ class ReadingTest {
         }
     }
 
+    @Test fun theOutlineMovesInBelowTheHighestHeading() {
+        fun steps(vararg levels: Int) = levels.map { Heading("", "", 0, it) }.steps()
+        assertEquals(listOf(0, 1, 1, 2), steps(1, 2, 2, 3))
+        assertEquals("A note that begins below the first level", listOf(1, 0), steps(3, 2))
+        assertEquals("No more than three steps", listOf(0, 3), steps(1, 6))
+        assertEquals(emptyList<Int>(), steps())
+    }
+
     /** What stands between two bars: the blocks of the live preview, each with the lines or the words that open it. */
     private fun drawn(text: String, tables: List<NoteTable> = emptyList(), math: List<Formula> = emptyList(), vararg links: Pair<String, String>) =
         liveBlocks(text, tables, math, links.map { (source, target) -> at(text, source).let { NoteLink(target, it.first, it.second) } })

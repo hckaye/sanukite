@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -167,17 +168,25 @@ private val LocalReset = compositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 private fun ResetArrow(title: String) {
-    LocalReset.current?.let { Action(tr("Reset {0}", title), Icons.Default.Refresh, it) }
+    LocalReset.current?.let {
+        IconButton(it) { Icon(painterResource(R.drawable.undo), tr("Reset {0}", title), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
 }
 
 @Composable
 private fun Setting(title: String, value: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f))
-        ResetArrow(title)
-        Text(value, Modifier.widthIn(max = 174.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+        // Large letters leave no room for the choice beside its name.
+        val large = largeText()
+        @Composable fun choice(place: Modifier) = Text(value, place, maxLines = 2, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Column(Modifier.weight(1f).padding(vertical = if (large) 6.dp else 0.dp)) {
+            Text(title)
+            if (large) choice(Modifier)
+        }
+        ResetArrow(title)
+        if (!large) choice(Modifier.widthIn(max = 174.dp))
         Icon(Icons.Default.ArrowDropDown, null)
     }
 }
@@ -219,7 +228,7 @@ private fun ChooseFont(title: String, own: List<FontOption>, chosen: String, cho
     val shown = fonts.filter { tr(it.name).contains(query.trim(), ignoreCase = true) }
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column {
-            OutlinedTextField(query, { query = it }, label = { Text(tr("Search fonts")) }, singleLine = true)
+            SearchBox(tr("Search fonts"), query) { query = it }
             if (shown.isEmpty()) EmptyPlace(tr("No results"))
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 items(shown, key = { it.key }) { font ->

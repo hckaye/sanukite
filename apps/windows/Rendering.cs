@@ -1495,6 +1495,18 @@ public sealed partial class Workspace
         if (LinkAt(Editor.TextDocument.Selection.StartPosition, behind: true) is { } open) { Guard(open); return true; }
         var (first, last) = SelectedLines();
         if (prefs.Mode == "live" && folds.FirstOrDefault(fold => fold.Title == first) is { } fold) { TurnFold(fold, reading: false); return true; }
+        return TickLine();
+    }
+    // Ticks the task in the line of the caret, also where a link stands at the caret.
+    private bool TickLine()
+    {
+        if (!CanEdit) return false;
+        if (parsedAt != serial || parsed == null)
+        {
+            Guard(async () => { await Render(); if (parsedAt == serial && parsed != null) TickLine(); });
+            return true;
+        }
+        var (first, last) = SelectedLines();
         if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is not { } task) return false;
         ToggleTask(task.Start, serial);
         return true;
@@ -1756,8 +1768,11 @@ public sealed partial class Workspace
     {
         landing = null;
         suggests = false;
-        if (!CanEdit || parsedAt != serial || parsed == null) return;
         var point = e.GetCurrentPoint(Editor);
+        // The menu of the text is about the place where it opens.
+        if (point.Properties.IsRightButtonPressed && CanEdit && CharacterAt(point.Position) is var place &&
+            Editor.TextDocument.Selection is var chosen && (place < chosen.StartPosition || place > chosen.EndPosition)) chosen.SetRange(place, place);
+        if (!CanEdit || parsedAt != serial || parsed == null) return;
         if (!point.Properties.IsLeftButtonPressed) return;
         if (!IsKeyDown(VirtualKey.Control))
         {

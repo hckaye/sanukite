@@ -528,6 +528,7 @@ public sealed partial class Workspace : UserControl
         ConfigureSearch();
         ConfigureExplorer();
         ConfigureTextSize();
+        ConfigureTextMenu();
         ConfigureScroll();
         ConfigureOutline();
         ConfigureTabs();

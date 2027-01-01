@@ -110,6 +110,49 @@ public sealed partial class Workspace
         await Save();
     }
 
+    // Rows and columns of a table, lines that change places, and the keys for them.
+    private async Task CheckRows(Action<bool, string> check)
+    {
+        const string text = "前\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n1. 一\n2. 二\n3. 三\n\n- [ ] [[文書]] を読む";
+        int At(string words) => text.IndexOf(words, StringComparison.Ordinal);
+        SelectMode("live");
+        await Open((await vault.Save(new("行と列.md", text, ""))).Path);
+        var doc = Editor.TextDocument;
+        void Does(string action, int at, string from, string to, string title)
+        {
+            doc.Selection.SetRange(at, at);
+            string now = text.Replace(from, to);
+            check(Format(action) && Snapshot() == now && now != text, title);
+            doc.Undo();
+            check(Snapshot() == text, title + ", and one Undo takes it back");
+        }
+        Does("rowBelow", At("1 |") + 1, "| 1 | 2 |", "| 1 | 2 |\n|  |  |", "A row below the caret");
+        Does("columnDelete", At("2 |"), "| a | b |\n| --- | --- |\n| 1 | 2 |", "| a |\n| --- |\n| 1 |", "A column goes");
+        Does("alignRight", At("a |"), "| --- | --- |", "| --: | --- |", "A column stands to the right");
+        Does("lineDown", At("一") + 1, "1. 一\n2. 二", "1. 二\n2. 一", "A line changes places with the one below, and the numbers stay");
+        Does("lineUp", At("三"), "2. 二\n3. 三", "2. 三\n3. 二", "A line goes up");
+        Does("indent", At("二"), "2. 二\n3. 三", "    1. 二\n2. 三", "The items below an indented one close up");
+        check(OneMore("a\nb\nc", 2, 3) == (0, 5) && OneMore("a", 0, 1) == (0, 1) && OneMore("a\n", 0, 1) == (0, 2), "The line above and the one below come along");
+        doc.Selection.SetRange(0, 0);
+        check(!InTable() && !Format("rowBelow") && !Format("lineUp") && Snapshot() == text, "Outside of a table and at the edge of the note nothing happens");
+        doc.Selection.SetRange(At("1 |"), At("1 |"));
+        check(InTable(), "The caret is in a table");
+        var menu = (TextCommandBarFlyout)Editor.ContextFlyout;
+        menu.ShowAt(Editor);
+        await Until(() => Task.FromResult(menu.SecondaryCommands.OfType<AppBarButton>().Any(item => item is { Label: "表", Flyout: MenuFlyout { Items.Count: 11 } })),
+            "The menu of the text has the rows and the columns of a table");
+        menu.Hide();
+        await Until(() => Task.FromResult(!menu.IsOpen), "The menu of the text closes");
+        doc.Selection.SetRange(At("文書"), At("文書"));
+        await Until(async () => { await Render(); return parsedAt == serial; }, "Parse of the task");
+        check(TickLine() && Snapshot() == text.Replace("[ ]", "[x]"), "Ctrl+L ticks a task, also on a link");
+        doc.Undo();
+        string Keys(string id) => shortcuts.Single(pair => pair.Value.Id == id).Key.Display();
+        check(Keys("Toggle task   Ctrl+Enter") == "Ctrl+L" && Keys("Move line up") == "Alt+↑" && Keys("Move line down") == "Alt+↓", "The new commands have their keys");
+        await Task.Yield();
+        await Save();
+    }
+
     // Notes that other programs take away, and the tabs of notes and of pages beside each other.
     private async Task CheckPages(string folder, Action<bool, string> check)
     {

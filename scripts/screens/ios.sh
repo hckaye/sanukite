@@ -24,19 +24,6 @@ build() {
 }
 build -quiet build-for-testing
 app="$(build -showBuildSettings 2>/dev/null | awk -F' = ' '$1 ~ /^ *BUILT_PRODUCTS_DIR$/ { print $2; exit }')/Sanukite.app"
-# An app that goes on working while nobody does anything hangs. What it is doing then is written down.
-watch() {
-    local busy=0 found=0 app_pid
-    while sleep 4; do
-        app_pid="$(pgrep -f 'Sanukite\.app/Sanukite' | head -n 1)" || { busy=0; continue; }
-        if ps -o %cpu= -p "$app_pid" | awk '{ exit !($1 > 85) }'; then busy=$((busy + 1)); else busy=0; fi
-        if ((busy == 4 && found < 3)); then
-            found=$((found + 1))
-            sample "$app_pid" 3 -file "$1-$found.txt" > /dev/null 2>&1 || true
-            busy=0
-        fi
-    done
-}
 failed=0
 for look in "$@"; do
     xcrun simctl uninstall "$device" app.sanukite || true
@@ -51,10 +38,8 @@ for look in "$@"; do
     # A step that hangs must not take the time of the other looks.
     ( sleep 1200; echo "Stopped the look $look after 20 minutes"; kill "$tour" ) &
     limit=$!
-    watch "$out/$kind-$look-busy" &
-    watcher=$!
     wait "$tour" || failed=1
-    kill "$limit" "$watcher" 2>/dev/null || true
+    kill "$limit" 2>/dev/null || true
     grep -E '^(Step|No button|Test Case)|error:|EXECUTE' "$out/$kind-$look.log" || true
 done
 ls "$out"

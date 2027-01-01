@@ -67,6 +67,7 @@ class ScreensTest {
             picture("start")
             if (look == "first-launch") {
                 onMain { desk.panel = Panel.NOTES }
+                Thread.sleep(900)
                 picture("notes")
                 return
             }
@@ -88,6 +89,7 @@ class ScreensTest {
             onMain { desk.mode = Mode.LIVE; desk.findOpen = true }
             picture("find")
             onMain { desk.findOpen = false; desk.showNotes(false) }
+            Thread.sleep(900)
             picture("notes")
             onMain { desk.search("海") }
             until("what was found") { onMain { desk.found.first == "海" } }

@@ -592,6 +592,7 @@
   "The destination is still loading. Try again later.": "同期先を読み込み中です。後でもう一度お試しください。",
   "The file in the opened folder is deleted as well.": "開いたフォルダーのファイルも削除されます。",
   "The folder gets its new name or place afterwards.": "フォルダーの名前や場所は、このあと変わります。",
+  "The folder “{0}” can’t be opened. This app has a copy of your notes, and you can go on writing.": "フォルダー「{0}」を開けません。ノートのコピーはこのアプリに残っています。そのまま書き続けられます。",
   "The heading row cannot be deleted.": "見出しの行は削除できません。",
   "The last column cannot be deleted.": "最後の列は削除できません。",
   "The local copy will be renamed. The external file will keep its name.": "端末のコピーを別名で残し、外部ファイルを元の名前で取り込みます。",

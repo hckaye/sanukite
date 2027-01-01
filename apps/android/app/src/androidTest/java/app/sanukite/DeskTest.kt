@@ -257,6 +257,39 @@ class DeskTest {
         }
     }
 
+    @Test fun aFolderThatIsNotThereIsNamedAndWritingGoesOn() {
+        val name = "外-" + UUID.randomUUID().toString().take(8)
+        val context = instrumentation.targetContext
+        val trees = context.getSharedPreferences("trees", 0)
+        started { desk ->
+            val first = onMain { desk.vaultName }
+            fun open(vault: String, create: Boolean = false) {
+                onMain { desk.openVault(vault, create) }
+                until("the vault $vault") { onMain { desk.ready && !desk.busy && desk.vaultName == vault } }
+            }
+            open(name, create = true)
+            open(first)
+            trees.edit().putString("folder/$name", "content://com.android.externalstorage.documents/tree/primary%3A" + Uri.encode(name)).commit()
+            try {
+                open(name)
+                val said = tr("The folder “{0}” can’t be opened. This app has a copy of your notes, and you can go on writing.", name)
+                until("the word about the folder") { onMain { desk.problem == said } }
+                assertEquals(tr("Reconnect folder") to tr("Switch vault…"), onMain { desk.failure.action to desk.failure.other?.first })
+                onMain { desk.createNote("続き.md") }
+                until("a note") { onMain { !desk.busy && desk.note.path == "続き.md" } }
+                assertTrue(File(context.filesDir, "vaults/$name/続き.md").isFile)
+                onMain { desk.problem = ""; desk.lookAtFolder() }
+                Thread.sleep(500)
+                assertEquals("It is said once", "", onMain { desk.problem })
+                onMain { desk.lookAtFolder(asked = true) }
+                until("the answer") { onMain { desk.problem == said } }
+                open(first)
+                assertEquals("", onMain { desk.problem })
+            } finally { trees.edit().remove("folder/$name").commit() }
+            onMain { desk.hideVault(name) }
+        }
+    }
+
     @Test fun aVaultLeavesTheListButKeepsItsFiles() {
         val name = "片付け-" + UUID.randomUUID().toString().take(8)
         started { desk ->

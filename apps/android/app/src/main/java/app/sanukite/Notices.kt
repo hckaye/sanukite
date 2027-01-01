@@ -1,6 +1,8 @@
 package app.sanukite
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
@@ -16,8 +18,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-/** A line that says what happened, with a button for what can follow. */
-class Notice(val text: String, val action: String? = null, val run: () -> Unit = {})
+/** A line that says what happened, with a button for what can follow, and [other] when there is a choice. */
+class Notice(val text: String, val action: String? = null, val other: Pair<String, () -> Unit>? = null, val run: () -> Unit = {})
 
 /** A problem stays until someone closes it. It has a place of its own above or below the page. */
 @Composable
@@ -65,12 +67,20 @@ internal fun BoxScope.PassingNotices(d: Desk, editor: NativeEditor? = null) {
 
 @Composable
 private fun NoticeLine(notice: Notice, busy: Boolean, region: LiveRegionMode, close: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(notice.text, Modifier.weight(1f).padding(vertical = 6.dp).semantics { liveRegion = region },
-            maxLines = 6, overflow = TextOverflow.Ellipsis)
-        // What the button does would be lost while something else is still being done.
-        if (notice.action != null) TextButton({ close(); notice.run() }, enabled = !busy) { Text(notice.action) }
-        Action(tr("Close"), Icons.Default.Close, close)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(notice.text, Modifier.weight(1f).padding(vertical = 6.dp).semantics { liveRegion = region },
+                maxLines = 6, overflow = TextOverflow.Ellipsis)
+            // What the button does would be lost while something else is still being done.
+            if (notice.action != null && notice.other == null)
+                TextButton({ close(); notice.run() }, enabled = !busy) { Text(notice.action) }
+            Action(tr("Close"), Icons.Default.Close, close)
+        }
+        // Two of them would leave no room for the words on a phone.
+        if (notice.action != null && notice.other != null) Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({ close(); notice.run() }, enabled = !busy) { Text(notice.action) }
+            TextButton({ close(); notice.other.second() }, enabled = !busy) { Text(notice.other.first) }
+        }
     }
 }
 

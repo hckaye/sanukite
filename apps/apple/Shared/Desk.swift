@@ -1411,12 +1411,12 @@ extension EditorLink {
         }
     }
     /// The notes and headings for the text after "[[". The core ranks them identically on every OS.
-    private func candidates(in text: String, caret: Int) async -> (found: [LinkCandidate], typed: String) {
+    private func candidates(in text: String, caret: Int, tables: [NoteTable]) async -> (found: [LinkCandidate], typed: String) {
         guard mode != .read, let query = Markdown.completionQuery(in: text as NSString, caret: caret) else { return ([], "") }
         var request: [String: Any] = ["query": query, "path": note.path, "limit": 8]
         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
         if text.utf16.count <= 200_000 { request["text"] = text }
-        if Markdown.isRow(caret, in: text as NSString) { request["table"] = true }
+        if Markdown.isRow(caret, in: text as NSString, of: tables) { request["table"] = true }
         guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return ([], query) }
         if found.isEmpty, let new = LinkCandidate(newNote: query) { return ([new], query) }
         return (found, query)
@@ -1430,7 +1430,7 @@ extension EditorLink {
                 // The looks that followed the typing are here already.
                 var result: Reading?
                 if parsedRevision != rev { result = try await read(looksOf: text) }
-                let (options, typed) = await candidates(in: text, caret: caret)
+                let (options, typed) = await candidates(in: text, caret: caret, tables: result?.parsed.tables ?? structure.tables)
                 guard !Task.isCancelled, revision == rev, !needsSnapshot, !composing else { return }
                 if let result { take(result.parsed, of: text, at: rev) }
                 if let place = sought { unfold(around: place) }

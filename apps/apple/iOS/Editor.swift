@@ -652,7 +652,7 @@ struct Editor: UIViewRepresentable {
             var value = value
             if completion {
                 guard let found = Markdown.completion(value, in: view.textStorage.mutableString,
-                                                      caret: view.selectedRange.location) else { return }
+                                                      caret: view.selectedRange.location, tables: desk.tables) else { return }
                 view.selectedRange = found.range
                 value = found.link
             }

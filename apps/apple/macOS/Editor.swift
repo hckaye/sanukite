@@ -591,7 +591,7 @@ struct Editor: NSViewRepresentable {
                 return
             }
             guard let text = view.textStorage?.mutableString,
-                  let found = Markdown.completion(value, in: text, caret: view.selectedRange().location) else { return }
+                  let found = Markdown.completion(value, in: text, caret: view.selectedRange().location, tables: desk.tables) else { return }
             view.insertText(found.link, replacementRange: found.range)
         }
         func replace(_ edit: NoteEdit) -> Bool {

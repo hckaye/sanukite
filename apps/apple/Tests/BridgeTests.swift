@@ -298,10 +298,47 @@ final class BridgeTests: XCTestCase {
         XCTAssertFalse(NoteLines(before: "本文 - ", selected: "", after: "").mayContinue)
         XCTAssertFalse(NoteLines(before: "- 海\n", selected: "", after: "").mayContinue)
         // Enter writes over what is selected, but not over a cell.
-        XCTAssertFalse(NoteLines(before: "- ", selected: "海", after: "").mayContinue)
-        XCTAssertTrue(NoteLines(before: "| a |\n  | ", selected: "海", after: " |").mayContinue)
-        XCTAssertTrue(NoteLines(before: "", selected: "| 海", after: " |").mayContinue)
-        XCTAssertFalse(NoteLines(before: "| ", selected: "海 |\n| 波", after: " |").mayContinue)
+        func takes(_ text: String, _ selected: String) -> Bool {
+            let place = (text as NSString).range(of: selected), desk = Desk()
+            guard let found = NoteLines.at(place, in: text as NSString) else { return false }
+            return desk.takesEnter(found.lines, at: place, in: text as NSString)
+        }
+        XCTAssertFalse(takes("- 海", "海"))
+        XCTAssertTrue(takes("| a |\n  | 海 |", "海"))
+        XCTAssertTrue(takes("| 海 |", "| 海"))
+        XCTAssertTrue(takes("> | a |\n> | 海 |", "海"))
+        XCTAssertFalse(takes("| 海 |\n| 波 |", "海 |\n| 波"))
+    }
+
+    @MainActor
+    func testARowIsOneInAQuoteAndWithoutABarAtItsStart() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let bare = "前\n\n名 | 数\n--|--\n海 | 1\n\n後 | 先" as NSString, quoted = "> | 名 | 数 |\n> |--|--|\n> | 海 | 1 |"
+        let tables = try await parsed(bare as String).tables
+        XCTAssertEqual(tables.count, 1)
+        func row(_ word: String, _ tables: [NoteTable]) -> Bool { Markdown.isRow(bare.range(of: word).location, in: bare, of: tables) }
+        for word in ["名", "数", "--|--", "海"] {
+            XCTAssertTrue(row(word, tables), word)
+            XCTAssertFalse(row(word, []), word)
+        }
+        for word in ["前", "後"] { XCTAssertFalse(row(word, tables), word) }
+        XCTAssertTrue(Markdown.isRow((quoted as NSString).range(of: "海").location, in: quoted as NSString))
+        XCTAssertFalse(Markdown.isRow(2, in: "> 引用"))
+        // A link that is completed there keeps its bar from the edge of the cell.
+        let link = Markdown.completion("[[旅/海]]", in: "名 | [[う|あの海]]", caret: 7, tables: tables)
+        XCTAssertEqual(link?.link, "[[旅/海\\|あの海]]")
+
+        // Without lists that go on, Enter still goes from a selected cell to the one below.
+        defaults.set(false, forKey: "continueLists")
+        let desk = Desk(defaults: defaults), editor = InsertRecorder()
+        desk.ready = true
+        desk.editor = editor
+        XCTAssertTrue(desk.format("enter", at: (quoted as NSString).range(of: "名"), in: quoted as NSString))
+        XCTAssertEqual(editor.edits.first?.replacement, "")
+        XCTAssertEqual(editor.edits.first?.selection, (quoted as NSString).range(of: "海"))
+        XCTAssertFalse(desk.format("enter", at: NSRange(location: 4, length: 0), in: "- 海" as NSString))
     }
 
     @MainActor

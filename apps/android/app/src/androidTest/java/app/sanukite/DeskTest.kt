@@ -1198,6 +1198,38 @@ class DeskTest {
         }
     }
 
+    @Test fun aTapOpensTheOneOfTwoPicturesOnALineThatItTouches() {
+        val names = List(2) { "図-" + UUID.randomUUID() + ".png" }
+        withNote(names.joinToString(" ", postfix = "\n") { "![[$it|40]]" }) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val files = names.map { File(file.parentFile, it) }
+            fun pictures() = editor.text.getSpans(0, editor.length(), PictureSpan::class.java).sortedBy { editor.text.getSpanStart(it) }
+            try {
+                for (next in files) next.outputStream().use { Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                onMain { desk.refreshLibrary(); desk.mode = Mode.READ }
+                until("both pictures") { onMain { pictures().count { it.bitmap != null } == 2 } }
+                // Until then the editor holds its place.
+                Thread.sleep(1000)
+                for (which in listOf(1, 0)) {
+                    onMain {
+                        val lines = editor.layout
+                        val start = editor.text.getSpanStart(pictures()[which])
+                        assertEquals("They share a line", 0, lines.getLineForOffset(start))
+                        val y = editor.totalPaddingTop - editor.scrollY + lines.getLineBottom(0) / 2f
+                        editor.finger(editor.totalPaddingLeft + lines.getPrimaryHorizontal(start) + 8f, listOf(y))
+                    }
+                    until("the picture") { onMain { !desk.busy && desk.panel == Panel.ATTACHMENT } }
+                    assertEquals(names[which], onMain { desk.attachment?.file?.name })
+                    onMain { desk.closePanel() }
+                    until("the note") { onMain { desk.panel == Panel.CLOSED && editor.isEnabled } }
+                }
+            } finally {
+                files.forEach { it.delete() }
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
     @Test fun theReadingViewLoadsPicturesAndNotesAsTheyComeNear() {
         val id = UUID.randomUUID().toString()
         val text = (1..30).joinToString("\n\n") { "$it\n\n![[図-$id-$it.png|200]]\n\n![[旅-$id-$it]]" } + "\n"

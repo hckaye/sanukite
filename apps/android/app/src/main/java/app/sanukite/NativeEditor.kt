@@ -257,7 +257,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             val offset = getOffsetForPosition(event.x, event.y)
             if (mode != Mode.READ)
                 return event.metaState and KeyEvent.META_CTRL_ON != 0 && follow(parsed, offset)
-            val drawn = embedded.firstOrNull { text.getSpanStart(it.span) in start until end }?.span
+            val drawn = embedded.firstOrNull { text.getSpanStart(it.span) in start until end && it.span.isAt(x, lines) }?.span
             val row = rows.firstOrNull { text.getSpanStart(it) in start until end }
             if (drawn is NoteEmbedSpan) {
                 val heading = drawn.note.link.target.substringAfter('#', "").ifBlank { null }
@@ -399,6 +399,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var pressedCaret = 0 to 0
     /** This tap was for a block. What is at its place by now has nothing to do with it. */
     private var blockTaken = false
+    /** Whether the place [x] of its line belongs to this drawing. */
+    private fun ReplacementSpan.isAt(x: Float, lines: Layout): Boolean {
+        val start = text.getSpanStart(this)
+        val left = lines.getPrimaryHorizontal(start)
+        return x >= left && x < left + getSize(paint, text, start, text.getSpanEnd(this), null)
+    }
     private fun blockUnder(across: Float, down: Float): Hit? {
         if (paintMode != Mode.LIVE || !isEnabled || placed.isEmpty()) return null
         val lines = layout ?: return null
@@ -408,9 +414,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val top = lines.getLineTop(line)
         val x = across - totalPaddingLeft + scrollX
         val span = text.getSpans(lines.getLineStart(line), lines.getLineEnd(line), ReplacementSpan::class.java).firstOrNull { span ->
-            val start = text.getSpanStart(span)
-            val left = lines.getPrimaryHorizontal(start)
-            placed.any { span in it.spans } && x >= left && x < left + span.getSize(paint, text, start, text.getSpanEnd(span), null)
+            placed.any { span in it.spans } && span.isAt(x, lines)
         } ?: return null
         val hit = placed.first { span in it.spans }
         val start = text.getSpanStart(hit.spans.first())

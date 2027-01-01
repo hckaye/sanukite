@@ -79,9 +79,11 @@ internal class FormulaSpan(private val picture: FormulaPicture, tex: String, roo
 }
 
 /** A line of the source that another line already shows. */
-internal class SpentLineSpan : ReplacementSpan() {
+internal class SpentLineSpan : ReplacementSpan(), WholeLine {
+    override val height get() = 0
+    override val spacing get() = 1f
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
-        fm?.apply { ascent = -1; top = -1; descent = 0; bottom = 0 }
+        fm?.hold(0, 1f)
         return 0
     }
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,

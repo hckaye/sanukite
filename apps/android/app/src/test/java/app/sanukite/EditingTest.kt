@@ -514,13 +514,15 @@ class ReadingTest {
             val marks = if (live) liveMarks(properties, propertySpans, propertyHidden, propertyLink)
                 else readingMarks(properties, propertySpans, propertyHidden, propertyLink, emptyList())
             fun of(kind: String) = marks.filter { it.kind == kind }.map { properties.substring(it.start, it.end) }
-            assertEquals(listOf("```rust\nlet a\n```") to listOf("```rust\nlet a\n```"), of("block") to of("code"))
+            assertEquals(listOf("```rust\nlet a\n```") to listOf("```rust\nlet a\n```"), of("block") to of("mono"))
+            assertEquals("Its words have no ground of their own", emptyList<String>(), of("code"))
+            assertEquals("The fences are the edges of the ground", listOf("```rust") to listOf("```"), of("fence") to of("fence-end"))
             assertEquals(listOf("title", "tags"), of("property"))
             assertEquals(listOf("==印=="), of("mark"))
             // The first dashes go, and the last ones are the line below.
             assertEquals(listOf("---"), of("rule"))
-            assertEquals(if (live) emptyList() else listOf("---"), of("spent"))
-            assertEquals(live, marks.any { it.kind == "hidden" && it.start == 0 })
+            assertEquals("They leave no empty line in the live preview either", listOf("---"), of("spent"))
+            assertEquals(false, marks.any { it.kind == "hidden" && it.start == 0 })
         }
         assertEquals(listOf(true, false, false), listOf("mark", "property", "properties").map(::inlineStyle))
     }
@@ -757,7 +759,68 @@ class ReadingTest {
         val text = "```rust\nlet a\n```\n"
         val marks = liveMarks(text, listOf(span("block", text, "```rust\nlet a\n```"), span("code-keyword", text, "let")),
             listOf(span("hidden", text, "```rust")), emptyList())
-        assertEquals(listOf("block", "hidden", "code-keyword"), marks.map { it.kind })
+        assertEquals(listOf("block", "fence", "code-keyword"), marks.map { it.kind })
+    }
+
+    @Test fun onlyAFenceAloneOnItsLineBecomesTheEdgeOfTheGround() {
+        fun fences(text: String, block: String, vararg hidden: Span): List<Pair<String, String>> {
+            val spans = listOf(span("code", text, block), span("block", text, block))
+            val both = listOf(readingMarks(text, spans, hidden.toList(), emptyList(), emptyList()), liveMarks(text, spans, hidden.toList(), emptyList()))
+                .map { marks -> marks.filter { it.kind.startsWith("fence") }.map { it.kind to text.substring(it.start, it.end) } }
+            assertEquals("The same in both views", both[0], both[1])
+            return both[0]
+        }
+        val quote = "> ~~~\n> a\n> ~~~\n"
+        val edges = Regex("(?m)^> (~~~)?").findAll(quote).map { Span("hidden", it.range.first, it.range.last + 1) }.toList()
+        assertEquals("The mark of a quote can come with it", listOf("fence" to "> ~~~", "fence-end" to "> ~~~"),
+            fences(quote, "~~~\n> a\n> ~~~", *edges.toTypedArray()))
+        val item = "- ```\n  a\n  ```\n"
+        assertEquals("The bullet keeps its line", listOf("fence-end" to "```"), fences(item, "```\n  a\n  ```", Span("hidden", 2, 5),
+            item.lastIndexOf("```").let { Span("hidden", it, it + 3) }))
+        assertEquals("Code without fences has none", emptyList<Any>(), fences("前\n\n    a\n", "    a", Span("hidden", 3, 7)))
+        assertEquals("One that is just begun", listOf("fence" to "```"), fences("```", "```", Span("hidden", 0, 3)))
+        val word = "`a`\n"
+        assertEquals("Words in a line keep their ground", listOf("code"),
+            readingMarks(word, listOf(span("code", word, "`a`")), emptyList(), emptyList(), emptyList()).map { it.kind })
+    }
+
+    @Test fun theFencesOfABlockShowTogether() {
+        val text = "前\n```\na\nb\n```\n後\n"
+        val block = at(text, "```\na\nb\n```")
+        val marks = MarkIndex(listOf(Span("block", block.first, block.second)))
+        fun around(part: String) = at(text, part).let { marks.codeAround(it.first, it.second) }
+        assertEquals(List(2) { block.first..block.second }, listOf("a", "b").map(::around))
+        assertEquals(listOf(0..1, text.indexOf("後").let { it..it + 1 }), listOf("前", "後").map(::around))
+        assertEquals("A selection that reaches into it", 0..block.second, marks.codeAround(0, block.first + 1))
+    }
+
+    @Test fun aLineOfASourceGivesWayToWhatIsDrawn() {
+        assertEquals("The line under the heading of a table", listOf(0, 0), listOf(1f, 1.5f).map { askedFor(0, it) })
+        for (spacing in 10..22) for (height in 1..200) {
+            val asked = askedFor(height, spacing / 10f)
+            val all = asked + (asked * (spacing / 10f - 1) + .5f).toInt()
+            assertTrue("$height at $spacing", all in height..height + 2)
+        }
+    }
+
+    @Test fun codeCanBeReadOnItsGround() {
+        fun part(color: Int, at: Int) = color shr at and 0xFF
+        fun light(color: Int) = listOf(16 to .2126, 8 to .7152, 0 to .0722).sumOf { (at, share) ->
+            val value = part(color, at) / 255.0
+            share * if (value <= .04045) value / 12.92 else Math.pow((value + .055) / 1.055, 2.4)
+        }
+        fun over(ground: Int, page: Int) = listOf(16, 8, 0).fold(0) { all, at ->
+            val share = (ground ushr 24) / 255.0
+            all or ((part(ground, at) * share + part(page, at) * (1 - share)).toInt() shl at)
+        }
+        for ((dark, page) in listOf(false to 0xFFFEFC, true to 0x1A1E21)) for (block in listOf(false, true)) {
+            val ground = light(over(codeGround(dark, block), page))
+            for (kind in listOf("keyword", "string", "comment", "number", "name", "added", "removed")) {
+                val ink = light(codeColor("code-$kind", dark)!!)
+                val contrast = (maxOf(ink, ground) + .05) / (minOf(ink, ground) + .05)
+                assertTrue("$kind dark=$dark block=$block: $contrast", contrast >= 4.5)
+            }
+        }
     }
 
     /** What stands between two bars: the blocks of the live preview, each with the lines or the words that open it. */

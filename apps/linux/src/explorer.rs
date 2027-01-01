@@ -582,7 +582,7 @@ impl Ui {
                 return false;
             }
             ui.text().place_cursor(&ui.drop_place(x, y));
-            ui.insert(&link_to(&item.path));
+            ui.insert_links(&link_to(&item.path));
             true
         });
         self.edit.add_controller(editor);

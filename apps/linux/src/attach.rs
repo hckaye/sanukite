@@ -85,16 +85,22 @@ impl Ui {
     /// Where something goes that is dropped on the text: to the place of the mark that the text
     /// shows meanwhile, and beside a link, never into it.
     pub fn drop_place(&self, x: f64, y: f64) -> gtk::TextIter {
-        let (x, y) =
-            self.edit
-                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-        let place = nearest(&self.edit, x, y);
+        let (x, y) = (x as i32, y as i32);
+        let (left, top) = (self.edit).window_to_buffer_coords(gtk::TextWindowType::Widget, x, y);
+        let place = nearest(&self.edit, left, top);
         // The text view never learns that the drop is over, and would leave its mark there.
         if let Some(mark) = self.text().mark("gtk_drag_target") {
             mark.set_visible(false);
         }
         let at = place.offset();
-        match self.link_around(at) {
+        let around = self.link_around(at);
+        // What is drawn has no letters under the pointer. In a table it is the end of a cell.
+        if let Some(block) = self.block_at(x, y)
+            && around.is_none_or(|(_, end)| end != block)
+        {
+            return self.text().iter_at_offset(block);
+        }
+        match around {
             Some((start, end)) if at - start < end - at => self.text().iter_at_offset(start),
             Some((_, end)) => self.text().iter_at_offset(end),
             None => place,
@@ -129,7 +135,7 @@ impl Ui {
             }
         }
         if !links.is_empty() {
-            self.replace_selection(&links.join("\n"));
+            self.insert_links(&links.join("\n"));
         }
         if !refused.is_empty() {
             self.inform(&refused.join("\n"));

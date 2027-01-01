@@ -250,6 +250,37 @@ impl Ui {
         true
     }
 
+    /// Puts links to files or notes at the caret, one to a line. The core keeps tables, code and
+    /// properties whole, so the links can land beside it.
+    pub fn insert_links(&self, links: &str) {
+        self.set_editable(true);
+        let text = self.text();
+        let (start, end) = text.selection_bounds().unwrap_or_else(|| {
+            let caret = text.iter_at_mark(&text.get_insert());
+            (caret, caret)
+        });
+        let (first, last) = text.bounds();
+        let part = |a: &gtk::TextIter, b: &gtk::TextIter| text.text(a, b, true).to_string();
+        let lines = Lines {
+            before: part(&first, &start),
+            selected: part(&start, &end),
+            after: part(&end, &last),
+        };
+        let next = editing::insert(&lines, links);
+        let whole = |lines: &Lines| [&*lines.before, &lines.selected, &lines.after].concat();
+        let mut changes = vec![];
+        differences(&whole(&lines), &whole(&next), 0, &mut changes);
+        let at = |n: i32| text.iter_at_offset(n);
+        text.begin_user_action();
+        for (place, removed, written) in changes.into_iter().rev() {
+            text.delete(&mut at(place), &mut at(place + removed));
+            text.insert(&mut at(place), &written);
+        }
+        text.place_cursor(&at(next.before.chars().count() as i32));
+        text.end_user_action();
+        self.edit.grab_focus();
+    }
+
     /// Backspace in front of the first letter of an indented line takes back one step.
     pub fn step_left(&self) -> bool {
         let text = self.text();

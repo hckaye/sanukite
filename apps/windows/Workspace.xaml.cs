@@ -628,6 +628,7 @@ public sealed partial class Workspace : UserControl
 
     private void SetDocument(string text)
     {
+        text = LineBreaks(text);
         var doc = Editor.TextDocument;
         // RichEdit spends a long time switching scripts in mixed kana/kanji text.
         // This bounded transport accepts only a fixed header, decimal UTF-16 units
@@ -681,6 +682,7 @@ public sealed partial class Workspace : UserControl
     {
         const int most = 65_536;
         if (parts.Count > 400 || parts.Sum(part => (long)part.End - part.Start + part.To - part.From) > most) return false;
+        after = LineBreaks(after);
         var doc = Editor.TextDocument;
         try
         {
@@ -820,8 +822,11 @@ public sealed partial class Workspace : UserControl
     private string Source()
     {
         Editor.TextDocument.GetText(TextGetOptions.UseLf, out string text);
-        return text.Replace("\r\n","\n").Replace('\r','\n');
+        return LineBreaks(text.Replace("\r\n","\n").Replace('\r','\n'));
     }
+    // Word and RichEdit write a vertical tab where a line goes on in the same paragraph. In a note it
+    // is a line break like any other.
+    private static string LineBreaks(string text) => text.Replace('\v', '\n');
     // TextChanging invalidates this on each native change including Undo.
     // Save and delayed Markdown rendering can share a single immutable read.
     private string Snapshot() => dirty ? editSnapshot ??= Source() : current!.Text;

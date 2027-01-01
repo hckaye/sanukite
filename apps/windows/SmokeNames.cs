@@ -583,7 +583,7 @@ public sealed partial class Workspace
             "Bold wraps the selection as Markdown");
         Format("bold");
         check(Snapshot() == note.Text, "A second bold command removes the markers");
-        CheckFormatting(note.Text, check);
+        await CheckFormatting(note.Text, check);
         var (words, characters) = CountText("one, two\nthree 😀");
         check((words, characters) == (3, 15), $"The status bar counts words and characters: {words}, {characters}");
         ShowFind(true);
@@ -1239,7 +1239,7 @@ public sealed partial class Workspace
         await Search();
     }
 
-    private void CheckFormatting(string text, Action<bool, string> check)
+    private async Task CheckFormatting(string text, Action<bool, string> check)
     {
         var doc = Editor.TextDocument;
         int below = text.IndexOf('\n') + 1;
@@ -1269,6 +1269,19 @@ public sealed partial class Workspace
         check(!Format("outdent") && Snapshot() == text, "Shift+Tab keeps its own meaning on a line without indentation");
         doc.Selection.SetRange(text.Length, text.Length);
         check(!ContinueList() && Snapshot() == text, "Enter on a line of prose is left to the text control");
+        string broken = text.Insert(below - 1, "\n");
+        async Task Breaks(Action act, string title)
+        {
+            doc.Selection.SetRange(below - 1, below - 1);
+            act();
+            await Until(() => Task.FromResult(Source() == broken && Snapshot() == broken), title);
+            while (doc.CanUndo() && Source() != text) doc.Undo();
+            await Until(() => Task.FromResult(Snapshot() == text), title + ", and Undo takes it back");
+        }
+        bool taken = false;
+        await Breaks(() => taken = EditKey(new KeyChord(VirtualKey.Enter, VirtualKeyModifiers.Shift)), "Shift+Enter in a list is a plain line break");
+        check(taken, "Shift+Enter never reaches the text control");
+        await Breaks(() => doc.Selection.SetText(Microsoft.UI.Text.TextSetOptions.None, "\v"), "A line break inside a paragraph is one of the note");
         check(Block("前\n\n- a\n- b\n- c\n \n後", 7, 10) == (3, 14) && Block("a\n", 2, 2) == (0, 2) && Block("\n\n", 1, 1) == (1, 1),
             "Enter and Tab know the list around the line");
         double size = prefs.FontSize;

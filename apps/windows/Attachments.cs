@@ -256,7 +256,7 @@ public sealed partial class Workspace
         string text = await content.GetTextAsync();
         if (closed || composing || navigating || !ready || Editor.IsReadOnly) return;
         var selection = Editor.TextDocument.Selection;
-        selection.SetText(TextSetOptions.None, text);
+        selection.SetText(TextSetOptions.None, LineBreaks(text));
         selection.StartPosition = selection.EndPosition;
         Keep(false, new(0, Aim.Caret));
     }

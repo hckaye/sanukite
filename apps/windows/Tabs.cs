@@ -137,13 +137,24 @@ public sealed partial class Workspace
 
     private async Task ReopenTab()
     {
-        while (recentlyClosed.TryPop(out var tab))
+        string? away = null;
+        foreach (var tab in recentlyClosed.ToArray())
         {
-            if (session.Tabs.Contains(tab.Path) || await vault.Lacks(tab.Path)) continue;
+            if (session.Tabs.Contains(tab.Path)) { Unclose(tab.Path); continue; }
+            // Its file can come back, and then so can the tab.
+            if (await vault.Lacks(tab.Path)) { away ??= tab.Path; continue; }
+            Unclose(tab.Path);
             await OpenTab(tab.Path);
             if (ActiveTab == tab.Path) ReorderTab(tab.Path, tab.Index);
             return;
         }
+        if (away != null) Message(Tr("“{0}” was deleted.", NoteTitle(away)));
+    }
+    private void Unclose(string path)
+    {
+        var others = recentlyClosed.Where(tab => tab.Path != path).Reverse().ToArray();
+        recentlyClosed.Clear();
+        foreach (var tab in others) recentlyClosed.Push(tab);
     }
     // What opens in the place of a tab that goes: the one after it, or else the nearest before it,
     // whose file is still there.
@@ -166,6 +177,7 @@ public sealed partial class Workspace
         session.Tabs.RemoveAt(index);
         session.Pinned.Remove(path);
         pasts.RemoveAll(past => past.Path == path);
+        seen.RemoveAll(note => note.Path == path);
         if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push((path, index));
     }
 

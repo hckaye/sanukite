@@ -154,10 +154,21 @@ public sealed partial class Workspace
         return silent;
     }
 
-    private Task OpenSheet(string path) => Navigate(() => OpenPage(path));
-    private async Task OpenPage(string path)
+    private async Task OpenSheet(string path)
     {
-        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); LeavePanel(); return; }
+        bool there = true;
+        await Navigate(async () => there = await OpenPage(path));
+        if (there) return;
+        var (owner, shown) = (vault, ActiveTab);
+        string? now = await LookForTab(path);
+        if (closed || owner != vault || now != null && shown != ActiveTab) return;
+        if (there = now != null) await Navigate(async () => there = await OpenPage(now!));
+        if (!there) DropLost(now ?? path);
+    }
+    // False when the file is not there.
+    private async Task<bool> OpenPage(string path)
+    {
+        if (sheet is { } open && open.Path == path && open.Owner == vault) { ShowSheet(); LeavePanel(); return true; }
         var owner = vault;
         Note file;
         // The page that is open stays when the other one cannot be read.
@@ -165,14 +176,9 @@ public sealed partial class Workspace
         catch (IOException)
         {
             if (!await owner.Lacks(path)) throw;
-            if (owner != vault || closed) return;
-            Message(Tr("“{0}” was deleted.", NoteTitle(path)));
-            RemoveTab(path);
-            UpdateTitle();
-            Guard(Refresh);
-            return;
+            return owner != vault || closed;
         }
-        if (owner != vault || closed || !await LeaveSheet()) return;
+        if (owner != vault || closed || !await LeaveSheet()) return true;
         var next = sheet = new Sheet(owner, path, file);
         if (!session.Tabs.Contains(path)) session.Tabs.Add(path);
         ShowSheet();
@@ -181,6 +187,7 @@ public sealed partial class Workspace
         UpdateSheet();
         LeavePanel();
         if (!IsSmoke) prefs.Persist();
+        return true;
     }
 
     // A new note without a text has no tab while a page stands in front of it.

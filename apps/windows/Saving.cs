@@ -16,10 +16,25 @@ public sealed partial class Workspace
         catch (Exception error) when (dirty && !composing)
         {
             SaveAgainSoon();
-            // A note that is looked for now tells the end of the search.
-            bool known = waitingExternal != null || error.Message == toldReason || ReferenceEquals(vanishing.Note, current);
+            // The file is gone. Another program may have given it another name, and the search tells its end.
+            if (waitingExternal == null && await LookedFor()) return;
+            if (!dirty) return;
+            bool known = waitingExternal != null || error.Message == toldReason;
             if (asked || !known) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
         }
+    }
+    private async Task<bool> LookedFor()
+    {
+        if (current is not { Version.Length: > 0 } note) return false;
+        var owner = vault;
+        try
+        {
+            if (!await owner.Lacks(note.Path)) return false;
+            await LookForNote(owner, note);
+            return true;
+        }
+        // The reason for the save that failed is told then.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
     private void Tell(string words, string reason, InfoBarSeverity severity)
     {

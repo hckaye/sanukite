@@ -184,7 +184,8 @@ public sealed partial class Workspace
             await Search();
             foreach (string name in new[] { "朝.md", "昼.md", "夜.md" })
             {
-                await File.WriteAllTextAsync(Path.Combine(folder, name), "# 記録");
+                // The one that is deleted is no copy of the others, or it would be looked for among them.
+                await File.WriteAllTextAsync(Path.Combine(folder, name), name == "昼.md" ? "# 昼" : "# 記録");
                 await Open(name);
             }
             await Open("朝.md");

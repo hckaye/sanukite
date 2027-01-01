@@ -466,7 +466,23 @@ public sealed partial class Workspace
         Query.SelectAll();
     }
 
-    private Task Open(string path, string? heading = null, string? query = null, Match? hit = null) => Navigate(async () =>
+    private async Task Open(string path, string? heading = null, string? query = null, Match? hit = null)
+    {
+        if (await Show(path, heading, query, hit)) return;
+        // Another program took it away, and the list or a tab still has it.
+        var (owner, shown) = (vault, current?.Path);
+        string? now = await LookForTab(path);
+        if (closed || owner != vault || now != null && shown != current?.Path) return;
+        if (now == null || !await Show(now, heading, query, hit)) DropLost(now ?? path);
+    }
+    // False when the file is not there.
+    private async Task<bool> Show(string path, string? heading, string? query, Match? hit)
+    {
+        bool there = true;
+        await Navigate(async () => there = await ShowNote(path, heading, query, hit));
+        return there;
+    }
+    private async Task<bool> ShowNote(string path, string? heading, string? query, Match? hit)
     {
         if (current?.Path != path || current.Version == "")
         {
@@ -475,12 +491,7 @@ public sealed partial class Workspace
             catch (IOException)
             {
                 if (!await vault.Lacks(path)) throw;
-                // Another program took it away, and the list still has it.
-                Message(Tr("“{0}” was deleted.", NoteTitle(path)));
-                RemoveTab(path);
-                UpdateTitle();
-                Guard(Refresh);
-                return;
+                return false;
             }
             RememberBack(path);
             LoadNote(note);
@@ -512,7 +523,8 @@ public sealed partial class Workspace
         RevealNotes();
         LeavePanel();
         if (!IsSmoke) prefs.Persist();
-    });
+        return true;
+    }
     private void GoBack(object? sender = null, RoutedEventArgs? e = null) => Guard(ReturnToPrevious);
     private void GoForward(object? sender = null, RoutedEventArgs? e = null) => Guard(() => Revisit(forward, back));
     private Task ReturnToPrevious() => Revisit(back, forward);
@@ -625,7 +637,7 @@ public sealed partial class Workspace
             RemoveTab(path);
             UpdateTitle();
         }
-        if (page) await OpenPage(next!);
+        if (page && !await OpenPage(next!)) DropLost(next!);
     });
 
     private static void Item(MenuFlyout menu, string title, Action action)

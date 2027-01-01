@@ -67,11 +67,8 @@ impl Vault {
                 db.execute_batch(SCHEMA)?;
             }
             // When each path came and went, to tell a note that was moved from its copies.
-            db.execute_batch("CREATE TABLE IF NOT EXISTS known(path TEXT PRIMARY KEY, came INTEGER, gone INTEGER);
-                INSERT OR IGNORE INTO known SELECT path,0,NULL FROM files;")?;
-            if found >= 4 {
-                return Ok(());
-            }
+            db.execute_batch("CREATE TABLE IF NOT EXISTS known(path TEXT PRIMARY KEY, came INTEGER, gone INTEGER, version TEXT);
+                INSERT OR IGNORE INTO known SELECT path,0,NULL,'' FROM files;")?;
             // Re-index the old link keys without touching drafts, pending edits or Markdown.
             db.execute_batch("CREATE TABLE IF NOT EXISTS aliases(path TEXT,target TEXT,title TEXT,PRIMARY KEY(path,target));
                 CREATE INDEX IF NOT EXISTS alias_keys ON aliases(target);
@@ -111,9 +108,10 @@ impl Vault {
         if let Some(data) = data {
             let text = text_of(data)?;
             db.execute(
-                "INSERT INTO known VALUES(?,unixepoch(),NULL)
-                 ON CONFLICT(path) DO UPDATE SET came=unixepoch(),gone=NULL WHERE gone IS NOT NULL",
-                [path],
+                "INSERT INTO known VALUES(?1,unixepoch(),NULL,?2)
+                 ON CONFLICT(path) DO UPDATE SET version=?2,
+                    came=CASE WHEN gone IS NULL THEN came ELSE unixepoch() END,gone=NULL",
+                params![path, hash(data)],
             )?;
             let stem = key(&path[..path.len() - 3]);
             let title = stem.rsplit('/').next().unwrap_or("");
@@ -155,6 +153,29 @@ impl Vault {
             // A new name can be seen a little before the old one is missed.
             (Some((_, Some(gone))), Some((came, None))) => came + 10 >= gone,
             (_, Some((_, None))) => false,
+        })
+    }
+    /// The same for a note whose text nobody has read: the index knows what it held.
+    pub(crate) fn moved_unread(&self, path: &str) -> Result<Value> {
+        self.index_all()?;
+        let db = self.index_db()?;
+        let found: Vec<String> = db
+            .prepare(
+                "SELECT other.path FROM known JOIN known other USING(version)
+                 WHERE known.path=?1 AND version<>'' AND other.path<>?1 AND other.gone IS NULL",
+            )?
+            .query_map([path], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut new = vec![];
+        for to in found {
+            if self.may_be_moved(&db, path, &to)? {
+                new.push(to);
+            }
+        }
+        Ok(if new.len() == 1 {
+            json!(new[0])
+        } else {
+            Value::Null
         })
     }
     pub fn update_index(&self, path: &str, data: Option<&[u8]>) -> Result<()> {

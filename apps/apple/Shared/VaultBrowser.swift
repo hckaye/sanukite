@@ -2,6 +2,8 @@ import SwiftUI
 
 struct Library: View {
     @ObservedObject var desk: Desk
+    /// On the sheet that opens a note, and not beside the text.
+    var onSheet = false
     @State private var result: String?
     @State private var selected: String?
     @State private var requested: FileAction?
@@ -9,15 +11,16 @@ struct Library: View {
     var body: some View {
         VStack {
             HStack {
-                ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: desk.hits.map(\.path),
-                             selected: $result, autofocus: desk.panel == .library) { path in
-                    desk.go(path, fromSearch: true)
+                ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: choices,
+                             selected: $result, autofocus: desk.panel == .library) { choice in
+                    if choice == Self.creation { create() }
+                    else { desk.go(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
                 }
                 if desk.indexing || desk.searching { ProgressView().controlSize(.small) }
                 Menu {
                     rootActions
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    BarIcon(image: "ellipsis.circle")
                 }
                 .accessibilityLabel(tr("File Actions"))
                 #if os(macOS)
@@ -27,7 +30,7 @@ struct Library: View {
             }
             .padding(.horizontal)
             if desk.searchPosition.term.isEmpty {
-                browser
+                if desk.treeRows.isEmpty && !desk.indexing && desk.ready { EmptyVault(desk: desk) } else { browser }
             } else {
                 results
                 pagination
@@ -38,12 +41,38 @@ struct Library: View {
         }
     }
 
+    /// Stands among the paths for the line that makes a note. No path has this sign.
+    private static let creation = "\u{0}"
+    /// The sheet begins with the notes that were on the screen last. The sidebar has the tabs for them.
+    private var recent: [String] { onSheet ? desk.recent : [] }
+    private var newName: String? { desk.searching || desk.hasNextPage ? nil : desk.creatable(desk.searchPosition.term) }
+    /// What the arrows and Return in the search field go through.
+    private var choices: [String] {
+        guard !desk.searchPosition.term.isEmpty else { return recent }
+        return desk.hits.map(\.path) + (newName == nil ? [] : [Self.creation])
+    }
+    private func create() {
+        guard let name = newName else { return }
+        desk.apply(.newNote((name as NSString).deletingLastPathComponent), to: name)
+    }
+
+    private var entries: some View {
+        ForEach(desk.treeRows) { entry in
+            row(entry)
+                .vaultDrag(entry, in: desk)
+                .tag(entry.path)
+        }
+    }
     private var browser: some View {
         ScrollViewReader { proxy in
-            List(desk.treeRows, selection: $selected) { entry in
-                row(entry)
-                    .vaultDrag(entry, in: desk)
-                    .tag(entry.path)
+            List(selection: $selected) {
+                if recent.isEmpty { entries } else {
+                    // The same note stands in both parts, so its line here has a name of its own.
+                    Section(tr("Recent")) {
+                        ForEach(recent.map { "recent/" + $0 }, id: \.self) { recentRow(String($0.dropFirst(7))) }
+                    }
+                    Section(tr("All Notes")) { entries }
+                }
             }
             .listStyle(.sidebar)
             .contextMenu(forSelectionType: String.self) { selection in
@@ -55,10 +84,10 @@ struct Library: View {
             }
             .onChange(of: desk.note.path, initial: true) { _, path in
                 selected = path
-                proxy.scrollTo(path)
+                if recent.isEmpty { proxy.scrollTo(path) }
             }
             .onChange(of: desk.indexing) { _, indexing in
-                if !indexing { proxy.scrollTo(desk.note.path) }
+                if !indexing && recent.isEmpty { proxy.scrollTo(desk.note.path) }
             }
             .onKeyPress(.return) {
                 guard let selected, let entry = desk.treeRows.first(where: { $0.path == selected }) else {
@@ -70,6 +99,26 @@ struct Library: View {
         }
     }
 
+    private func recentRow(_ path: String) -> some View {
+        let entry = VaultEntry(path: path, kind: .note)
+        return Button { desk.go(path) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "clock").foregroundStyle(.muted).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: entry.title).oneLine()
+                    if !entry.parent.isEmpty {
+                        Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).oneLine()
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: Look.target, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(path)
+        .contextMenu { actions(entry) }
+        .listRowBackground(result == path ? Color.jade.opacity(0.2) : Color.clear)
+    }
     private func row(_ entry: VaultEntry) -> some View {
         let closed = desk.collapsed.contains(entry.path)
         let active = desk.note.path == entry.path
@@ -86,8 +135,8 @@ struct Library: View {
                 }
                 Image(systemName: entry.symbol)
                     .frame(width: 18)
-                    .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                Text(verbatim: entry.title).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(active ? Color.jade : Color.muted)
+                Text(verbatim: entry.title).oneLine()
             }
             .padding(.leading, CGFloat(entry.depth) * 14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -98,7 +147,7 @@ struct Library: View {
         .accessibilityLabel(Text(verbatim: entry.name))
         .accessibilityValue(entry.kind == .folder ? (closed ? tr("Collapsed") : tr("Expanded")) : "")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .listRowBackground(active ? Color.accentColor.opacity(0.12) : Color.clear)
+        .listRowBackground(active ? Color.jade.opacity(0.12) : Color.clear)
     }
 
     @ViewBuilder private var rootActions: some View {
@@ -107,11 +156,14 @@ struct Library: View {
         Button(Panel.tags.title) { desk.present(.tags) }
         Button(Panel.graph.title) { desk.present(.graph) }
         Divider()
+        Picker(tr("Sort By"), selection: Binding(get: { desk.sort }, set: { desk.sortList(by: $0) })) {
+            ForEach(VaultSort.allCases, id: \.self) { Text($0.title).tag($0) }
+        }.pickerStyle(.menu)
         Button(tr("Collapse All")) { desk.setFoldersCollapsed(true) }.disabled(desk.tree.folders.isEmpty)
         Button(tr("Expand All")) { desk.setFoldersCollapsed(false) }.disabled(desk.collapsed.isEmpty)
         Button(tr("Refresh")) { desk.refreshLibrary() }
         #if os(macOS)
-        Button(tr("Show in Finder")) { reveal("") }
+        Button(tr("Show in Finder")) { desk.showInFinder("") }
         #endif
     }
     @ViewBuilder private func createActions(in folder: String) -> some View {
@@ -130,59 +182,41 @@ struct Library: View {
         }
         if entry.kind == .note || entry.kind == .folder {
             Divider()
-            Button(tr("Rename")) { requested = .rename(entry) }
-            Button(tr("Move…")) { requested = .move(entry) }
+            Button(tr("Rename…")) { requested = .rename(entry) }
+            Button(tr("Move to…")) { requested = .move(entry) }
                 .disabled(entry.parent.isEmpty && desk.tree.destinations(for: entry).isEmpty)
-            if entry.kind == .note {
-                Button(tr("Duplicate")) { requested = .duplicate(entry) }
-                Button(tr("Export as PDF…")) { desk.exportPdf(entry.path) }
-            }
+            if entry.kind == .note { Button(tr("Duplicate")) { desk.duplicate(entry) } }
         }
         Divider()
         if let link = entry.link {
-            Button(tr("Copy Link")) { copy(link) }
+            Button(tr("Copy Link")) { copyText(link) }
         }
-        Button(tr("Copy Path")) { copy(entry.path) }
+        Button(tr("Copy Path")) { copyText(entry.path) }
         #if os(macOS)
-        Button(tr("Show in Finder")) { reveal(entry.path) }
+        Button(tr("Show in Finder")) { desk.showInFinder(entry.path) }
         #endif
-        if entry.kind == .note || entry.kind == .folder {
+        if entry.kind == .note { sending(entry) }
+        if entry.kind != .source {
             Divider()
-            Button(role: .destructive) { desk.requestDeletion(entry) } label: { Label(tr("Delete"), systemImage: "trash") }
+            Button(role: .destructive) { desk.requestDeletion(entry) } label: { Label(tr("Delete…"), systemImage: "trash") }
         }
     }
-    private func copy(_ value: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #else
-        UIPasteboard.general.string = value
+    @ViewBuilder private func sending(_ entry: VaultEntry) -> some View {
+        #if os(iOS)
+        Button(tr("Share Text…")) { desk.shareText(entry.path) }
+        Button(tr("Share File…")) { desk.shareFile(entry.path) }
         #endif
+        Button(tr("Export as PDF…")) { desk.exportPdf(entry.path) }
     }
-    #if os(macOS)
-    private func reveal(_ path: String) {
-        let root = desk.core.root
-        let access = desk.core.selectedFolder && root.startAccessingSecurityScopedResource()
-        defer { if access { root.stopAccessingSecurityScopedResource() } }
-        NSWorkspace.shared.activateFileViewerSelecting([path.isEmpty ? root : root.appendingPathComponent(path)])
-    }
-    #endif
     private var anchor: String? {
         guard let path = desk.resultAnchor, desk.hits.contains(where: { $0.path == path }) else { return nil }
         return path
     }
     private var results: some View {
         ScrollViewReader { proxy in
-            List(desk.hits) { hit in
-                let entry = VaultEntry(path: hit.path, kind: .note)
-                Button { desk.openEntry(entry, fromSearch: true) } label: {
-                    SearchHitLabel(hit: hit)
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(result == hit.path ? Color.accentColor.opacity(0.2) :
-                                    desk.note.path == hit.path ? Color.teal.opacity(0.1) : Color.clear)
-                .contextMenu { actions(entry, fromSearch: true) }
-                .vaultDrag(entry, in: desk)
+            List {
+                ForEach(desk.hits) { hit in found(hit) }
+                if let newName { offer(newName).id(Self.creation) }
             }
             .id(desk.searchPosition.offset)
             .onChange(of: result) { _, path in if let path { proxy.scrollTo(path) } }
@@ -194,6 +228,26 @@ struct Library: View {
                 }
             }
         }
+    }
+    private func found(_ hit: Hit) -> some View {
+        let entry = VaultEntry(path: hit.path, kind: .note)
+        return Button { desk.openEntry(entry, fromSearch: true) } label: {
+            SearchHitLabel(hit: hit)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(result == hit.path ? Color.jade.opacity(0.2) :
+                            desk.note.path == hit.path ? Color.jade.opacity(0.1) : Color.clear)
+        .contextMenu { actions(entry, fromSearch: true) }
+        .vaultDrag(entry, in: desk)
+    }
+    private func offer(_ name: String) -> some View {
+        Button(action: create) {
+            Label(tr("Create “{0}”", name), systemImage: "square.and.pencil").foregroundStyle(.jade)
+                .frame(maxWidth: .infinity, minHeight: Look.target, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(desk.busy)
+        .listRowBackground(result == Self.creation ? Color.jade.opacity(0.2) : Color.clear)
     }
     private var rangeLabel: String {
         if desk.hits.isEmpty { return desk.searching ? tr("Searching…") : tr("No results") }
@@ -213,6 +267,27 @@ struct Library: View {
         .padding(.bottom, 8)
     }
 }
+
+@MainActor func copyText(_ value: String) {
+    #if os(macOS)
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
+    #else
+    UIPasteboard.general.string = value
+    #endif
+}
+
+#if os(macOS)
+extension Desk {
+    /// Selects an entry in a window of the Finder, or the folder of the vault for an empty path.
+    func showInFinder(_ path: String) {
+        let root = core.root
+        let access = core.selectedFolder && root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        NSWorkspace.shared.activateFileViewerSelecting([path.isEmpty ? root : root.appendingPathComponent(path)])
+    }
+}
+#endif
 
 struct BookmarkButton: View {
     @ObservedObject var desk: Desk
@@ -254,8 +329,8 @@ struct NotePicker: View {
         .overlay {
             if loading { ProgressView() }
             else if files.isEmpty {
-                Text(query.isEmpty ? (panel == .templates ? tr("No templates") : tr("No bookmarks")) : tr("No results"))
-                    .foregroundStyle(.secondary)
+                Text(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
+                    .foregroundStyle(.muted).multilineTextAlignment(.center).padding()
             }
         }
         .searchable(text: $query, prompt: Text(tr("Search Notes")))
@@ -290,7 +365,7 @@ private extension VaultEntry {
     }
 }
 
-private struct FileActionEditor: View {
+struct FileActionEditor: View {
     @ObservedObject var desk: Desk
     let action: FileAction
     @Environment(\.dismiss) private var dismiss

@@ -38,13 +38,15 @@ internal record NoteEmbed(string Target, string Path, string Text, bool Truncate
 internal record Span(string Kind, int Start, int End);
 internal record Heading(string Title, int Level, int Start);
 internal record Link(string Target, int Start, int End);
+// An address of the web or of mail, for the browser or the mail program of the system.
+internal record WebLink(string Address, int Start, int End);
 internal record Part(int Start, int End);
-internal record Cell(string Text, string? Target);
+internal record Cell(string Text, string? Target, int Start, int End);
 internal record Table(int Start, int End, string[] Align, Cell[][] Rows);
 internal record FormulaPicture(byte[] Png, double Width, double Height, double Depth, double Whole);
 // Alone: nothing else stands on its lines. Heading: the level of the heading around it, or 0.
 internal record Formula(int Start, int End, bool Display, bool Alone, int Heading, string Tex);
-internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math)
+internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hidden, Table[] Tables, Formula[] Math, WebLink[] Web)
 {
 
     // Everything the reading view draws. Spans keeps only the styles inside a line, for live preview.
@@ -76,7 +78,14 @@ internal record Parsed(Span[] Spans, Heading[] Headings, Link[] Links, Part[] Hi
         for (int i = 0; i < Hidden.Length; ++i)
             Hidden[i] = new(map.CharAt(Hidden[i].Start), map.CharAt(Hidden[i].End));
         for (int i = 0; i < Tables.Length; ++i)
+        {
             Tables[i] = Tables[i] with { Start = map.CharAt(Tables[i].Start), End = map.CharAt(Tables[i].End) };
+            foreach (var row in Tables[i].Rows)
+                for (int x = 0; x < row.Length; ++x)
+                    row[x] = row[x] with { Start = map.CharAt(row[x].Start), End = map.CharAt(row[x].End) };
+        }
+        for (int i = 0; i < Web.Length; ++i)
+            Web[i] = Web[i] with { Start = map.CharAt(Web[i].Start), End = map.CharAt(Web[i].End) };
         for (int i = 0; i < Math.Length; ++i)
             Math[i] = Math[i] with { Start = map.CharAt(Math[i].Start), End = map.CharAt(Math[i].End) };
         return this with { Spans = ordered.Where(Inline).ToArray(), Layout = ordered };
@@ -112,7 +121,7 @@ internal record OutsideItem(string Path, string Note);
 internal record Outside(int Total, string Title, string Summary, string About, OutsideItem[] Items);
 internal record Conflict(string Id, string Path, string? Local, string? Remote, string[] Choices, Comparison? Compare = null);
 internal record ComparedLine(string Kind, string Text);
-internal record Comparison(string Summary, string Legend, ComparedLine[] Rows);
+internal record Comparison(string Summary, ComparedLine[] Rows, string? Legend = null);
 internal record KeptAll(int Kept, int Left, string? Note = null);
 internal record AgentList(bool Codex, bool Claude, bool Gemini);
 internal record AgentOptions(string[] Models, string[] Efforts);
@@ -265,6 +274,7 @@ internal sealed class Preferences
     public const string DefaultFont = "Yu Gothic UI";
     public const string DefaultCodeFont = "Consolas";
     public bool LimitWidth { get; set; }
+    public bool WrapLines { get; set; } = true;
     public string AgentProvider { get; set; } = "codex";
     public Dictionary<string, string> Models { get; set; } = [];
     public Dictionary<string, string> Efforts { get; set; } = [];
@@ -291,18 +301,33 @@ internal sealed class Preferences
     public bool ShowStats { get; set; } = true;
     public bool ShowTools { get; set; } = true;
     public int TabSize { get; set; } = 4;
-    public int AutoSaveDelay { get; set; } = 450;
+    public int AutoSaveDelay { get; set; } = 300;
     public bool ContinueLists { get; set; } = true;
     public Dictionary<string, KeyChord> KeyBindings { get; set; } = [];
     public FileOrder Order { get; set; }
-    public double FontSize { get; set; } = 17;
+    public const double DefaultFontSize = 17;
+    public double FontSize { get; set; } = DefaultFontSize;
+    // 1.5 is the distance that the fonts of Windows give by themselves.
+    public const double DefaultLineSpacing = 1.5;
+    public double LineSpacing { get; set; } = DefaultLineSpacing;
     public const int DefaultLeftWidth = 244, DefaultRightWidth = 238;
     public int LeftWidth { get; set; } = DefaultLeftWidth;
     public int RightWidth { get; set; } = DefaultRightWidth;
+    public WindowPlace? Window { get; set; }
     public bool Left { get; set; } = true;
     public bool Right { get; set; } = true;
     public string Mode { get; set; } = "live";
     public string LastEditingMode { get; set; } = "live";
+    // The view that the app starts with. An earlier version kept only the last one in use.
+    public string? DefaultView { get; set; }
+
+    private static readonly (string Old, string Now)[] RenamedCommands =
+    [
+        ("Insert checklist", "Insert task"), ("Open folder", "Open folder…"),
+        ("Version history", "Drafts and history"), ("Drafts", "Drafts and history"),
+        ("Graph view", "Graph"), ("Insert template", "Insert template…"), ("Split preview", "Split view"),
+        ("Recover deleted notes", "Restore deleted notes"), ("Review suggestions", "Suggested changes"), ("JavaScript plugins", "Plugins")
+    ];
 
     public static Preferences Load()
     {
@@ -312,15 +337,21 @@ internal sealed class Preferences
             {
                 var restored = JsonSerializer.Deserialize(File.ReadAllBytes(SettingsFile), WireJson.Default.Preferences) ?? new();
                 restored.KeyBindings ??= [];
+                // A command that got another name keeps the keys that someone gave it.
+                foreach (var (old, now) in RenamedCommands)
+                    if (restored.KeyBindings.Remove(old, out var keys)) restored.KeyBindings.TryAdd(now, keys);
+                restored.Mode = restored.DefaultView ??= restored.Mode;
+                restored.LineSpacing = Math.Clamp(restored.LineSpacing, 1.3, 2.2);
                 return restored;
             }
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
-        return new();
+        return new() { DefaultView = "live" };
     }
     public VaultSession Select(string root)
     {
         var session = Vaults.FirstOrDefault(v => v.Root == root) ?? new VaultSession { Root = root };
+        session.Hidden = false;
         Vaults.Remove(session);
         Vaults.Insert(0, session);
         return session;
@@ -372,6 +403,8 @@ internal sealed class Preferences
 internal sealed class VaultSession
 {
     public required string Root { get; set; }
+    // Taken off the list of vaults. Opening the folder again brings it back as it was.
+    public bool Hidden { get; set; }
     public string? Active { get; set; }
     public List<string> Tabs { get; set; } = [];
     public Dictionary<string, Position> Positions { get; set; } = [];
@@ -379,6 +412,7 @@ internal sealed class VaultSession
     public HashSet<string> Pinned { get; set; } = [];
     public HashSet<string> Collapsed { get; set; } = [];
     public bool NewNoteInFolder { get; set; }
+    public FileOrder? Order { get; set; }
     public string AttachmentFolder { get; set; } = Tr("Attachments");
     public string? Peer { get; set; }
     public string? Provider { get; set; }
@@ -386,6 +420,8 @@ internal sealed class VaultSession
 }
 
 internal record Position(int Caret, double Scroll);
+// In pixels of the whole desktop. A maximized window keeps the size that it returns to.
+internal sealed record WindowPlace(int X, int Y, int Width, int Height, bool Maximized);
 
 internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>? Read)
 {
@@ -407,7 +443,7 @@ internal sealed record Resume(Preferences Preferences, string? Root, Task<Note?>
             }
         }
         else if (args.Length > 1) root = System.IO.Path.GetFullPath(args[1]);
-        else root = settings.Vaults.FirstOrDefault()?.Root;
+        else root = settings.Vaults.FirstOrDefault(v => !v.Hidden)?.Root;
         bool create = !Workspace.IsSmoke && root == null;
         if (create) root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Sanukite");
         var active = settings.Vaults.FirstOrDefault(s => s.Root == root)?.Active;

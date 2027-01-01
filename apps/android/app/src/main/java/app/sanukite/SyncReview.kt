@@ -85,13 +85,13 @@ class SyncDetails(data: JSONObject) {
             "update" -> tr("Update")
             "delete" -> tr("Delete")
             "download" -> tr("Download")
-            else -> tr("Change")
+            else -> tr("Changes")
         }
         val reason = when (data.getString("reason")) {
-            "pending" -> tr("Pending upload")
+            "pending" -> tr("Waiting to send")
             "conflict" -> tr("Conflict")
             "draft" -> tr("Draft pending review")
-            else -> tr("Needs review")
+            else -> tr("Needs attention")
         }
         private val note = data.optString("note")
         // A file that sync leaves out has an explanation from the core in place of an operation.
@@ -129,7 +129,7 @@ class SyncDetails(data: JSONObject) {
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Volume(tr("Device · {0}", d.title()), result.localCount, result.localBytes)
-                        Volume(tr("Destination"), result.remoteCount, result.remoteBytes)
+                        Volume(tr("Sync destination"), result.remoteCount, result.remoteBytes)
                         if (d.provider == "official") Text(tr("Includes encrypted data and deletion records."),
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -146,7 +146,6 @@ class SyncDetails(data: JSONObject) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(tr("Checking files…"))
             }
-            if (d.problem.isNotEmpty()) Text(d.problem, color = MaterialTheme.colorScheme.error)
             if (failed || result != null) TextButton({
                 d.problem = ""
                 preview = null

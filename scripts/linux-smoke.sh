@@ -175,7 +175,7 @@ xdotool type --delay 50 taskList
 sleep 1
 xdotool key Return
 # The marker inside the code fence is not a second task.
-wait_for xdotool search --onlyvisible --name '未完了タスクの一覧.*1 件'
+wait_for xdotool search --onlyvisible --name '未完了タスクの一覧.*1件'
 dialog=$(xdotool search --onlyvisible --name '未完了タスクの一覧' | head -1)
 xdotool windowfocus --sync "$dialog"
 xdotool getwindowname "$dialog"
@@ -446,7 +446,7 @@ await shows 0000c0
 xdotool type --delay 50 card
 sleep 1
 xdotool key Return
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 cmp -s apps/card.md - <<'NOTE'
 # Card
@@ -552,7 +552,7 @@ xdotool type --delay 50 moved
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 # The keyboard starts on the button that selects every proposal of the group.
 xdotool key space
@@ -578,7 +578,7 @@ xdotool type --delay 50 again
 sleep 1
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
 xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
-await focused '^提案と変更$'
+await focused '^変更の提案$'
 sleep 1
 if none; then echo 'The second rename proposed no link update'; exit 1; fi
 xdotool key space
@@ -1189,7 +1189,7 @@ last_button() {
 client=$!
 await focused 'Sanukite'
 sleep 2
-palette 同期先
+palette 同期と競合
 await focused '^同期先$'
 xdotool type --delay 50 Server
 sleep 1
@@ -1242,7 +1242,7 @@ await cmp -s replica/later.md paired/later.md
 echo 'Holding a file that another program removed, then deleting it once the person confirms'
 rm paired/later.md
 sync_status() {
-    palette 同期先
+    palette 同期と競合
     await focused '^同期の状態$'
     sleep 1
 }
@@ -1379,7 +1379,7 @@ if [ -n "${SANUKITE_CAMERA:-}" ]; then
     client=$!
     await focused 'Sanukite'
     sleep 2
-    palette 同期先
+    palette 同期と競合
     await focused '^同期先$'
     xdotool type --delay 50 Server
     sleep 1

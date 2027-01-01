@@ -206,7 +206,7 @@ class Official(private val context: Context) {
             instructions = tr("Sign-in failed. Try again.")
         }
     }
-    AlertDialog(onDismissRequest = cancel, title = { Text(tr("Sign in with QR code")) }, text = {
+    AlertDialog(onDismissRequest = cancel, title = { Text(tr("Sign in with a QR code")) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             val bitmap = image
             if (bitmap != null) androidx.compose.foundation.Image(bitmap, tr("Sign-in QR code"), Modifier.fillMaxWidth().aspectRatio(1f))
@@ -249,7 +249,7 @@ class Official(private val context: Context) {
         }
         if (!d.linked) {
             Row { for (n in listOf("1", "2", "3")) {
-                FilterChip(slot == n, { slot = n }, { Text(tr("Vault {0}", n)) })
+                Chip(slot == n, { slot = n }, tr("Vault {0}", n))
             } }
             Text(tr("Use the same recovery key for an existing vault. If you lose the key and your device, we can’t recover the data."))
             OutlinedTextField(key, { key = it.trim(); confirmed = false },

@@ -24,8 +24,9 @@ public sealed partial class Workspace
             var items = await vault.Call<Proposal[]>(applied ? "appliedProposals" : "proposals");
             if (items.Length == 0)
             {
-                string empty = applied ? Tr("No approvals to undo.") : Tr("No pending changes.");
-                if (await Ask(Tr("Changes"), Label(empty), OtherList(applied), close: Tr("Close")) != ContentDialogResult.Primary) return;
+                string empty = applied ? Tr("Nothing to undo. Changes that you approve appear here.")
+                    : Tr("No suggested changes. They wait here for your approval.");
+                if (await Ask(Tr("Suggested changes"), Label(empty), OtherList(applied), close: Tr("Close")) != ContentDialogResult.Primary) return;
             }
             else if (!await Review(items, applied, true)) return;
             applied = !applied;
@@ -107,6 +108,11 @@ public sealed partial class Workspace
 
     private async Task<bool> Review(Proposal[] items, bool undo = false, bool canSwitch = false)
     {
+        try { return await Decide(items, undo, canSwitch); }
+        finally { Guard(CountSuggestions); }
+    }
+    private async Task<bool> Decide(Proposal[] items, bool undo, bool canSwitch)
+    {
         while (items.Length > 0)
         {
             var decision = await ChooseChanges(items, undo, canSwitch);
@@ -123,13 +129,18 @@ public sealed partial class Workspace
                 continue;
             }
             if (decision.Action == ReviewAction.Reject &&
-                !await Confirm(Tr("Reject changes"), Label(Tr("Reject {0} suggestions? The notes will not change.", decision.Items.Length)), Tr("Reject")))
+                !await Confirm(Tr("Reject changes"), Label(Tr("Reject the selected suggestions ({0})? The notes will not change.", decision.Items.Length)), Tr("Reject")))
                 continue;
 
             var outcomes = await ProcessChanges(decision.Items, decision.Action);
             if (outcomes is [{ Success: true } only])
             {
-                Message(only.Detail + (decision.Action == ReviewAction.Approve ? Tr("Undo from approval history.") : ""));
+                if (decision.Action != ReviewAction.Approve) Message(only.Detail);
+                else OfferUndo(only.Detail, async () =>
+                {
+                    var back = (await ProcessChanges([only.Item], ReviewAction.Undo)).Single();
+                    Message(back.Detail, back.Success ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
+                });
                 return false;
             }
             var successes = outcomes.Where(r => r.Success).Select(r => r.Item).ToArray();
@@ -148,6 +159,22 @@ public sealed partial class Workspace
             else return false;
         }
         return false;
+    }
+
+    // How many wait is told beside their button. Its last number stays when the vault does not answer.
+    private async Task CountSuggestions()
+    {
+        if (!panelsReady) return;
+        var owner = vault;
+        int count;
+        try { count = (await owner.Call<Proposal[]>("proposals")).Length; }
+        catch (IOException) { return; }
+        if (closed || owner != vault) return;
+        ChangesCount.Value = count;
+        ChangesCount.Visibility = Visible(count > 0);
+        string name = count > 0 ? Tr("Suggested changes: {0}", count) : Tr("Suggested changes");
+        AutomationProperties.SetName(ChangesButton, name);
+        ToolTipService.SetToolTip(ChangesButton, name);
     }
 
     // Show one comparison at a time even when a source proposes many notes.
@@ -182,12 +209,13 @@ public sealed partial class Workspace
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Yu Gothic UI"),
             IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap
         };
-        AutomationProperties.SetName(text, Tr("Changes"));
+        AutomationProperties.SetName(text, Tr("Differences"));
         var detail = new ScrollViewer
         {
             Content = text, Height = Math.Clamp((Shell.ActualHeight - 460) * .64, 88, 175),
             Padding = new(10, 6, 14, 6), Background = Themed("CanvasBrush"), CornerRadius = new(5)
         };
+        AutomationProperties.SetName(detail, Tr("Differences"));
         var status = Label("");
         status.FontSize = 12;
         var owner = vault;
@@ -197,21 +225,21 @@ public sealed partial class Workspace
         Decision? decision = null;
         Proposal? focusedItem = null;
         string actual = "";
+        Comparison? compared = null;
 
         void ShowPage()
         {
             if (focusedItem is not { } item) return;
-            text.Blocks.Clear();
-            var paragraph = new Paragraph();
-            if (page.SelectedIndex == 0)
+            detail.IsTabStop = page.SelectedIndex == 0;
+            if (page.SelectedIndex == 0 && compared != null) detail.Content = ChangedLines(compared);
+            else
             {
-                var block = ChangeBlock(item);
-                paragraph.Inlines.Add(new Run { Text = Tr("From line {0}", block.line), Foreground = Themed("MutedBrush") });
-                if (block.removed.Length > 0) paragraph.Inlines.Add(new Run { Text = "\n" + block.removed });
-                if (block.added.Length > 0) paragraph.Inlines.Add(new Run { Text = "\n" + block.added, Foreground = Themed("JadeBrush") });
+                var paragraph = new Paragraph();
+                paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 0 => Tr("Loading…"), 1 => item.Before, 2 => actual, _ => item.After } });
+                text.Blocks.Clear();
+                text.Blocks.Add(paragraph);
+                detail.Content = text;
             }
-            else paragraph.Inlines.Add(new Run { Text = page.SelectedIndex switch { 1 => item.Before, 2 => actual, _ => item.After } });
-            text.Blocks.Add(paragraph);
             detail.ChangeView(null, 0, null, true);
         }
         async Task PreviewItem()
@@ -220,8 +248,13 @@ public sealed partial class Workspace
             int stamp = ++ticket;
             if (index < 0 || index >= group.Length) return;
             var item = focusedItem = group[index];
+            compared = null;
             actual = status.Text = Tr("Checking version…");
             ShowPage();
+            var changes = await owner.Call<Comparison>("compare", new() { ["before"] = item.Before, ["after"] = item.After });
+            if (stamp != ticket || closed || owner != vault) return;
+            compared = changes;
+            if (page.SelectedIndex == 0) ShowPage();
             try
             {
                 var saved = await owner.Target(item.Path);
@@ -300,17 +333,5 @@ public sealed partial class Workspace
             Tr("Approve selected"), undo ? "" : Tr("Reject selected"), Tr("Close"), Configure);
         ++ticket;
         return decision;
-    }
-
-    // One replacement hunk, with full before/after documents available in adjacent views.
-    private static (int line, string removed, string added) ChangeBlock(Proposal proposal)
-    {
-        var before = proposal.Before.Split('\n');
-        var after = proposal.After.Split('\n');
-        int head = 0, tail = 0, min = Math.Min(before.Length, after.Length);
-        while (head < min && before[head] == after[head]) head++;
-        while (head + tail < min && before[^(tail + 1)] == after[^(tail + 1)]) tail++;
-        return (head + 1, string.Join("\n", before[head..^tail].Select(l => "− " + l)),
-            string.Join("\n", after[head..^tail].Select(l => "+ " + l)));
     }
 }

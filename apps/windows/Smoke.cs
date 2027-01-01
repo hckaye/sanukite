@@ -32,6 +32,12 @@ public sealed partial class Workspace
             AppWindow.Resize(opened);
             Check(shrunk.Width == smallest.Width && shrunk.Height == smallest.Height && AppWindow.Size.Width == opened.Width &&
                 AppWindow.Size.Height == opened.Height, "The window does not shrink below its smallest size");
+            var screen = new Windows.Graphics.RectInt32(100, 0, 1000, 800);
+            Check(OnScreen(new(300, 200, 600, 500), screen, 8) == new Windows.Graphics.RectInt32(300, 200, 600, 500) &&
+                OnScreen(new(92, 0, 516, 808), screen, 8) == new Windows.Graphics.RectInt32(92, 0, 516, 808) &&
+                OnScreen(new(5000, -900, 600, 500), screen, 8) == new Windows.Graphics.RectInt32(508, 0, 600, 500) &&
+                OnScreen(new(0, 700, 3000, 2000), screen, 8) == new Windows.Graphics.RectInt32(92, 0, 1016, 808),
+                "The window comes back where it was, and always on a screen");
             string folder = Directory.CreateTempSubdirectory("sanukite-win-").FullName;
             string slow = Path.Combine(folder, "slow");
             string fallback = Path.Combine(folder, "local");
@@ -211,9 +217,11 @@ public sealed partial class Workspace
                 !session.Tabs.Contains(restoredMorning.Path), "A confirmed deletion closes the clean note");
             await Open(note.Path);
             document.Selection.SetRange(sample.Length, sample.Length);
+            // The note was written here, so its steps came back with it.
+            bool undoable = document.CanUndo();
             SelectMode("live");
             await Render();
-            Check(InlineStyles.Children.Count >= 1 && !document.CanUndo() && !dirty && Source() == sample,
+            Check(InlineStyles.Children.Count >= 1 && undoable && document.CanUndo() && !document.CanRedo() && !dirty && Source() == sample,
                 "Live styles preserve clean Unicode note and native history");
             await Open("次回.md");
             var beforeStyle = serial;
@@ -415,6 +423,7 @@ public sealed partial class Workspace
             Insert("ローカル");
             try { await Save(); } catch (IOException) { }
             Check(dirty && (await vault.Call<Revision[]>("drafts")).Length > 0, "Conflicting save preserves draft");
+            await CheckUnsaved(folder, Check);
             code = 0;
         }
         catch (Exception ex) { output.Add(ex.ToString()); }
@@ -469,7 +478,7 @@ public sealed partial class Workspace
             check(scanned == null && scanner.Status == "", "A picture without a QR code changes nothing");
             using (var other = await Code("https://example.com/"))
                 await scanner.Feed(other);
-            check(scanned == null && scanner.Status == "Sanukite Serverの招待QRコードではありません",
+            check(scanned == null && scanner.Status == "Sanukite Server の招待 QR コードではありません。",
                 "A QR code that is no invitation is refused");
             using (var code = await Code(invite, 3))
             using (var opaque = SoftwareBitmap.Convert(code, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore))

@@ -42,18 +42,25 @@ public sealed partial class Workspace
         if (sheetVisible)
         {
             if (sheet is not { Html: true } page) return;
-            Item(menu, Tr("Preview"), () => { if (page == sheet && page.ShowSource) Guard(ToggleSheet); });
-            Item(menu, Tr("Source"), () => { if (page == sheet && !page.ShowSource) Guard(ToggleSheet); });
-            menu.ShowAt(ModeButton);
-            return;
+            Choice(Tr("Preview"), !page.ShowSource, () => { if (page == sheet && page.ShowSource) Guard(ToggleSheet); });
+            Choice(Tr("Source"), page.ShowSource, () => { if (page == sheet && !page.ShowSource) Guard(ToggleSheet); });
         }
-        Item(menu, Tr("Edit"), () => SelectMode("source"));
-        Item(menu, Tr("Live preview"), () => SelectMode("live"));
-        Item(menu, Tr("Split view"), () => SelectMode("split"));
-        Item(menu, Tr("Read"), () => SelectMode("read"));
+        else foreach (string mode in new[] { "live", "source", "split", "read" })
+            Choice(ModeName(mode), prefs.Mode == mode, () => SelectMode(mode));
         menu.ShowAt(ModeButton);
+
+        void Choice(string title, bool chosen, Action run)
+        {
+            var item = new RadioMenuFlyoutItem { Text = title, IsChecked = chosen, GroupName = "mode" };
+            item.Click += (_, _) => run();
+            menu.Items.Add(item);
+        }
     }
-    private void SelectMode(string mode)
+    private static string ModeName(string mode) => mode switch
+    {
+        "read" => Tr("Reading view"), "live" => Tr("Live preview"), "split" => Tr("Split view"), _ => Tr("Source")
+    };
+    private void SelectMode(string mode, bool focus = true)
     {
         if (composing || sheetVisible) return;
         if (mode == "split" && ready && PageArea.ActualWidth <= 620)
@@ -66,7 +73,8 @@ public sealed partial class Workspace
         if (mode == "read") HideFind();
         prefs.Mode = mode;
         ApplyMode();
-        if (ready) { Schedule(syntax, 1); FocusEditor(); }
+        if (ready) Schedule(syntax, 1);
+        if (ready && focus) FocusEditor();
     }
     private void ApplyMode()
     {
@@ -98,7 +106,7 @@ public sealed partial class Workspace
         }
         else Insert("[[");
     }
-    private void AddTask(object sender, RoutedEventArgs e) => Insert("- [ ] ");
+    private void AddTask(object sender, RoutedEventArgs e) => Format("tasks");
 
     private void Insert(string value)
     {
@@ -109,18 +117,6 @@ public sealed partial class Workspace
         selection.SetText(TextSetOptions.None, value);
         selection.SetRange(end, end);
         FocusEditor();
-    }
-    // Only the text of the clipboard, never embedded OLE or RTF.
-    private async Task PastePlainText()
-    {
-        var content = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
-        if (!content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) return;
-        string text = await content.GetTextAsync();
-        if (closed || composing || navigating || !ready || Editor.IsReadOnly) return;
-        var selection = Editor.TextDocument.Selection;
-        selection.SetText(TextSetOptions.None, text);
-        selection.StartPosition = selection.EndPosition;
-        selection.ScrollIntoView(PointOptions.None);
     }
     private void Jump(int offset, int length = 0)
     {
@@ -165,13 +161,17 @@ public sealed partial class Workspace
             ReferenceTitle.Text = Tr("Backlinks");
             ClearMentions();
         }
-        if (path == null) return;
+        if (path == null)
+        {
+            if (References.Children.Count == 0) ShowBacklinks(new([], null, 0));
+            return;
+        }
         if (Mentions.IsExpanded && Inspector.Visibility == Visibility.Visible) Guard(() => LoadMentions());
         // Pages that were already opened stay open when the index changes.
         var page = await LinkedMentions(owner, path, "", Math.Max(BacklinkPage, displayedBacklinks.Length));
         if (ticket != backlinksTicket || vault != owner || current?.Path != path) return;
         ReferenceTitle.Text = Tr("Backlinks ({0})", page.Notes);
-        if (displayedBacklinks.SequenceEqual(page.Items) && moreBacklinks == page.Next) return;
+        if (displayedBacklinks.SequenceEqual(page.Items) && moreBacklinks == page.Next && References.Children.Count > 0) return;
         References.Children.Clear();
         displayedBacklinks = [];
         ShowBacklinks(page);
@@ -205,6 +205,7 @@ public sealed partial class Workspace
         }
         displayedBacklinks = [.. displayedBacklinks, .. page.Items];
         moreBacklinks = page.Next;
+        if (displayedBacklinks.Length == 0) References.Children.Add(EmptyHint(Tr("Notes that link to this one appear here.")));
         if (page.Next == null) return;
         Button more = null!;
         more = ToolButton(Tr("Show more"), Tr("Show more"), async () =>
@@ -243,7 +244,7 @@ public sealed partial class Workspace
                 MentionList.Children.Count == Math.Max(1, page.Items.Length)) return;
             displayedMentions = page.Items;
             MentionList.Children.Clear();
-            if (page.Items.Length == 0) MentionList.Children.Add(Label(Tr("No results")));
+            if (page.Items.Length == 0) MentionList.Children.Add(EmptyHint(Tr("Notes that name this one without a link appear here.")));
             foreach (var hit in page.Items)
             {
                 var row = SearchRow(hit, Path.GetFileNameWithoutExtension(note.Path));
@@ -276,7 +277,7 @@ public sealed partial class Workspace
         long tick = serial;
         var text = Snapshot();
         int caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
-        Stats.Text = Tr("Line {0}  ·  {1} characters", (text.AsSpan()[..caret].Count('\n') + 1).ToString("N0"), (text.Length).ToString("N0"));
+        CountSoon();
         if (Finding) Locate(0, select: false);
         else UpdateCompletions(text, caret);
         if (parsedAt != tick || parsed == null)
@@ -306,9 +307,11 @@ public sealed partial class Workspace
                     return Task.CompletedTask;
                 }, (heading.Level - 1) * 10);
             }
+            if (parsed.Headings.Length == 0) Outline.Children.Add(EmptyHint(Tr("The headings of this note appear here.")));
             Links.Children.Clear();
             foreach (var target in parsed.Links.Select(l => l.Target).Distinct().Take(100))
                 LinkButton(Links, target, () => Follow(target));
+            if (Links.Children.Count == 0) Links.Children.Add(EmptyHint(Tr("The links of this note appear here. Type [[ to make one.")));
         }
         if (prefs.Mode == "live") DrawInline(text, parsed);
         else if (prefs.Mode is "split" or "read") await DrawPreview(text, parsed);
@@ -345,6 +348,7 @@ public sealed partial class Workspace
         };
         Editor.SelectionChanged += (_, _) =>
         {
+            CountSelection();
             if (prefs.Mode != "live" || injecting || composing || !ready) return;
             // Expose the original Markdown immediately on pointer/keyboard selection.
             if (InlineStyles.Children.Count > 0)
@@ -372,9 +376,11 @@ public sealed partial class Workspace
         public readonly int Start = start, End = end;
         public readonly RichTextBlock View = view;
         public readonly List<(Run Run, int Start)> Runs = [];
+        // How far the letters are moved down to stand where the source has them.
+        public double Shift;
         public int SourceAt(Windows.Foundation.Point point)
         {
-            int offset = View.GetPositionFromPoint(point)?.Offset ?? 0;
+            int offset = View.GetPositionFromPoint(new(point.X, Math.Max(0, point.Y - Shift)))?.Offset ?? 0;
             foreach (var (run, from) in Runs)
             {
                 int first = run.ContentStart.Offset;
@@ -431,7 +437,7 @@ public sealed partial class Workspace
         var active = SelectedLines();
         inlineCaret = active.start;
         var origin = Editor.TransformToVisual(InlineStyles).TransformPoint(new(Editor.Padding.Left, Editor.Padding.Top));
-        double scroll = Scroller(Editor)?.VerticalOffset ?? 0;
+        double scroll = Scroller(Editor)?.VerticalOffset ?? 0, aside = Scroller(Editor)?.HorizontalOffset ?? 0;
         double height = Editor.ActualHeight - Editor.Padding.Top - Editor.Padding.Bottom;
         double width = Editor.ActualWidth - Editor.Padding.Left - Editor.Padding.Right;
         if (height <= 0 || width <= 0) return;
@@ -465,8 +471,9 @@ public sealed partial class Workspace
             var view = new RichTextBlock
             {
                 FontFamily = Editor.FontFamily, FontSize = Editor.FontSize, Foreground = Editor.Foreground,
-                IsTextSelectionEnabled = false, IsHitTestVisible = false, TextWrapping = TextWrapping.Wrap, Width = width
+                IsTextSelectionEnabled = false, IsHitTestVisible = false, TextWrapping = Editor.TextWrapping
             };
+            if (prefs.WrapLines) view.Width = width;
             var line = new DrawnLine(start, end, view);
             var rich = new Paragraph
             {
@@ -485,12 +492,21 @@ public sealed partial class Workspace
             foreach (int spacing in (int[])[0, -15, -30])
             {
                 view.CharacterSpacing = spacing;
-                view.Measure(new(width, double.PositiveInfinity));
+                view.Measure(new(prefs.WrapLines ? width : double.PositiveInfinity, double.PositiveInfinity));
                 if (view.DesiredSize.Height <= tall + 1) break;
             }
             if (view.DesiredSize.Height > tall + 1) continue;
+            // A line that does not wrap is as wide as its text, and its source stays hidden behind it.
+            double across = prefs.WrapLines ? width : Math.Max(width, Math.Max(bottom.Right, view.DesiredSize.Width));
+            if (prefs.LineSpacing != Preferences.DefaultLineSpacing)
+            {
+                // Both kinds of text put the room of a higher line to other sides of its letters.
+                doc.GetRange(start, start).GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, anywhere, out var letters);
+                line.Shift = letters.Y - top.Y - view.BaselineOffset;
+                view.RenderTransform = new TranslateTransform { Y = line.Shift };
+            }
             AutomationProperties.SetAccessibilityView(view, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-            var box = new Grid { Width = width, Height = tall, Tag = line };
+            var box = new Grid { Width = across, Height = tall, Tag = line };
             box.Children.Add(new Border { Child = view, Background = canvas, IsHitTestVisible = false });
             if (pieces.FirstOrDefault(p => p.Task) is { } task)
             {
@@ -503,10 +519,10 @@ public sealed partial class Workspace
                 };
                 int marker = text.IndexOf('[', task.Start);
                 hit.Tapped += (_, e) => { e.Handled = true; ToggleTask(marker, tick); };
-                ToolTipService.SetToolTip(hit, Tr("Toggle task   Ctrl+Enter"));
+                ToolTipService.SetToolTip(hit, Tr("Toggle task") + "   Ctrl+Enter");
                 box.Children.Add(hit);
             }
-            Canvas.SetLeft(box, origin.X);
+            Canvas.SetLeft(box, origin.X - aside);
             Canvas.SetTop(box, origin.Y + top.Y - scroll);
             InlineStyles.Children.Add(box);
         }
@@ -583,12 +599,36 @@ public sealed partial class Workspace
 
     private void ToggleTask(int marker, long tick)
     {
-        if (composing || navigating || Editor.IsReadOnly || tick != serial || prefs.Mode == "read") return;
+        if (composing || navigating || Editor.IsReadOnly || tick != serial) return;
         var doc = Editor.TextDocument;
         doc.GetRange(marker, marker + 3).GetText(TextGetOptions.None, out string raw);
         if (raw is not ("[x]" or "[X]" or "[ ]")) return;
         doc.GetRange(marker + 1, marker + 2).SetText(TextSetOptions.None, raw == "[ ]" ? "x" : " ");
+        // The reading view hides the text control, which may then not tell that it changed.
+        if (tick == serial) Edited();
         FocusEditor();
+    }
+    // A box of the reading view changes in place. The text keeps its length, so the rest of the
+    // page still fits, and the page does not jump.
+    private void TickPreview(Run mark, int marker)
+    {
+        long tick = serial;
+        if (previewState.Serial != tick) return;
+        bool finished = previewDone == previewState;
+        ToggleTask(marker, tick);
+        if (tick == serial || !finished) return;
+        mark.Text = TaskMark(mark.Text == TaskMark("[ ]").Text ? "[x]" : "[ ]").Text;
+        previewDone = previewState = previewState with { Serial = serial };
+    }
+    private Hyperlink TaskBox(string raw, int marker)
+    {
+        var mark = TaskMark(raw);
+        var box = new Hyperlink { Foreground = Themed("JadeBrush"), UnderlineStyle = UnderlineStyle.None };
+        box.Inlines.Add(mark);
+        void Say() => AutomationProperties.SetName(box, mark.Text == TaskMark("[ ]").Text ? Tr("Task to do") : Tr("Task done"));
+        Say();
+        box.Click += (_, _) => { TickPreview(mark, marker); Say(); };
+        return box;
     }
 
     private static string LinkLabel(string raw) =>
@@ -691,7 +731,7 @@ public sealed partial class Workspace
         }
     }
 
-    private FrameworkElement TableView(Table table)
+    private FrameworkElement TableView(Table table, WebLink[] web)
     {
         var grid = new Grid { BorderBrush = Themed("RuleBrush"), BorderThickness = new(1, 1, 0, 0) };
         var wanted = new double[Math.Max(1, table.Align.Length)];
@@ -712,13 +752,9 @@ public sealed partial class Workspace
                         "center" => TextAlignment.Center, "right" => TextAlignment.Right, _ => TextAlignment.Left
                     }
                 };
-                if (cell.Target is { } target)
-                {
-                    var link = new Hyperlink { Foreground = Themed("JadeBrush") };
-                    link.Inlines.Add(new Run { Text = cell.Text.Trim() });
-                    link.Click += (_, _) => Guard(() => Follow(target));
-                    label.Inlines.Add(link);
-                }
+                if (cell.Target is { } target) label.Inlines.Add(LinkTo(cell.Text.Trim(), () => Follow(target), default));
+                else if (web.FirstOrDefault(w => w.Start >= cell.Start && w.End <= cell.End) is { } site)
+                    label.Inlines.Add(LinkTo(cell.Text.Trim(), () => OpenWeb(site.Address), default, site.Address));
                 else label.Text = cell.Text.Trim();
                 var box = new Border
                 {
@@ -741,7 +777,7 @@ public sealed partial class Workspace
         return area;
     }
 
-    private (long Serial, ElementTheme Theme, double Size) previewState;
+    private (long Serial, ElementTheme Theme, double Size) previewState, previewDone;
     private async Task DrawPreview(string text, Parsed doc)
     {
         var state = (serial, Shell.ActualTheme, Editor.FontSize);
@@ -769,12 +805,13 @@ public sealed partial class Workspace
         var images = new List<(string path, InlineUIContainer slot)>();
         var embeds = new List<(string target, Run body)>();
         var links = doc.Links.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Target);
+        var web = doc.Web.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Address);
         var rich = new Paragraph();
         double margin = -1;
         void Begin(double left)
         {
             margin = left;
-            rich = new Paragraph { LineHeight = Editor.FontSize * 1.7, Margin = new(left, 0, 0, 0) };
+            rich = new Paragraph { LineHeight = Editor.FontSize * 1.7 * prefs.LineSpacing / Preferences.DefaultLineSpacing, Margin = new(left, 0, 0, 0) };
             Preview.Blocks.Add(rich);
         }
         // Neighbouring pieces with the same look become one run.
@@ -833,7 +870,7 @@ public sealed partial class Workspace
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
-                Place(new InlineUIContainer { Child = TableView(found) });
+                Place(new InlineUIContainer { Child = TableView(found, doc.Web) });
                 at = found.End;
                 continue;
             }
@@ -852,7 +889,7 @@ public sealed partial class Workspace
                 at = atom.End;
                 var raw = text[atom.Start..atom.End];
                 if (atom.Kind == "bullet") Write("•", look);
-                else if (atom.Kind == "task") Place(TaskMark(raw));
+                else if (atom.Kind == "task") Place(TaskBox(raw, text.IndexOf('[', atom.Start)));
                 else if (atom.Kind == "rule")
                 {
                     var rule = new Border { Height = 1, Background = Themed("RuleBrush"), Margin = new(0, 8, 0, 8) };
@@ -866,7 +903,13 @@ public sealed partial class Workspace
                     tag.Click += (_, _) => Find("tag:" + raw);
                     Place(tag);
                 }
-                else if (!links.TryGetValue(atom.Start, out var target)) Write(raw.StartsWith('!') ? raw : Shown(atom.Start, atom.End), look);
+                else if (!links.TryGetValue(atom.Start, out var target))
+                {
+                    // A picture of the web is never loaded. Its Markdown leads to it.
+                    string shown = raw.StartsWith('!') ? raw : Shown(atom.Start, atom.End);
+                    if (web.TryGetValue(atom.Start, out var address)) Place(LinkTo(shown, () => OpenWeb(address), look, address));
+                    else Write(shown, look);
+                }
                 else if (!raw.StartsWith('!')) Place(LinkTo(Shown(atom.Start, atom.End), () => Follow(target), look));
                 else
                 {
@@ -984,14 +1027,46 @@ public sealed partial class Workspace
                 slot.Child = link;
             }
         }
+        if (!Stale()) previewDone = state;
     }
 
-    private Hyperlink LinkTo(string label, Func<Task> open, Look look)
+    private Hyperlink LinkTo(string label, Func<Task> open, Look look, string? hint = null)
     {
         var link = new Hyperlink { Foreground = Themed("JadeBrush") };
         link.Inlines.Add(Styled(label, look with { Accent = true }));
         link.Click += (_, _) => Guard(open);
+        if (hint != null) ToolTipService.SetToolTip(link, hint);
         return link;
+    }
+
+    private string? launched;
+    // The core names only addresses of the web and of mail. They open after a click and are never
+    // loaded before.
+    private async Task OpenWeb(string address)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https" or "mailto")) return;
+        launched = address;
+        if (!IsSmoke && !await Launcher.LaunchUriAsync(url)) throw new IOException(Tr("Cannot open browser."));
+    }
+
+    // What a click or Ctrl+Enter at this place opens.
+    private Func<Task>? LinkAt(int at, bool behind = false)
+    {
+        bool Here(int start, int end) => start <= at && (at < end || behind && at == end);
+        if (parsed == null || parsedAt != serial) return null;
+        if (parsed.Links.FirstOrDefault(l => Here(l.Start, l.End)) is { } link) return () => Follow(link.Target);
+        return parsed.Web.FirstOrDefault(l => Here(l.Start, l.End)) is { } site ? () => OpenWeb(site.Address) : null;
+    }
+
+    // Follows the link at the caret, or ticks the task of its line.
+    private bool ActivateLine()
+    {
+        if (!CanEdit || parsedAt != serial || parsed == null) return false;
+        if (LinkAt(Editor.TextDocument.Selection.StartPosition, behind: true) is { } open) { Guard(open); return true; }
+        var (first, last) = SelectedLines();
+        if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is not { } task) return false;
+        ToggleTask(task.Start, serial);
+        return true;
     }
 
     // Formats handed to a Windows decoder for inline display. HEIC, AVIF and WebP need
@@ -1014,7 +1089,7 @@ public sealed partial class Workspace
         var found = await LocateAttachment(target);
         var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(found.File);
         if (!await Launcher.LaunchFileAsync(file))
-            Message(Tr("No app can open “{0}”.", found.Path));
+            Message(Tr("No app can open “{0}”.", found.Path), InfoBarSeverity.Warning);
     }
 
     private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result)
@@ -1057,28 +1132,35 @@ public sealed partial class Workspace
                 try { await OpenAttachment(target); return; }
                 catch (IOException) { }
             }
-            var candidate = await owner.Call<System.Text.Json.JsonElement>("newLinkPath", new() { ["target"] = target });
-            if (owner != vault) return;
-            if (candidate.GetProperty("path").GetString() is { } pathToCreate)
-            {
-                await Navigate(async () =>
-                {
-                    if (!await Confirm(Tr("New note"), Label(Tr("Create “{0}”?", pathToCreate)), Tr("Create"))) return;
-                    var note = await owner.Save(new Note(pathToCreate, "", ""));
-                    RememberBack();
-                    RevealFolder(ParentPath(pathToCreate));
-                    LoadNote(note);
-                    if (prefs.Mode == "read") ToggleReading();
-                    await Refresh();
-                    ScheduleSync();
-                });
-                return;
-            }
-            Message(Tr("Note not found: {0}", target));
+            await CreateLinked(target, ask: true);
             return;
         }
-        string? path = options.Length == 1 ? options[0] : await Pick(Tr("Select a link target"), options);
+        string? path = options.Length == 1 ? options[0] : await Pick(Tr("Choose link destination"), options);
         if (path is not null) await Open(path, split.ElementAtOrDefault(1));
+    }
+
+    // Makes the note that a link or a typed name asks for, in the place that the core gives it.
+    private async Task CreateLinked(string target, bool ask = false)
+    {
+        var owner = vault;
+        var candidate = await owner.Call<System.Text.Json.JsonElement>("newLinkPath", new() { ["target"] = target });
+        if (owner != vault) return;
+        if (candidate.GetProperty("path").GetString() is not { } path)
+        {
+            Message(Tr("Note not found: {0}", target), InfoBarSeverity.Warning);
+            return;
+        }
+        await Navigate(async () =>
+        {
+            if (ask && !await Confirm(Tr("New note"), Label(Tr("Create “{0}”?", path)), Tr("Create"))) return;
+            var note = await owner.Save(new Note(path, "", ""));
+            RememberBack();
+            RevealFolder(ParentPath(path));
+            LoadNote(note);
+            if (prefs.Mode == "read") ToggleReading();
+            await Refresh();
+            ScheduleSync();
+        });
     }
 
     private void CloseCompletions()
@@ -1097,13 +1179,13 @@ public sealed partial class Workspace
         var doc = Editor.TextDocument;
         doc.GetRange(linkStart, linkStart).GetRect(anywhere, out var name, out _);
         doc.GetRange(candidatesAt.Caret, candidatesAt.Caret).GetRect(anywhere, out var caret, out _);
-        double height = Editor.ActualHeight, scroll = Scroller(Editor)?.VerticalOffset ?? 0;
+        double height = Editor.ActualHeight, scroll = Scroller(Editor)?.VerticalOffset ?? 0, aside = Scroller(Editor)?.HorizontalOffset ?? 0;
         double top = Editor.Padding.Top + caret.Y - scroll, bottom = top + caret.Height;
         if (bottom < 0 || top > height) { CloseCompletions(); return; }
         var list = (FrameworkElement)box.Child;
         list.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
         // A name that wrapped continues at the start of the next line.
-        double left = Editor.Padding.Left + (Math.Abs(name.Y - caret.Y) < 1 ? name.X : caret.X);
+        double left = Editor.Padding.Left + (Math.Abs(name.Y - caret.Y) < 1 ? name.X : caret.X) - aside;
         left = Math.Max(0, Math.Min(left, Panes.ActualWidth - list.DesiredSize.Width));
         double below = bottom + 4;
         if (below + list.DesiredSize.Height > height && top - 4 - list.DesiredSize.Height >= 0)
@@ -1183,7 +1265,7 @@ public sealed partial class Workspace
     private int CharacterAt(Windows.Foundation.Point point)
     {
         if (DrawnCharacterAt(point) is { } drawn) return Math.Min(drawn, Snapshot().Length);
-        var position = new Windows.Foundation.Point(point.X - Editor.Padding.Left,
+        var position = new Windows.Foundation.Point(point.X + (Scroller(Editor)?.HorizontalOffset ?? 0) - Editor.Padding.Left,
             point.Y + (Scroller(Editor)?.VerticalOffset ?? 0) - Editor.Padding.Top);
         return Math.Clamp(Editor.TextDocument.GetRangeFromPoint(position, PointOptions.ClientCoordinates).StartPosition, 0, Snapshot().Length);
     }
@@ -1206,9 +1288,9 @@ public sealed partial class Workspace
             Find("tag:" + Snapshot()[tag.Start..tag.End]);
             return;
         }
-        if (parsed.Links.FirstOrDefault(link => link.Start <= at && at < link.End) is not { } target) return;
+        if (LinkAt(at) is not { } open) return;
         e.Handled = true;
-        Guard(() => Follow(target.Target));
+        Guard(open);
     }
     private void EditorKeys(object sender, KeyRoutedEventArgs e)
     {
@@ -1226,21 +1308,7 @@ public sealed partial class Workspace
             { Complete(selected.Insert); e.Handled = true; }
         }
         else if (EditKey(e.Key)) e.Handled = true;
-        else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control) && parsedAt == serial && parsed != null)
-        {
-            int pos = Editor.TextDocument.Selection.StartPosition;
-            if (parsed.Links.FirstOrDefault(l => l.Start <= pos && l.End >= pos) is { } link)
-            { e.Handled = true; Guard(() => Follow(link.Target)); }
-            else
-            {
-                var (first, last) = SelectedLines();
-                if (parsed.Within(first, last).FirstOrDefault(s => s.Kind == "task") is { } task)
-                {
-                    e.Handled = true;
-                    ToggleTask(task.Start, serial);
-                }
-            }
-        }
+        else if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control)) e.Handled = ActivateLine();
     }
 
     private static bool IsKeyDown(VirtualKey key) =>

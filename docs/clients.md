@@ -32,18 +32,38 @@ PC 版の配置例。左右のサイドバーは境界をドラッグして幅�
 | ノートの整理 | [Obsidian のファイル一覧](https://obsidian.md/help/plugins/file-explorer) | 行を右クリックすると、そのノートを複製・移動できる。別のノートを編集中でも操作対象はクリックした行。フォルダーではその中への新規作成を選べる。スマートフォンでは長押しする。 |
 | ドラッグとドロップ | [Obsidian のドラッグ操作](https://obsidian.md/help/drag-and-drop) | Windows ではノートやフォルダーを移動先のフォルダーに重ねて離す。最上位に戻すには「ノート」の見出しか一覧下の余白に移す。本文にノートをドロップするとリンクになる。 |
 | AI のモデルと推論量 | [VS Code のモデル選択](https://code.visualstudio.com/updates/v1_113) | AI パネルでモデルと推論量を選ぶ。推論量の指定ができない場合は欄を隠す。 |
-| 書体の変更 | [Obsidian の外観設定](https://obsidian.md/help/settings) | 設定で本文のフォントと文字サイズを変更する。Windows ではコード用の書体を別に選べる。 |
+| 書体の変更 | [Obsidian の外観設定](https://obsidian.md/help/settings) | 設定で本文のフォントと文字サイズを変更する。コード用の書体は別に選べる。 |
 | 設定の検索と復元 | [VS Code の設定](https://code.visualstudio.com/docs/configure/settings) | [Windows の設定画面](images/windows-settings.png)で「フォント」などの項目名を検索できる。既定値に戻すボタンは変更した項目の横に表示する。 |
 | 本文の検索と置換 | [VS Code の検索と置換](https://code.visualstudio.com/docs/editing/codebasics) | Windows と Linux では Ctrl+F で本文を検索し、Ctrl+H で置換する。保管庫全体の検索とは別に開く。 |
 | 毎日の記録 | Obsidian の[デイリーノート](https://obsidian.md/help/plugins/daily-notes)、[テンプレート](https://obsidian.md/help/plugins/templates)、[ブックマーク](https://obsidian.md/help/Plugins/Bookmarks) | 保存先と日付の書式を設定できる。ひな形はその日のノートを作るときだけ使う。ブックマークと設定は端末内に保管庫ごとに保存する。 |
-| ノートを開く | [Obsidian のクイックスイッチャー](https://obsidian.md/help/plugins/quick-switcher) | Windows では Ctrl+O でファイル名や別名を探し、Ctrl+Shift+F で本文も検索する。 |
+| ノートを開く | [Obsidian のクイックスイッチャー](https://obsidian.md/help/plugins/quick-switcher) | Ctrl+O（Mac は ⌘O）でファイル名や別名を探し、Ctrl+Shift+F で本文も検索する。 |
 | 検索・絞り込み | Obsidian の[検索](https://obsidian.md/help/plugins/search)、[タグ](https://obsidian.md/help/plugins/tags)、[プロパティ](https://obsidian.md/help/properties) | フォルダー、タグ、プロパティ、未完了のタスクを組み合わせて絞り込める。結果を開くと本文の該当箇所へ移動する。 |
 | ノートのつながり | Obsidian の[グラフ](https://obsidian.md/help/plugins/graph)、[バックリンク](https://obsidian.md/help/plugins/backlinks)、[埋め込み](https://obsidian.md/help/embeds) | 保管庫全体と、現在のノートを起点としたグラフを表示する。バックリンク欄にはリンク元のノートと、リンクのある一文を並べる。文を選ぶと、そのリンクの位置を開く。リンクにしていない言及も探せる。閲覧時に別のノートの本文、見出し以下、指定ブロックを表示できる。 |
-| タブとキーの割り当て | [Obsidian のタブ](https://obsidian.md/help/tabs)、[VS Code のキーボードショートカット](https://code.visualstudio.com/docs/configure/keybindings) | Windows ではドラッグとキーでタブを並べ替えられる。設定画面でキーを割り当て、競合を確認したり既定値に戻したりできる。 |
+| タブとキーの割り当て | [Obsidian のタブ](https://obsidian.md/help/tabs)、[VS Code のキーボードショートカット](https://code.visualstudio.com/docs/configure/keybindings) | ドラッグとキーでタブを並べ替えられる。設定画面でキーを割り当て、競合を確認したり既定値に戻したりできる。 |
 
-Windows では本文とプレビューにペインの幅を使う。「設定」→「エディター」→「行の幅を制限」をオンにすると、広い画面では本文を中央に寄せる。既定値はオフ。保存済みの設定は引き継ぐ。
+Windows では本文とプレビューにペインの幅を使う。「設定」→「外観」→「行の幅を制限」をオンにすると、広い画面では本文を中央に寄せる。既定値はオフ。保存済みの設定は引き継ぐ。
 
 操作の比較には[参加者による試験](ux-study.md)を使う。上の表は実装した操作を示しており、試験結果はまだない。
+
+### OS ごとの差
+
+コマンドの一覧、設定の項目、言葉、並び順、既定値、書式の動きは、どの OS でも同じにする。キーは Mac で ⌘、ほかで Ctrl を使う。コマンドの一覧は [Windows](../apps/windows/Commands.cs)、[Linux](../apps/linux/src/commands.rs)、[iPhone・iPad・Mac](../apps/apple/Shared/CommandList.swift)、[Android](../apps/android/app/src/main/java/app/sanukite/MainActivity.kt) にある。同じ英語の文言に別の日本語を当てると、共通コアのテストが失敗する。
+
+残る差は次のとおり。
+
+| 差 | ある OS | ない理由、または代わりの操作 |
+| --- | --- | --- |
+| Codex、Claude Code、Gemini CLI を AI パネルで使う | Windows、Linux、Mac の直接配布版 | スマートフォンとタブレットの OS は、アプリがほかのプログラムを起動することを認めない。代わりに OpenAI 互換 API を使える。 |
+| JavaScript のプラグイン、MCP | Windows、Linux、Mac の直接配布版 | 別のプロセスで動かすため、同じ理由で使えない。箇条書きの変換など、同梱の 2 つはどの OS でも使える。 |
+| 保管庫内の HTML アプリのスクリプト | Windows、Linux | Mac は準備中。スマートフォンでは、スクリプトを止めた表示とソースの編集まで。[実装の状況](vault-apps.md#実装の状況) |
+| 分割表示、集中表示、サイドバー | 幅のある画面 | 幅が足りない画面では、一覧と見出しをシートで開く。iPad と Android のタブレットでは PC と同じ。 |
+| 「長い行を折り返す」と、文字数や書式ボタンの表示を切り替える設定 | PC | 手に持つ画面では常に折り返す。Android では文字数を「見出しとリンク」に出す。 |
+| 行番号 | Linux | Windows の RichEditBox と、Mac と iPhone の TextKit、Android の EditText に標準の部品がない。 |
+| スペルチェック | Linux 以外 | OS が用意する辞書を使う。GTK には標準の辞書がない。 |
+| 「エクスプローラーで表示」など、ファイルの場所を開く | PC | スマートフォンでは「ファイルを共有…」で渡す。 |
+| 「写真を撮る…」「写真を追加…」 | スマートフォン、タブレット | PC では「ファイルを添付…」、貼り付け、ドロップを使う。 |
+| 起動時に開く iCloud などの OS 同期フォルダー | OS が提供するもの | 各 OS のファイル選択に出るフォルダーを使う。 |
+| 語数の数え方 | 全 OS | Windows、Mac、iPhone、Android は OS の辞書で日本語を区切る。Linux には全員の端末にある辞書がないので、漢字、ひらがな、カタカナの変わり目で区切る。文字数はどの OS でも同じ。 |
 
 ### 読み書きの互換性
 
@@ -107,7 +127,7 @@ Mac と iPhone では、縮めても幅に収まらない表は列をそろえ�
 
 ### PDF への書き出し
 
-コマンドの一覧、またはファイルの一覧のメニューから「PDFに書き出す…」を選ぶ。どの OS でも共通コアが同じ紙面を作り、WebView と印刷の機能は使わない。
+コマンドの一覧、またはファイルの一覧のメニューから「PDF に書き出す…」を選ぶ。どの OS でも共通コアが同じ紙面を作り、WebView と印刷の機能は使わない。
 
 - 中身: 閲覧と同じ整形。保存していない文章も含める。埋め込んだノートは枠に入れて載せ、先頭のプロパティは載せない。
 - 紙: A4。地域が米国、カナダ、メキシコならレター。ページ番号と、見出しから作った目次が付く。文字は選んで写せる。
@@ -222,9 +242,9 @@ Windows、Linux、macOS の直接配布版では、AI パネルで接続先と�
 - **CLI**　[Codex](https://developers.openai.com/codex/cli/reference)、[Claude Code](https://code.claude.com/docs/en/cli-reference)、[Gemini CLI](https://geminicli.com/docs/cli/cli-reference/) は各社の手順でインストールしてログインする。モデルを指定しなければ CLI の既定値を使う。Gemini CLI には推論量を渡さない。
 - **OpenAI 互換 API**　接続先の設定でベース URL（例 `http://localhost:1234/v1`）、API の種類、必要に応じてキーを入力する。`/chat/completions` または `/responses` まで含む URL なら種類を自動判定する。モデル ID は直接入力するか、「モデル一覧を取得」で[接続先の一覧](https://developers.openai.com/api/reference/resources/models/methods/list)から選ぶ。取得できなくても手入力で送信できる。
 
-Windows は「設定」→「AI」またはパネルの「AI設定」から、Mac は「設定」→「AI パネル」、Linux は「設定」→「外観」の「OpenAI 互換 API」から接続先を指定できる。
+Windows は「設定」→「AI」またはパネルの「AI 設定」から、Mac は「設定」→「AI」、Linux は「設定」→「AI」の「OpenAI 互換 API」から接続先を指定できる。
 
-互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは既定で保存しない。Windows では保存を選んだ場合だけ[暗号化して端末に保存する](windows.md#ai-パネル)。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
+互換 API に送るのはこの会話のメッセージで、ノートを自動で添付しない。履歴はメモリ上に直近 24 往復まで保持し、長い会話では古いものから省く。接続先、認証情報、保管庫を変えると会話を切り替える。API キーは既定で保存しない。Windows では保存を選んだ場合だけ[暗号化して端末に保存する](windows.md#ai-パネル)。Mac では選んだ場合だけキーチェーンに保存する。iPhone と iPad でも互換 API を使え、[キーは初めからキーチェーンに保存する](apple.md#ai-パネル)。HTTP は暗号化されないため、外部のサーバーには HTTPS を使う。
 
 回答と選択範囲を比較してから、本文に反映するかを決める。
 

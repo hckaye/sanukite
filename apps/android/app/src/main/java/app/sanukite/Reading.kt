@@ -24,7 +24,10 @@ import kotlin.math.ceil
 /* The reading view changes only how the source is measured and drawn. Every character stays in the
  * buffer, so links, the outline, the selection and the undo history keep their offsets. */
 
-class TableCell(val text: String, val target: String?)
+/** The first link in a cell leads to a note or a file ([target]) or to the web. */
+data class TableCell(val text: String, val target: String?, val web: String? = null) {
+    val linked get() = target != null || web != null
+}
 class NoteTable(override val start: Int, override val end: Int, val align: List<String>,
                 val rows: List<List<TableCell>>) : MarkRange
 
@@ -80,6 +83,9 @@ fun readingMarks(text: String, spans: List<Span>, hidden: List<Span>, links: Lis
     return result.sortedBy { it.start }
 }
 
+/** The share of the text colour, of 255, that a line of a table or a rule has. It gives a contrast of 3:1 on both pages. */
+private const val LINE = 140
+
 /** Leaves out a delimiter without taking it from the text. */
 internal class HiddenSpan : ReplacementSpan() {
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) = 0
@@ -98,7 +104,7 @@ internal class RuleSpan(private val width: () -> Int, private val thickness: Flo
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?) = 1
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
                       top: Int, y: Int, bottom: Int, paint: Paint) {
-        val line = Paint(paint).apply { alpha = 80; strokeWidth = thickness }
+        val line = Paint(paint).apply { alpha = LINE; strokeWidth = thickness }
         val middle = (top + bottom) / 2f
         canvas.drawLine(x, middle, width().toFloat(), middle, line)
     }
@@ -161,13 +167,21 @@ private fun Paint.FontMetricsInt.hold(height: Int, spacing: Float) {
     bottom = 0
 }
 
-internal class NotePicture(val link: NoteLink, val bitmap: Bitmap)
+/** [width] is the one that the note asks for, in dp. */
+internal class NotePicture(val link: NoteLink, val bitmap: Bitmap, val width: Int? = null)
+
+/** The width at the end of `![[picture.png|200]]` or `![name|200x100](picture.png)`. The height follows from the picture. */
+internal fun pictureWidth(link: String): Int? =
+    Regex("\\|\\s*(\\d{1,4})(?:x\\d{1,4})?\\s*(?:\\]\\]$|\\]\\()").find(link)?.groupValues?.get(1)?.toInt()?.takeIf { it > 0 }
+
 internal class PictureSpan(val picture: NotePicture, available: Int, density: Float, private val spacing: Float) : ReplacementSpan() {
     private val width: Int
     private val height: Int
     init {
         val bitmap = picture.bitmap
-        val scale = minOf(density, available / bitmap.width.toFloat(), 320 * density / bitmap.height)
+        val room = available / bitmap.width.toFloat()
+        val scale = if (picture.width != null) minOf(picture.width * density / bitmap.width, room)
+            else minOf(density, room, 320 * density / bitmap.height)
         width = (bitmap.width * scale).toInt().coerceAtLeast(1)
         height = (bitmap.height * scale).toInt().coerceAtLeast(1)
         if (Build.VERSION.SDK_INT >= 30) contentDescription = picture.link.target
@@ -194,6 +208,9 @@ fun fitColumns(wanted: List<Int>, available: Int, narrowest: Int): List<Int> {
     // Too many columns for this screen share it, and their words break.
     return if (total <= available) fitted else fitted.map { (it.toLong() * available / total).toInt().coerceAtLeast(1) }
 }
+
+/** What the measures of a table depend on, apart from the font. */
+internal data class TableLook(val align: List<String>, val rows: List<List<TableCell>>, val width: Int)
 
 /** The cells of a table, measured once for all of its rows. */
 internal class TableLayout(private val table: NoteTable, available: Int, base: TextPaint) {
@@ -227,16 +244,16 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
     }
     fun height(row: Int) = cells[row].maxOf { it.height } + padding * 2
     fun words(row: Int) = table.rows[row].joinToString(", ") { it.text.trim() }
-    fun targetAt(row: Int, x: Int): String? {
+    fun cellAt(row: Int, x: Int): TableCell? {
         var edge = 0
         for ((column, width) in columns.withIndex()) {
             edge += width
-            if (x < edge) return table.rows[row].getOrNull(column)?.target
+            if (x < edge) return table.rows[row].getOrNull(column)
         }
         return null
     }
     fun draw(canvas: Canvas, row: Int, bottom: Int, accent: Int) {
-        val line = Paint(body).apply { alpha = 70; strokeWidth = (body.density).coerceAtLeast(1f) }
+        val line = Paint(body).apply { alpha = LINE; strokeWidth = (body.density).coerceAtLeast(1f) }
         val end = bottom.toFloat()
         if (row == 0) {
             canvas.drawRect(0f, 0f, width.toFloat(), end, Paint(body).apply { alpha = 18 })
@@ -248,7 +265,7 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
         for ((column, cell) in cells[row].withIndex()) {
             val checkpoint = canvas.save()
             canvas.translate((x + padding).toFloat(), padding.toFloat())
-            val linked = table.rows[row].getOrNull(column)?.target != null
+            val linked = table.rows[row].getOrNull(column)?.linked == true
             val color = cell.paint.color
             cell.paint.color = if (linked) accent else color
             cell.paint.isUnderlineText = linked
@@ -266,7 +283,7 @@ internal class TableLayout(private val table: NoteTable, available: Int, base: T
 internal class TableRowSpan(private val layout: TableLayout, private val row: Int?, private val accent: Int,
                             private val spacing: Float) : ReplacementSpan() {
     init { if (Build.VERSION.SDK_INT >= 30 && row != null) contentDescription = layout.words(row) }
-    fun targetAt(x: Int) = row?.let { layout.targetAt(it, x) }
+    fun cellAt(x: Int) = row?.let { layout.cellAt(it, x) }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
         fm?.hold(row?.let(layout::height) ?: 1, spacing)
         return if (row == null) 0 else layout.width
@@ -294,20 +311,29 @@ internal fun tableLines(text: CharSequence, table: MarkRange): List<IntRange> {
     return lines
 }
 
-/** Pictures of the note in the Vault. A remote address is never loaded. */
+/** What a reading view shows in the place of links, and the text that the links stand in. */
+internal class Drawn<T>(val revision: Long, val items: List<T>)
+
+/** Loads for every text that was read. Until then the result still belongs to the text before. */
 @Composable
-internal fun readingPictures(d: Desk): List<NotePicture> {
-    if (d.mode != Mode.READ) return emptyList()
+internal fun <T> drawnFor(d: Desk, vararg changes: Any?, load: suspend (String, Structure) -> List<T>): Drawn<T> {
     val parsed = d.structure
-    if (!d.annotationsReady || parsed.targets.isEmpty()) return emptyList()
-    val text = d.source
-    return key(d.vaultName, d.note.path, d.revision) {
-        var pictures by remember { mutableStateOf(emptyList<NotePicture>()) }
-        LaunchedEffect(d.syncRevision, d.scanningFolder) {
-            pictures = try { d.pictures(text, parsed) }
+    if (d.mode != Mode.READ && d.mode != Mode.SPLIT || d.annotationsReady && parsed.targets.isEmpty()) return Drawn(d.revision, emptyList())
+    return key(d.vaultName, d.note.path) {
+        var drawn by remember { mutableStateOf(Drawn<T>(-1, emptyList())) }
+        LaunchedEffect(d.revision, d.annotationsReady, *changes) {
+            if (!d.annotationsReady) return@LaunchedEffect
+            val revision = d.revision
+            val items = try { load(d.source, parsed) }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { emptyList() }
+            drawn = Drawn(revision, items)
         }
-        pictures
+        drawn
     }
 }
+
+/** Pictures of the note in the Vault. A remote address is never loaded. */
+@Composable
+internal fun readingPictures(d: Desk): Drawn<NotePicture> =
+    drawnFor(d, d.syncRevision, d.scanningFolder) { text, parsed -> d.pictures(text, parsed) }

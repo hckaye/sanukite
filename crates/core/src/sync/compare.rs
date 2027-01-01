@@ -21,16 +21,50 @@ impl Rows {
     }
 }
 
+/// What a change of a text removes and adds, for the review of proposals and of earlier versions.
+pub(crate) fn change(before: &str, after: &str) -> Value {
+    let (rows, gone, new) = difference(before, after);
+    let summary = if rows.is_empty() {
+        crate::t("Both texts have the same lines.").to_owned()
+    } else {
+        crate::tr!("Lines removed: {0} · Lines added: {1}", gone, new)
+    };
+    json!({"summary":summary,"rows":rows})
+}
+
 pub(super) fn compare(local: &Body, remote: &Body) -> Option<Value> {
+    let (local, remote) = (
+        text_of(local.as_deref()?).ok()?,
+        text_of(remote.as_deref()?).ok()?,
+    );
+    let (rows, here, there) = difference(&local, &remote);
+    let summary = if rows.is_empty() {
+        crate::t("The words are the same. Only line breaks or the encoding differ.").to_owned()
+    } else {
+        crate::tr!(
+            "Lines only on this device: {0} · Lines only at the sync destination: {1}",
+            here,
+            there
+        )
+    };
+    Some(json!({
+        "summary":summary,
+        "legend":crate::t("− This device   + Sync destination"),
+        "rows":rows,
+    }))
+}
+
+/// The rows to show, and how many lines only the first and only the second text has.
+fn difference(local: &str, remote: &str) -> (Vec<Value>, usize, usize) {
     // A last line without a line break is no different line to a person.
-    let lines = |body: &Body| {
-        let mut text = text_of(body.as_deref()?).ok()?;
+    let lines = |text: &str| {
+        let mut text = text.to_owned();
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        Some(text)
+        text
     };
-    let (local, remote) = (lines(local)?, lines(remote)?);
+    let (local, remote) = (lines(local), lines(remote));
     let a: Vec<_> = local.split_inclusive('\n').collect();
     let b: Vec<_> = remote.split_inclusive('\n').collect();
     let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
@@ -101,20 +135,7 @@ pub(super) fn compare(local: &Body, remote: &Body) -> Option<Value> {
         rows.truncate(MAX_ROWS);
         rows.push(json!({"kind":"gap","text":crate::t("The rest is not shown.")}));
     }
-    let summary = if rows.is_empty() {
-        crate::t("The words are the same. Only line breaks or the encoding differ.").to_owned()
-    } else {
-        crate::tr!(
-            "Lines only on this device: {0} · Lines only at the sync destination: {1}",
-            here,
-            there
-        )
-    };
-    Some(json!({
-        "summary":summary,
-        "legend":crate::t("− This device   + Sync destination"),
-        "rows":rows,
-    }))
+    (rows, here, there)
 }
 
 impl Vault {
@@ -199,6 +220,20 @@ mod tests {
         assert_eq!(rows("a\nb\n", "b\n"), ["-a", " b"]);
         assert_eq!(rows("b\n", "b\nc"), [" b", "+c"]);
         assert_eq!(rows("", "new"), ["+new"]);
+    }
+
+    #[test]
+    fn a_change_says_what_it_removes_and_adds() {
+        crate::i18n::with_language(&json!({"language":"en"}), || {
+            let result = change("a\nb\nc", "a\nx\ny\nc");
+            assert_eq!(result["summary"], "Lines removed: 1 · Lines added: 2");
+            let kinds: Vec<_> = result["rows"].as_array().unwrap().iter().collect();
+            assert_eq!(kinds[1], &json!({"kind":"local","text":"b"}));
+            assert_eq!(kinds[2], &json!({"kind":"remote","text":"x"}));
+            let same = change("a\n", "a");
+            assert_eq!(same["summary"], "Both texts have the same lines.");
+            assert_eq!(same["rows"], json!([]));
+        });
     }
 
     #[test]

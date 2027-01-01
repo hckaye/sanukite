@@ -14,7 +14,7 @@ enum AppLanguage: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .system: return tr("System")
+        case .system: return tr("System Default")
         case .en: return "English"
         case .ja: return "日本語"
         }

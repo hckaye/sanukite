@@ -4,7 +4,6 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutInfo
@@ -12,8 +11,6 @@ import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
-import android.webkit.MimeTypeMap
 import android.widget.RemoteViews
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -59,8 +56,7 @@ internal fun sharedNote(subject: String?, text: String?): String {
 
 /** A name for a shared file that every system can store. The time keeps two files with one name apart. */
 internal fun sharedFileName(name: String?, extension: String, stamp: String): String {
-    val base = name.orEmpty().substringBeforeLast('.').replace(Regex("[\\\\/:*?\"<>|#^\\[\\]\\p{Cntrl}]"), "-")
-        .trim(' ', '.').take(60).trim(' ', '.')
+    val base = fileStem(name)
     return (if (base.isEmpty()) stamp else "$base $stamp") + "." + extension
 }
 
@@ -95,20 +91,12 @@ class ShareActivity : ComponentActivity() {
     }
 
     private fun copy(uri: Uri): File {
-        // Another app must not make this one read its own private files.
-        check(uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority?.startsWith(packageName) == false) {
-            tr("Couldn’t read the shared content.")
-        }
-        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-        val kind = name?.let(::linkExtension)?.takeIf { mediaType(it) != null }
-            ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(contentResolver.getType(uri))
-        check(kind != null && mediaType(kind) != null) { tr("This file type can’t be attached.") }
+        val offer = offer(uri)
+        val kind = checkNotNull(attachmentType(offer.name, offer.type)) { tr("This file type can’t be attached.") }
         val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss-SSS"))
         val folder = File(cacheDir, "shared/" + UUID.randomUUID()).apply { check(mkdirs()) }
-        val file = File(folder, sharedFileName(name, kind, stamp))
-        checkNotNull(contentResolver.openInputStream(uri)).use { input ->
+        val file = File(folder, sharedFileName(offer.name, kind, stamp))
+        checkNotNull(offer.open()).use { input ->
             file.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 var total = 0L

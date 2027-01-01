@@ -108,7 +108,6 @@ pub fn guide() -> String {
 
 /// For an assistant that answers in the AI panel. It cannot write: the files of its answer
 /// become proposals a person reviews.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub fn brief(request: &str) -> String {
     format!(
         "The person asks for an HTML app in their Sanukite Vault, the current folder. You have read access only.\n\n{RULES}\n\nAnswering\n- Read the notes the request mentions before you write the app.\n- Do not write files. Return every file you create or change in your answer: a line `FILE: <path from the Vault root>`, then a fenced code block with the complete text of that file. Use a fence longer than any run of backticks inside the file.\n- Put the files of one app in a folder of their own.\n- Say in a few sentences, in the language of the request, what the app does and which note it expects. The person reviews every file as a difference before it is saved.\n\nRequest:\n{request}"
@@ -612,7 +611,7 @@ impl Vault {
             }
             ensure!(found.len() <= 5000, crate::t("Too many source files."));
         }
-        found.sort();
+        found.sort_by(|a, b| crate::order::compare(a, b));
         Ok(json!(found))
     }
 

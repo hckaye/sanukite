@@ -45,14 +45,14 @@ internal fun LinkSuggestions(d: Desk, editor: NativeEditor) {
         layout(constraints.maxWidth, constraints.maxHeight) { list.place(x, y) }
     }, shape = RoundedCornerShape(10.dp), color = color.surfaceContainerHigh, shadowElevation = 6.dp) {
         val title = tr("Link suggestions")
-        Column(Modifier.widthIn(min = 160.dp, max = 320.dp).heightIn(max = 232.dp).width(IntrinsicSize.Max)
+        Column(Modifier.widthIn(min = 160.dp, max = 320.dp).heightIn(max = 248.dp).width(IntrinsicSize.Max)
             .semantics { contentDescription = title }.verticalScroll(rememberScrollState()).padding(4.dp)) {
             d.matching.forEachIndexed { index, candidate ->
                 val active = index == d.matchingIndex
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
                     .background(if (active) color.secondaryContainer else color.surfaceContainerHigh)
                     .clickable { editor.complete(candidate) }.semantics { selected = active }
-                    .heightIn(min = 44.dp).padding(horizontal = 12.dp),
+                    .heightIn(min = 48.dp).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(candidate.label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     // The folder or the note tells candidates of the same name apart.

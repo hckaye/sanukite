@@ -8,6 +8,7 @@ use std::{
 mod apps;
 mod cloud;
 mod commands;
+pub mod editing;
 pub mod i18n;
 use i18n::t;
 mod fonts;
@@ -16,6 +17,7 @@ mod isolate;
 mod login;
 pub mod markdown;
 mod math;
+pub mod order;
 mod pdf;
 mod sync;
 mod vault;
@@ -30,9 +32,7 @@ pub use isolate::sandbox_fault;
 pub fn app_guide() -> String {
     apps::guide()
 }
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod agents;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use agents::ai_endpoint;
 pub use vault::{Vault, state_home};
 uniffi::setup_scaffolding!();
@@ -60,7 +60,12 @@ fn dispatch(r: &Value) -> Result<Value> {
             ))?);
         }
         "setProperty" => return markdown::metadata::edit(r),
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        "compare" => {
+            return Ok(sync::compare::change(
+                field(r, "before")?,
+                field(r, "after")?,
+            ));
+        }
         "agentOptions" => return agents::menu(r),
         "attachmentTypes" => return Ok(json!(sanukite_transport::ATTACHMENT_TYPES)),
         "inspectInvite" => {
@@ -95,6 +100,17 @@ fn dispatch(r: &Value) -> Result<Value> {
         "oidcRefresh" => return Ok(sanukite_providers::oidc_refresh(field(r, "refresh")?)?),
         _ => (),
     }
+    if op == "edit" {
+        // The lines around the caret, before and after a key or a command. Null leaves the key
+        // to the client.
+        let lines = serde_json::from_value(r["lines"].clone())?;
+        let tab = r["tab"].as_u64().unwrap_or(4) as usize;
+        return Ok(serde_json::to_value(editing::edit(
+            field(r, "action")?,
+            &lines,
+            tab,
+        ))?);
+    }
     if op == "parse" {
         return Ok(serde_json::to_value(markdown::layout_at(
             field(r, "text")?,
@@ -102,7 +118,6 @@ fn dispatch(r: &Value) -> Result<Value> {
         ))?);
     }
     let v = Vault::open(r)?;
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if op.starts_with("agent") {
         return agents::dispatch(v, op, r);
     }
@@ -129,8 +144,8 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialHistoryPreview"
         | "officialHistoryCleanup" => v.sync_ops(op, r),
         "index" | "backlinks" | "linkedMentions" | "mentions" | "noteEmbeds" | "resolve"
-        | "newLinkPath" | "search" | "searchPage" | "aliases" | "renamePreview"
-        | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
+        | "newLinkPath" | "missingLinks" | "search" | "searchPage" | "aliases"
+        | "renamePreview" | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
         "exportPdf" => v.export_pdf(r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),

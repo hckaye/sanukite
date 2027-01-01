@@ -551,6 +551,23 @@ fn preview_only_small_matching_local_images() {
 }
 
 #[test]
+fn another_attachment_of_the_same_name_gets_a_number() {
+    use base64::Engine;
+    let d = Device::new();
+    let attach = |bytes: &[u8]| {
+        let body = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let request = json!({"op":"attach","path":"添付/写真.png","base64":body,"number":true});
+        d.call(request)["path"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(attach(b"one"), "添付/写真.png");
+    assert_eq!(attach(b"two"), "添付/写真 2.png");
+    assert_eq!(attach(b"one"), "添付/写真.png");
+    assert_eq!(attach(b"two"), "添付/写真 2.png");
+    let taken = json!({"op":"attach","path":"添付/写真.png","base64":"dHdv"});
+    assert!(execute(&d.req(taken)).is_err());
+}
+
+#[test]
 fn attachments_resolve_by_link_target_and_check_content() {
     use base64::Engine;
     let d = Device::new();

@@ -12,7 +12,7 @@ public sealed partial class Workspace
     private string apiKey = "";
     private int optionsRevision;
     private bool updatingChoices, providerAvailable;
-    private static string[] ProviderNames => ["Codex", "Claude Code", "Gemini CLI", Tr("OpenAI compatible")];
+    private static string[] ProviderNames => ["Codex", "Claude Code", "Gemini CLI", Tr("OpenAI-compatible")];
     private string Provider => prefs.AgentProvider;
     private bool UsesApi => Provider == "openai";
     private string SelectedModel => prefs.Models.GetValueOrDefault(Provider, "");
@@ -150,5 +150,5 @@ public sealed partial class Workspace
 
     private void EditEndpoint(object sender, RoutedEventArgs e) => Guard(ConfigureEndpoint);
 
-    private Task ConfigureEndpoint() => ShowSettings(true);
+    private Task ConfigureEndpoint() => ShowSettings("AI");
 }

@@ -31,7 +31,7 @@ struct MissingNotes: View {
                     if excerpt.endIndex != preview.text.endIndex { Text(tr("Partial preview")).font(.footnote) }
                 }
             } else {
-                if names.isEmpty && desk.problem.isEmpty { Text(tr("No notes to restore.")) }
+                if names.isEmpty && desk.problem.isEmpty { Text(tr("No deleted notes. The notes that you delete can be restored here.")) }
                 ForEach(names, id: \.self) { name in Button(name) { path = name } }
             }
         }
@@ -140,11 +140,11 @@ struct SyncHistory: View {
                         VStack(alignment: .leading) {
                             Text(row.date)
                             let size = ByteCountFormatter.string(fromByteCount: row.size, countStyle: .file)
-                            Text(tr("Version {0} · {1} encrypted", row.seq, size)).font(.caption).foregroundStyle(.secondary)
+                            Text(tr("Version {0} · {1} encrypted", row.seq, size)).font(.caption).foregroundStyle(.muted)
                         }
                     }
                 }
-                if more { Button(tr("Load Older Versions")) { request = .page(entries.last?.seq ?? 0) } }
+                if more { Button(tr("Show Older Versions")) { request = .page(entries.last?.seq ?? 0) } }
             }
         }
         .task(id: request) { await load() }

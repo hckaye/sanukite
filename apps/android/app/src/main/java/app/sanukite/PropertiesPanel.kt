@@ -106,7 +106,7 @@ private fun PropertyDialog(d: Desk, editor: NativeEditor, source: PropertySource
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val changed = tr("The note changed. Reopen properties.")
+    val changed = tr("The note changed. Reopen its properties.")
     fun submit() {
         if (saving) return
         val property = if (removing) original ?: return else NoteProperty(name.trim(), kind, value)

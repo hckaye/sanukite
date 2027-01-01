@@ -7,7 +7,7 @@ struct SearchHitLabel: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: hit.path).font(.body.weight(.medium)).lineLimit(2)
             if !hit.snippet.isEmpty {
-                Text(verbatim: hit.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                Text(verbatim: hit.snippet).font(.caption).foregroundStyle(.muted).lineLimit(3)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -16,12 +16,16 @@ struct SearchHitLabel: View {
 
 struct UnlinkedMentions: View {
     @ObservedObject var desk: Desk
-    @State private var expanded = false
+    @State private var expanded: Bool
     @State private var cursors: [String] = []
     @State private var page: SearchPage?
     @State private var problem = ""
     @State private var retry = 0
 
+    init(desk: Desk, expanded: Bool = false) {
+        self.desk = desk
+        _expanded = State(initialValue: expanded)
+    }
     private var request: [String] {
         guard expanded else { return [] }
         return [desk.syncID.uuidString, desk.note.path, desk.note.version, cursors.last ?? "",
@@ -34,7 +38,7 @@ struct UnlinkedMentions: View {
                 Text(problem).font(.footnote)
                 Button(tr("Retry")) { retry += 1 }
             } else if let page {
-                if page.items.isEmpty { Text(tr("No results")).foregroundStyle(.secondary) }
+                if page.items.isEmpty { Text(tr("No results")).foregroundStyle(.muted) }
                 ForEach(page.items) { hit in
                     Button { desk.go(hit.path, matching: hit) } label: { SearchHitLabel(hit: hit) }
                         .buttonStyle(.plain).disabled(desk.busy)
@@ -138,18 +142,18 @@ struct TagBrowser: View {
                         HStack {
                             Text(verbatim: "#" + item.tag).lineLimit(2)
                             Spacer()
-                            Text(verbatim: String(item.count)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(verbatim: String(item.count)).monospacedDigit().foregroundStyle(.muted)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(item.tag == selected ? Color.accentColor.opacity(0.15) : Color.clear)
+                    .listRowBackground(item.tag == selected ? Color.jade.opacity(0.15) : Color.clear)
                 }
                 .onChange(of: selected) { _, tag in if let tag { proxy.scrollTo(tag) } }
                 .disabled(loading || desk.busy)
                 .overlay {
                     if loading { ProgressView() }
-                    else if tags.isEmpty { Text(query.isEmpty ? tr("No tags") : tr("No results")).foregroundStyle(.secondary) }
+                    else if tags.isEmpty { Text(query.isEmpty ? tr("No tags yet. Write # and a word in a note.") : tr("No results")).foregroundStyle(.muted) }
                 }
             }
         }

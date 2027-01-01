@@ -1,21 +1,32 @@
 package app.sanukite
 
+import android.app.Application
+import android.content.ClipData
+import android.content.pm.ActivityInfo
+import android.net.Uri
 import android.os.Bundle
 import android.graphics.Typeface
 import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.BaseInputConnection
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.descendants
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.runBlocking
 
 @RunWith(AndroidJUnit4::class)
@@ -71,7 +82,7 @@ class DeskTest {
                 assertEquals("monospace", loaded.font)
                 assertEquals(23, loaded.size)
                 assertEquals(18, loaded.spacing)
-                onMain { prefs.resetType() }
+                onMain { prefs.textFont(""); prefs.textSize(DEFAULT_SIZE) }
                 assertEquals("", prefs.font)
                 assertEquals(17, prefs.size)
             } finally {
@@ -82,6 +93,58 @@ class DeskTest {
                     desk.closePanel()
                 }
             }
+        }
+    }
+
+    @Test fun choicesOfEarlierVersionsStayAndOthersTakeTheUsualValue() {
+        val store = instrumentation.targetContext.getSharedPreferences("choices-" + UUID.randomUUID(), 0)
+        with(EditorPreferences(store)) {
+            assertEquals(listOf(300, 4), listOf(saveDelay, indent))
+            assertTrue(spelling && !limitWidth && smartLists && toolbar && codeFont.isEmpty())
+            indentBy(3)
+            autoSave(250)
+            assertEquals(listOf(300, 4), listOf(saveDelay, indent))
+            indentBy(2)
+            checkSpelling(false)
+        }
+        store.edit().putInt("saveDelay", 5000).commit()
+        with(EditorPreferences(store)) {
+            assertEquals(listOf(5000, 2), listOf(saveDelay, indent))
+            assertFalse(spelling)
+        }
+        store.edit().putInt("saveDelay", 7).commit()
+        assertEquals(300, EditorPreferences(store).saveDelay)
+        store.edit().clear().commit()
+    }
+
+    @Test fun theAiPanelKeepsItsKeyAndTellsWhyARequestFailed() {
+        started { desk ->
+            val chat = desk.agent
+            val here = Connection("http://127.0.0.1:9/v1", Connection.CHAT, "model")
+            try {
+                onMain { runBlocking { chat.connect(here, "secret", save = true, known = listOf("model")) } }
+                val context = instrumentation.targetContext
+                val vault = Bridge(context, onMain { desk.vaultName })
+                val later = AgentChat(context.applicationContext as Application, context.getSharedPreferences("desk", 0),
+                    MainScope(), { vault }) { throw it }
+                onMain { runBlocking { later.load() } }
+                assertEquals(here to "secret", later.connection to later.currentKey())
+                assertTrue("secret" !in context.getSharedPreferences("pairs", 0).all.toString())
+                onMain { chat.prompt = "こんにちは"; chat.send() }
+                assertTrue("The first message asks", onMain { chat.asking && !chat.busy && chat.turns.isEmpty() })
+                onMain { chat.send(confirmed = true) }
+                until("the failure") { onMain { chat.finished != null && !chat.busy } }
+                onMain {
+                    assertEquals(tr("Request failed"), chat.activity)
+                    assertEquals("こんにちは", chat.turns.first().text)
+                    assertTrue(chat.turns.last().text.length > 1 && !chat.compares && chat.files == 0)
+                    chat.newChat()
+                    assertTrue(chat.turns.isEmpty() && chat.finished == null)
+                }
+            } finally {
+                onMain { runBlocking { chat.connect(Connection(), "", save = false, known = emptyList()) } }
+            }
+            assertTrue(!chat.savedKey)
         }
     }
 
@@ -105,7 +168,7 @@ class DeskTest {
                 shown(tr("Settings"))
             }
             onMain { desk.listSources() }
-            try { until("the top of the next panel", 10) { shown(tr("HTML apps and sources")) && shown("$name/page-10.html") } }
+            try { until("the top of the next panel", 10) { shown(tr("HTML apps and source")) && shown("$name/page-10.html") } }
             finally { pages.deleteRecursively() }
             onMain { desk.closePanel() }
         }
@@ -114,6 +177,7 @@ class DeskTest {
     @Test fun movingAFolderKeepsTheActiveNoteTabsAndHistory() {
         val folder = "移動-" + UUID.randomUUID()
         val renamed = "$folder-2"
+        val copy = tr("{0} copy", "朝")
         started { desk ->
             fun action(work: () -> Unit) {
                 onMain(work)
@@ -125,25 +189,25 @@ class DeskTest {
             action { desk.createNote("$folder/朝") }
             onMain { desk.toggleBookmark("$folder/朝.md") }
             until("bookmark added") { onMain { "$folder/朝.md" in desk.bookmarks } }
-            action { desk.createNote("$folder/昼", "$folder/朝.md") }
+            action { desk.duplicate("$folder/朝.md") }
             action { desk.pinTab("$folder/朝.md") }
             action { desk.rename(renamed, folder, folder = true) }
             until("bookmark moved") { onMain { "$renamed/朝.md" in desk.bookmarks } }
-            assertEquals("$renamed/昼.md", onMain { desk.note.path })
-            assertEquals(listOf("$renamed/朝.md", "$renamed/昼.md"), onMain { desk.tabs.filter { it.startsWith(renamed) } })
+            assertEquals("$renamed/$copy.md", onMain { desk.note.path })
+            assertEquals(listOf("$renamed/朝.md", "$renamed/$copy.md"), onMain { desk.tabs.filter { it.startsWith(renamed) } })
             assertTrue(onMain { "$renamed/朝.md" in desk.pinned })
             action { desk.back() }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
             action { desk.forward() }
-            assertEquals("$renamed/昼.md", onMain { desk.note.path })
+            assertEquals("$renamed/$copy.md", onMain { desk.note.path })
             action { desk.back() }
-            action { desk.closeTab("$renamed/昼.md") }
-            assertTrue(onMain { desk.canReopen && "$renamed/昼.md" !in desk.tabs })
+            action { desk.closeTab("$renamed/$copy.md") }
+            assertTrue(onMain { desk.canReopen && "$renamed/$copy.md" !in desk.tabs })
             action { desk.reopenTab() }
-            assertEquals("$renamed/昼.md", onMain { desk.note.path })
+            assertEquals("$renamed/$copy.md", onMain { desk.note.path })
             assertTrue(onMain { !desk.canGoForward })
             action { desk.back() }
-            action { desk.trash("$renamed/昼.md") }
+            action { desk.trash("$renamed/$copy.md") }
             assertEquals("$renamed/朝.md", onMain { desk.note.path })
             action { desk.trash() }
             assertTrue(onMain { "$renamed/朝.md" !in desk.pinned })
@@ -151,6 +215,103 @@ class DeskTest {
             until("folder and bookmark removed") { onMain {
                 desk.folderPaths.none { it.startsWith(folder) } && desk.bookmarks.none { it.startsWith(folder) }
             } }
+        }
+    }
+
+    @Test fun aCopyLiesBesideTheNoteAndOpensAtOnce() {
+        val folder = "複製-" + UUID.randomUUID()
+        val name = tr("{0} copy", "朝")
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            files.mkdirs()
+            File(files, "朝.md").writeText("# 朝\n")
+            action { desk.go("$folder/朝.md") }
+            for (expected in listOf("$name.md", "$name 1.md", "$name 2.md")) {
+                action { desk.duplicate("$folder/朝.md") }
+                assertEquals("$folder/$expected", onMain { desk.note.path })
+                assertEquals("# 朝\n", File(files, expected).readText())
+            }
+            val tabs = onMain { desk.tabs.toList() }
+            val at = tabs.indexOf("$folder/朝.md")
+            onMain {
+                assertTrue(desk.canMoveTab("$folder/朝.md", at + 1) && !desk.canMoveTab("$folder/朝.md", tabs.size))
+                desk.pinTab("$folder/朝.md")
+                assertTrue("A pinned tab stays among its kind", !desk.canMoveTab("$folder/朝.md", tabs.size - 1))
+            }
+            for (expected in listOf("朝.md", "$name.md", "$name 1.md", "$name 2.md")) action { desk.trash("$folder/$expected") }
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
+    @Test fun aVaultLeavesTheListButKeepsItsFiles() {
+        val name = "片付け-" + UUID.randomUUID().toString().take(8)
+        started { desk ->
+            val first = onMain { desk.vaultName }
+            onMain { desk.openVault(name, create = true) }
+            until("the new vault") { onMain { desk.ready && !desk.busy && desk.vaultName == name && name in desk.vaults } }
+            until("an empty list") { onMain { desk.emptyVault } }
+            assertTrue(onMain { desk.vaultNameProblem(name) } != null)
+            onMain { desk.hideVault(name) }
+            assertTrue("The open vault stays", onMain { name in desk.vaults })
+            onMain { desk.openVault(first) }
+            until("the first vault") { onMain { desk.ready && !desk.busy && desk.vaultName == first && name in desk.vaults } }
+            onMain { desk.hideVault(name) }
+            assertTrue(onMain { name !in desk.vaults && name in desk.hiddenVaults })
+            assertTrue(File(instrumentation.targetContext.filesDir, "vaults/$name").isDirectory)
+            onMain { desk.news!!.run() }
+            assertTrue(onMain { name in desk.vaults && desk.hiddenVaults.isEmpty() })
+            onMain { desk.hideVault(name) }
+        }
+        started { desk ->
+            until("the list") { onMain { desk.vaults.isNotEmpty() && !desk.indexing } }
+            assertTrue(onMain { name !in desk.vaults && name in desk.hiddenVaults })
+            onMain { desk.showVault(name) }
+            assertTrue(onMain { name in desk.vaults })
+            File(instrumentation.targetContext.filesDir, "vaults/$name").deleteRecursively()
+        }
+    }
+
+    @Test fun deletingMovingAndRenamingCanBeTakenBack() {
+        val folder = "取消-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            action { desk.createFolder(folder) }
+            File(files, "$folder/朝.md").writeText("# 朝\n")
+            action { desk.go("$folder/朝.md") }
+            onMain { desk.toggleBookmark("$folder/朝.md") }
+            until("the bookmark") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            action { desk.rename("$folder/昼") }
+            assertTrue(File(files, "$folder/昼.md").isFile)
+            undo()
+            assertEquals("$folder/朝.md", onMain { desk.note.path })
+            assertTrue(File(files, "$folder/朝.md").isFile && !File(files, "$folder/昼.md").exists())
+            assertEquals("Taking back offers nothing more", null, onMain { desk.news })
+            action { desk.rename("朝-$folder") }
+            undo()
+            assertEquals("$folder/朝.md", onMain { desk.note.path })
+            action { desk.trash() }
+            assertTrue(!File(files, "$folder/朝.md").exists())
+            undo()
+            assertEquals("$folder/朝.md", onMain { desk.note.path })
+            assertEquals("# 朝\n", File(files, "$folder/朝.md").readText())
+            until("the bookmark again") { onMain { "$folder/朝.md" in desk.bookmarks } }
+            action { desk.trash() }
+            action { desk.deleteFolder(folder) }
+            assertTrue(!File(files, folder).exists())
+            undo()
+            assertTrue(File(files, folder).isDirectory)
+            action { desk.deleteFolder(folder) }
         }
     }
 
@@ -262,6 +423,204 @@ class DeskTest {
         }
     }
 
+    @Test fun keysAndCommandsWriteMarkdownInOneStepAlsoWhileAWordIsComposed() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val path = "書式-" + UUID.randomUUID() + ".md"
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path).writeText("- 牛乳")
+            onMain { desk.go(path) }
+            until("editable note") { onMain { !desk.busy && root.descendants.filterIsInstance<NativeEditor>()
+                .any { it.isEnabled && it.text.toString() == "- 牛乳" } } }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            fun press(key: Int) = onMain { editor.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)) }
+            fun text() = onMain { editor.text.toString() }
+            onMain { editor.requestFocus(); editor.setSelection(editor.length()) }
+            assertTrue(press(KeyEvent.KEYCODE_ENTER))
+            assertEquals("- 牛乳\n- ", text())
+            assertTrue(press(KeyEvent.KEYCODE_TAB))
+            assertEquals("- 牛乳\n    - ", text())
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("- 牛乳\n- ", text())
+            onMain {
+                editor.append("卵")
+                BaseInputConnection.setComposingSpans(editor.text)
+                editor.setSelection(editor.length() - 1, editor.length())
+                assertTrue(editor.composing)
+                assertTrue(editor.format("bold"))
+                assertTrue(!editor.composing)
+            }
+            assertEquals("- 牛乳\n- **卵**", text())
+            onMain { assertEquals("卵", editor.text.substring(editor.selectionStart, editor.selectionEnd)) }
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("- 牛乳\n- 卵", text())
+            onMain { editor.snapshot(); desk.trash() }
+            until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
+    @Test fun turningTheDeviceKeepsTheUndoHistory() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            fun editor() = root.descendants.filterIsInstance<NativeEditor>().first()
+            until("editor") { onMain { desk.ready && !desk.busy && root.descendants.any { it is NativeEditor } && editor().isEnabled } }
+            val path = "回転-" + UUID.randomUUID() + ".md"
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path).writeText("朝")
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && editor().isEnabled && editor().text.toString() == "朝" } }
+            onMain { editor().append("食") }
+            var width = 0
+            scenario.onActivity {
+                width = it.resources.configuration.screenWidthDp
+                it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+            // A device that is wide already stays as it is.
+            until("the other side up", 15) {
+                var now = 0
+                scenario.onActivity { now = it.resources.configuration.screenWidthDp }
+                now != width || width >= 600
+            }
+            onMain {
+                assertEquals("朝食", editor().text.toString())
+                assertTrue(editor().onTextContextMenuItem(android.R.id.undo))
+                assertEquals("朝", editor().text.toString())
+                editor().snapshot()
+            }
+            scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
+    @Test fun theUndoHistoryComesBackWithItsTabUntilTheFileChangesElsewhere() {
+        val names = List(2) { "履歴-$it-" + UUID.randomUUID() + ".md" }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            names.forEach { File(files, it).writeText("# 朝\n") }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            fun open(name: String, text: String) {
+                onMain { desk.go(name) }
+                until(name) { onMain { !desk.busy && editor.isEnabled && desk.note.path == name && editor.text.toString() == text } }
+            }
+            open(names[0], "# 朝\n")
+            onMain { editor.append("食事"); editor.snapshot() }
+            open(names[1], "# 朝\n")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("Another tab has a history of its own", "# 朝\n", onMain { editor.text.toString() })
+            open(names[0], "# 朝\n食事")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo); editor.snapshot() }
+            assertEquals("# 朝\n", onMain { editor.text.toString() })
+            onMain { editor.append("散歩"); editor.snapshot() }
+            onMain { desk.rename("新-" + names[0], names[0]) }
+            until("the new name") { onMain { !desk.busy && desk.note.path == "新-" + names[0] } }
+            open(names[1], "# 朝\n")
+            File(files, "新-" + names[0]).writeText("# ほかの内容\n")
+            open("新-" + names[0], "# ほかの内容\n")
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("# ほかの内容\n", onMain { editor.text.toString() })
+            for (name in listOf("新-" + names[0], names[1])) {
+                onMain { desk.trash(name) }
+                until("the deletion of $name") { onMain { !desk.busy && name !in desk.tabs } }
+            }
+        }
+    }
+
+    @Test fun theReadingViewBesideTheSourceFollowsItAndTicksItsTasks() {
+        val path = "並べて-" + UUID.randomUUID() + ".md"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            lateinit var reader: NativeEditor
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+            file.writeText("# 朝\n- [ ] 牛乳\n")
+            onMain { desk.go(path) }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 朝\n- [ ] 牛乳\n" } }
+            // A phone has no room for both. The view itself works without it.
+            scenario.onActivity { reader = NativeEditor(it, desk, editor) }
+            fun mirrored() = onMain {
+                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+                desk.annotationsReady && reader.text.toString() == editor.text.toString()
+            }
+            until("the reading view") { mirrored() }
+            assertTrue(onMain { !desk.dirty && reader.keyListener == null })
+            onMain { editor.append("- [ ] 卵\n") }
+            until("the new line") { mirrored() && onMain { "卵" in reader.text } }
+            onMain {
+                reader.setSelection(reader.text.indexOf("卵"))
+                assertTrue(reader.activate())
+                assertEquals("# 朝\n- [ ] 牛乳\n- [x] 卵\n", editor.text.toString())
+            }
+            until("the saved task") { file.readText() == "# 朝\n- [ ] 牛乳\n- [x] 卵\n" }
+            onMain { desk.trash() }
+            until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
+    @Test fun theReadingViewTicksTasksAndStaysWhileLinksAreFollowed() {
+        val first = "閲覧-" + UUID.randomUUID()
+        val second = "$first-2"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(files, "$first.md").writeText("- [ ] 共有\n\n[[$second]]\n")
+            File(files, "$second.md").writeText("着いた\n")
+            Bridge(instrumentation.targetContext, onMain { desk.vaultName }).run("index")
+            onMain { desk.go("$first.md") }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            onMain { desk.mode = Mode.READ }
+            until("the reading view") { onMain { !desk.busy && editor.isEnabled && desk.note.path == "$first.md" &&
+                desk.annotationsReady && desk.structure.links.isNotEmpty() && !editor.isCursorVisible } }
+            onMain { editor.setSelection(0) }
+            until("the ticked task") { onMain { "[x]" in editor.text || editor.activate() } && onMain { "[x]" in editor.text } }
+            until("the saved task") { File(files, "$first.md").readText() == "- [x] 共有\n\n[[$second]]\n" }
+            until("the link") { onMain {
+                editor.setSelection(editor.text.indexOf("[[") + 3)
+                desk.annotationsReady && editor.activate()
+            } }
+            until("the other note") { onMain { !desk.busy && desk.note.path == "$second.md" } }
+            assertEquals(Mode.READ, onMain { desk.mode })
+            onMain { desk.go() }
+            until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            assertEquals(Mode.LIVE, onMain { desk.mode })
+            onMain { desk.back() }
+            until("the way back") { onMain { !desk.busy && desk.note.path == "$second.md" } }
+            assertEquals(Mode.READ, onMain { desk.mode })
+            onMain { desk.trash("$first.md") }
+            until("the first deletion") { onMain { !desk.busy && "$first.md" !in desk.tabs } }
+            onMain { desk.trash("$second.md") }
+            until("the second deletion") { onMain { !desk.busy && "$second.md" !in desk.tabs } }
+        }
+    }
+
     @Test fun followingAMissingLinkAsksFirstAndNeverOverwritesANewFile() {
         started { desk ->
             val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
@@ -350,6 +709,35 @@ class DeskTest {
         }
     }
 
+    @Test fun aNoteThatCannotBeSavedDoesNotHoldThePerson() {
+        val path = "足止め-" + UUID.randomUUID() + ".md"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val name = onMain { desk.vaultName }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/$name/$path")
+            file.writeText("# 原本\n")
+            onMain { desk.go(path) }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 原本\n" } }
+            file.writeText("# ほかのアプリの内容\n")
+            onMain { editor.append("手元の行"); editor.snapshot(); desk.go() }
+            until("another note") { onMain { !desk.busy && desk.note.version.isEmpty() } }
+            assertTrue(onMain { desk.failure.action } != null)
+            assertEquals("# ほかのアプリの内容\n", file.readText())
+            val drafts = Bridge(instrumentation.targetContext, name).list("drafts").objects().filter { it.getString("path") == path }
+            assertEquals(listOf("# 原本\n手元の行"), drafts.map { it.getString("text") })
+            drafts.forEach { Bridge(instrumentation.targetContext, name).run("discard", "id" to it.getString("id")) }
+            onMain { desk.problem = ""; desk.trash(path) }
+            until("the deletion") { onMain { !desk.busy } && !file.exists() }
+        }
+    }
+
     @Test fun unsavedTextThatBecomesANoteLeavesNoDraft() {
         val path = "競合-" + UUID.randomUUID() + ".md"
         fun nodes(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
@@ -378,6 +766,125 @@ class DeskTest {
             onMain { desk.trash() }
             until("the deletion") { onMain { !desk.busy && desk.note.version.isEmpty() } }
             file.delete()
+        }
+    }
+
+    @Test fun aPhotoAndAPastedPictureBecomeLinksInTheText() {
+        val path = "写真-" + UUID.randomUUID() + ".md"
+        val context = instrumentation.targetContext
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            val vault = File(context.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(vault, path).writeText("# 本文\n")
+            onMain { desk.go(path) }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            until("the note") { onMain { !desk.busy && editor.isEnabled && editor.text.toString() == "# 本文\n" } }
+            val bytes = UUID.randomUUID().toString().toByteArray()
+            val photo = File(context.cacheDir, "camera/${UUID.randomUUID()}.jpg").apply { parentFile!!.mkdirs(); writeBytes(bytes) }
+            onMain { editor.setSelection(editor.length()); desk.pick(Picked(emptyList(), photo)) }
+            until("the link") { onMain { !desk.attaching && "]]" in editor.text } }
+            val link = onMain { editor.text.toString() }.substringAfter("![[").substringBefore("]]")
+            assertArrayEquals(bytes, File(vault, link).readBytes())
+            until("the end of the copy") { !photo.exists() }
+            // A file of this app that another app names is refused, and the text of its address is not pasted.
+            val own = Uri.parse("content://${context.packageName}.attachments/vaults/x.png")
+            val clip = ClipData.newRawUri("", own)
+            onMain { ViewCompat.performReceiveContent(editor, ContentInfoCompat.Builder(clip, ContentInfoCompat.SOURCE_CLIPBOARD).build()) }
+            until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+            assertFalse("content:" in onMain { editor.text.toString() })
+            onMain { desk.problem = ""; editor.snapshot(); desk.trash(path) }
+            until("the deletion") { onMain { !desk.busy } && !File(vault, path).exists() }
+            File(vault, link).delete()
+        }
+    }
+
+    @Test fun aTabMovesOnlyAmongItsOwnKind() {
+        val folder = "タブ-" + UUID.randomUUID()
+        started { desk ->
+            val place = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            place.mkdirs()
+            val paths = listOf("一", "二", "三").map { "$folder/$it.md" }
+            for (path in paths) {
+                File(place, path.substringAfterLast('/')).writeText("# 本文\n")
+                onMain { desk.go(path) }
+                until(path) { onMain { !desk.busy && desk.note.path == path } }
+            }
+            fun order() = onMain { desk.tabs.filter { it in paths } }
+            assertEquals(paths, order())
+            onMain { desk.moveTab(paths[2], desk.tabs.indexOf(paths[0])) }
+            assertEquals(listOf(paths[2], paths[0], paths[1]), order())
+            onMain { desk.pinTab(paths[0]); desk.moveTab(paths[1], desk.tabs.indexOf(paths[0])) }
+            assertEquals(listOf(paths[0], paths[2], paths[1]), order())
+            onMain { desk.moveTab(paths[1], -1); desk.pinTab(paths[0]) }
+            for (path in paths) {
+                onMain { desk.trash(path) }
+                until("the deletion of $path") { onMain { !desk.busy && path !in desk.tabs } }
+            }
+            place.deleteRecursively()
+        }
+    }
+
+    @Test fun theListKeepsTheOrderThatIsChosen() {
+        val folder = "順-" + UUID.randomUUID()
+        started { desk ->
+            val place = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            place.mkdirs()
+            for ((name, age) in listOf("2" to 1, "10" to 3, "1" to 2)) File(place, "$name.md").run {
+                writeText("# 本文\n")
+                setLastModified(System.currentTimeMillis() - age * 3_600_000L)
+            }
+            fun shown() = onMain { Library(desk.hits, desk.folderPaths).visible(emptySet()) }
+                .filter { it.parent == folder }.map { it.title }
+            try {
+                onMain { desk.refreshLibrary() }
+                until("the names") { shown() == listOf("1", "2", "10") }
+                onMain { desk.sortBy(SortOrder.NAME_DESCENDING) }
+                until("the names from the end") { shown() == listOf("10", "2", "1") }
+                onMain { desk.sortBy(SortOrder.CHANGED) }
+                until("the latest change") { shown() == listOf("2", "1", "10") }
+            } finally {
+                place.deleteRecursively()
+                onMain { desk.sortBy(SortOrder.NAME) }
+            }
+        }
+    }
+
+    @Test fun aNoteReturnsToAnEarlierVersionAndBack() {
+        val path = "版-" + UUID.randomUUID() + ".md"
+        started { desk ->
+            val name = onMain { desk.vaultName }
+            val file = File(instrumentation.targetContext.filesDir, "vaults/$name/$path")
+            val db = Bridge(instrumentation.targetContext, name)
+            var note = db.obj("save", "path" to path, "text" to "# 一\n", "version" to "").note()
+            note = db.obj("save", "path" to path, "text" to "# 二\n", "version" to note.version).note()
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && desk.note.path == path } }
+            onMain { desk.recoveries() }
+            until("the versions") { onMain { desk.panel == Panel.RECOVERY } }
+            val first = onMain { desk.versions }.first { it.path == path && it.text == "# 一\n" }
+            assertEquals(listOf("local" to "# 二", "remote" to "# 一"),
+                runBlocking { desk.compare(note.text, first.text) }.rows)
+            onMain { desk.returnTo(first) }
+            until("the return") { onMain { !desk.busy && desk.note.text == "# 一\n" } }
+            assertEquals("# 一\n", file.readText())
+            assertEquals(Panel.CLOSED, onMain { desk.panel })
+            val undo = onMain { desk.news }!!
+            assertEquals(tr("Undo"), undo.action)
+            onMain { undo.run() }
+            until("the way back") { onMain { !desk.busy && desk.note.text == "# 二\n" } }
+            assertEquals("# 二\n", file.readText())
+            // A second press finds other text than the one that it may replace.
+            onMain { undo.run() }
+            until("the refusal") { onMain { !desk.busy && desk.problem.isNotEmpty() } }
+            assertEquals("# 二\n", file.readText())
+            onMain { desk.problem = ""; desk.trash(path) }
+            until("the deletion") { onMain { !desk.busy } && !file.exists() }
         }
     }
 }

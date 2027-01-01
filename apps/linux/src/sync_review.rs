@@ -18,7 +18,7 @@ fn item_row(item: &Value) -> (&str, String) {
         }
         Some("draft") => t("Draft"),
         Some("conflict") => t("Conflict"),
-        _ => t("Pending"),
+        _ => t("Waiting to send"),
     };
     let action = match item["operation"].as_str() {
         Some("create") => t("Create"),

@@ -76,7 +76,7 @@ struct PropertyListView: View {
                     Button { draft = PropertyDraft(snapshot: snapshot, original: nil) } label: {
                         Label(tr("Add Property"), systemImage: "plus")
                     }
-                } else if fields.isEmpty { Text(tr("No properties")).foregroundStyle(.secondary) }
+                } else if fields.isEmpty { Text(tr("No properties")).foregroundStyle(.muted) }
             } else if desk.problem.isEmpty { ProgressView() }
         }
         .formStyle(.grouped)
@@ -103,13 +103,13 @@ struct PropertyListView: View {
                 Image(systemName: item.value == "true" ? "checkmark.square" : "square")
                     .accessibilityLabel(item.value == "true" ? tr("Checked") : tr("Unchecked"))
             } else {
-                Text(verbatim: item.value).foregroundStyle(.secondary).lineLimit(3)
+                Text(verbatim: item.value).foregroundStyle(.muted).lineLimit(3)
             }
             if !item.editable {
-                Image(systemName: "lock").foregroundStyle(.secondary)
+                Image(systemName: "lock").foregroundStyle(.muted)
                     .accessibilityLabel(tr("Read Only")).help(tr("Read Only"))
             } else if desk.editable {
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.muted)
             }
         }.contentShape(Rectangle())
     }
@@ -193,7 +193,7 @@ private struct PropertyEditor: View {
                             Button(tr("Delete"), role: .destructive) { submit(remove: true) }
                         }
                 }
-                if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+                if !problem.isEmpty { Text(problem).foregroundStyle(.danger) }
             }
             .formStyle(.grouped)
             .navigationTitle(draft.original == nil ? tr("Add Property") : tr("Edit Property"))

@@ -10,8 +10,11 @@
         <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
         <service android:name=".VaultSyncService" android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
+        <!-- The editor keeps its undo history, its selection and the keyboard when the device turns, the window
+             changes its size or the system goes dark. Compose draws the rest for the new window. -->
         <activity android:name=".MainActivity" android:exported="true"
-            android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">
+            android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

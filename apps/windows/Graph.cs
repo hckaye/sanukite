@@ -29,11 +29,11 @@ public sealed partial class Workspace
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new());
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        var frame = new Window { Title = Tr("Graph view") + "  ·  " + owner.Name, Content = panel };
+        var frame = new Window { Title = Tr("Graph") + "  ·  " + owner.Name, Content = panel };
         graphWindow = frame;
         var filter = new TextBox { PlaceholderText = Tr("Filter notes"), Width = 188, IsSpellCheckEnabled = false };
         AutomationProperties.SetName(filter, Tr("Filter notes"));
-        var nearby = new CheckBox { Content = Tr("Local graph"), MinWidth = 0 };
+        var nearby = new CheckBox { Content = Tr("Current note"), MinWidth = 0 };
         var depth = new ComboBox { ItemsSource = new[] { "1", "2", "3", "4", "5" }, SelectedIndex = 0 };
         AutomationProperties.SetName(depth, Tr("Depth"));
         ToolTipService.SetToolTip(depth, Tr("Depth"));
@@ -45,7 +45,7 @@ public sealed partial class Workspace
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Enabled,
             ZoomMode = ZoomMode.Enabled, MinZoomFactor = 0.2f, MaxZoomFactor = 4
         };
-        AutomationProperties.SetName(viewport, Tr("Graph view"));
+        AutomationProperties.SetName(viewport, Tr("Graph"));
         Grid.SetRow(viewport, 1);
         panel.Children.Add(viewport);
         var caption = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -98,7 +98,7 @@ public sealed partial class Workspace
             });
             if (owner != vault || graphWindow != frame || revision != ticket) return;
             data = graph;
-            caption.Text = (path == null ? "" : path + "   ·   ") + Tr("{0} notes · {1} links", graph.Nodes.Length, graph.Edges.Length)
+            caption.Text = (path == null ? "" : path + "   ·   ") + Tr("Notes: {0} · Links: {1}", graph.Nodes.Length, graph.Edges.Length)
                 + (graph.Truncated ? Tr(" · Showing a subset") : "");
             Draw();
         }
@@ -158,7 +158,24 @@ public sealed partial class Workspace
             else return;
             e.Handled = true;
         };
-        frame.Closed += (_, _) => { graphWindow = null; selectGraph = null; ++revision; };
+        // The colours come from the main window, so they are taken again when its theme changes.
+        Windows.Foundation.TypedEventHandler<FrameworkElement, object> recolor = (_, _) =>
+        {
+            panel.RequestedTheme = prefs.Theme;
+            panel.Background = canvas.Background = Themed("CanvasBrush");
+            caption.Foreground = Themed("MutedBrush");
+            DarkCaption(frame);
+            Draw();
+        };
+        Shell.ActualThemeChanged += recolor;
+        frame.Closed += (_, _) =>
+        {
+            Shell.ActualThemeChanged -= recolor;
+            graphWindow = null;
+            selectGraph = null;
+            ++revision;
+            if (!closed && !IsSmoke) window.Activate();
+        };
         DisplayToolWindow(frame);
         Select(local);
     }
@@ -176,7 +193,7 @@ public sealed partial class Workspace
         {
             var a = locations[edge.Source];
             var b = locations[edge.Target];
-            var line = new Line { Stroke = muted, StrokeThickness = 1, Opacity = 0.42, IsHitTestVisible = false,
+            var line = new Line { Stroke = muted, StrokeThickness = 1, Opacity = 0.7, IsHitTestVisible = false,
                 X1 = a.X, Y1 = a.Y, X2 = b.X, Y2 = b.Y };
             lines.Add(line);
             area.Children.Add(line);
@@ -188,24 +205,26 @@ public sealed partial class Workspace
             var pt = locations[i];
             int index = i;
             double size = Math.Clamp(9 + 3 * Math.Sqrt(node.Degree), 10, 26);
-            var dot = new Ellipse { Width = size, Height = size, Fill = node.Path == anchor || node.Path == current?.Path ? accent : muted };
-            var button = new Button { Width = 30, Height = 30, Content = dot, Padding = new(0), Background = Themed("CanvasBrush"),
-                CornerRadius = new(15), BorderThickness = new(0) };
+            bool shown = node.Path == current?.Path;
+            var dot = new Ellipse { Width = size, Height = size, Fill = node.Path == anchor || shown ? accent : muted };
+            // A ring marks the open note, not only a colour.
+            var button = new Button { Width = 32, Height = 32, Content = dot, Padding = new(0), Background = Themed("CanvasBrush"),
+                CornerRadius = new(16), BorderBrush = accent, BorderThickness = new(shown ? 2 : 0) };
             var label = new Border
             {
                 Child = new TextBlock { Text = node.Label, TextTrimming = TextTrimming.CharacterEllipsis, Width = 104, FontSize = 12,
                     TextAlignment = TextAlignment.Center },
                 IsHitTestVisible = false, Background = Themed("CanvasBrush")
             };
-            var rect = new Rect(pt.X-52,pt.Y+16,104,19);
+            var rect = new Rect(pt.X-52,pt.Y+17,104,19);
             bool show = !used.Any(r => r.Left < rect.Right && rect.Left < r.Right && r.Top < rect.Bottom && rect.Top < r.Bottom);
             if (show) used.Add(rect);
             label.Visibility = Visible(show);
             Canvas.SetLeft(label, rect.X);
             Canvas.SetTop(label, rect.Y);
-            Canvas.SetLeft(button, pt.X-15);
-            Canvas.SetTop(button, pt.Y-15);
-            AutomationProperties.SetName(button, node.Path);
+            Canvas.SetLeft(button, pt.X-16);
+            Canvas.SetTop(button, pt.Y-16);
+            AutomationProperties.SetName(button, shown ? Tr("{0}, open now", node.Path) : node.Path);
             ToolTipService.SetToolTip(button, node.Path);
             void Highlight(bool active)
             {
@@ -215,7 +234,7 @@ public sealed partial class Workspace
                 {
                     if (graph.Edges[j].Source != index && graph.Edges[j].Target != index) continue;
                     lines[j].Stroke = active ? accent : muted;
-                    lines[j].Opacity = active ? 1 : 0.42;
+                    lines[j].Opacity = active ? 1 : 0.7;
                 }
             }
             button.Click += (_, _) => open(node.Path);

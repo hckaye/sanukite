@@ -91,11 +91,11 @@ struct Advertising: View {
                 Text(tr("One-time purchase. Restore with the same Apple Account. Not valid on Android."))
                 if store.removed { Text(tr("Purchased")) }
                 else if let product = store.product {
-                    Button(tr("Remove Ads · ") + product.displayPrice) { Task { await store.buy() } }
+                    Button(tr("Remove Ads · {0}", product.displayPrice)) { Task { await store.buy() } }
                         .disabled(!store.confirmed || store.purchasing)
                 } else { Text(tr("Purchases unavailable.")) }
                 Button(tr("Restore Purchases")) { Task { await store.restore() } }
-                if !store.message.isEmpty { Text(store.message).foregroundStyle(.secondary) }
+                if !store.message.isEmpty { Text(store.message).foregroundStyle(.muted) }
             }
         }
     }

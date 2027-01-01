@@ -20,7 +20,7 @@ Sanukite は Markdown ファイルをフォルダーごと開いて使うノー�
 - 「テンプレートを挿入」で、指定したフォルダーのノートを選べます。初期設定では `Templates` と `テンプレート` を探し、どちらも空なら全ノートが候補になります。`{{title}}` は挿入先のノート名、`{{date}}` と `{{time}}` は端末の日付と時刻に置き換わります。
 - 「タグ」でノートを絞り込めます。`tag:#仕事` や `task-todo:見積`、`[期限:2026-12-31]` でも検索できます。「プロパティ」でノート先頭の項目を編集できます。
 - 「グラフ」でノート同士のつながりをたどれます。バックリンク欄の「リンクのない言及」を開くと、ほかのノートの本文からノート名と別名を探せます。閲覧時には `![[ノート名#見出し]]` の位置に該当する節が表示されます。
-- 閲覧では、表、数式、[色分けした枠（コールアウト）](docs/clients.md#コールアウト)、コードの色も整えて表示します。「PDFに書き出す…」で、同じ形の PDF を作れます。
+- 閲覧では、表、数式、[色分けした枠（コールアウト）](docs/clients.md#コールアウト)、コードの色も整えて表示します。「PDF に書き出す…」で、同じ形の PDF を作れます。
 
 Windows では Ctrl+N で新しくノートを作り、Ctrl+O で名前や別名からノートを開けます。保管庫全体の検索は Ctrl+Shift+F、本文の検索は Ctrl+F、置換は Ctrl+H です。Ctrl+G でグラフ、Ctrl+P でコマンドを開けます。削除や移動の前のノートを探すには「削除したノートを復元」を選びます。端末に残っている内容を確認し、元の場所か別のノートに復元できます。残したくない場合は、同じ画面の「完全に消去」で、この端末の履歴と下書きから消せます。同期先やほかの端末の履歴、バックアップは消えません。
 
@@ -28,8 +28,8 @@ Windows では Ctrl+N で新しくノートを作り、Ctrl+O で名前や別名
 | --- | --- | --- |
 | Windows x64 | WinUI 3・RichEditBox、Rust DLL | [ビルドと操作](docs/windows.md) |
 | Linux x86_64 | GTK 4・GtkSourceView 5、Rust | [ビルドと操作](docs/linux.md) |
-| Android | Kotlin・Compose・EditText、SAF | [ビルドと外部フォルダー](docs/mobile-build.md) |
-| iPhone・iPad・Mac | SwiftUI、UIKit または AppKit、Files | [Xcode プロジェクト生成](docs/mobile-build.md) |
+| Android | Kotlin・Compose・EditText、SAF | [ビルドと外部フォルダー](docs/mobile-build.md)、[使い方](docs/android.md) |
+| iPhone・iPad・Mac | SwiftUI、UIKit または AppKit、Files | [Xcode プロジェクト生成](docs/mobile-build.md)、[使い方](docs/apple.md) |
 
 ## 同期を選ぶ
 
@@ -41,7 +41,7 @@ Windows では Ctrl+N で新しくノートを作り、Ctrl+O で名前や別名
 
 [Vault 内の HTML アプリ](docs/vault-apps.md) として、Vault に置いた HTML をタブに表示し、ソースの編集に切り替えられます。Windows と Linux では、利用者が許可した版に限って JavaScript を実行します。アプリが読めるのは利用者が選んだノートだけで、変更は差分を確認して承認するまで保存しません。Mac、iPhone、iPad、Android ではスクリプトを実行せず、表示とソースの編集だけを行います。動作を確認したのは Windows、仮想環境の Linux、Android のエミュレータです。Apple 向けは CI でビルドし、シミュレータの試験で、スクリプトを止める応答とソースの保存を確かめました。画面への描画は確かめていません。Ubuntu 24.04 では [AppArmor のプロファイル](docs/linux.md#ubuntu-2404-の-apparmor-プロファイル)が必要です。OS ごとの確認状況は[実装の状況](docs/vault-apps.md#実装の状況)にまとめています。
 
-PC の [AI パネル](docs/clients.md#pc-の-ai-パネル)で **Codex、Claude Code、Gemini CLI、OpenAI 互換 API** を選べます。パネル内でモデルと、対応するモデルでは推論量を切り替えられます。CLI は事前にインストールと認証が必要です。互換 API は接続先の URL とモデル ID を指定します。API キーは既定で保存しません。Windows では、希望する場合だけ暗号化してこの PC に保存できます。
+PC の [AI パネル](docs/clients.md#pc-の-ai-パネル)で **Codex、Claude Code、Gemini CLI、OpenAI 互換 API** を選べます。パネル内でモデルと、対応するモデルでは推論量を切り替えられます。CLI は事前にインストールと認証が必要です。互換 API は接続先の URL とモデル ID を指定します。API キーは既定で保存しません。Windows では、希望する場合だけ暗号化してこの PC に保存できます。Mac では、希望する場合だけキーチェーンに保存できます。iPhone と iPad の [AI パネル](docs/apple.md#ai-パネル)では互換 API だけを使えます。
 
 回答は本文の選択範囲と比較できます。「アプリ作成」で受け取った HTML・CSS・JavaScript は、差分を確認してから保存できます。
 

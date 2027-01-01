@@ -206,7 +206,13 @@ public sealed partial class Workspace
         var answer = await Ask(Tr("Unsaved changes"), Label(Tr("Save changes to “{0}”?", s.File.Path)), Tr("Save"), Tr("Discard"));
         if (answer == ContentDialogResult.Primary)
         {
-            await SaveSource();
+            try { await SaveSource(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (!await SaveOutside(Tr("Cannot save"), error.Message, Tr("Choose a folder to save the text in."),
+                    Path.GetFileName(s.File.Path), SourceText())) return false;
+                LoadFile(s, s.File);
+            }
             return s == sheet && !s.Dirty;
         }
         if (answer != ContentDialogResult.Secondary) return false;
@@ -369,7 +375,7 @@ public sealed partial class Workspace
             // Without the isolated web view nothing is displayed and nothing runs.
             StopView(s);
             s.Failure = Tr("Cannot display HTML. Check the WebView2 runtime.");
-            Message($"{s.Failure}（{e.Message}）", InfoBarSeverity.Error);
+            Message(s.Failure + "\n" + e.Message, InfoBarSeverity.Error);
         }
         finally
         {
@@ -485,10 +491,11 @@ public sealed partial class Workspace
     private void Proposed(Sheet s, Proposal proposal)
     {
         s.Waiting.Add(proposal.Id);
+        Guard(CountSuggestions);
         if (IsSmoke) return;
         if (s.Quiet || dialogOpen || navigating || composing || closing || !sheetVisible)
         {
-            Message(Tr("New changes to review"));
+            Message(Tr("New suggested changes"));
             return;
         }
         Guard(async () =>
@@ -776,10 +783,10 @@ public sealed partial class Workspace
     {
         if (sheet is not { } s) return;
         var menu = new MenuFlyout();
-        if (s.ShowSource || !s.Html) Item(menu, Tr("Save source      Ctrl+S"), () => Guard(SaveSource));
+        if (s.ShowSource || !s.Html) MenuAction(menu, Tr("Save source"), "", () => Guard(SaveSource), "Ctrl+S");
         if (s.Html)
         {
-            Item(menu, s.ShowSource ? Tr("Show preview      Ctrl+E") : Tr("Show source      Ctrl+E"), () => Guard(ToggleSheet));
+            MenuAction(menu, s.ShowSource ? Tr("Show preview") : Tr("Show source"), "", () => Guard(ToggleSheet), "Ctrl+E");
             Item(menu, Tr("Reload"), () => Guard(async () =>
             {
                 if (sheet == s && await SettleSource(s) && sheet == s) { s.ShowSource = false; await StartApp(s); }
@@ -788,8 +795,8 @@ public sealed partial class Workspace
         }
         Item(menu, Tr("Version history"), () => Guard(SourceHistory));
         menu.Items.Add(new MenuFlyoutSeparator());
-        Item(menu, Tr("Close tab      Ctrl+W"), () => Guard(() => CloseTab(s.Path)));
-        Item(menu, Tr("Commands      Ctrl+P"), () => Guard(Palette));
+        MenuAction(menu, Tr("Close tab"), "", () => Guard(() => CloseTab(s.Path)), "Ctrl+W");
+        MenuAction(menu, Tr("Commands"), "", () => Guard(Palette), "Ctrl+P");
         menu.ShowAt(anchor);
     }
     private async Task SourceHistory()
@@ -817,7 +824,7 @@ public sealed partial class Workspace
         string[] found = all.Contains(name) ? [name] : exact ? [] : all.Contains(folder + name) ? [folder + name]
             : all.Where(path => path.EndsWith("/" + name, StringComparison.Ordinal)).ToArray();
         if (found.Length == 0) return false;
-        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Select a link target"), found);
+        string? path = found.Length == 1 ? found[0] : await Pick(Tr("Choose link destination"), found);
         if (path != null) await OpenSheet(path);
         return true;
     }

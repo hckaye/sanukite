@@ -1,5 +1,6 @@
 package app.sanukite
 
+import android.view.KeyEvent
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,6 +40,26 @@ class EditingTest {
         buffer.load("別の版")
         assertFalse(buffer.accept(second.revision, second.join(), false))
         assertEquals("別の版", buffer.text)
+    }
+
+    @Test fun theTextsOfTabsFollowTheirNamesAndTheOldestLeaveFirst() {
+        val texts = TabTexts(limit = 10)
+        texts.shown = "a.md"
+        texts.move("a.md", "A/a.md")
+        assertEquals("A/a.md", texts.shown)
+        texts.keep("a.md", 4, "a")
+        texts.keep("b.md", 4, "b")
+        texts.move("a.md", "c.md")
+        assertNull(texts.take("a.md"))
+        texts.keep("d.md", 4, "d")
+        assertNull("The one that was shown longest ago", texts.take("b.md"))
+        assertEquals("a", texts.take("c.md"))
+        assertNull("A text comes back once", texts.take("c.md"))
+        texts.keep("long.md", 11, "long")
+        assertNull(texts.take("long.md"))
+        texts.keep("e.md", 1, "e")
+        texts.forget("e.md")
+        assertNull(texts.take("e.md"))
     }
 
     @Test fun undoPasteAndDisjointReplacementsRetainBothUntouchedEnds() {
@@ -114,34 +135,121 @@ class EditingTest {
         assertEquals("image/png" to null, contentType("image/png"))
     }
 
-    @Test fun proposalDiffShowsOnlyTheReplacedLines() {
-        val before = "# 題\n[[旧名]] を参照\n末尾\n"
-        val after = "# 題\n[[新名]] を参照\n末尾\n"
-        assertEquals("Changes from line 2\n\n− [[旧名]] を参照\n+ [[新名]] を参照\n", replacement(before, after))
-        assertEquals("Changes from line 1\n\n+ 追加\n", replacement("同じ", "追加\n同じ"))
-        assertEquals("Changes from line 2\n\n− 削除\n", replacement("同じ\n削除\n", "同じ\n"))
-        val long = replacement("a\n".repeat(5_000), "b\n".repeat(5_000), limit = 200)
-        assertTrue(long.endsWith("… (truncated)") && long.length < 260)
+    @Test fun aVersionIsNamedByItsStateAndItsFirstWords() {
+        val dates = java.text.SimpleDateFormat("yyyy", java.util.Locale.ROOT)
+        assertEquals("Until 2026", Version("旅.md", "", until = 1_780_000_000).title(dates))
+        assertEquals("Earlier version", Version("旅.md", "").title(dates))
+        assertEquals("Not saved · 旅", Version("記録/旅.md", "", draft = "id").title(dates))
+        assertEquals("# 旅", Version("旅.md", "---\ntags: [a]\n---\n\n# 旅\n本文").start)
+        assertEquals("---", Version("旅.md", "---\n続き").start)
+        assertEquals("", Version("旅.md", "\n \n").start)
     }
 
-    @Test fun listMarkersKeepIndentationResetTasksAndStopOnEmptyLines() {
-        assertEquals("  - [ ] ", listContinuation("  - [x] 予約"))
-        assertEquals("10) ", listContinuation("9) 記録"))
-        assertEquals("", listContinuation("  * [ ] "))
-        assertNull(listContinuation("not a list"))
-        assertEquals("> 朝\n> 昼\n", formatLines("朝\n昼\n", LineStyle.QUOTE))
-        assertEquals("朝\n昼", formatLines("> 朝\n> 昼", LineStyle.QUOTE))
-        assertEquals("1. 朝\n2. 昼", formatLines("- 朝\n- 昼", LineStyle.NUMBER))
-        assertEquals("  - [ ] 朝", formatLines("  1. 朝", LineStyle.TASK))
-        assertEquals("朝\n昼", formatLines("\t朝\n    昼", LineStyle.OUTDENT))
+    @Test fun aCommandGetsTheWholeLinesOfTheSelection() {
+        fun parts(text: String, from: Int, to: Int) = touchedLines(text, from, to)
+        assertEquals(3 to EditLines("- 朝", "", "食"), parts("前\n\n- 朝食\n後", 6, 6))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0, 0))
+        assertEquals(0 to EditLines("a", "b\nc", "d"), parts("ab\ncd\ne", 1, 4))
+        // Whole lines that are selected do not take the one below with them.
+        assertEquals(0 to EditLines("", "ab\ncd", ""), parts("ab\ncd\ne", 0, 6))
+        assertEquals(6 to EditLines("", "", "e"), parts("ab\ncd\ne", 6, 6))
+    }
+
+    @Test fun enterAndTabGetTheBlockAroundTheLine() {
+        fun parts(text: String, at: Int) = touchedBlock(text, at, at)
+        assertEquals(3 to EditLines("- a\n- ", "", "b\n- c"), parts("前\n\n- a\n- b\n- c\n \n後", 9))
+        assertEquals(0 to EditLines("a\n", "", ""), parts("a\n", 2))
+        assertEquals(1 to EditLines("", "", "a"), parts("\na", 1))
+        assertEquals(0 to EditLines("", "", ""), parts("", 0))
+        assertEquals(0 to EditLines("", "", ""), parts("\n\n", 0))
+        assertEquals(1 to EditLines("", "", ""), parts("\n\n", 1))
+    }
+
+    @Test fun enterAsksTheCoreOnlyInListsAndQuotes() {
+        for (line in listOf("- 牛乳", "  * a", "+ x", "9. 九", "\t10) x", "> 引用", "- ", "| a")) assertTrue(line, startsWithMarker(line))
+        for (line in listOf("", "   ", "文章", "2026年", "2026", ".", "# 題", "(1)")) assertFalse(line, startsWithMarker(line))
+    }
+
+    @Test fun wordsAndCharactersAreCountedWithoutMarksAndLineBreaks() {
+        assertEquals(0 to 0, countText(""))
+        assertEquals(3 to 15, countText("one, two\nthree 😀"))
+        assertEquals(1 to 3, countText("# a"))
+    }
+
+    private fun keys(shortcut: Shortcut, table: KeyTable = KeyTable()) = table.of(shortcut).joinToString(" / ")
+
+    @Test fun everyShortcutHasKeysOfItsOwn() {
+        val all = Shortcut.entries.flatMap { it.usual }
+        assertEquals(all.distinct(), all)
+        for (chord in all) assertTrue("$chord", chord.assignable && "null" !in "$chord")
+        assertEquals("Ctrl+Alt+1", keys(Shortcut.HEADING1))
+        assertEquals("Ctrl+Shift+Tab / Ctrl+Page Up", keys(Shortcut.PREVIOUS_TAB))
+        assertEquals("Alt+←", keys(Shortcut.BACK))
+        assertEquals("Shift+F3", keys(Shortcut.PREVIOUS_MATCH))
+        val table = KeyTable()
+        val help = shortcutLines(table)
+        assertTrue(help.any { it.label == "New note" && it.keys == "Ctrl+N" })
+        assertTrue(help.any { it.label == "Toggle task" && it.keys == "Ctrl+Enter" })
+        assertEquals(help.size, help.map { it.label }.toSet().size)
+        for (entry in Shortcut.entries) for (chord in entry.usual) assertEquals(entry, table.find(chord))
+        assertNull(table.find(Chord(KeyEvent.KEYCODE_E)))
+        for (shift in listOf(true, false)) for (code in listOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD))
+            assertEquals(Shortcut.LARGER, table.find(Chord(code, ctrl = true, shift = shift)))
+    }
+
+    @Test fun changedKeysTakeThePlaceOfTheUsualOnesAndAreKept() {
+        val free = Chord(KeyEvent.KEYCODE_J, ctrl = true)
+        val table = KeyTable().with(Shortcut.NEXT_TAB, free).with(Shortcut.GRAPH, null)
+        for (now in listOf(table, KeyTable.load(table.save()))) {
+            assertEquals(Shortcut.NEXT_TAB, now.find(free))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_TAB, ctrl = true)))
+            assertNull(now.find(Chord(KeyEvent.KEYCODE_G, ctrl = true)))
+            assertEquals("", keys(Shortcut.GRAPH, now))
+            assertTrue(now.changed(Shortcut.GRAPH) && !now.changed(Shortcut.NEW))
+            // What a command gave up is free for another one, and then keeps it from coming back.
+            assertEquals(Shortcut.NEXT_TAB, now.holder(listOf(free), Shortcut.NEW))
+            assertNull(now.holder(Shortcut.GRAPH.usual, Shortcut.NEW))
+            assertEquals(Shortcut.NEW, now.with(Shortcut.NEW, Shortcut.GRAPH.usual[1]).holder(Shortcut.GRAPH.usual, Shortcut.GRAPH))
+            assertEquals("Ctrl+G / Ctrl+Shift+G", keys(Shortcut.GRAPH, now.without(Shortcut.GRAPH)))
+        }
+        val again = KeyTable().with(Shortcut.NEW, free).with(Shortcut.NEW, Shortcut.NEW.usual.single())
+        assertEquals("", again.save())
+        assertEquals("NEW=", KeyTable.load("NEW=;LATER=29:4096;FIND=;;FIND=x:1;SAVE=29:4096;OPEN").without(Shortcut.FIND).save())
+        for (chord in listOf(Chord(KeyEvent.KEYCODE_A), Chord(KeyEvent.KEYCODE_V, ctrl = true), Chord(KeyEvent.KEYCODE_3, ctrl = true),
+            Chord(KeyEvent.KEYCODE_F10, shift = true), Chord(KeyEvent.KEYCODE_ENTER), Chord(KeyEvent.KEYCODE_TAB, alt = true),
+            Chord(KeyEvent.KEYCODE_SPACE, ctrl = true))) assertFalse("$chord", chord.assignable)
     }
 
     @Test fun searchWrapsSkipsOverlappingMatchesAndRespectsCase() {
         val body = "aAaAあAa"
-        assertEquals(TextMatch(2, 2, 3, 0, 5), findText(body, "aa", 1, false))
-        assertEquals(TextMatch(0, 1, 3, 5, 2), findText(body, "aa", 6, false))
-        assertNull(findText(body, "aa", 0, true))
-        assertEquals(TextMatch(4, 1, 1, 4, 4), findText(body, "あ", 0, true))
+        assertEquals(TextMatch(2, 2, 3, 0, 5, 4), findText(body, TextQuery("aa"), 1))
+        assertEquals(TextMatch(0, 1, 3, 5, 2, 2), findText(body, TextQuery("aa"), 6))
+        assertNull(findText(body, TextQuery("aa", matchCase = true), 0))
+        assertEquals(TextMatch(4, 1, 1, 4, 4, 5), findText(body, TextQuery("あ", matchCase = true), 0))
+        assertNull(findText(body, TextQuery(""), 0))
+        assertNull("Half of a character", findText("a😀", TextQuery("\uDE00"), 0))
+    }
+
+    @Test fun wholeWordsEndAtLettersOfEveryScript() {
+        val body = "note notes _note note\u0301 Note, 𠮷note"
+        assertEquals(TextMatch(0, 1, 2, 23, 23, 4), findText(body, TextQuery("note", words = true), 0))
+        assertEquals(1, findText(body, TextQuery("note", matchCase = true, words = true), 0)!!.count)
+        assertEquals(6, findText(body, TextQuery("NOTE"), 0)!!.count)
+    }
+
+    @Test fun anExpressionFindsLinesAndPutsItsGroupsIntoTheReplacement() {
+        val body = "- 牛乳 2\n- 卵 10\n"
+        val query = TextQuery("^- (\\S+) (?<count>\\d+)$", regex = true)
+        assertEquals(TextMatch(7, 2, 2, 0, 0, 13), findText(body, query, 3))
+        assertEquals("2: 牛乳 $3 ${'$'}{x} $ - 牛乳 2 $", replacementAt(body, query, 0, "${'$'}{count}: $1 $3 ${'$'}{x} $ $& $$"))
+        assertNull(replacementAt(body, query, 1, "x"))
+        assertEquals("牛乳\n卵\n", replaceEvery(body, query, "$1", 100))
+        assertEquals("A price is $1", replaceEvery("A price is x", TextQuery("X"), "$1", 100))
+        assertNull(replaceEvery(body, query, "$1", 4))
+        // An empty match is a place. It does not hold the search.
+        assertEquals("> a\n> b", replaceEvery("a\nb", TextQuery("^", regex = true), "> ", 100))
+        assertEquals(TextMatch(2, 2, 2, 0, 0, 2), findText("a\nb", TextQuery("^", regex = true), 1))
+        assertEquals("Invalid regex", kotlinx.coroutines.runBlocking { searchText { findText("a", TextQuery("(", regex = true), 0) } }.problem)
     }
 
     @Test fun substitutedNamesAreNotInterpretedAsPlaceholders() {
@@ -183,6 +291,14 @@ class ReadingTest {
         assertEquals(listOf("> 引用"), of("quote"))
         assertEquals(3, of("inset").size)
         assertEquals(false, inlineStyle("callout-teal"))
+    }
+
+    @Test fun aPictureTakesTheWidthThatItsLinkNames() {
+        assertEquals(200, pictureWidth("![[添付/図.png|200]]"))
+        assertEquals(200, pictureWidth("![[図.png|200x100]]"))
+        assertEquals(64, pictureWidth("![題|名| 64](図.png)"))
+        for (link in listOf("![[図.png]]", "![[図.png|説明]]", "![[図.png|0]]", "![題](a|20.png)", "![200](図.png)"))
+            assertEquals(link, null, pictureWidth(link))
     }
 
     @Test fun aLineHasRoomForItsFormula() {
@@ -227,5 +343,17 @@ class SharedNoteTest {
         assertEquals("$stamp.pdf", sharedFileName("...pdf", "pdf", stamp))
         assertEquals("a-b- $stamp.gif", sharedFileName("a|b].gif", "gif", stamp))
         assertEquals(60, sharedFileName("長".repeat(90) + ".png", "png", "").substringBefore(' ').length)
+    }
+
+    @Test fun aPickedFileKeepsItsNameAndANumberedPictureGetsItsTime() {
+        val stamp = "2026-12-31 101112"
+        assertEquals("資料.pdf", attachmentName("資料.PDF", "pdf", stamp))
+        assertEquals("2026.pdf", attachmentName("2026.pdf", "pdf", stamp))
+        assertEquals("Picture $stamp.jpg", attachmentName("1000000033.jpg", "jpg", stamp))
+        assertEquals("Picture $stamp.png", attachmentName(null, "png", stamp))
+        assertEquals("File $stamp.mp3", attachmentName("..mp3", "mp3", stamp))
+        assertEquals("pdf", attachmentType("資料.PDF", null))
+        assertEquals("jpg", attachmentType("写真", "image/jpeg"))
+        assertEquals("heic", attachmentType(null, "image/heic"))
     }
 }

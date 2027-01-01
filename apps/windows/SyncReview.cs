@@ -24,10 +24,10 @@ public sealed partial class Workspace
         var body = Column(
             Subheading(Tr("This device: {0} files  ·  {1}", (plan.LocalCount).ToString("N0"), SizeText(plan.LocalBytes))),
             Label(vault.Root),
-            Subheading(Tr("Remote: {0} files  ·  {1}", (plan.RemoteCount).ToString("N0"), SizeText(plan.RemoteBytes))),
+            Subheading(Tr("Sync destination: {0} files  ·  {1}", (plan.RemoteCount).ToString("N0"), SizeText(plan.RemoteBytes))),
             Label(Destination));
         if (session.Provider == Official)
-            body.Children.Add(Label(Tr("Remote storage includes encryption and deletion records.")));
+            body.Children.Add(Label(Tr("Storage at the sync destination includes encryption and deletion records.")));
         if (plan.Overlap > 0)
         {
             body.Children.Add(Subheading(Tr("Matching names: {0}", (plan.Overlap).ToString("N0"))));
@@ -47,7 +47,7 @@ public sealed partial class Workspace
         try
         {
             await Save();
-            State.Text = Tr("Checking remote…");
+            State.Text = Tr("Checking the sync destination…");
             var plan = await WithCredentials<SyncPreview>("syncPreview");
             lastSyncError = null;
             if (closed || closing || dirty || composing || dialogOpen) return;
@@ -73,7 +73,7 @@ public sealed partial class Workspace
         var body = Column(Subheading(Destination));
         if (status.Review) body.Children.Add(Label(Tr("Waiting for approval")));
         if (lastSyncError != null) body.Children.Add(Label(lastSyncError));
-        body.Children.Add(Subheading(Tr("Pending: {0}   Conflicts: {1}", (status.Pending).ToString("N0"), (status.Conflicts).ToString("N0"))));
+        body.Children.Add(Subheading(Tr("Waiting to send: {0}   Conflicts: {1}", (status.Pending).ToString("N0"), (status.Conflicts).ToString("N0"))));
         foreach (var item in status.Items)
         {
             if (item.Note != null) { body.Children.Add(Label($"{item.Path}\n{item.Note}")); continue; }
@@ -81,7 +81,7 @@ public sealed partial class Workspace
                 "delete" => Tr("Delete"), "download" => Tr("Download"), "create" => Tr("New"), _ => Tr("Update")
             };
             var note = item.Reason switch {
-                "draft" => Tr("Draft"), "conflict" => Tr("Conflict"), _ => Tr("Pending upload")
+                "draft" => Tr("Draft"), "conflict" => Tr("Conflict"), _ => Tr("Waiting to send")
             };
             body.Children.Add(Label($"{item.Path}\n{operation}   ·   {SizeText(item.Bytes)}   ·   {note}"));
         }
@@ -100,7 +100,7 @@ public sealed partial class Workspace
     }
 
     private string DisconnectNotice(SyncDetails status) =>
-        Tr("{0}\n\nUnsent changes: {1}. Disconnecting removes credentials from this device. Local and remote files remain. Revoke access separately at the service.", Destination, (status.Pending).ToString("N0")) +
+        Tr("{0}\n\nUnsent changes: {1}. Disconnecting removes credentials from this device. Files on this device and at the sync destination remain. Revoke access separately at the service.", Destination, (status.Pending).ToString("N0")) +
         (session.Provider == Official
             ? Tr("\n\nYour subscription continues. Cancel through the store. Export your data within 30 days after expiry.")
             : "");

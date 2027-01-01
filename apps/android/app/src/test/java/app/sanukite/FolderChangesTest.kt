@@ -127,4 +127,25 @@ class FolderChangesTest {
             assertTrue(vault.listFiles()!!.isEmpty())
         } finally { vault.delete() }
     }
+
+    @Test fun aFolderShowsItsPlaceWhereAndroidTellsIt() {
+        val storage = "com.android.externalstorage.documents"
+        assertEquals("Documents/ノート", folderPlace(storage, "primary:Documents/ノート"))
+        assertEquals("1A2B-3C4D/ノート", folderPlace(storage, "1A2B-3C4D:ノート"))
+        assertEquals(null, folderPlace(storage, "primary:"))
+        assertEquals(null, folderPlace("com.example.cloud", "primary:Documents"))
+        assertEquals(null, folderPlace(null, "x"))
+    }
+
+    @Test fun aFileGoesIntoTheRequestWithoutLosingAByte() {
+        val bytes = ByteArray(200_001) { (it * 31).toByte() }
+        val head = """{"op":"attach","path":"添付/図 😀.png"}"""
+        for (length in listOf(-1L, bytes.size.toLong())) {
+            val request = withBase64(head, "base64", bytes.inputStream(), length, MAX_PICKED_ATTACHMENT)
+            assertTrue(request.startsWith("{\"op\":\"attach\",\"path\":\"\\u6dfb\\u4ed8/\\u56f3 \\ud83d\\ude00.png\",\"base64\":\""))
+            assertTrue(request.endsWith("\"}"))
+            assertArrayEquals(bytes, java.util.Base64.getDecoder().decode(request.substringAfterLast(":\"").dropLast(2)))
+            assertThrows(FolderSizeException::class.java) { withBase64(head, "base64", bytes.inputStream(), length, 200_000) }
+        }
+    }
 }

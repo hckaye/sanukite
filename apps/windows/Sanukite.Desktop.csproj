@@ -14,6 +14,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- One number for every client. The core has it. -->
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../crates/core/Cargo.toml')), 'version = "([0-9.]+)"').Groups[1].Value)</Version>
     <PublishTrimmed Condition="'$(Configuration)' == 'Release'">true</PublishTrimmed>
     <!-- The desktop distribution precompiles the UI and framework together.
          Keep tiered compilation, but skip runtime profile collection on startup. -->

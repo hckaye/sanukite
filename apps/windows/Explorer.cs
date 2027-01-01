@@ -592,10 +592,25 @@ public sealed partial class Workspace
         if (changes?.Proposals is { Length: >0 } proposals) await Review(proposals);
         // A new note only got its name.
         if (changes == null) return;
+        // The links would then lead to a name that is gone again.
+        Func<Task> undo = async () =>
+        {
+            await back();
+            await Withdraw(changes.Proposals);
+        };
         string parent = ParentPath(path), done = parent == ParentPath(from) ? Tr("Renamed to {0}.", NoteTitle(path))
             : parent == "" ? Tr("Moved to the top of the vault.") : Tr("Moved to {0}.", parent);
-        if (changes.Skipped.Length == 0) OfferUndo(done, back);
-        else OfferUndo(done + "\n" + Tr("Could not update links in: ") + string.Join(", ", changes.Skipped.Select(PlainPath)), back, InfoBarSeverity.Warning);
+        if (changes.Skipped.Length == 0) OfferUndo(done, undo);
+        else OfferUndo(done + "\n" + Tr("Could not update links in: ") + string.Join(", ", changes.Skipped.Select(PlainPath)), undo, InfoBarSeverity.Warning);
+    }
+    // Suggestions that still wait, and that nobody needs any more.
+    private async Task Withdraw(Proposal[] proposals)
+    {
+        if (proposals.Length == 0) return;
+        var waiting = (await vault.Call<Proposal[]>("proposals")).Select(item => item.Id).ToHashSet();
+        foreach (var item in proposals)
+            if (waiting.Contains(item.Id)) await vault.Run("reject", new() { ["id"] = item.Id });
+        Guard(CountSuggestions);
     }
     // The path of a note as a person reads it. The top folder is the vault itself.
     private static string PlainPath(string path) => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? path[..^3] : path;

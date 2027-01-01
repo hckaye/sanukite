@@ -650,6 +650,13 @@ public sealed partial class Workspace
         await Until(() => Task.FromResult(!navigating && current?.Path == note.Path), "Undo brings a note back to its folder");
 
         var linking = await vault.Save(new("取り消しへ.md", "[[取り消し]]", ""));
+        async Task<int> Waiting() => (await vault.Call<Proposal[]>("proposals")).Count(item => item.Path == linking.Path);
+        var renaming = Navigate(() => RenameNote(current!, "別の名前.md"));
+        (await Opened("変更を確認")).Hide();
+        await renaming;
+        check(await Waiting() == 1 && Notice.Message == "名前を「別の名前」に変えました。", "A new name suggests new links, which can wait");
+        Undo();
+        await Until(async () => !navigating && current?.Path == note.Path && await Waiting() == 0, "Undo takes the suggested links back too");
         var deleting = FromTree(() => DeleteEntry(new Row(note.Path, "")));
         var dialog = await Opened("ノートを削除");
         check(dialog.DefaultButton == ContentDialogButton.Primary && Inside(dialog).OfType<TextBlock>().Any(line =>

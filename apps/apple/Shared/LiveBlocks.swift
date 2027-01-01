@@ -418,6 +418,8 @@ extension ReadingLayout {
         style.lineBreakMode = .byClipping
         storage.addAttribute(.paragraphStyle, value: style, range: storage.mutableString.paragraphRange(for: range))
         storage.addAttributes(clear, range: range)
+        // The drawing has the formulas of the line. Their pictures would stand in it once more.
+        storage.removeAttribute(.formula, range: range)
         storage.addAttribute(.drawing, value: drawing, range: NSRange(location: range.location, length: 1))
     }
 

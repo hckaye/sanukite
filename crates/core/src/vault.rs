@@ -720,11 +720,33 @@ impl Vault {
             "INSERT INTO staged VALUES(?,?,?,?,?,?)",
             params![path, change, version, old, data, queued],
         )?;
+        if let Err(problem) = self.write_staged(path, &p, &change, old.as_deref(), data) {
+            // The one who asked is told and still has the text. It would come back as a draft
+            // each time that the same note cannot be saved.
+            if self.bytes(path).is_ok_and(|now| now == old) {
+                self.db
+                    .execute("DELETE FROM staged WHERE id=?", [&change])?;
+            }
+            return Err(problem);
+        }
+        self.finish(path)?;
+        // Search is disposable. A failed index update must not invalidate a durable save.
+        let _ = self.update_index(path, data);
+        Ok(())
+    }
+    fn write_staged(
+        &self,
+        path: &str,
+        p: &Path,
+        change: &str,
+        old: Option<&[u8]>,
+        data: Option<&[u8]>,
+    ) -> Result<()> {
         if let Some(bytes) = data {
             let parent = p.parent().context(crate::t("Destination not found."))?;
             fs::create_dir_all(parent)?;
             let mut tmp = tempfile::Builder::new()
-                .prefix(&partial(&change))
+                .prefix(&partial(change))
                 .rand_bytes(0)
                 .tempfile_in(parent)?;
             if old.is_some() {
@@ -733,28 +755,25 @@ impl Vault {
             tmp.write_all(bytes)?;
             tmp.as_file().sync_all()?;
             ensure!(
-                self.bytes(path)? == old,
+                self.bytes(path)?.as_deref() == old,
                 crate::t("The file changed before it could be saved.")
             );
             if old.is_some() {
-                tmp.persist(&p)?;
+                tmp.persist(p)?;
             } else {
-                tmp.persist_noclobber(&p)?;
+                tmp.persist_noclobber(p)?;
             }
         } else {
             ensure!(
-                self.bytes(path)? == old,
+                self.bytes(path)?.as_deref() == old,
                 crate::t("The file changed before deletion.")
             );
-            fs::remove_file(&p)?;
+            fs::remove_file(p)?;
         }
         #[cfg(unix)]
         if let Some(parent) = p.parent() {
             File::open(parent)?.sync_all()?;
         }
-        self.finish(path)?;
-        // Search is disposable. A failed index update must not invalidate a durable save.
-        let _ = self.update_index(path, data);
         Ok(())
     }
     fn finish(&self, path: &str) -> Result<()> {

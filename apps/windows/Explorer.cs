@@ -474,8 +474,8 @@ public sealed partial class Workspace
             return JoinPath(parent, name.Length == 0 || name.EndsWith(ending, StringComparison.OrdinalIgnoreCase) ? name : name + ending);
         }
         int asked = 0;
-        // Whether the name can be used. A late answer about an earlier name changes nothing.
-        async Task<bool> Fits(ContentDialog dialog)
+        // Whether the name can be used. A late answer about an earlier name changes nothing, and is null.
+        async Task<bool?> Fits(ContentDialog dialog)
         {
             int ticket = ++asked;
             bool empty = input.Text.Trim().Length == 0;
@@ -487,7 +487,7 @@ public sealed partial class Workspace
                 try { reason = (await owner.Call<JsonElement>("checkName", new() { ["path"] = Place(), ["from"] = from })).GetString(); }
                 catch (IOException error) { reason = error.Message; }
             }
-            if (ticket != asked) return false;
+            if (ticket != asked) return null;
             problem.Text = reason ?? "";
             problem.Visibility = Visible(reason != null);
             return dialog.IsPrimaryButtonEnabled = !empty && reason == null;
@@ -504,7 +504,12 @@ public sealed partial class Workspace
             {
                 // Enter can come before the answer about the last letter.
                 var deferral = args.GetDeferral();
-                try { args.Cancel = !await Fits(dialog); }
+                try
+                {
+                    bool? fits;
+                    do fits = await Fits(dialog); while (fits == null);
+                    args.Cancel = fits == false;
+                }
                 finally { deferral.Complete(); }
             };
         });

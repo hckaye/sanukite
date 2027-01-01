@@ -679,6 +679,40 @@ outside
 without_drafts() { printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fxq '{"data":[],"ok":true}'; }
 await without_drafts
 
+echo 'Joining what another program writes to other lines during typing'
+printf '# Joined\n\nfirst\n\n1. one\n2. two\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nlast' > links/joined.md
+sleep 3
+xdotool key ctrl+shift+f
+xdotool type --delay 50 joined
+sleep 2
+xdotool key Return
+await focused 'joined.md'
+sleep 1
+xdotool key ctrl+End
+xdotool type --delay 120 ' and typed meanwhile' &
+typing=$!
+sleep 1.2
+sed -i 's/^first$/first from outside/' links/joined.md
+wait "$typing"
+xdotool key ctrl+s
+await grep -Fxq 'last and typed meanwhile' links/joined.md
+grep -Fxq 'first from outside' links/joined.md
+sleep 1
+
+echo 'Moving a numbered line and adding a row to a table'
+xdotool key ctrl+Home Down Down Down Down alt+Down
+xdotool key ctrl+s
+await grep -Fxq '1. two' links/joined.md
+grep -Fxq '2. one' links/joined.md
+xdotool key ctrl+Home Down Down Down Down Down Down Down Down Down End Left Left
+palette 下に行を挿入
+sleep 1
+xdotool type --delay 60 row
+xdotool key ctrl+s
+await grep -Fxq '| row |  |' links/joined.md
+rm links/joined.md
+sleep 2
+
 echo 'Listing notes that another program adds, one of them in a new folder'
 for name in early middle; do printf '# Record\n' > "links/$name.md"; done
 mkdir links/later

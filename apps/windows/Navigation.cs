@@ -230,19 +230,24 @@ public sealed partial class Workspace
         void Add(string path, bool source) => Folder(ParentPath(path)).Items.Add(
             (path, source || !path.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path), null, source));
         foreach (var path in folders) Folder(path);
-        foreach (var path in files) Add(path, false);
+        // What the list leaves out is counted for each folder.
+        var unlisted = new Dictionary<string, int>();
+        foreach (var path in session.ShowAttachments ? entries : files) Add(path, false);
         foreach (var path in sources) Add(path, true);
-        foreach (var path in attachments) Add(path, false);
+        if (!session.ShowAttachments)
+            foreach (var path in entries.Except(files)) unlisted[ParentPath(path)] = unlisted.GetValueOrDefault(ParentPath(path)) + 1;
         var rows = new List<Row>();
         void List(Branch branch, int depth)
         {
-            // The core sorted each kind: folders, notes, then the other files.
+            // The core sorted each kind: folders, notes with the attachments, then the files of apps.
             foreach (var (path, name, folder, source) in branch.Items.OrderByDescending(item => item.Folder != null))
             {
                 if (folder == null) { rows.Add(new(path, name, "", depth, Source: source, Bookmarked: bookmarks.Contains(path))); continue; }
                 bool hidden = session.Collapsed.Contains(path);
                 rows.Add(new(path, name, "", depth, true, hidden));
-                if (!hidden) List(folder, depth + 1);
+                if (!hidden && folder.Items.Count == 0 && unlisted.TryGetValue(path, out int count))
+                    rows.Add(new(path + Row.UnlistedName, "", "", depth + 1) { Unlisted = true, Place = count == 1 ? Tr("1 attachment") : Tr("{0} attachments", count.ToString("N0")) });
+                else if (!hidden) List(folder, depth + 1);
             }
         }
         List(root, 0);
@@ -285,8 +290,19 @@ public sealed partial class Workspace
             Announce(FileList, opens ? Tr("Expanded folder") : Tr("Collapsed folder"));
         }
         else if (row.Source) Guard(() => OpenSheet(row.Path));
-        else if (row.Attachment) Guard(() => OpenAttachment(row.Path));
+        else if (row.Unlisted) ShowAttachments(true, entries.FirstOrDefault(path => ParentPath(path) == ParentPath(row.Path)));
+        else if (row.Attachment) Guard(() => OpenAttachment("./" + row.Path));
         else Guard(() => Open(row.Path, query: Query.Text.Trim(), hit: row.SearchMatch));
+    }
+    // The menu of the list, the settings and the line in a folder change the same choice.
+    private void ShowAttachments(bool shown, string? select = null)
+    {
+        if (session.ShowAttachments == shown) return;
+        session.ShowAttachments = shown;
+        bool here = select != null && HasFocus(FileList);
+        RefreshTree(select);
+        if (here) FocusTree();
+        if (!IsSmoke) prefs.Persist();
     }
     private void OpenItem(object sender, ItemClickEventArgs e) => SelectRow((Row)e.ClickedItem);
     private void QueryKey(object sender, KeyRoutedEventArgs e)

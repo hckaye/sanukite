@@ -1543,6 +1543,7 @@ public sealed partial class Workspace
     // Formats handed to a Windows decoder for inline display. HEIC, AVIF and WebP need
     // the matching Windows image extension; without it the attachment link remains.
     private static readonly HashSet<string> InlineImages = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "avif", "svg"];
+    internal static bool IsPicture(string path) => InlineImages.Contains(TargetType(path));
     private static string TargetName(string target) => target.Split('|')[0].Split('#')[0].Split('/')[^1];
     private static string TargetType(string target)
     {

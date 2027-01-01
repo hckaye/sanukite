@@ -23,7 +23,18 @@ public sealed partial class Workspace : UserControl
     private Vault vault = null!;
     private VaultSession session = null!;
     private Note? current;
-    private string[] files = [], attachments = [];
+    // The notes, and the same with the attachments among them, in the order that the core gives them.
+    private string[] files = [], entries = [];
+    private void SetEntries(IEnumerable<string> paths)
+    {
+        entries = [.. paths.Distinct()];
+        files = [.. entries.Where(path => path.EndsWith(".md", StringComparison.OrdinalIgnoreCase))];
+    }
+    // An entry that was just made stands at the end until the vault is read again.
+    private void AddEntry(string path)
+    {
+        if (!entries.Contains(path)) SetEntries([.. entries, path]);
+    }
     private sealed record Visit(string Path, Position Pos, string Query, string? Result, double Scroll, string[] PageStarts);
     private readonly Stack<Visit> back = [], forward = [];
     private readonly SemaphoreSlim saveGate = new(1, 1);
@@ -452,9 +463,8 @@ public sealed partial class Workspace : UserControl
         searchToken?.Cancel();
         returningTo = null;
         displayedQuery = "";
-        files = [];
+        SetEntries([]);
         folders = [];
-        attachments = [];
         askedTargets = null;
         bookmarks.Clear();
         // A page and the note references it was given never follow into another Vault.
@@ -854,7 +864,7 @@ public sealed partial class Workspace : UserControl
                     if (isNew)
                     {
                         if (vault.IsOfflineFolder) prefs.Select(vault.Root);
-                        if (!files.Contains(current.Path)) files = [..files, current.Path];
+                        AddEntry(current.Path);
                         UpdateTitle();
                         RefreshTree();
                         if (!IsSmoke) prefs.Persist();
@@ -984,8 +994,7 @@ public sealed partial class Workspace : UserControl
         var directories = await owner.Call<string[]>("folders", new() { ["sort"] = sort });
         var marked = await owner.Call<string[]>("bookmarks");
         if (ticket != scanTicket || owner != vault) return;
-        files = list.Where(p => p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
-        attachments = list.Where(p => !p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).ToArray();
+        SetEntries(list);
         sources = pages;
         folders = directories;
         bookmarks = marked.ToHashSet();

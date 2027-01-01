@@ -441,15 +441,15 @@ public sealed partial class Workspace
     private static string MissingTitle => Tr("Restore deleted notes");
     private Task MissingNotes() => Navigate(async () =>
     {
-        var missing = await vault.Call<string[]>("missingNotes");
+        var missing = await vault.Call<string[]>("missingNotes", new() { ["includeAttachments"] = true });
         if (missing.Length == 0) { Message(Tr("No deleted notes. The notes that you delete can be restored here.")); return; }
         var path = await Pick(MissingTitle, missing, NoteRow);
         if (path == null) return;
-        var preview = await vault.Call<Note>("missingNote", new() { ["path"] = path });
+        var preview = await vault.Call<Missing>("missingNote", new() { ["path"] = path });
         bool erasing = false;
         var erase = new Button { Content = Tr("Erase for good…"), HorizontalAlignment = HorizontalAlignment.Right };
-        var choice = await Ask(MissingTitle, Column(Label(PlainPath(path)), Body(Tr("Local copy"), preview.Text),
-            Label(Tr("Restored notes will sync. The moved file stays in place.")), erase), Tr("Restore to original location"), Tr("Save as new note"),
+        var choice = await Ask(MissingTitle, Column(Label(PlainPath(path)), preview.Text is { } text ? Body(Tr("Local copy"), text) : Label(SizeText(preview.Size)),
+            Label(Tr("Restored notes will sync. The moved file stays in place.")), erase), Tr("Restore to original location"), preview.Text == null ? "" : Tr("Save as new note"),
             init: dialog => erase.Click += (_, _) => { erasing = true; dialog.Hide(); });
         if (erasing)
         {
@@ -461,11 +461,12 @@ public sealed partial class Workspace
         }
         if (choice == ContentDialogResult.Primary)
         {
-            LoadNote(await vault.Call<Note>("restoreMissing", new() { ["path"] = path, ["version"] = preview.Version }));
+            var restored = await vault.Call<Missing>("restoreMissing", new() { ["path"] = path, ["version"] = preview.Version });
+            if (restored.Text != null) LoadNote(new(restored.Path, restored.Text, restored.Version));
             ScheduleSync();
             Guard(Refresh);
         }
-        else if (choice == ContentDialogResult.Secondary) await CopyRevision(preview.Text);
+        else if (choice == ContentDialogResult.Secondary && preview.Text != null) await CopyRevision(preview.Text);
     });
 
     // The core hands over 100 versions at a time, the latest first.

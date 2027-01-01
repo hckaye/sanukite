@@ -1,3 +1,5 @@
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Windows.System;
 
@@ -176,6 +178,72 @@ public sealed partial class Workspace
         check(Snapshot() == text && !dirty, "The note keeps every letter");
         SelectMode(mode);
         await CloseTab(current!.Path);
+    }
+
+    // Attachments among the notes of the list.
+    private async Task CheckListed(Action<bool, string> check)
+    {
+        static void Press(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
+        static Button Named(ContentDialog dialog, string words) => Inside(dialog).OfType<Button>().Single(button => button.Content as string == words);
+        void Put(string path, string words)
+        {
+            string place = Path.Combine(vault.Root, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(place)!);
+            File.WriteAllText(place, words);
+        }
+        string Shown(string folder) => string.Join(" ", visibleRows.Where(row => ParentPath(row.Path) == folder).Select(row => row.Title + row.Place));
+        Row Entry(string path) => visibleRows.Single(row => row.Path == path);
+        Put("絵だけ/a.mp3", "音");
+        Put("絵だけ/b.png", "絵");
+        Put("混ぜる/1.png", "一");
+        Put("混ぜる/3.pdf", "三");
+        await vault.Save(new("混ぜる/2.md", "二", ""));
+        await vault.Save(new("絵を見る.md", "![[絵だけ/b.png]]", ""));
+        await Refresh();
+        ExpandAll();
+        var line = visibleRows.Single(row => row.Unlisted && ParentPath(row.Path) == "絵だけ");
+        check(Shown("絵だけ") == "添付ファイル 2件" && Shown("混ぜる") == "2" && !line.Editable && line.ToString().EndsWith("添付ファイルを表示") &&
+            FileMenu(line).Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "新規ノート"), "A folder with attachments only tells how many it has");
+        SelectRow(line);
+        check(session.ShowAttachments && Shown("絵だけ") == "a.mp3 b.png" && Shown("混ぜる") == "1.png 2 3.pdf" && !visibleRows.Any(row => row.Unlisted) &&
+            Entry("絵だけ/a.mp3").Glyph != Entry("絵だけ/b.png").Glyph, "A press on it shows the attachments among the notes");
+        check(FileMenu(null).Items.OfType<ToggleMenuFlyoutItem>().Single().IsChecked, "The menu of the list has the same choice");
+        var words = FileMenu(Entry("絵だけ/b.png")).Items.OfType<MenuFlyoutItem>().Select(item => item.Text).ToArray();
+        check(new[] { "開く", "リンクをコピー", "名前を変更…", "移動…", "エクスプローラーで表示", "削除…" }.All(words.Contains) && !words.Contains("複製") &&
+            !words.Contains("ブックマークに追加") && LinkFor(Entry("絵だけ/b.png")) == "![[絵だけ/b.png]]", "The menu of an attachment");
+
+        var renaming = FromTree(() => RenameEntry(Entry("絵だけ/b.png")));
+        var dialog = await Opened("名前を変更");
+        var input = Inside(dialog).OfType<TextBox>().Single();
+        check(input.Text == "b.png", "The name of an attachment has its ending");
+        input.Text = "岸";
+        await Until(() => Task.FromResult(Named(dialog, "保存").IsEnabled), "A new name");
+        Press(Named(dialog, "保存"));
+        (await Opened("変更を確認")).Hide();
+        await renaming;
+        check(File.Exists(Path.Combine(vault.Root, "絵だけ", "岸.png")) && Notice.Message == "名前を「岸.png」に変えました。", "The ending stays when nobody types it");
+        Press((Button)Notice.ActionButton);
+        await Until(() => Task.FromResult(!navigating && File.Exists(Path.Combine(vault.Root, "絵だけ", "b.png"))), "Undo gives an attachment its name back");
+        await Navigate(() => MoveInto(Entry("絵だけ/a.mp3"), "混ぜる"));
+        check(File.Exists(Path.Combine(vault.Root, "混ぜる", "a.mp3")) && Notice.Message == "「混ぜる」に移動しました。" && Shown("混ぜる").Contains("a.mp3"), "An attachment moves into a folder");
+
+        var deleting = FromTree(() => DeleteEntry(Entry("絵だけ/b.png")));
+        dialog = await Opened("添付ファイルを削除しますか？");
+        check(Inside(dialog).OfType<TextBlock>().Any(part => part.Text.StartsWith("「b.png」を削除しますか？\n1件のノートがリンクしています。")), "The question before an attachment goes says what shows it");
+        Press(Named(dialog, "削除"));
+        await deleting;
+        var gone = await vault.Call<Missing>("missingNote", new() { ["path"] = "絵だけ/b.png" });
+        check(!File.Exists(Path.Combine(vault.Root, "絵だけ", "b.png")) && gone is { Text: null, Size: > 0 } && Notice.Message == "「b.png」を削除しました。", "A deleted attachment can be restored");
+        Press((Button)Notice.ActionButton);
+        await Until(() => Task.FromResult(!navigating && File.Exists(Path.Combine(vault.Root, "絵だけ", "b.png")) && visibleRows.Any(row => row.Path == "絵だけ/b.png")), "Undo restores an attachment");
+
+        using (var large = File.Create(Path.Combine(vault.Root, "絵だけ", "大.png"))) large.SetLength(LargestAttachment + 1);
+        check(await FileVersion("絵だけ/大.png") == null && Notice.Message.StartsWith("50 MiB を超えるファイルは"), "A file that is too large to keep is left to File Explorer");
+        File.Delete(Path.Combine(vault.Root, "絵だけ", "大.png"));
+        Notice.IsOpen = false;
+        ShowAttachments(false);
+        check(!visibleRows.Any(row => row.Attachment), "The list leaves the attachments out again");
+        await Refresh();
     }
 
     // Notes that other programs take away, and the tabs of notes and of pages beside each other.

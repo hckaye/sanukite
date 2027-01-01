@@ -73,7 +73,7 @@ public sealed partial class Workspace
     // A note that was just made stands in the list before the vault is read again.
     private void ListNote(string path)
     {
-        if (!files.Contains(path)) files = [.. files, path];
+        AddEntry(path);
         if (panelsReady) RefreshTree(path, reveal: true);
         Guard(Refresh);
     }
@@ -127,13 +127,13 @@ public sealed partial class Workspace
             if (dragged != null) return;
             EndDrag();
             if (!CanDragEntry || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
-                RowAt(e.OriginalSource) is not { Source: false } row) return;
+                RowAt(e.OriginalSource) is not { Editable: true } row) return;
             var point = e.GetCurrentPoint(FileList);
             if (point.Properties.IsLeftButtonPressed) treePress = new(row, e.Pointer.PointerId, point.Position);
         }), true);
         FileList.DragItemsStarting += (_, e) =>
         {
-            if (!CanDragEntry || e.Items.FirstOrDefault() is not Row { Source: false } row)
+            if (!CanDragEntry || e.Items.FirstOrDefault() is not Row { Editable: true } row)
             {
                 e.Cancel = true;
                 EndDrag();
@@ -329,6 +329,8 @@ public sealed partial class Workspace
     private static string LinkFor(Row row) => row.Attachment ? "![[" + row.Path + "]]" : "[[./" + row.Path[..^3] + "]]";
     private MenuFlyout FileMenu(Row? row)
     {
+        // The line for the attachments of a folder has the menu of that folder.
+        if (row is { Unlisted: true }) row = visibleRows.FirstOrDefault(folder => folder.Path == ParentPath(row.Path));
         var menu = new MenuFlyout();
         void Command(string name, string glyph, Func<Task> action, string key = "") =>
             MenuAction(menu, name, glyph, () => Guard(action), key);
@@ -348,6 +350,9 @@ public sealed partial class Workspace
                 Command(Tr("Graph"), "\uE8AB", () => ShowGraph(false), "Ctrl+G");
                 menu.Items.Add(new MenuFlyoutSeparator());
                 AddSorting(menu);
+                var attached = new ToggleMenuFlyoutItem { Text = Tr("Show attachments"), IsChecked = session.ShowAttachments };
+                attached.Click += (_, _) => ShowAttachments(!session.ShowAttachments);
+                menu.Items.Add(attached);
                 MenuAction(menu, Tr("Collapse all"), "\uE70E", CollapseAll);
                 MenuAction(menu, Tr("Expand all"), "\uE70D", ExpandAll);
                 Command(Tr("Refresh"), "\uE72C", Refresh);
@@ -454,8 +459,11 @@ public sealed partial class Workspace
     {
         var owner = vault;
         var parent = ParentPath(path);
+        // A note is called without its ending. An attachment shows it and keeps it, whatever is typed.
+        bool note = !folder && path.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
+        string ending = folder ? "" : note ? ".md" : Path.GetExtension(path);
         var input = new TextBox { Header = folder ? Tr("Folder name") : Tr("File name"),
-            Text = folder ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path), IsSpellCheckEnabled = false };
+            Text = note ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path), IsSpellCheckEnabled = false };
         var problem = Label("");
         problem.Foreground = Themed("WarningBrush");
         problem.Visibility = Visibility.Collapsed;
@@ -463,7 +471,7 @@ public sealed partial class Workspace
         string Place()
         {
             string name = input.Text.Trim();
-            return JoinPath(parent, folder || name.Length == 0 || name.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? name : name + ".md");
+            return JoinPath(parent, name.Length == 0 || name.EndsWith(ending, StringComparison.OrdinalIgnoreCase) ? name : name + ending);
         }
         int asked = 0;
         // Whether the name can be used. A late answer about an earlier name changes nothing.
@@ -489,7 +497,7 @@ public sealed partial class Workspace
         var result = await Ask(title, box, action, init: dialog =>
         {
             dialog.DefaultButton = ContentDialogButton.Primary;
-            dialog.Opened += (_, _) => { input.Focus(FocusState.Keyboard); input.SelectAll(); };
+            dialog.Opened += (_, _) => { input.Focus(FocusState.Keyboard); input.Select(0, input.Text.Length - (note ? 0 : ending.Length)); };
             dialog.IsPrimaryButtonEnabled = input.Text.Trim().Length > 0;
             input.TextChanged += (_, _) => Guard(() => Fits(dialog));
             dialog.PrimaryButtonClick += async (_, args) =>
@@ -518,11 +526,13 @@ public sealed partial class Workspace
     private Task RenameEntry(Row row) => Navigate(async () =>
     {
         row = Settled(row);
-        var note = row.IsFolder ? null : await EntryNote(row.Path);
-        var links = note is { Version.Length: > 0 } ? await vault.Call<string[]>("backlinks", new() { ["path"] = row.Path }) : null;
+        if (row.Attachment && await FileVersion(row.Path) == null) return;
+        var note = row.IsFolder || row.Attachment ? null : await EntryNote(row.Path);
+        var links = row.Attachment || note is { Version.Length: > 0 } ? await vault.Call<string[]>("backlinks", new() { ["path"] = row.Path }) : null;
         var to = await AskName(Tr("Rename"), row.Path, row.IsFolder, Tr("Save"), row.Path, links);
         if (to == null || to == row.Path) return;
         if (note != null) await RenameNote(note, to);
+        else if (row.Attachment) await MoveAttachment(row.Path, to);
         else await MoveFolder(row.Path, to);
     });
     private Task ChooseDestination(Row row) => Navigate(async () =>
@@ -538,6 +548,7 @@ public sealed partial class Workspace
         if (!CanMoveInto(row, parent)) return;
         string to = JoinPath(parent, Path.GetFileName(row.Path));
         if (row.IsFolder) await MoveFolder(row.Path, to);
+        else if (row.Attachment) await MoveAttachment(row.Path, to);
         else await RenameNote(await EntryNote(row.Path), to);
     }
 
@@ -554,6 +565,24 @@ public sealed partial class Workspace
         }
         await FinishMove(path, to, links, () => MoveFolder(to, path));
     }
+    // What the core asks for before an attachment gets another name or goes. Without a version no copy
+    // of the file could be kept, so it is left to File Explorer.
+    private async Task<string?> FileVersion(string path)
+    {
+        var found = await vault.Call<AttachmentFile>("attachmentFile", new() { ["path"] = "./" + path, ["version"] = true });
+        if (found.Version == null)
+            Message(Tr("Files over 50 MiB cannot be renamed, moved or deleted here."), InfoBarSeverity.Warning,
+                Tr("Show in File Explorer"), () => ShowInExplorer(new Row(path, "")));
+        return found.Version;
+    }
+    private async Task MoveAttachment(string path, string to)
+    {
+        if (await FileVersion(path) is not { } version) return;
+        var result = await vault.Call<RenameResult>("rename",
+            new() { ["path"] = path, ["to"] = to, ["version"] = version, ["suggestLinks"] = true });
+        RemapPaths(path, to);
+        await FinishMove(path, to, new(result.Proposals, result.Skipped), () => MoveAttachment(to, path));
+    }
     private async Task RenameNote(Note source, string to)
     {
         LinkChanges? links = null;
@@ -568,7 +597,7 @@ public sealed partial class Workspace
             links = new(result.Proposals, result.Skipped);
         }
         RemapPaths(source.Path, to);
-        if (!files.Contains(to)) files = [.. files, to];
+        AddEntry(to);
         if (current?.Path == source.Path)
         {
             current = saved;
@@ -628,9 +657,8 @@ public sealed partial class Workspace
                 values[Map(path)] = value;
             }
         }
-        files = files.Select(Map).Distinct().ToArray();
+        SetEntries(entries.Select(Map));
         folders = folders.Select(Map).Distinct().ToArray();
-        attachments = attachments.Select(Map).Distinct().ToArray();
         sources = sources.Select(Map).Distinct().ToArray();
         bookmarks = bookmarks.Select(Map).ToHashSet();
         MapKeys(session.Positions);
@@ -653,6 +681,16 @@ public sealed partial class Workspace
         }
     }
 
+    // What goes, where else it goes, what links to it and how it comes back.
+    private async Task<string> DeletionQuestion(string path)
+    {
+        string name = NoteTitle(path);
+        string question = session.Peer == null ? Tr("Delete “{0}”?", name)
+            : Tr("Delete “{0}”? This also deletes it on synced devices.", name);
+        int linking = (await vault.Call<string[]>("backlinks", new() { ["path"] = path })).Length;
+        if (linking > 0) question += "\n" + (linking == 1 ? Tr("1 note links to it.") : Tr("{0} notes link to it.", linking.ToString("N0")));
+        return question + "\n\n" + Tr("“Restore deleted notes” brings it back.");
+    }
     private Task DeleteEntry(Row row) => Navigate(async () =>
     {
         row = Settled(row);
@@ -669,20 +707,29 @@ public sealed partial class Workspace
                 Guard(Refresh);
             };
         }
+        else if (row.Attachment)
+        {
+            if (await FileVersion(row.Path) is not { } version) return;
+            if (!await Confirm(Tr("Delete attachment?"), Label(await DeletionQuestion(row.Path)), Tr("Delete"))) return;
+            await vault.Run("delete", new() { ["path"] = row.Path, ["version"] = version });
+            SetEntries(entries.Where(path => path != row.Path));
+            back = async () =>
+            {
+                await vault.Call<Missing>("restoreMissing", new() { ["path"] = row.Path, ["version"] = version });
+                RevealFolder(ParentPath(row.Path), refresh: false);
+                ListNote(row.Path);
+                ScheduleSync();
+            };
+            ScheduleSync();
+        }
         else
         {
             var note = await EntryNote(row.Path);
             if (note.Version.Length == 0) return;
-            string name = NoteTitle(row.Path);
-            string question = session.Peer == null ? Tr("Delete “{0}”?", name)
-                : Tr("Delete “{0}”? This also deletes it on synced devices.", name);
-            int linking = (await vault.Call<string[]>("backlinks", new() { ["path"] = row.Path })).Length;
-            if (linking > 0) question += "\n" + (linking == 1 ? Tr("1 note links to it.") : Tr("{0} notes link to it.", linking.ToString("N0")));
-            question += "\n\n" + Tr("“Restore deleted notes” brings it back.");
-            if (!await Confirm(Tr("Delete note"), Label(question), Tr("Delete"))) return;
+            if (!await Confirm(Tr("Delete note"), Label(await DeletionQuestion(row.Path)), Tr("Delete"))) return;
             await vault.Run("delete", new() { ["path"] = row.Path, ["version"] = note.Version });
             var beside = current?.Path == row.Path ? await Neighbour(row.Path) : null;
-            files = [.. files.Where(path => path != row.Path)];
+            SetEntries(entries.Where(path => path != row.Path));
             session.Tabs.Remove(row.Path);
             bool pinned = session.Pinned.Remove(row.Path);
             session.Positions.Remove(row.Path, out var place);

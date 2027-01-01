@@ -568,6 +568,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         }
     }
     d.asking?.let { (entry, action) -> FileDialog(d, entry, action) { d.asking = null } }
+    FolderProgress(d)
     d.missingLink?.let { path ->
         AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
             title = { Text(tr("Create “{0}”?", noteName(path))) },

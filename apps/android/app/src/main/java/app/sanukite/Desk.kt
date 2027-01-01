@@ -864,6 +864,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             } catch (error: Unsaved) { tellUnsaved(error, again = true) }
             finally {
                 busy = false
+                resumeScan()
                 left?.let {
                     // Whatever did not leave the note after all has not saved it either.
                     if (display == generation) { dirty = true; tellUnsaved(it, again = true) }
@@ -1849,17 +1850,38 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         else -> read(path)
     }
     /** A change in an opened folder. What was saved before it is there already. */
-    private suspend fun <T> inFolder(work: suspend (Bridge) -> T): T = folderLock.withLock {
-        try { io(work) }
-        catch (_: SecurityException) {
-            connection = "Reconnect folder"
-            error(tr("Select the same folder again."))
+    private suspend fun <T> inFolder(work: suspend (Bridge) -> T): T {
+        pauseScan()
+        return folderLock.withLock {
+            try { io(work) }
+            catch (_: SecurityException) {
+                connection = "Reconnect folder"
+                error(tr("Select the same folder again."))
+            }
         }
     }
+    /** How many files of a folder are compared before it moves, and how many there are. Nothing was changed until then. */
+    var settling by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+    @Volatile private var stopsSettling = false
+    fun stopSettling() { stopsSettling = true }
     /** A file has to be the same on this device and in the opened folder before it gets another name or goes. */
     private suspend fun settleOutside(path: String, folder: Boolean, leaving: Boolean = false) {
         if (!external) return
-        inFolder { folders.settle(it, path, folder, leaving) }
+        if (folder) {
+            stopsSettling = false
+            try {
+                inFolder { db ->
+                    folders.settleAll(db, path) { done, all ->
+                        if (stopsSettling) throw CancellationException()
+                        settling = done to all
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                if (stopsSettling) inform(tr("Comparison stopped"))
+                throw cancel
+            } finally { settling = null }
+        } else inFolder { folders.settle(it, path, leaving) }
         // The open note can be another one now.
         reloadCurrent(resolving = true)
     }
@@ -2287,6 +2309,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun leaveFolder() {
         looking?.cancelAndJoin()
         scanning?.cancelAndJoin()
+        comparesAgain = false
+        looksAgain = false
         val done = withTimeoutOrNull(30_000) { folderLock.withLock { true } }
         check(done == true) { tr("Wait for the folder to finish saving.") }
     }
@@ -2363,6 +2387,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (open == vaultName) closePanel() else switch(Bridge(app, open))
             return@transition
         }
+        pauseScan()
         val next = folderLock.withLock {
             io { folders.copyIn(checkNotNull(uri), live) }
         }
@@ -2378,8 +2403,27 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         connection = "On this device"
     }
     fun stopScan() { scanning?.cancel() }
+    /** Set while a comparison of the whole folder gives way to a change that the person makes. It can take minutes, and
+     *  nobody could write until then. */
+    private var comparesAgain = false
+    private var looksAgain = false
+    private suspend fun pauseScan() {
+        if (looking?.isActive == true) looksAgain = true
+        looking?.cancelAndJoin()
+        if (!scanningFolder) return
+        comparesAgain = true
+        scanning?.cancelAndJoin()
+    }
+    private fun resumeScan() {
+        val (compares, looks) = comparesAgain to looksAgain
+        comparesAgain = false
+        looksAgain = false
+        // A comparison finds all that a look does.
+        if (compares) scanFolder(again = true) else if (looks) lookAtFolder()
+    }
     private suspend fun editing(path: String) = withContext(Dispatchers.Main.immediate) { path == note.path && dirty }
-    fun scanFolder(uri: Uri? = null) {
+    /** Compares every file of the opened folder. [again] after something else came between, whose problem is still to be read. */
+    fun scanFolder(uri: Uri? = null, again: Boolean = false) {
         if (!external || scanningFolder) return
         val selected = vault
         scanningFolder = true
@@ -2387,7 +2431,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             try {
                 folderLock.withLock {
                     if (selected !== vault || !external) return@withLock
-                    problem = ""
+                    if (!again) problem = ""
                     connection = "Comparing files"
                     folderIssues = withContext(Dispatchers.IO) {
                         if (uri != null) folders.reconnect(selected.name, uri)
@@ -2403,7 +2447,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 if (selected === vault) {
                     scanningFolder = false
                     refreshLibrary(index = false)
-                    if (external && !dirty && note.version.isNotEmpty() &&
+                    if (external && !comparesAgain && !dirty && note.version.isNotEmpty() &&
                         folderIssues.none { it.path == note.path }) refreshCurrent(note.path)
                 }
             }
@@ -2458,7 +2502,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     private fun refreshCurrent(path: String) = task {
         val rev = revision
-        val latest = read(path)
+        val latest = try { read(path) }
+            // It has another name by now, or gets one just then.
+            catch (error: Exception) { if (path != note.path || busy) return@task else throw error }
         if (!dirty && revision == rev && path == note.path && latest.version != note.version)
             show(latest, current, keepPanel = true)
     }
@@ -2562,6 +2608,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         exporting = true
         try {
             syncing?.join()
+            pauseScan()
             val name = folderLock.withLock { io { folders.export(uri, it) } }
             problem = ""
             inform(tr("Exported to {0}", name))

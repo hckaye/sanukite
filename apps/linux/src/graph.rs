@@ -393,7 +393,7 @@ impl GraphWindow {
                 let fits = |index: i32| {
                     let graph = view.graph.borrow();
                     let node = graph.nodes.get(index as usize);
-                    node.is_some_and(|node| open::has_all(&open::key(&node.path), &words))
+                    node.is_some_and(|node| open::has_all(&open::key(&node.path), &words)) as u8
                 };
                 open::choose_best(&view.list, fits);
             }

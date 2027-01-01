@@ -173,14 +173,15 @@ fn shown(menu: &gtk::ListBox) -> Vec<gtk::ListBoxRow> {
 
 /// The first row that is shown is the one that Enter takes.
 pub(crate) fn choose_first(menu: &gtk::ListBox) {
-    choose_best(menu, |_| false);
+    choose_best(menu, |_| 0);
 }
 /// The same, but a row that fits better goes before those above it.
-pub(crate) fn choose_best(menu: &gtk::ListBox, fits: impl Fn(i32) -> bool) {
+pub(crate) fn choose_best(menu: &gtk::ListBox, fit: impl Fn(i32) -> u8) {
     menu.unselect_all();
     let rows = shown(menu);
-    let best = rows.iter().find(|row| fits(row.index()));
-    if let Some(row) = best.or(rows.first()) {
+    // The first of those that fit equally well.
+    let best = rows.iter().rev().max_by_key(|row| fit(row.index()));
+    if let Some(row) = best {
         choose(menu, row);
         if menu.is_mapped() {
             tell(row, false);

@@ -168,6 +168,18 @@ fn takes_turns(name: &str) -> bool {
     )
 }
 
+/// How well a row of a picker fits what was typed: its whole name, the start of it or a part.
+fn fit(shown: &str, whole: &str) -> u8 {
+    let name = shown.split("    ").next().unwrap_or_default().trim();
+    match name.find(whole) {
+        _ if whole.is_empty() => 0,
+        Some(0) if name.len() == whole.len() => 3,
+        Some(0) => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
 impl Ui {
     pub fn install_commands(&self) {
         self.wire_text_size();
@@ -711,9 +723,7 @@ impl Ui {
             if let Some(list) = search.upgrade() {
                 list.invalidate_filter();
                 let whole = open::key(query.text().trim());
-                open::choose_best(&list, |index| {
-                    !whole.is_empty() && known[index as usize].0.contains(&whole)
-                });
+                open::choose_best(&list, |index| fit(&known[index as usize].0, &whole));
             }
         });
         open::steer(&query, &menu);
@@ -1417,4 +1427,16 @@ pub(crate) fn viewer(name: &str, text: &str, edit: bool) -> gtk::ScrolledWindow 
     let out = scroll(&v);
     out.set_height_request(164);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn the_whole_name_of_a_command_fits_best() {
+        let rows = ["ai 設定", "設定    ctrl+,", "設定を検索", "同期"];
+        assert_eq!(rows.map(|row| fit(row, "設定")), [1, 3, 2, 0]);
+        assert_eq!(fit("設定", ""), 0);
+    }
 }

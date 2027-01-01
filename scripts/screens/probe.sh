@@ -15,12 +15,22 @@ app="$(build -showBuildSettings 2>/dev/null | awk -F' = ' '$1 ~ /^ *BUILT_PRODUC
 xcrun simctl install "$device" "$app"
 data="$(xcrun simctl get_app_container "$device" app.sanukite data)"
 sh "$here/vault.sh" "$data/Library/Application Support/Sanukite/Vaults/研究ノート"
+reports="$HOME/Library/Logs/DiagnosticReports"
+# When the app does not answer 30 seconds after the tap, it is ended with a report of what it was doing.
 watch() {
-    local n=0 busy=0 p
-    while sleep 3; do
-        p="$(pgrep -f 'Sanukite\.app/Sanukite' | head -n 1)" || { busy=0; continue; }
-        if ps -o %cpu= -p "$p" | awk '{ exit !($1 > 80) }'; then busy=$((busy + 1)); else busy=0; fi
-        if ((busy == 3)); then n=$((n + 1)); echo "busy $n at $(date)" >> "$out/busy.log"; sample "$p" 2 -file "$out/busy-$n.txt" > /dev/null 2>&1; busy=0; fi
+    while sleep 2; do
+        for t in "$out"/tapped-*; do
+            [ -e "$t" ] || continue
+            n="${t##*/tapped-}"
+            [ -e "$out/answers-$n" ] || [ -e "$out/killed-$n" ] && continue
+            age=$(( $(date +%s) - $(stat -f %m "$t") ))
+            if [ "$age" -gt 30 ]; then
+                touch "$out/killed-$n"
+                p="$(pgrep -f 'Sanukite\.app/Sanukite' | head -n 1)" || continue
+                echo "hung $n: $(ps -o %cpu=,time=,state= -p "$p")" >> "$out/busy.log"
+                kill -ABRT "$p"
+            fi
+        done
     done
 }
 watch & watcher=$!
@@ -28,4 +38,18 @@ TEST_RUNNER_SANUKITE_SCREENS="$out" TEST_RUNNER_SANUKITE_LOOK=ja-light build -on
 kill "$watcher"
 grep -E '^(Probe|No button|Test Case)|error:|EXECUTE|hang|Hang' "$out/probe.log"
 cat "$out/busy.log"
-for f in $(ls "$out"/busy-*.txt | head -n 8); do echo "=== $f"; awk '/^Call graph/ {on=1} on' "$f" | cut -c1-210 | head -n 330; done
+sleep 15
+ls -t "$reports" | head
+python3 - "$reports" <<'P'
+import glob, json, os, sys
+for path in sorted(glob.glob(sys.argv[1] + "/Sanukite-*.ips"), key=os.path.getmtime)[-3:]:
+    body = open(path).read().split("\n", 1)[1]
+    r = json.loads(body)
+    images = r["usedImages"]
+    print("===", os.path.basename(path), r.get("termination"))
+    for n, t in enumerate(r["threads"]):
+        if n and n > 8: break
+        print("--- thread", n, t.get("name") or t.get("queue"))
+        for f in t["frames"][: 140 if n == 0 else 12]:
+            print("  ", images[f["imageIndex"]].get("name"), f.get("symbol"), f.get("sourceFile") or "", f.get("sourceLine") or "")
+P

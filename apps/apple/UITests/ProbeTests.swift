@@ -6,6 +6,10 @@ final class ProbeTests: XCTestCase {
         try XCTSkipIf((ProcessInfo.processInfo.environment["SANUKITE_SCREENS"] ?? "").isEmpty)
         continueAfterFailure = false
     }
+    private func mark(_ what: String) {
+        let folder = ProcessInfo.processInfo.environment["SANUKITE_SCREENS"] ?? ""
+        try? Data().write(to: URL(fileURLWithPath: folder + "/" + what + "-" + String(name.filter { $0.isLetter })))
+    }
     private func say(_ words: String) { print("Probe \(words) at \(Date())") }
     private func button(_ label: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch }
     private func tap(_ label: String) {
@@ -43,12 +47,22 @@ final class ProbeTests: XCTestCase {
     }
     private func newNote(_ name: String) {
         say("\(name): new note")
+        mark("tapped")
         tap("新規ノート")
         say("\(name): tapped")
         let done = app.textViews.firstMatch.waitForExistence(timeout: 10)
         say("\(name): \(done)")
         app.textViews.firstMatch.tap()
+        mark("answers")
         say("\(name): answers")
+    }
+    func testAATour() {
+        open(); command("reading view")
+        for words in ["find in note", "outline and links", "graph", "tags", "drafts and history", "suggested changes", "switch vault", "properties",
+                      "bookmarks", "sync and conflicts"] { command(words); close() }
+        tap("コマンドを開く"); close()
+        tap("設定"); app.swipeUp(); close()
+        newNote("tour")
     }
     func testAFromLive() { open(); newNote("live") }
     func testBFromReading() { open(); command("reading view"); newNote("reading") }

@@ -154,7 +154,11 @@ extension EditorLink {
     enum SyncPhase { case checking, unavailable, unlinked, missingKey, review, active }
     let cloud = Official()
     let assistant = AssistantPanel()
-    @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false)
+    /// The desks of all windows. They tell each other what they do in the same vault.
+    static let windows = NSHashTable<Desk>.weakObjects()
+    @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false) {
+        didSet { if core.owner != ObjectIdentifier(self) { core.owner = ObjectIdentifier(self) } }
+    }
     @Published var localVaults: [String] = []
     @Published var knownFolders: [KnownFolder] = []
     @Published var note = Note(path: "", text: "", version: "")
@@ -411,6 +415,8 @@ extension EditorLink {
          restore: @escaping @Sendable (Data, Bool) throws -> Core = { try Core.restore($0, osSync: $1) }) {
         self.defaults = defaults
         self.restore = restore
+        core.owner = ObjectIdentifier(self)
+        Self.windows.add(self)
     }
     private var position: Position {
         if let now = editor?.spot { spot = now }
@@ -1278,7 +1284,8 @@ extension EditorLink {
             refresh()
             if linked { sync() }
         } catch {
-            guard !Task.isCancelled, current.root == core.root else { throw CancellationError() }
+            // Another window can have given the note a new path meanwhile.
+            guard !Task.isCancelled, current.root == core.root, path == note.path else { throw CancellationError() }
             status = "Cannot Save"
             saveFailed = true
             saveTroubles = [error.localizedDescription, tr("Could not save: {0}", error.localizedDescription)]
@@ -1814,10 +1821,6 @@ extension EditorLink {
         if entry.kind == .folder {
             let moved = try await core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])
             relocate(entry.path, to: name)
-            if note.path.hasPrefix(entry.path + "/") {
-                let path = name + String(note.path.dropFirst(entry.path.count))
-                show(Note(path: path, text: note.text, version: note.version), at: position)
-            }
             reviewLinks(moved.proposals, skipped: moved.skipped)
             return moved.proposals
         }
@@ -1830,9 +1833,6 @@ extension EditorLink {
         let moved = try await core.get(Renamed.self, "rename",
             ["path": old.path, "version": old.version, "to": name, "suggestLinks": true])
         relocate(old.path, to: moved.path)
-        if old.path == note.path {
-            show(Note(path: moved.path, text: moved.text, version: moved.version), at: position)
-        }
         reviewLinks(moved.proposals, skipped: moved.skipped)
         return moved.proposals
     }
@@ -1928,7 +1928,8 @@ extension EditorLink {
         ahead.removeAll { $0.position.path == path }
         show(next ?? untitled(), at: next.flatMap { tabPositions[$0.path] }, keepPanel: keepPanel, byHand: byHand)
     }
-    private func relocate(_ old: String, to next: String) {
+    /// Something in the vault has another path. The open note, its tab and the ways back follow it.
+    func relocate(_ old: String, to next: String) {
         func move(_ path: String) -> String {
             if path == old { return next }
             return path.hasPrefix(old + "/") ? next + String(path.dropFirst(old.count)) : path
@@ -1947,6 +1948,14 @@ extension EditorLink {
         }
         tabPositions = positions
         saveTabs()
+        historyOf = move(historyOf)
+        let place = move(note.path)
+        guard place != note.path else { return }
+        // The same text goes on, with its caret and the way back of its changes.
+        note = Note(path: place, text: note.text, version: note.version)
+        remember()
+        reveal(place)
+        refresh()
     }
     #if os(iOS)
     /// A blank note that is ready to type in, whatever the last note was shown in.

@@ -507,6 +507,8 @@ struct Core {
     let state: URL
     let external: Bool
     let selectedFolder: Bool
+    /// The window that this works for. The others with the same vault hear what it changes.
+    var owner: ObjectIdentifier?
     static var scratch: Core { Core(root: local.appendingPathComponent(".一時メモ"), external: false) }
     var isScratch: Bool { !selectedFolder && root.lastPathComponent == ".一時メモ" }
     var name: String { isScratch ? tr("Scratchpad") : root.lastPathComponent }
@@ -555,6 +557,11 @@ struct Core {
         }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
+        let result = try perform(operation, fields)
+        if let news = VaultNews(operation, fields, result, in: self) { Task { @MainActor in Desk.hear(news) } }
+        return result
+    }
+    private func perform(_ operation: String, _ fields: [String: Any]) throws -> Any {
         let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
                          "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }

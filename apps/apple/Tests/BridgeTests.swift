@@ -1047,6 +1047,63 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTwoWindowsOfAVaultSeeWhatTheOtherOneDoes() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        let one = Desk(defaults: defaults), other = Desk(defaults: defaults), apart = Desk(defaults: defaults)
+        for desk in [one, other] { desk.core = Core(root: root, external: false) }
+        apart.core = Core(root: root.appendingPathComponent("別"), external: false)
+        try await one.core.run("save", ["path": "海.md", "text": "海の記録\n本文\n", "version": ""])
+        try await one.core.run("save", ["path": "山.md", "text": "山の記録\n", "version": ""])
+        for desk in [one, other] {
+            desk.ready = true
+            desk.go("海.md")
+            try await waitForDesk(desk)
+        }
+        apart.ready = true
+        other.selection = NSRange(location: 5, length: 2)
+        let page = other.document
+        one.changed()
+        one.snapshot("見出し\n海の記録\n本文\n", marked: false)
+        try await one.flush()
+        try await settle { other.note.text.hasPrefix("見出し") }
+        XCTAssertEqual((other.source as NSString).substring(with: other.selection), "本文")
+        XCTAssertEqual(other.note.version, one.note.version)
+        XCTAssertTrue(apart.note.text.isEmpty)
+
+        // The list and the open note follow a new name, and the page stays.
+        let shown = other.document
+        XCTAssertNotEqual(shown, page)
+        one.apply(.rename(VaultEntry(path: "海.md", kind: .note)), to: "瀬戸内.md")
+        try await waitForDesk(one)
+        try await settle { other.note.path == "瀬戸内.md" && other.tree.contains("瀬戸内.md") }
+        XCTAssertEqual(other.document, shown)
+        XCTAssertEqual(other.tabs, ["瀬戸内.md"])
+        one.apply(.newFolder(""), to: "旅")
+        try await waitForDesk(one)
+        try await settle { other.tree.folders == ["旅"] }
+        other.changed()
+        other.snapshot("見出し\n海の記録\n本文\n追記\n", marked: false)
+        try await other.flush()
+        try await settle { one.note.text.hasSuffix("追記\n") }
+
+        try await confirmDeletion(one)
+        try await settle { other.note.path != "瀬戸内.md" }
+        XCTAssertEqual(other.news?.text, tr("“{0}” was deleted.", "瀬戸内"))
+        XCTAssertEqual(one.problem + other.problem, "")
+    }
+
+    @MainActor
     func testAMessageAboutASaveGoesOnceTheNoteIsSaved() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

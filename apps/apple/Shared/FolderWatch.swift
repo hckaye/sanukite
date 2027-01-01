@@ -99,7 +99,50 @@ final class FolderWatch: NSObject, NSFilePresenter {
 }
 #endif
 
+/// What one window did to the files of a vault, for the others that show it. The system tells nobody about it where
+/// this app alone has the folder, and leaves it out of what it tells on a Mac.
+struct VaultNews: Sendable {
+    let root: String
+    let owner: ObjectIdentifier?
+    /// Nil for more than a few.
+    var files: [String]?
+    /// A note, a file or a folder that has another path now.
+    var moved: (from: String, to: String)?
+
+    /// Nil for what changes nothing that a window shows.
+    init?(_ operation: String, _ fields: [String: Any], _ answer: Any, in core: Core) {
+        let path = fields["path"] as? String, found = answer as? [String: Any]
+        switch operation {
+        case "save", "saveMerged", "saveNew", "sourceSave", "duplicate", "attach", "restoreMissing", "dailyNote", "approve", "undo":
+            // A new note without a version is a draft, and has no file yet.
+            guard (found?["version"] as? String) != "", let name = (found?["path"] as? String) ?? path else { return nil }
+            files = [name]
+        case "delete", "createFolder", "deleteFolder":
+            guard let path else { return nil }
+            files = [path]
+        case "rename", "moveFolder":
+            guard let path, let next = fields["to"] as? String else { return nil }
+            files = [path, next]
+            moved = (path, next)
+        case "sync":
+            guard let received = found?["received"] as? Int, received > 0 else { return nil }
+        case "resolveConflict", "keepAllConflicts", "setBookmark": break
+        default: return nil
+        }
+        root = core.root.standardizedFileURL.path
+        owner = core.owner
+    }
+}
+
 extension Desk {
+    /// Hands the news to the other windows of the vault.
+    static func hear(_ news: VaultNews) {
+        for desk in windows.allObjects
+        where desk.ready && ObjectIdentifier(desk) != news.owner && desk.core.root.standardizedFileURL.path == news.root {
+            if let move = news.moved { desk.relocate(move.from, to: move.to) }
+            desk.folderChanged(news.files)
+        }
+    }
     /// Notices what other programs do in the folder of the vault, as long as the task lives.
     func listen() async {
         #if os(iOS)

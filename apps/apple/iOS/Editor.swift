@@ -267,8 +267,8 @@ struct Editor: UIViewRepresentable {
             editor.isEditable = editable
         }
         if editable && editor.window != nil { coordinator.takeKeyboardBack() }
-        // Looks that are on their way with the last key come without a page of plain text before them.
-        if !fresh && !arranged && coordinator.mode == .live && desk.mode == .live && !desk.looksReady
+        // Looks that are on their way with the last key come without a page of plain text before them, also in another view.
+        if !fresh && !arranged && desk.mode != .source && !desk.looksReady
             && coordinator.typography == preferences.typography { return }
         if fresh || arranged || coordinator.mode != desk.mode || coordinator.lastPaint != desk.paint ||
             coordinator.typography != preferences.typography {

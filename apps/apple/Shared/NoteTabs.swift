@@ -49,9 +49,10 @@ extension Desk {
         }
         transition(leaving: true) {
             let next = try await self.core.get(Note.self, "read", ["path": path])
+            let looks = await self.looks(of: next)
             self.remember()
             for other in others { self.close(other) }
-            self.show(next, at: self.tabPositions[path])
+            self.show(next, at: self.tabPositions[path], looks: looks)
         }
     }
     /// The notes that were on the screen last, without the open one.

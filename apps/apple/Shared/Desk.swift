@@ -851,19 +851,19 @@ extension EditorLink {
         transition(leaving: true) {
             let clock = Self.localTime(now)
             let daily = try await self.core.get(Note.self, "dailyNote", ["date": clock.date, "time": clock.time])
-            self.openInTab(daily)
+            self.openInTab(daily, looks: await self.looks(of: daily))
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
             if daily.text.isEmpty { await self.beginWriting() }
         }
     }
-    private func openInTab(_ next: Note) {
+    private func openInTab(_ next: Note, looks: Markdown? = nil) {
         if note.path == next.path && note.version == next.version {
             panel = nil
             return
         }
         if !note.version.isEmpty && note.path != next.path { leave(BackEntry(position: position, blank: false, search: found, anchor: nil, reopen: false)) }
-        show(next, at: tabPositions[next.path])
+        show(next, at: tabPositions[next.path], looks: looks)
         query = ""
     }
     /// The search in the list, for the way back to it.
@@ -885,7 +885,29 @@ extension EditorLink {
             self.panel = nil
         }
     }
-    func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil, byHand: Bool = true) {
+    /// What a note looks like, so that its page does not begin as plain text. The page before it stays that long. A
+    /// very long note would take longer than somebody waits, and gets its looks later.
+    func looks(of value: Note) async -> Markdown? {
+        guard !value.text.isEmpty, value.text.utf16.count <= 150_000, mode != .source || isSplit else { return nil }
+        let (stream, done) = AsyncStream<Markdown?>.makeStream(), current = core
+        Task.detached(priority: .userInitiated) {
+            done.yield(try? current.parse(value.text, path: value.path))
+            done.finish()
+        }
+        let timer = Task {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            done.finish()
+        }
+        defer { timer.cancel() }
+        for await found in stream { return found }
+        return nil
+    }
+    func looks(ofAny value: Note?) async -> Markdown? {
+        guard let value else { return nil }
+        return await self.looks(of: value)
+    }
+    func show(_ value: Note, at pos: Position? = nil, keepPanel: Bool = false, heading: String? = nil, byHand: Bool = true,
+              looks: Markdown? = nil) {
         takesKeyboard = byHand
         leavesKeyboard = false
         if value.path != note.path && value.version != note.version { folding = [:] }
@@ -922,6 +944,10 @@ extension EditorLink {
         saveWorked()
         leftDraft = nil
         counts = nil
+        if let looks {
+            take(looks, of: value.text, at: revision)
+            if let place = sought { unfold(around: place) }
+        }
         document += 1
         #if os(iOS)
         // With real keys, the text takes them as soon as the sheet over it is gone.
@@ -930,7 +956,7 @@ extension EditorLink {
         status = value.version.isEmpty ? "New Note" : "Saved"
         reveal(value.path)
         remember()
-        analyze(heading: heading)
+        analyze(heading: heading, painted: looks != nil)
         refresh()
     }
     /// Another text of a note came into its file.
@@ -1025,8 +1051,9 @@ extension EditorLink {
         transition(leaving: true) {
             let path = self.settled(path)
             if let next = try await self.nextTab(beside: path) {
+                let looks = await self.looks(of: next)
                 self.close(path)
-                self.show(next, at: self.tabPositions[next.path])
+                self.show(next, at: self.tabPositions[next.path], looks: looks)
                 return
             }
             self.close(path)
@@ -1103,6 +1130,7 @@ extension EditorLink {
                     selected = Position(path: destination.path, index: range.location, scroll: 0, length: range.length)
                 }
             }
+            let looks = await self.looks(of: destination)
             if !from.blank || fromSearch { self.leave(from) } else { self.ahead = [] }
             if replaceTab { self.handTab(of: from.position.path, to: destination.path) }
             else if let tab, !self.tabs.contains(destination.path) {
@@ -1110,7 +1138,7 @@ extension EditorLink {
                 self.tabs.insert(destination.path, at: min(max(tab, fixed), self.tabs.count))
                 self.saveTabs()
             }
-            self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading)
+            self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading, looks: looks)
             // Back brings the search again.
             self.query = ""
             if path == nil { await self.beginWriting() }
@@ -1153,10 +1181,11 @@ extension EditorLink {
             let destination: Note
             if last.blank { destination = Note(path: last.position.path, text: "", version: "") }
             else { destination = try await self.core.get(Note.self, "read", ["path": last.position.path]) }
+            let looks = await self.looks(of: destination)
             drop()
             if !here.blank { if forward { self.stack.append(here) } else { self.ahead.append(here) } }
             if !last.blank { self.handTab(of: here.position.path, to: destination.path) }
-            self.show(destination, at: last.position)
+            self.show(destination, at: last.position, looks: looks)
             if let search = last.search {
                 self.selectSearch(search, anchor: last.anchor)
                 if last.reopen { self.panel = .library }
@@ -1491,7 +1520,8 @@ extension EditorLink {
         if found.isEmpty, let new = LinkCandidate(newNote: query) { return ([new], query) }
         return (found, query)
     }
-    private func analyze(heading: String? = nil) {
+    /// `painted` stands for a page that began with its looks.
+    private func analyze(heading: String? = nil, painted: Bool = false) {
         analysis?.cancel()
         let text = source, rev = revision, caret = selection.location
         analysis = Task {
@@ -1505,7 +1535,7 @@ extension EditorLink {
                 if let result { take(result.parsed, of: text, at: rev) }
                 if let place = sought { unfold(around: place) }
                 sought = nil
-                paint += 1
+                if !painted { paint += 1 }
                 // Without a link there is no other note that the page would wait for.
                 if reading != nil, !pageIsCurrent, embedRequest == nil { reading = nil }
                 checkLinks()
@@ -1912,7 +1942,7 @@ extension EditorLink {
                 } else {
                     next = try await self.core.get(Note.self, "save", ["path": name, "version": "", "text": ""])
                 }
-                self.openInTab(next)
+                self.openInTab(next, looks: await self.looks(of: next))
             case .move(let entry), .rename(let entry):
                 let old = self.settled(entry.path)
                 guard let links = try await self.move(entry, to: name) else { break }
@@ -2028,7 +2058,7 @@ extension EditorLink {
                 }
                 if entry.path == self.note.path {
                     let next = try? await self.nextTab(beside: entry.path)
-                    self.closeDeleted(opening: next)
+                    self.closeDeleted(opening: next, looks: await self.looks(ofAny: next))
                 } else {
                     self.forget(entry.path)
                     self.stack.removeAll { $0.position.path == entry.path }
@@ -2038,7 +2068,7 @@ extension EditorLink {
                     self.offerUndo(tr("Deleted {0}.", entry.title), leaving: true) {
                         let back = try await self.core.get(Note.self, "restoreMissing",
                             ["path": entry.path, "version": request.version])
-                        self.openInTab(back)
+                        self.openInTab(back, looks: await self.looks(of: back))
                         self.relist(entry.path)
                     }
                 }
@@ -2048,13 +2078,13 @@ extension EditorLink {
         }
     }
     /// Opens the note of the tab beside a note that is gone, or a blank one.
-    private func closeDeleted(opening next: Note?, keepPanel: Bool = false, byHand: Bool = true) {
+    private func closeDeleted(opening next: Note?, keepPanel: Bool = false, byHand: Bool = true, looks: Markdown? = nil) {
         let path = note.path
         forget(path)
         defaults.removeObject(forKey: "position." + core.root.path)
         stack.removeAll { $0.position.path == path }
         ahead.removeAll { $0.position.path == path }
-        show(next ?? untitled(), at: next.flatMap { tabPositions[$0.path] }, keepPanel: keepPanel, byHand: byHand)
+        show(next ?? untitled(), at: next.flatMap { tabPositions[$0.path] }, keepPanel: keepPanel, byHand: byHand, looks: looks)
     }
     /// Something in the vault has another path. The open note, its tab and the ways back follow it.
     func relocate(_ old: String, to next: String) {
@@ -2209,7 +2239,7 @@ extension EditorLink {
         transition {
             let changed = try await self.core.get(Note.self, "undo", ["id": id])
             if changed.path == self.note.path { self.renew(changed, keepPanel: false) }
-            else { self.show(changed) }
+            else { self.show(changed, looks: await self.looks(of: changed)) }
             self.lastApproval = nil
         }
     }
@@ -2257,7 +2287,7 @@ extension EditorLink {
         transition(leaving: true) {
             let saved = try await self.core.get(Note.self, "restoreMissing",
                 ["path": preview.path, "version": preview.version])
-            self.show(saved)
+            self.show(saved, looks: await self.looks(of: saved))
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
         }
@@ -2312,7 +2342,7 @@ extension EditorLink {
                     try await self.core.run("discard", ["id": same.id])
                 }
             }
-            self.show(copy)
+            self.show(copy, looks: await self.looks(of: copy))
             self.refreshLibrary(index: false)
         }
     }
@@ -2670,7 +2700,7 @@ extension EditorLink {
             }
             return
         }
-        let rev = revision, vault = core.root, next = try? await nextTab(beside: lost.path)
+        let rev = revision, vault = core.root, next = try? await nextTab(beside: lost.path), looks = await self.looks(ofAny: next)
         guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return }
         if mode != .read { sourceEditor?.letGo() }
         // The keyboard can leave a last word behind.
@@ -2679,16 +2709,16 @@ extension EditorLink {
         // Its tab can be opened again when another program brings the file back.
         tabPositions[lost.path] = place
         close(lost.path)
-        closeDeleted(opening: next, keepPanel: true, byHand: false)
+        closeDeleted(opening: next, keepPanel: true, byHand: false, looks: looks)
         leavesKeyboard = true
         offerUndo(tr("“{0}” was deleted.", VaultEntry(path: lost.path, kind: .note).title), leaving: true, untilSeen: true) {
             try await self.bringBack(lost, at: place, tab: tab, pinned: fixed)
         }
     }
     /// The note of another tab comes in place of one that is gone. The keyboard does not go along.
-    func showNeighbour(_ next: Note) {
+    func showNeighbour(_ next: Note, looks: Markdown?) {
         if mode != .read { sourceEditor?.letGo() }
-        show(next, at: tabPositions[next.path], keepPanel: true, byHand: false)
+        show(next, at: tabPositions[next.path], keepPanel: true, byHand: false, looks: looks)
         leavesKeyboard = true
     }
     /// Writes a note again that another program took away, and opens it where it was.
@@ -2707,7 +2737,7 @@ extension EditorLink {
             saveTabs()
         }
         tabPositions[back.path] = place
-        openInTab(back)
+        openInTab(back, looks: await self.looks(of: back))
         relist(back.path)
     }
     /// Another program did something in the folder: these files, or more than the system could name.

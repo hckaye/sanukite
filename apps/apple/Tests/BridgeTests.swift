@@ -1523,6 +1523,33 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testAPageBeginsWithItsLooks() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let desk = Desk(defaults: defaults), text = "# 朝\n\n> [!tip]- 潮\n> 引き潮\n"
+        desk.core = Core(root: FileManager.default.temporaryDirectory.appendingPathComponent(suite), external: false)
+        desk.ready = true
+        let note = Note(path: "朝.md", text: text, version: "1")
+        // A busy machine can need longer than a page waits.
+        var looks: Markdown?
+        for _ in 0..<20 where looks == nil { looks = await desk.looks(of: note) }
+        XCTAssertEqual(looks?.headings.map(\.shown), ["朝"])
+        let place = (text as NSString).range(of: "引き潮")
+        desk.show(note, at: Position(path: note.path, index: place.location, scroll: 0, length: place.length), looks: looks)
+        XCTAssertTrue(desk.annotationsReady)
+        XCTAssertEqual(desk.structure.callouts.map { desk.isClosed($0) }, [false])
+        // Without them, the page is not held back.
+        desk.show(Note(path: "昼.md", text: "昼", version: "2"))
+        XCTAssertFalse(desk.looksReady)
+        // The source has none.
+        desk.mode = .source
+        let none = await desk.looks(of: note)
+        XCTAssertNil(none)
+        desk.changed()
+    }
+
+    @MainActor
     func testTwoWindowsOfAVaultSeeWhatTheOtherOneDoes() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -334,8 +334,8 @@ struct Editor: NSViewRepresentable {
         c.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
         if view.isEditable != editable { view.isEditable = editable }
-        // Looks that are on their way with the last key come without a page of plain text before them.
-        if !fresh && !arranged && c.mode == .live && desk.mode == .live && !desk.looksReady && c.typography == preferences.typography { return }
+        // Looks that are on their way with the last key come without a page of plain text before them, also in another view.
+        if !fresh && !arranged && desk.mode != .source && !desk.looksReady && c.typography == preferences.typography { return }
         if fresh || arranged || c.lastPaint != desk.paint || desk.mode != c.mode || c.typography != preferences.typography {
             c.typography = preferences.typography
             c.lastPaint = desk.paint

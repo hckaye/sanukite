@@ -115,6 +115,7 @@ extension Desk {
             guard waits() else { return }
             if let place {
                 guard let found = try? await current.get(Note.self, "read", ["path": place]) else { return }
+                let looks = await self.looks(of: found)
                 guard waits() else { return }
                 if place != last.path {
                     goOn(last.path, at: place)
@@ -123,17 +124,17 @@ extension Desk {
                 }
                 var there = last
                 there.path = place
-                show(found, at: there, keepPanel: true)
+                show(found, at: there, keepPanel: true, looks: looks)
                 return
             }
             let kept = try? await current.get(Note.self, "missingNote", ["path": last.path])
             let tab = tabs.firstIndex(of: last.path), fixed = pinned.contains(last.path)
-            let next = try? await nextTab(beside: last.path)
+            let next = try? await nextTab(beside: last.path), looks = await self.looks(ofAny: next)
             guard waits() else { return }
             tabPositions[last.path] = last
             close(last.path)
             defaults.removeObject(forKey: "position." + core.root.path)
-            if let next { showNeighbour(next) }
+            if let next { showNeighbour(next, looks: looks) }
             let words = tr("“{0}” was deleted.", VaultEntry(path: last.path, kind: .note).title)
             guard let kept else { inform(words, untilSeen: true); return }
             offerUndo(words, leaving: true, untilSeen: true) {

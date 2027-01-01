@@ -45,6 +45,15 @@ class LocalTest {
         assertEquals(EditLines("```\nx\n```\n$links", "", "\n終わり"), put("```\nx\n```", "\n終わり"))
     }
 
+    @Test fun codeIsToldFromPropertiesAndText() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "code-" + UUID.randomUUID())
+        fun inCode(text: String) = db.parse(text, "旅.md").inCode(text, text.lastIndexOf("[["))
+        for (code in listOf("# 朝\n\n```\nm = [[", "```sh\n[[ -f x ]]\n```\n", "朝 `m = [[`", "- 一\n\n      [[", "> ~~~\n> [[\n> ~~~"))
+            assertTrue(code, inCode(code))
+        for (text in listOf("朝 [[", "```\nx\n```\n[[", "`x` [[", "---\ncover: [[浜\n---\n", "> ```\n> x\n[["))
+            assertEquals(text, false, inCode(text))
+    }
+
     @Test fun theAddressesOfANoteAreFoundInTextAndTables() {
         val text = "🌸 [朝](https://example.com/a) と https://example.com/b\n\n| 名 |\n|--|\n| [夜](https://example.com/c) |\n"
         val parsed = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "web-" + UUID.randomUUID()).parse(text, "旅.md")

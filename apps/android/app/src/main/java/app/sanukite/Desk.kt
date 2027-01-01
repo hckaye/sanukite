@@ -1262,7 +1262,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** Candidates for the name after "[[". They keep their place until the next ones arrive. */
     private suspend fun suggest(text: String, offset: Int, path: String, rev: Long) {
         val typed = if (mode == Mode.READ) null else linkQuery(text, offset)
-        if (typed == null) { dismissMatching(); return }
+        // Two brackets in code are no link, and Enter breaks the line there.
+        if (typed == null || structure.inCode(text, offset - typed.length - 2)) { dismissMatching(); return }
         // The core ranks notes, aliases and headings of any note identically on every OS.
         // A very long note uses its saved copy for its own headings.
         val row = inRow(text, offset) || structure.inTable(offset)

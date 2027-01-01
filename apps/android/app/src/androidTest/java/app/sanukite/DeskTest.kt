@@ -1733,6 +1733,24 @@ class DeskTest {
         }
     }
 
+    @Test fun twoBracketsInCodeOfferNoNotes() {
+        withNote("```sh\nm = \n```\n\n終わり ") { desk, editor, _ ->
+            fun type(at: Int, words: String) {
+                onMain { editor.requestFocus(); editor.setSelection(at); editor.text.insert(at, words) }
+                until("the looks") { onMain { desk.annotationsReady && editor.text.toString() == desk.source } }
+            }
+            val name = "[[新しい-" + UUID.randomUUID()
+            type(onMain { editor.length() }, name)
+            until("the list") { onMain { desk.canComplete } }
+            type(onMain { editor.text.indexOf("m = ") } + 4, name)
+            until("the end of the list") { onMain { !desk.canComplete } }
+            Thread.sleep(500)
+            assertFalse(onMain { desk.canComplete })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun aSuggestionForANoteThatIsGoneSaysSo() {
         val name = "提案-" + UUID.randomUUID()
         started { desk ->

@@ -349,8 +349,8 @@ struct NotePicker: View {
             .contextMenu {
                 if panel == .bookmarks { BookmarkButton(desk: desk, path: path) }
             }
-            .accessibilityAddTraits(selected == path && !query.isEmpty ? .isSelected : [])
-            .listRowBackground(selected == path && !query.isEmpty ? Color.jade.opacity(0.2) : Color.clear)
+            .accessibilityAddTraits(selected == path ? .isSelected : [])
+            .listRowBackground(selected == path ? Color.jade.opacity(0.2) : Color.clear)
         }
         .overlay {
             if loading || (files.isEmpty && answered != question) { ProgressView() }

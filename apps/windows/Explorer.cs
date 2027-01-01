@@ -184,7 +184,9 @@ public sealed partial class Workspace
             if (!files && CanEdit && dragged == null && e.DataView.Contains(StandardDataFormats.Text)) { OverText(e); return; }
             e.AcceptedOperation = files ? DataPackageOperation.Copy
                 : CanEdit && dragged is { IsFolder: false } ? DataPackageOperation.Link : DataPackageOperation.None;
-            if (e.AcceptedOperation != DataPackageOperation.None) e.DragUIOverride.Caption = files ? Tr("Attach") : Tr("Insert link");
+            if (e.AcceptedOperation == DataPackageOperation.None) return;
+            e.DragUIOverride.Caption = files ? Tr("Attach") : Tr("Insert link");
+            MarkDrop(e);
         }), true);
         Editor.AddHandler(UIElement.DropEvent, new DragEventHandler((_, e) =>
         {
@@ -193,7 +195,7 @@ public sealed partial class Workspace
             if (CanEdit && dragged == null && e.DataView.Contains(StandardDataFormats.Text)) { DropText(e); return; }
             if (!CanEdit || dragged is not { IsFolder: false } row) return;
             e.AcceptedOperation = DataPackageOperation.Link;
-            DropLink(row, e.GetPosition(Editor));
+            DropLink(row, TakeMark(e));
         }), true);
     }
 
@@ -221,7 +223,7 @@ public sealed partial class Workspace
         CancelTreePress();
         if (!CanDragEntry || (dragged == null && !press.Moved(point.Position))) return;
         if (CanEdit && !row.IsFolder && Over(e, Editor))
-            DropLink(row, e.GetCurrentPoint(Editor).Position);
+            DropLink(row, DropPlace(e.GetCurrentPoint(Editor).Position));
         else if (!DropMove(row, Over(e, TreeHeader), point.Position)) return;
         e.Handled = true;
     }
@@ -230,10 +232,9 @@ public sealed partial class Workspace
         treePress = null;
         if (dragged == null) HighlightDrop(null);
     }
-    private void DropLink(Row row, Point point)
+    private void DropLink(Row row, int at)
     {
         EndDrag();
-        int at = CharacterAt(point);
         Editor.TextDocument.Selection.SetRange(at, at);
         Insert(LinkFor(row));
     }

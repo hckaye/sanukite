@@ -159,6 +159,14 @@ public sealed partial class Workspace
         check(session.Pinned.Contains("右.md") && session.Tabs.IndexOf("右.md") == pin, "A pinned tab that comes back is pinned again");
         TogglePin("右.md");
 
+        const string linked = "前 [[山/道|名前]] 後 ![[絵.png]] [語](https://example.org)\n\n終わり";
+        var looks = await vault.Parse(linked, "右.md");
+        int Beside(string words, int into) => BesideLinks(linked.IndexOf(words, StringComparison.Ordinal) + into, looks);
+        int Place(string words) => linked.IndexOf(words, StringComparison.Ordinal);
+        check(Beside("名前", 0) == Place("[[山") && Beside("名前", 2) == Place(" 後") && Beside("![[", 4) == Place("![[") && Beside(".png", 4) == Place(" [語") &&
+            Beside("語", 1) == Place("\n\n") && Beside("[[山", 0) == Place("[[山") && Beside("\n\n", 1) == Place("\n\n") + 1,
+            "What is dropped on a link or a picture stands beside it, and elsewhere where it was dropped");
+
         await Open((await vault.Save(new("性質.md", "---\na: 1\n---\n本文", ""))).Path);
         check(doc.Selection.StartPosition == 13, "A note opens below its properties");
         Query.Text = "本文";

@@ -258,7 +258,7 @@ public sealed partial class Workspace
     private void DropFiles(DragEventArgs e)
     {
         e.AcceptedOperation = DataPackageOperation.Copy;
-        int at = CharacterAt(e.GetPosition(Editor));
+        int at = TakeMark(e);
         var data = e.DataView;
         var deferral = e.GetDeferral();
         Guard(async () =>

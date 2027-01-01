@@ -227,6 +227,13 @@ public sealed partial class Workspace
         var before = keptPictures.GetValueOrDefault(slot.File);
         var now = await ReadPicture(owner, slot.File, side, before);
         if (closed || owner != vault) return;
+        if (keptPictures.GetValueOrDefault(slot.File) != before)
+        {
+            // An older page was read at the same time. What was known is released or replaced by now.
+            if (now != before) (now.Source as IDisposable)?.Dispose();
+            slot.Waits = true;
+            return;
+        }
         now.Used = ++pictureUse;
         keptPictures[slot.File] = now;
         if (!stale() && slot.Shows != now) Grow(Above(slot.Item, PageView(true)), () => ShowPicture(slot, now));

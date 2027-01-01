@@ -50,9 +50,12 @@ public sealed partial class Workspace
         await Scroll(true, () => last.Item.Child is Image, "A picture that comes near the screen");
         await Scroll(false, () => PageView(true)!.VerticalOffset < 1, "The top of the page");
         double height = ((Image)last.Item.Child).ActualHeight;
+        var older = LoadPicture(vault, last, () => true);
         ForgetFar(0);
         check(last is { Waits: true, Shows: null } && last.Item.Child is Border room && room.Height == height && previewPictures[0].Item.Child is Image && !keptPictures.ContainsKey("並ぶ絵/終.bmp"),
             "What is far from the screen leaves the memory, and its room stays");
+        await older;
+        check(last is { Waits: true, Shows: null } && !keptPictures.ContainsKey("並ぶ絵/終.bmp"), "A page that was read before brings back no picture that was released");
         await Scroll(true, () => last.Item.Child is Image, "It comes back with the page");
         await Scroll(false, () => PageView(true)!.VerticalOffset < 1, "The top of the page again");
 

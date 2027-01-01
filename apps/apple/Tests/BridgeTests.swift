@@ -3554,6 +3554,70 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.note.path, "夜明け.md")
     }
 
+    func testTheNextSuggestionComesAfterSomeWereApproved() {
+        func item(_ id: String, _ source: String) -> Proposal {
+            Proposal(id: id, before: "", after: "", path: id + ".md", source: source, version: "1")
+        }
+        var list = ReviewList(items: [item("b1", "b"), item("a1", "a"), item("a2", "a"), item("a3", "a")])
+        list.focus = "a1"
+        XCTAssertEqual(list.sources, ["a", "b"])
+        XCTAssertFalse(list.hasAll(of: "a"))
+        list.turnAll(of: "a")
+        XCTAssertEqual(list.selected, ["a1", "a2", "a3"])
+        XCTAssertTrue(list.hasAll(of: "a"))
+        XCTAssertFalse(list.hasAll(of: "b"))
+        list.selected.remove("a3")
+        list.complete("a1")
+        XCTAssertEqual(list.focus, "a3")
+        list.complete("a2")
+        XCTAssertEqual(list.focus, "a3")
+        XCTAssertEqual(list.selected, [])
+        // Nothing is chosen, so the button chooses the one that is left.
+        XCTAssertFalse(list.hasAll(of: "a"))
+        list.turnAll(of: "a")
+        XCTAssertEqual(list.selected, ["a3"])
+        list.complete("a3")
+        XCTAssertEqual(list.focus, "b1")
+        XCTAssertFalse(list.hasAll(of: "a"))
+        list.complete("b1")
+        XCTAssertEqual(list.focus, "b1")
+        XCTAssertFalse(list.hasAll(of: "b"))
+    }
+
+    @MainActor
+    func testASuggestionForADeletedNoteSaysThatItWasDeleted() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "朝.md", "text": "本文\n", "version": ""])
+        try await desk.core.run("save", ["path": "夜.md", "text": "[[朝]]\n", "version": ""])
+        try await desk.core.run("index")
+        desk.ready = true
+        desk.apply(.rename(VaultEntry(path: "朝.md", kind: .note)), to: "夜明け.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.panel, .changes)
+        let item = try await desk.core.get([Proposal].self, "proposals")
+        XCTAssertEqual(item.map(\.path), ["夜.md"])
+        let suggestion = try XCTUnwrap(item.first)
+        let before = await desk.loss(of: suggestion)
+        XCTAssertNil(before)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("夜.md"))
+        let told = Mark()
+        desk.reviewBatch([suggestion], action: .approve) { _, words, done in
+            told.words = words
+            told.done = done
+        }
+        try await waitForDesk(desk)
+        XCTAssertFalse(told.done)
+        XCTAssertEqual(told.words, tr("“{0}” was deleted.", "夜"))
+    }
+
     @MainActor
     func testARenamedNoteStaysOnThePageAndGetsTheKeyboardBack() async throws {
         let suite = UUID().uuidString
@@ -4648,6 +4712,7 @@ final class BridgeTests: XCTestCase {
 @MainActor
 private final class Mark {
     var done = false
+    var words = ""
     var address: URL?
 }
 

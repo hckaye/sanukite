@@ -2238,7 +2238,11 @@ extension EditorLink {
                         refresh = true
                     }
                     progress(item.id, message, true)
-                } catch { progress(item.id, error.localizedDescription, false) }
+                } catch {
+                    var words = error.localizedDescription
+                    if action == .approve || action == .undo, let loss = await self.loss(of: item) { words = loss }
+                    progress(item.id, words, false)
+                }
             }
         }
     }

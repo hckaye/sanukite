@@ -44,6 +44,11 @@ fn lying(width: i32, panels: [i32; 2], shown: bool) -> [bool; 2] {
     [rail, width - beside - panels[1] < TEXT]
 }
 
+/// Larger text needs more room, so a width counts as less of it.
+fn usual(shown: i32) -> i32 {
+    (f64::from(shown) / settings::side_scale()) as i32
+}
+
 impl Ui {
     fn sides(&self) -> [&gtk::Box; 2] {
         [&self.rail, &self.summary]
@@ -142,19 +147,26 @@ impl Ui {
         name_mode(button, mode);
     }
 
+    fn side_widths(&self) -> [i32; 2] {
+        [0, 1].map(|index| {
+            let width = self.preferences.borrow().side_width(index);
+            width.max(LEAST[index])
+        })
+    }
+
+    /// Which panels lie over the note when the window is this wide.
+    pub fn lying_at(&self, width: i32) -> [bool; 2] {
+        let wide = self.side_widths().map(usual);
+        lying(usual(width), wide, self.rail.is_visible())
+    }
+
     /// Puts each panel beside the note or over it, as the width of the window asks for.
     pub fn arrange(&self) {
         let width = self.win.width();
         if width <= 0 {
             return;
         }
-        let wide = [0, 1].map(|index| {
-            let width = self.preferences.borrow().side_width(index);
-            width.max(LEAST[index])
-        });
-        // Larger text needs more room, so the window counts as narrower.
-        let usual = |shown: i32| (f64::from(shown) / settings::side_scale()) as i32;
-        let next = lying(usual(width), wide.map(usual), self.rail.is_visible());
+        let (wide, next) = (self.side_widths(), self.lying_at(width));
         let beside = if self.rail.is_visible() && !next[0] {
             wide[0]
         } else {

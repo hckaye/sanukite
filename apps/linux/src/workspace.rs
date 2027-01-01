@@ -1102,7 +1102,8 @@ impl Ui {
     /// A narrow window keeps its room for the note. The panels come back with the room, as they
     /// were, and their buttons show them at any width.
     fn fold(&self, width: i32, height: i32) {
-        if self.laid_out.replace((width, height)) != (width, height) {
+        let resized = self.laid_out.replace((width, height)) != (width, height);
+        if resized {
             // The window is being laid out right now.
             let ui = self.clone();
             glib::idle_add_local_once(move || {
@@ -1114,16 +1115,19 @@ impl Ui {
             return;
         }
         let mut folded = self.folded.get();
+        // Larger text can leave no room beside the note in a window that is wide otherwise. A
+        // panel never comes back to lie over the text.
+        let covers = self.lying_at(width);
         for (index, (panel, room)) in [(&self.rail, 780), (&self.summary, 1050)]
             .into_iter()
             .enumerate()
         {
             let change = match folded[index] {
-                None if width < room => {
+                None if width < room || resized && covers[index] => {
                     folded[index] = Some(panel.is_visible());
                     false
                 }
-                Some(before) if width >= room => {
+                Some(before) if width >= room && !covers[index] => {
                     folded[index] = None;
                     before
                 }

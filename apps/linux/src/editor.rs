@@ -616,6 +616,24 @@ impl Ui {
         self.open_blank();
         Ok(())
     }
+    /// A note that is back gets the place of its tab again, and the one on its page.
+    pub fn take_back_place(&self, path: &str) {
+        let mut closed = self.closed.borrow_mut();
+        let Some(at) = closed.iter().rposition(|tab| tab.path == path) else {
+            return;
+        };
+        self.put_back(closed.remove(at));
+    }
+    fn put_back(&self, tab: ClosedTab) {
+        let mut cfg = self.config.borrow_mut();
+        if !cfg.tabs.contains(&tab.path) {
+            let index = tab.index.min(cfg.tabs.len());
+            cfg.tabs.insert(index, tab.path.clone());
+        }
+        if let Some(position) = tab.position {
+            cfg.positions.insert(tab.path, position);
+        }
+    }
     pub async fn reopen_tab(&self) -> Result<()> {
         loop {
             let Some(tab) = self.closed.borrow().last().cloned() else {
@@ -631,13 +649,7 @@ impl Ui {
             if !self.page.borrow().version.is_empty() {
                 self.remember_location(None);
             }
-            let mut cfg = self.config.borrow_mut();
-            let index = tab.index.min(cfg.tabs.len());
-            cfg.tabs.insert(index, tab.path.clone());
-            if let Some(position) = tab.position {
-                cfg.positions.insert(tab.path, position);
-            }
-            drop(cfg);
+            self.put_back(tab);
             self.restore_tab(page);
             return Ok(());
         }
@@ -980,13 +992,16 @@ impl Ui {
         })
     }
     fn defer_check(&self) {
+        self.check_after(Duration::from_millis(350));
+    }
+    fn check_after(&self, time: Duration) {
         if let Some(old) = self.external_check.take() {
             old.remove();
         }
         let ui = self.clone();
         self.external_check
             .replace(Some(glib::timeout_add_local_once(
-                Duration::from_millis(350),
+                time,
                 move || {
                     ui.external_check.take();
                     ui.spawn(|ui| async move { ui.check_external().await })
@@ -1023,6 +1038,11 @@ impl Ui {
             self.defer_check();
             return Ok(());
         }
+        if page.is_some() {
+            self.gone.take();
+        } else if !self.surely_gone(&path, &version).await? {
+            return Ok(());
+        }
         if self.dirty.get() {
             // The save joins both texts where they differ in other lines.
             if page.is_some() && self.store(false).await.is_ok() {
@@ -1049,17 +1069,80 @@ impl Ui {
             self.renew(page);
             self.inform(t("Reloaded external changes."));
         } else {
-            self.close_tab(&path, false).await?;
+            // Nobody asked for the note that comes now, so the next letters do not go into it.
+            let wrote = self.edit.has_focus() || self.reader.has_focus();
             self.remember()?;
-            self.inform(&tr!("“{0}” was deleted.", explorer::note_title(&path)));
+            self.close_tab(&path, true).await?;
+            self.remember()?;
+            if wrote {
+                gtk::prelude::GtkWindowExt::set_focus(&self.win, gtk::Widget::NONE);
+            }
+            self.offer_undo(
+                tr!("“{0}” was deleted.", explorer::note_title(&path)),
+                "restoreMissing",
+                json!({"path":path,"version":version}),
+            );
         }
         Ok(())
+    }
+    /// Whether another program or device deleted the open note. A file can be gone for a moment
+    /// while it is written anew, and one with another name takes the page with it.
+    async fn surely_gone(&self, path: &str, version: &str) -> Result<bool> {
+        const WAIT: Duration = Duration::from_secs(2);
+        let since = match &*self.gone.borrow() {
+            Some((gone, since)) if gone == path => Some(since.elapsed()),
+            _ => None,
+        };
+        if since.is_none() {
+            let now = (path.to_owned(), std::time::Instant::now());
+            self.gone.replace(Some(now));
+        }
+        if let Some(rest) = WAIT.checked_sub(since.unwrap_or_default())
+            && !rest.is_zero()
+        {
+            self.check_after(rest);
+            return Ok(false);
+        }
+        let text = self.page.borrow().text.clone();
+        let asked = json!({"path":path,"version":version,"text":text});
+        let now = self.call("moved", asked).await?;
+        if self.page.borrow().path != path || self.page.borrow().version != version {
+            return Ok(false);
+        }
+        self.gone.take();
+        let Some(now) = now.as_str() else {
+            return Ok(true);
+        };
+        if now == path {
+            self.defer_check();
+            return Ok(false);
+        }
+        self.relocate(path, now);
+        self.update_tabs();
+        self.watch_page();
+        self.remember()?;
+        self.reload_entries(Some(now.to_owned()));
+        self.inform(&tr!(
+            "“{0}” is now “{1}”.",
+            explorer::note_title(path),
+            now.strip_suffix(".md").unwrap_or(now)
+        ));
+        if self.dirty.get() {
+            self.save_later();
+        }
+        Ok(false)
     }
     /// Saves the note. When that fails, says why and offers to keep the text in another note.
     pub async fn save_or_tell(&self, finished: bool) -> bool {
         let Err(error) = self.store(finished).await else {
             return true;
         };
+        // The check of the file tells it in better words, and follows a file with a new name.
+        let page = self.page.borrow().clone();
+        if !finished && !page.version.is_empty() && self.lacks(&page.path).await {
+            self.defer_check();
+            return false;
+        }
         self.tell_unsaved(&error);
         false
     }

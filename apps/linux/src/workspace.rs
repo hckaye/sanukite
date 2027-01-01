@@ -40,6 +40,8 @@ pub(crate) struct Desktop {
     pub snapshot: RefCell<Option<std::sync::Arc<glib::GString>>>,
     pub live_marks: RefCell<Option<(gtk::TextMark, gtk::TextMark)>>,
     pub external_check: RefCell<Option<glib::SourceId>>,
+    /// The open note that is not at its path, and when that was seen first.
+    pub gone: RefCell<Option<(String, std::time::Instant)>>,
     pub preview_ticket: Cell<u64>,
     pub widest_formula: Cell<i32>,
     pub shown_room: Cell<i32>,
@@ -769,6 +771,7 @@ pub(crate) fn start(app: &gtk::Application) {
         snapshot: Default::default(),
         live_marks: Default::default(),
         external_check: Default::default(),
+        gone: Default::default(),
         preview_ticket: Default::default(),
         widest_formula: Default::default(),
         shown_room: Default::default(),

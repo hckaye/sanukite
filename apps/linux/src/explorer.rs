@@ -981,7 +981,7 @@ impl Ui {
                         .await?;
                 }
                 if !file {
-                    self.close_tab(path, false).await?;
+                    self.close_tab(path, true).await?;
                 }
                 if !version.is_empty() {
                     self.offer_undo(
@@ -1090,7 +1090,7 @@ impl Ui {
     }
 
     /// Tells what was deleted, with a button that brings it back.
-    fn offer_undo(&self, message: String, op: &'static str, request: Value) {
+    pub(crate) fn offer_undo(&self, message: String, op: &'static str, request: Value) {
         let root = self.root();
         self.inform_with(&message, t("Undo"), move |ui| {
             if ui.root() != root {
@@ -1100,6 +1100,7 @@ impl Ui {
             ui.transition(move |ui| async move {
                 let back = ui.call(op, request.clone()).await?;
                 if op == "restoreMissing" && back["text"].is_string() {
+                    ui.take_back_place(request["path"].as_str().unwrap_or_default());
                     ui.open_saved(serde_json::from_value(back)?);
                 }
                 ui.reload_entries(request["path"].as_str().map(str::to_owned));
@@ -1108,7 +1109,7 @@ impl Ui {
         });
     }
 
-    fn relocate(&self, path: &str, to: &str) {
+    pub(crate) fn relocate(&self, path: &str, to: &str) {
         let mut cfg = self.config.borrow_mut();
         if let Some(folder) = cfg.attachment_folder.as_mut() {
             relocate(folder, path, to);

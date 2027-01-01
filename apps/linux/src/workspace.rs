@@ -121,6 +121,8 @@ pub(crate) struct Desktop {
     pub merges: RefCell<std::collections::HashMap<String, String>>,
     pub dirty: Cell<bool>,
     pub busy: Cell<bool>,
+    /// Commands that were chosen while another one was under way, and when.
+    pub chosen: RefCell<std::collections::VecDeque<(&'static str, std::time::Instant)>>,
     pub saving: Cell<bool>,
     pub syncing: Cell<bool>,
     pub subscription: Cell<u64>,
@@ -863,6 +865,7 @@ pub(crate) fn start(app: &gtk::Application) {
         merges: Default::default(),
         dirty: Default::default(),
         busy: Default::default(),
+        chosen: Default::default(),
         saving: Default::default(),
         syncing: Default::default(),
         subscription: Default::default(),

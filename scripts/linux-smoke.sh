@@ -1016,6 +1016,11 @@ sleep 1
 xdotool key Return
 await focused '^books/third\.md .*Sanukite'
 await test -f editor/books/third.md
+# Three tabs are open. Each press of a quick row counts, so four of them lead to the next one.
+xdotool key --delay 20 ctrl+Tab ctrl+Tab ctrl+Tab ctrl+Tab
+sleep 2
+xdotool key ctrl+shift+Tab
+await focused '^books/third\.md .*Sanukite'
 xdotool key ctrl+w
 await focused 'Sanukite$'
 sleep 1

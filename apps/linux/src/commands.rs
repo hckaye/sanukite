@@ -136,6 +136,36 @@ const ALSO: &[(&str, &str)] = &[
     ("settings", "preferences options 環境設定"),
 ];
 
+/// The commands that wait for what is under way. The others can go on beside it.
+fn takes_turns(name: &str) -> bool {
+    !matches!(
+        name,
+        "search"
+            | "tags"
+            | "mentions"
+            | "properties"
+            | "vault"
+            | "collapse"
+            | "expand"
+            | "rail"
+            | "details"
+            | "focus"
+            | "larger"
+            | "smaller"
+            | "default-size"
+            | "stop"
+            | "reset"
+            | "agent"
+            | "apps"
+            | "sync"
+            | "help"
+            | "about"
+            | "commands"
+            | "find-next"
+            | "find-previous"
+    )
+}
+
 impl Ui {
     pub fn install_commands(&self) {
         self.wire_text_size();
@@ -198,6 +228,10 @@ impl Ui {
     }
     pub fn dispatch(&self, name: &'static str) {
         if self.composing.get() {
+            return;
+        }
+        if self.busy.get() && takes_turns(name) {
+            self.choose_later(name);
             return;
         }
         match name {
@@ -382,6 +416,29 @@ impl Ui {
             _ => self.transition(move |ui| async move { ui.command(name).await }),
         }
     }
+    /// A key that is pressed while a note opens or is saved waits for its turn. A window over this
+    /// one has the keyboard, so what is chosen below it is not meant.
+    fn choose_later(&self, name: &'static str) {
+        let covered = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|window| window.downcast::<gtk::Window>().ok())
+            .any(|window| window != self.win && window.is_modal() && window.is_visible());
+        let mut chosen = self.chosen.borrow_mut();
+        if !covered && chosen.len() < 8 {
+            chosen.push_back((name, std::time::Instant::now()));
+        }
+    }
+    fn go_on(&self) {
+        while !self.busy.get() {
+            let Some((name, at)) = self.chosen.borrow_mut().pop_front() else {
+                return;
+            };
+            // After a long wait nobody expects it any more.
+            if at.elapsed() < std::time::Duration::from_secs(5) {
+                self.dispatch(name);
+            }
+        }
+    }
     pub fn transition<F>(&self, action: impl FnOnce(Ui) -> F + 'static)
     where
         F: Future<Output = Result<()>> + 'static,
@@ -422,6 +479,7 @@ impl Ui {
             ui.set_editable(ui.mode.get() != Mode::Read);
             if !ui.close.get() {
                 ui.return_to(place);
+                ui.go_on();
             }
             result
         });

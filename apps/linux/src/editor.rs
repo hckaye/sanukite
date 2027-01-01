@@ -598,48 +598,52 @@ impl Ui {
         self.navigate(&path, "", None).await
     }
     pub async fn close_tab(&self, path: &str, remember: bool) -> Result<()> {
-        let candidates = {
-            let mut cfg = self.config.borrow_mut();
-            let i = cfg
-                .tabs
-                .iter()
-                .position(|p| p == path)
-                .unwrap_or(cfg.tabs.len());
-            let mut closed = self.closed.borrow_mut();
-            closed.retain(|tab| tab.path != path);
-            self.pasts.borrow_mut().retain(|past| past.path != path);
-            let position = cfg.positions.remove(path);
-            if remember && i < cfg.tabs.len() {
-                if closed.len() >= 20 {
-                    closed.remove(0);
-                }
-                closed.push(ClosedTab {
-                    path: path.to_owned(),
-                    index: i,
-                    position,
-                });
-            }
-            cfg.tabs.retain(|p| p != path);
-            cfg.pinned.remove(path);
-            let (before, after) = cfg.tabs.split_at(i);
-            after
-                .iter()
-                .chain(before.iter().rev())
-                .cloned()
-                .collect::<Vec<_>>()
-        };
         if self.page.borrow().path != path {
+            self.drop_tab(path, remember);
             self.update_tabs();
             return Ok(());
         }
+        let candidates: Vec<_> = {
+            let cfg = self.config.borrow();
+            let i = cfg.tabs.iter().position(|p| p == path);
+            let (before, after) = cfg.tabs.split_at(i.unwrap_or(cfg.tabs.len()));
+            let after = after.iter().skip(usize::from(i.is_some()));
+            after.chain(before.iter().rev()).cloned().collect()
+        };
+        // The tab goes together with its page. A page without a tab would get a new one from
+        // whatever draws the tabs until the next note is read.
         for next in candidates {
             if !self.lacks(&next).await {
-                self.restore_tab(self.read(&next).await?);
+                let page = self.read(&next).await?;
+                self.drop_tab(path, remember);
+                self.restore_tab(page);
                 return Ok(());
             }
         }
+        self.drop_tab(path, remember);
         self.open_blank();
         Ok(())
+    }
+    fn drop_tab(&self, path: &str, remember: bool) {
+        let mut cfg = self.config.borrow_mut();
+        let mut closed = self.closed.borrow_mut();
+        closed.retain(|tab| tab.path != path);
+        self.pasts.borrow_mut().retain(|past| past.path != path);
+        let position = cfg.positions.remove(path);
+        if let Some(index) = cfg.tabs.iter().position(|p| p == path)
+            && remember
+        {
+            if closed.len() >= 20 {
+                closed.remove(0);
+            }
+            closed.push(ClosedTab {
+                path: path.to_owned(),
+                index,
+                position,
+            });
+        }
+        cfg.tabs.retain(|p| p != path);
+        cfg.pinned.remove(path);
     }
     /// A note that is back gets the place of its tab again, and the one on its page.
     pub fn take_back_place(&self, path: &str) {

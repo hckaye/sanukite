@@ -130,6 +130,18 @@ impl Ui {
         closed
     }
 
+    /// Says on its button how the note is shown. In a narrow bar an icon stands for the words, so
+    /// that the name of the open note has room.
+    pub fn show_mode(&self) {
+        let (button, mode) = (&self.mode_button, self.mode.get());
+        if self.spare[0].is_visible() {
+            button.set_label(mode.label());
+        } else {
+            button.set_child(Some(&icon(Icon::View)));
+        }
+        name_mode(button, mode);
+    }
+
     /// Puts each panel beside the note or over it, as the width of the window asks for.
     pub fn arrange(&self) {
         let width = self.win.width();
@@ -153,6 +165,7 @@ impl Ui {
             for button in &self.spare {
                 button.set_visible(roomy);
             }
+            self.show_mode();
             // The names on the tabs are shorter then.
             let ui = self.clone();
             glib::idle_add_local_once(move || ui.update_tabs());

@@ -862,22 +862,12 @@ impl Ui {
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy();
+            let open = path == page.path;
             let tab = gtk::Box::new(Horizontal, 0);
             tab.add_css_class("tab");
             let b = button("", &path);
             let title = caption(&label);
             title.set_max_width_chars(24);
-            // More tabs than fit are scrolled, not squeezed to nothing.
-            let least = match (self.spare[0].is_visible(), path == page.path) {
-                (true, true) => 14,
-                (true, false) => 10,
-                (false, _) => 6,
-            };
-            if title.text().chars().count() > least {
-                title.set_width_chars(least as i32);
-            } else {
-                title.set_ellipsize(gtk::pango::EllipsizeMode::None);
-            }
             b.set_child(Some(&title));
             speak_as(&b, &label);
             tab.append(&b);
@@ -899,7 +889,7 @@ impl Ui {
                 tab.append(&close);
             }
             self.tab_menu(&tab, &path);
-            if path == page.path {
+            if open {
                 tab.add_css_class("active");
                 self.show_active_tab();
             }
@@ -920,6 +910,19 @@ impl Ui {
             let ui = self.clone();
             b.connect_clicked(move |_| ui.go(path.clone(), String::new()));
             self.tabs.append(&tab);
+            // More tabs than fit are scrolled, not squeezed to nothing.
+            let least = match (self.spare[0].is_visible(), open) {
+                (true, true) => 20,
+                (true, false) => 12,
+                (false, true) => 13,
+                (false, false) => 8,
+            };
+            title.set_width_chars(least);
+            let (narrow, whole, ..) = title.measure(Horizontal, -1);
+            if whole <= narrow {
+                title.set_width_chars(-1);
+                title.set_ellipsize(gtk::pango::EllipsizeMode::None);
+            }
         }
         if page.version.is_empty() {
             let tab = gtk::Box::new(Horizontal, 0);

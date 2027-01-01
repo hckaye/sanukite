@@ -42,11 +42,12 @@ pub(crate) enum Icon {
     Reset,
     Reload,
     Words,
+    View,
 }
 
 impl Icon {
     #[cfg(test)]
-    const ALL: [Icon; 35] = [
+    const ALL: [Icon; 36] = [
         Icon::Sidebar,
         Icon::Outline,
         Icon::Back,
@@ -82,6 +83,7 @@ impl Icon {
         Icon::Reset,
         Icon::Reload,
         Icon::Words,
+        Icon::View,
     ];
     fn path(self) -> &'static str {
         match self {
@@ -180,6 +182,10 @@ impl Icon {
             }
             Icon::Words => {
                 "M 4 6 L 4 18 M 20 6 L 20 18 M 7.5 12 L 16.5 12 M 10 9.5 L 7.5 12 L 10 14.5 M 14 9.5 L 16.5 12 L 14 14.5"
+            }
+            Icon::View => {
+                "M 2.8 12 C 5 8 8.2 6 12 6 C 15.8 6 19 8 21.2 12 C 19 16 15.8 18 12 18 \
+                 C 8.2 18 5 16 2.8 12 Z O 12 12 2.7"
             }
         }
     }

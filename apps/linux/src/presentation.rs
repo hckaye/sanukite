@@ -1873,11 +1873,10 @@ impl Ui {
         if mode != Mode::Read {
             self.edit_mode.set(mode);
         }
-        self.mode_button.set_label(mode.label());
+        self.show_mode();
         if let Some(view) = self.win.lookup_action("view") {
             view.change_state(&mode.action().to_variant());
         }
-        name_mode(&self.mode_button, mode);
         self.set_editable(!self.busy.get() && mode != Mode::Read);
         self.show_tools();
         self.source_pane.set_visible(mode != Mode::Read);

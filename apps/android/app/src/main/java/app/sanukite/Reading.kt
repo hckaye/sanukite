@@ -36,12 +36,21 @@ import kotlin.math.ceil
 /** A part of the text of a cell with a [look] of its own, or one that leads to a note or a file ([target]) or to the web. */
 data class CellPiece(val text: String, val look: List<String>, val target: String? = null, val web: String? = null) {
     val leads get() = target != null || web != null
+    /** The text is the source of a formula, without its signs. */
+    val formula get() = "math" in look
 }
 /** The [pieces] make up the text. A cell without looks and links has none. */
 data class TableCell(val text: String, val pieces: List<CellPiece> = emptyList())
 /** [ends] are the places behind the text of every cell in the source. */
 class NoteTable(override val start: Int, override val end: Int, val align: List<String>,
-                val rows: List<List<TableCell>>, val ends: List<List<Int>> = emptyList()) : MarkRange
+                val rows: List<List<TableCell>>, val ends: List<List<Int>> = emptyList()) : MarkRange {
+    /** The formulas in its cells that are drawn. The others stay code. */
+    val formulas by lazy {
+        rows.asSequence().flatten().flatMap { it.pieces }.filter { it.formula }.map { it.text }.distinct().take(MOST_CELL_FORMULAS).toList()
+    }
+}
+/** The view keeps up to 500 pictures of formulas, and the tables on one screen need theirs at the same time. */
+internal const val MOST_CELL_FORMULAS = 100
 
 internal fun String.lineStart(at: Int) = if (at == 0) 0 else lastIndexOf('\n', at - 1) + 1
 internal fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it < 0) length else it }
@@ -423,8 +432,9 @@ fun fitColumns(wanted: List<Int>, available: Int, narrowest: Int, share: Boolean
 }
 
 /** What the measures of a table depend on, apart from the font. One that [shrinks] becomes smaller as a whole, and is cut
- *  at the edge of the page, where its columns would get too narrow. */
-internal data class TableLook(val align: List<String>, val rows: List<List<TableCell>>, val width: Int, val shrinks: Boolean = false)
+ *  at the edge of the page, where its columns would get too narrow. [formulas] are the pictures that are there. */
+internal data class TableLook(val align: List<String>, val rows: List<List<TableCell>>, val width: Int, val shrinks: Boolean = false,
+                              val formulas: Map<String, FormulaPicture> = emptyMap())
 
 /** The cells of a table, measured once for all of its rows. */
 internal class TableLayout(private val look: TableLook, base: TextPaint, private val code: Typeface) {
@@ -457,6 +467,7 @@ internal class TableLayout(private val look: TableLook, base: TextPaint, private
             look.align.mapIndexed { column, align ->
                 val text = line[column]
                 val space = (columns[column] - padding * 2).coerceAtLeast(1)
+                if (text is Spanned) for (formula in text.getSpans(0, text.length, FormulaSpan::class.java)) formula.room = space
                 StaticLayout.Builder.obtain(text, 0, text.length, paint(row), space).setIncludePad(false)
                     .setAlignment(when (align) {
                         "center" -> Layout.Alignment.ALIGN_CENTER
@@ -476,11 +487,13 @@ internal class TableLayout(private val look: TableLook, base: TextPaint, private
             val start = words.length
             words.append(piece.text)
             fun mark(span: Any) = words.setSpan(span, start, words.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val picture = if (piece.formula) look.formulas[piece.text] else null
+            if (picture != null) mark(FormulaSpan(picture, piece.text, look.width, alone = false, spacing = 1f))
             for (kind in piece.look) when (kind) {
                 "strong" -> mark(StyleSpan(Typeface.BOLD))
                 "italic" -> mark(StyleSpan(Typeface.ITALIC))
                 "strike" -> mark(StrikethroughSpan())
-                "code" -> mark(TypefaceSpan(code))
+                "code" -> if (picture == null) mark(TypefaceSpan(code))
                 "underline" -> mark(UnderlineSpan())
                 "mark" -> mark(MarkSpan(markGround(lightInk(body.color)), body.density) { null })
             }

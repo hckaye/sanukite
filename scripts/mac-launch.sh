@@ -364,8 +364,9 @@ keys() {
 }
 closed() { [[ "$(ui sheets)" == 0 ]]; }
 opened() { [[ "$(ui sheets)" != 0 ]]; }
-# The press of a button of a dialog acts and closes the dialog, and can still report an
-# error: the one that ends the connection reported error -25205. What follows decides.
+# The press of a button that closes a dialog or opens a panel acts, and can still report an
+# error: the one that ends the connection reported error -25205, and the one for the vaults
+# error -25200 while its panel stood there. What follows decides.
 confirm() { ui press AXButton "$1" 2> /dev/null || :; }
 saved() { grep -rqF -- "$1" "$2"; }
 vault="$support/Vaults/ノート"
@@ -409,7 +410,7 @@ ui press AXButton '閉じる' last
 await closed
 
 echo 'Making a second Vault in the Vault panel, writing there, and returning to the first'
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui has AXTextField '新しい保管庫の名前'
 ui focus AXTextField '新しい保管庫の名前'
 keys type Second
@@ -420,7 +421,7 @@ ui focus AXTextArea 'Markdown 本文'
 keys type '2 in the second vault'
 keys menu '保存'
 await saved '2 in the second vault' "$support/Vaults/Second"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton 'ノート'
 await closed
 ui focus AXTextArea 'Markdown 本文'
@@ -685,7 +686,7 @@ STAGE
 attempt 'Opening an HTML app of the Vault, changing its source, and seeing the change' <<'STAGE'
 mkdir "$vault/Board"
 printf '<!doctype html>\n<title>Board</title>\n<h1>11 drawn by the page</h1>\n' > "$vault/Board/index.html"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton 'HTML アプリとソース'
 await ui press AXButton 'Board/index.html'
 await ui has AXStaticText '静的ページ'
@@ -761,7 +762,7 @@ STAGE
 
 attempt 'Opening a chosen folder as a Vault, writing there, and exporting it to another folder' <<'STAGE'
 mkdir "$work/folder" "$work/exported"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton 'フォルダーを開く…'
 choose "$work/folder"
 # A folder that no note of the app was opened in before opens on the list of its notes.
@@ -772,7 +773,7 @@ ui focus AXTextArea 'Markdown 本文'
 keys type '13 in the chosen folder'
 keys menu '保存'
 await saved '13 in the chosen folder' "$work/folder"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton '保管庫を書き出す…'
 choose "$work/exported"
 await saved '13 in the chosen folder' "$work/exported"

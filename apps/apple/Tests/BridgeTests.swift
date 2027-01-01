@@ -3896,6 +3896,58 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testANoteThatCannotBeReadHoldsNeitherItsTabNorTheWayBack() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        for name in ["a.md", "b.md", "c.md", "d.md"] {
+            try await desk.core.run("save", ["path": name, "text": name, "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        func spoil(_ name: String) throws { try Data([0x82, 0xa0]).write(to: root.appendingPathComponent(name)) }
+        try spoil("c.md")
+        // The way back leads past it, and the way forward as well.
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.stack.map(\.position.path), ["a.md"])
+        XCTAssertEqual(desk.ahead.map(\.position.path), ["d.md"])
+        desk.forward()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "d.md")
+        // The tab beside it takes the place of a closed one. The one that cannot be read stays.
+        desk.closeTab("d.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertEqual(desk.tabs, ["a.md", "b.md", "c.md"])
+        XCTAssertEqual(desk.problem, "")
+        // Without any that can be read, the page stays and the reason is told. The notes may be back later.
+        try spoil("a.md")
+        let before = desk.stack.map(\.position.path)
+        XCTAssertEqual(before.last, "b.md")
+        try spoil("b.md")
+        desk.closeTab("b.md")
+        try await waitForDesk(desk)
+        XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
+        XCTAssertEqual(desk.tabs, ["a.md", "c.md"])
+        XCTAssertEqual(desk.problem, "")
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
+        XCTAssertTrue(["“b”", "「b」"].contains { desk.problem.hasPrefix($0) } && desk.problem.contains("UTF-8"), desk.problem)
+        XCTAssertEqual(desk.stack.map(\.position.path), before)
+    }
+
+    @MainActor
     func testALastNoteThatCannotBeReadDoesNotKeepItsFolderClosed() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -82,7 +82,7 @@ extension Desk {
             }
             let kept = try? await current.get(Note.self, "missingNote", ["path": last.path])
             let tab = tabs.firstIndex(of: last.path), fixed = pinned.contains(last.path)
-            let next = try? await nextTab(beside: last.path), looks = await self.looks(ofAny: next)
+            let next = await nextTab(beside: last.path), looks = await self.looks(ofAny: next)
             guard waits() else { return }
             tabPositions[last.path] = last
             close(last.path)
@@ -97,7 +97,10 @@ extension Desk {
     }
     /// The vault is open, and only the note of the last time is not.
     func tellUnread(_ path: String, _ reason: String) {
-        problem = tr("“{0}” couldn’t be opened. {1}", VaultEntry(path: path, kind: .note).title, reason)
+        problem = Self.unread(path, reason)
+    }
+    static func unread(_ path: String, _ reason: String) -> String {
+        tr("“{0}” couldn’t be opened. {1}", VaultEntry(path: path, kind: .note).title, reason)
     }
     func tellMove(from old: String, to next: String) {
         let old = VaultEntry(path: old, kind: .note), new = VaultEntry(path: next, kind: .note)

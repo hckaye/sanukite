@@ -1070,7 +1070,7 @@ extension EditorLink {
         guard path == note.path else { close(path); return }
         transition(leaving: true) {
             let path = self.settled(path)
-            if let next = try await self.nextTab(beside: path) {
+            if let next = await self.nextTab(beside: path) {
                 let looks = await self.looks(of: next)
                 self.close(path)
                 self.show(next, at: self.tabPositions[next.path], looks: looks)
@@ -1081,14 +1081,15 @@ extension EditorLink {
             self.show(self.untitled())
         }
     }
-    /// The note of the tab that takes the place of this one. A tab whose note is gone goes too.
-    func nextTab(beside path: String) async throws -> Note? {
+    /// The note of the tab that takes the place of this one. A tab whose note is gone goes too. One whose note cannot be
+    /// read stays, and says why when somebody chooses it.
+    func nextTab(beside path: String) async -> Note? {
         let current = core, index = tabs.firstIndex(of: path) ?? tabs.count
         let candidates = Array(tabs.dropFirst(index + 1)) + Array(tabs.prefix(index).reversed())
         for other in candidates {
             guard let place = await whereabouts(of: other, in: current) else { close(other); continue }
             if place != other { goOn(other, at: place) }
-            return try await current.get(Note.self, "read", ["path": place])
+            if let next = try? await current.get(Note.self, "read", ["path": place]) { return next }
         }
         return nil
     }
@@ -1188,20 +1189,32 @@ extension EditorLink {
             let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: nil, anchor: nil, reopen: false)
             @MainActor func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
-            // Another app or device may have moved or deleted a note since.
-            while let entry = forward ? self.ahead.last : self.stack.last, !entry.blank {
+            var target: Note?, unread: [BackEntry] = [], trouble: Error?
+            while let entry = forward ? self.ahead.last : self.stack.last {
                 let path = entry.position.path
-                if let place = await self.whereabouts(of: path, in: self.core) {
-                    if place != path { self.goOn(path, at: place) }
+                if entry.blank {
+                    target = Note(path: path, text: "", version: "")
                     break
                 }
-                self.close(path)
+                // Another app or device may have moved or deleted a note since.
+                if let place = await self.whereabouts(of: path, in: self.core) {
+                    if place != path { self.goOn(path, at: place) }
+                    do {
+                        target = try await self.core.get(Note.self, "read", ["path": place])
+                        break
+                    } catch {
+                        // One note that cannot be read does not end the way to the others.
+                        if trouble == nil { trouble = Failure(Self.unread(place, error.localizedDescription)) }
+                        unread.append(entry.moved { $0 == path ? place : $0 })
+                    }
+                } else { self.close(path) }
                 drop()
             }
-            guard let last = forward ? self.ahead.last : self.stack.last else { throw Failure(tr("The previous note was deleted.")) }
-            let destination: Note
-            if last.blank { destination = Note(path: last.position.path, text: "", version: "") }
-            else { destination = try await self.core.get(Note.self, "read", ["path": last.position.path]) }
+            guard let destination = target, let last = forward ? self.ahead.last : self.stack.last else {
+                // With none that can be read, the whole folder may be away for a while.
+                if forward { self.ahead = unread.reversed() } else { self.stack = unread.reversed() }
+                throw trouble ?? Failure(tr("The previous note was deleted."))
+            }
             let looks = await self.looks(of: destination)
             drop()
             if !here.blank { if forward { self.stack.append(here) } else { self.ahead.append(here) } }
@@ -2135,7 +2148,7 @@ extension EditorLink {
                     guard self.note.path == entry.path, self.note.version.isEmpty else { return }
                 }
                 if entry.path == self.note.path {
-                    let next = try? await self.nextTab(beside: entry.path)
+                    let next = await self.nextTab(beside: entry.path)
                     self.closeDeleted(opening: next, looks: await self.looks(ofAny: next))
                 } else {
                     self.forget(entry.path)
@@ -2781,7 +2794,7 @@ extension EditorLink {
                         follow(to: found)
                         if !dirty { try await reloadCurrent() }
                     }
-                    else { try await closeMissed(lost) }
+                    else { await closeMissed(lost) }
                     return
                 }
             } catch is CancellationError { } catch {
@@ -2800,7 +2813,7 @@ extension EditorLink {
         if dirty && saving { checkpoint(finished: false) }
     }
     /// Nobody knows where the open note is, so the one beside it takes its place. The keyboard does not go along.
-    private func closeMissed(_ lost: Note) async throws {
+    private func closeMissed(_ lost: Note) async {
         guard !dirty else {
             if !saveFailed { status = "Modified elsewhere" }
             if let trouble = missTrouble {
@@ -2810,7 +2823,7 @@ extension EditorLink {
             }
             return
         }
-        let rev = revision, vault = core.root, next = try? await nextTab(beside: lost.path), looks = await self.looks(ofAny: next)
+        let rev = revision, vault = core.root, next = await nextTab(beside: lost.path), looks = await self.looks(ofAny: next)
         guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return }
         if mode != .read { sourceEditor?.letGo() }
         // The keyboard can leave a last word behind.

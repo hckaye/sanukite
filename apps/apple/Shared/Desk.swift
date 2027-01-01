@@ -214,7 +214,7 @@ extension EditorLink {
     private var afterPanel: (@MainActor () -> Void)?
     /// The pointer rests on the news, perhaps on the way to its button.
     var newsHeld = false
-    @Published private(set) var syncPhase = SyncPhase.checking
+    @Published var syncPhase = SyncPhase.checking
     @Published private(set) var syncID = UUID()
     @Published private(set) var provider = ""
     @Published private(set) var destination = ""
@@ -346,7 +346,7 @@ extension EditorLink {
     /// Other tabs whose files are gone, until it is known what became of them.
     var lostTabs: Set<String> = []
     var seeksTabs = false
-    /// The notes that cannot be read and were named when something went past them.
+    /// The notes that cannot be read and were named when something went past them, or when they were open.
     var toldUnread: Set<String> = []
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
@@ -457,12 +457,17 @@ extension EditorLink {
     /// Text that was not saved is told of once the notice that is there now is gone.
     private var draftsHeld = false
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
-    @Published private(set) var syncing = false
-    private var syncAgain = false
+    /// The sync of the vault that runs, whichever window began it.
+    @Published private(set) var syncRun: SyncRun?
+    var syncing: Bool { syncRun != nil }
+    /// What a sync does. The tests have no service.
+    var transfer: @MainActor (Desk, SyncRun) async throws -> SyncResult = { desk, run in try await desk.send(run) }
     /// When the last sync ended, whether it worked or not.
     private var syncedAt = ContinuousClock.now
     /// Somebody asked for the next sync and waits for an answer.
     private var syncAsked = false
+    /// The sync that runs is the one that somebody asked for here.
+    private var syncAnswers = false
     let defaults: UserDefaults
     private let restore: @Sendable (Data, Bool) throws -> Core
     init(defaults: UserDefaults = .standard,
@@ -636,7 +641,7 @@ extension EditorLink {
     }
     func syncNow() {
         if syncPhase == .active { sync(asked: true) }
-        else if core.selectedFolder && syncPhase == .unlinked { sync(); refreshLibrary() }
+        else if core.selectedFolder && syncPhase == .unlinked { sync(asked: true); refreshLibrary() }
         else if !busy { present(.sync) }
     }
     /// Runs an action after the open note is saved. One that leaves the note is not held back by a
@@ -684,7 +689,6 @@ extension EditorLink {
     }
     private func open(automatic: Bool = false, selected: Bool = true,
                       resolve: @escaping @Sendable () throws -> Core) async throws {
-        guard !syncing else { throw Failure(tr("Wait for sync to finish.")) }
         // Files can block inside URL resolution, bookmarking or coordination.
         // Only the stream can deliver a snapshot. Finishing it releases the
         // caller without waiting for an uncooperative OS operation to return.
@@ -711,7 +715,10 @@ extension EditorLink {
         var iterator = stream.makeAsyncIterator()
         guard let snapshot = try await iterator.next(), !automatic || !ready else { throw CancellationError() }
         try Task.checkCancellation()
-        guard !syncing else { throw Failure(tr("Wait for sync to finish.")) }
+        // A sync holds nobody in its vault.
+        let left = syncRun
+        syncRun = nil
+        left?.leave()
         let next = snapshot.core, bookmark = snapshot.bookmark
         let previous = snapshot.note, saved = snapshot.position
         listing?.cancel()
@@ -2515,7 +2522,7 @@ extension EditorLink {
         #if os(iOS)
         if BackgroundSync.shared.isEnabled(core) {
             refreshLibrary(index: false)
-            perform { try await self.reloadCurrent() }
+            perform { await self.lookAgain() }
         }
         #endif
         if syncPhase == .unlinked { sync() }
@@ -2524,8 +2531,11 @@ extension EditorLink {
     private func restoreSync() {
         guard !core.external, !core.isScratch else { return }
         let current = core, id = syncID, name = core.root.path
-        syncPhase = .checking
-        connection = "Checking…"
+        // What works goes on while it is looked at again, and the Sync panel stays as it is.
+        if syncPhase != .active {
+            syncPhase = .checking
+            connection = "Checking…"
+        }
         Task {
             do {
                 let known = try await Task.detached { try Secret.get(name) != nil }.value
@@ -2541,7 +2551,7 @@ extension EditorLink {
                             requireReview()
                         } else {
                             syncPhase = .active
-                            sync()
+                            sync(joining: true)
                         }
                         return
                     }
@@ -2558,7 +2568,6 @@ extension EditorLink {
     private func requireReview() {
         syncPhase = .review
         connection = "Needs Attention"
-        syncAgain = false
     }
     // Scanning only fills in an invitation. Pairing still requires the Connect button.
     func readInvitation(_ code: String?, session: UUID) async {
@@ -2579,10 +2588,13 @@ extension EditorLink {
     func pair() {
         let code = invite.trimmingCharacters(in: .whitespacesAndNewlines)
         let pin = pairingPin
-        invite = ""
+        // The invitation stays for another try. A few wrong PINs end it, so this one is typed anew.
         pairingPin = ""
         configureSync { current in
-            try await current.get(Connected.self, "pair", ["invite": code, "pin": pin, "device": "Apple", "review": true])
+            let account = try await current.get(Connected.self, "pair",
+                                                ["invite": code, "pin": pin, "device": "Apple", "review": true])
+            self.invite = ""
+            return account
         }
     }
     func configureSync(provider: String = "", destination: String? = nil,
@@ -2636,8 +2648,9 @@ extension EditorLink {
         return preview
     }
     func syncHistoryCleanup(id: UUID, confirmed: HistoryCleanup?) async throws -> HistoryCleanup {
+        // The core lets a sync that runs end first.
         guard panel == .sync, syncID == id, provider == "official", syncPhase == .active,
-              !busy, !syncing else { throw CancellationError() }
+              !busy else { throw CancellationError() }
         if let confirmed, confirmed.count <= 0 || confirmed.through <= 0 { throw CancellationError() }
         let session = panelSession, current = core
         busy = true
@@ -2669,7 +2682,8 @@ extension EditorLink {
         let id = syncID
         transition {
             guard self.syncID == id, self.linked, self.panel == .sync else { return }
-            guard !self.syncing else { throw Failure(tr("Try again after sync finishes.")) }
+            // That one can renew them too.
+            try await self.awaitSync(stopping: false, else: tr("Try again after sync finishes."))
             let name = self.core.root.path
             let secret = try await Task.detached { try Secret.get(name) }.value
             guard let secret else { throw Failure(tr("Reconnect to continue.")) }
@@ -2683,15 +2697,17 @@ extension EditorLink {
         let id = syncID
         transition {
             guard self.syncID == id, self.linked else { return }
-            guard !self.syncing else { throw Failure(tr("Wait for sync to finish before disconnecting.")) }
+            let late = tr("Wait for sync to finish before disconnecting.")
+            try await self.awaitSync(stopping: true, else: late)
             if let pending {
                 let status = try await self.syncDetails(id: id)
-                guard status.pending == pending else {
+                // A sync can have sent some of them while the question was open.
+                guard status.pending <= pending else {
                     self.syncID = UUID()
                     throw Failure(tr("Pending changes have been updated. Review them again."))
                 }
             }
-            guard !self.syncing else { throw Failure(tr("Wait for sync to finish before disconnecting.")) }
+            try await self.awaitSync(stopping: true, else: late)
             let phase = self.syncPhase
             self.syncPhase = .checking
             do { try await self.core.run("disconnect") }
@@ -2701,18 +2717,31 @@ extension EditorLink {
             #endif
             let name = self.core.root.path
             let official = self.provider == "official"
-            self.syncID = UUID()
-            self.syncPhase = .unlinked
-            self.provider = ""
-            self.destination = ""
             self.defaults.removeObject(forKey: "provider." + name)
             self.defaults.removeObject(forKey: "destination." + name)
-            self.connection = "On This Device"
-            self.syncWorked()
+            for desk in self.sharing { desk.disconnected() }
             try await Task.detached {
                 try Secret.put(name, nil)
                 if official { try Secret.put("official-vault-" + name, nil) }
             }.value
+        }
+    }
+    private func disconnected() {
+        syncID = UUID()
+        syncPhase = .unlinked
+        provider = ""
+        destination = ""
+        connection = "On This Device"
+        syncWorked()
+    }
+    /// Lets the sync of the vault end before something that cannot be done beside it. It takes a moment at most, unless
+    /// a service is slow to answer.
+    private func awaitSync(stopping: Bool, else late: String) async throws {
+        let end = ContinuousClock.now + .seconds(10)
+        while let run = SyncRun.of(core) {
+            if stopping { run.stop() }
+            guard ContinuousClock.now < end else { throw Failure(late) }
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
     func watch() async {
@@ -2732,9 +2761,14 @@ extension EditorLink {
                 }
                 try Task.checkCancellation()
                 guard canWatch && syncID == id else { return }
-                sync()
+                // A sync that runs brings it too, or came too early for it. Then the next question is answered at once.
+                if !syncing { sync() }
                 repeat { try await Task.sleep(for: .milliseconds(300)) } while syncing
-                backoff = 2
+                if syncFailure == nil { backoff = 2 }
+                else {
+                    try await Task.sleep(for: .seconds(backoff))
+                    backoff = min(60, backoff * 2)
+                }
             } catch is Unauthorized {
                 guard !Task.isCancelled, canWatch, syncID == id else { return }
                 connection = "Sign In Again"
@@ -2778,6 +2812,35 @@ extension EditorLink {
             return try await authenticated(type, operation, current, fields: fields, retry: false)
         }
     }
+    /// The sync itself. It belongs to the vault and not to this window, which can go to another one meanwhile.
+    private func send(_ run: SyncRun) async throws -> SyncResult {
+        let current = run.core
+        var renewed = false
+        while true {
+            let saved = try await Task.detached { try Secret.get(current.root.path) }.value
+            guard !run.stopped else { throw CancellationError() }
+            guard let saved else { throw Failure(tr("Reconnect to continue.")) }
+            do { return try await current.get(SyncResult.self, "sync", ["credentials": saved, "syncId": run.id]) }
+            catch is Unauthorized {
+                guard !run.stopped else { throw CancellationError() }
+                guard !renewed && !run.provider.isEmpty else { throw Unauthorized() }
+                renewed = true
+                if run.provider == "official" { try await cloud.renew(core: current) }
+                else {
+                    // The service may take the old ones no more from here on, so the new ones are kept in any case.
+                    let updated = try await current.get(Connected.self, "refresh", ["credentials": saved])
+                    try await Task.detached { try Secret.put(current.root.path, updated.credentials) }.value
+                }
+            }
+        }
+    }
+    /// Takes what came to the open note. One that cannot be read is told of once, and to who asked.
+    private func lookAgain(asked: Bool = false) async {
+        let path = note.path
+        do { try await reloadCurrent() }
+        catch is CancellationError { }
+        catch { if asked || !toldUnread.contains(path) { tellUnread(path, error.localizedDescription) } }
+    }
     private func reloadCurrent(resolving: Bool = false) async throws {
         let rev = revision, current = core, path = note.path, version = note.version
         guard !composing, !version.isEmpty else { return }
@@ -2788,7 +2851,10 @@ extension EditorLink {
             return
         }
         let latest: Note?
-        do { latest = try await current.get(Note?.self, "readCurrent", ["path": path]) }
+        do {
+            latest = try await current.get(Note?.self, "readCurrent", ["path": path])
+            toldUnread.remove(path)
+        }
         catch {
             // The core may never have kept a version of it. The folder still tells that it is gone.
             let missing = await Task.detached { current.lacks(path) }.value
@@ -2927,11 +2993,7 @@ extension EditorLink {
                 let files = heard, more = heardMore
                 heard = []
                 heardMore = false
-                if more || files.contains(note.path) {
-                    do { try await reloadCurrent() }
-                    catch is CancellationError { }
-                    catch { problem = error.localizedDescription }
-                }
+                if more || files.contains(note.path) { await lookAgain() }
                 let old = await listIsOld(files)
                 guard more || old else { continue }
                 refreshLibrary()
@@ -2970,43 +3032,66 @@ extension EditorLink {
         syncFailure = error.localizedDescription
         return syncTrouble.tells(error, asked: asked)
     }
-    func sync(asked: Bool = false) {
+    /// The windows that show this vault, and this one among them.
+    private var sharing: [Desk] {
+        let vault = SyncRun.key(core)
+        return [self] + Self.windows.allObjects.filter {
+            $0 !== self && $0.ready && !$0.core.external && SyncRun.key($0.core) == vault
+        }
+    }
+    /// Syncs the vault, once for all of its windows. One that only joins is content with a sync that runs already.
+    func sync(asked: Bool = false, joining: Bool = false) {
         #if os(iOS)
         // A wake for app refresh must use only the explicitly enabled vaults.
         guard UIApplication.shared.applicationState != .background else { return }
         #endif
         if core.selectedFolder && syncPhase == .unlinked && ready {
-            perform { try await self.reloadCurrent() }
+            perform { await self.lookAgain(asked: asked) }
             return
         }
         guard syncPhase == .active else { return }
         if asked { syncAsked = true }
-        if syncing { syncAgain = true; return }
-        let current = core, answers = syncAsked
-        syncAsked = false
-        syncing = true
+        if let running = syncRun ?? SyncRun.of(core) {
+            if !joining || running.stopped { running.again = true }
+            if syncRun == nil { join(running, answering: false) }
+            return
+        }
+        let run = SyncRun(core, provider: provider)
+        for desk in sharing where desk.syncPhase == .active { desk.join(run, answering: true) }
+        Task {
+            let outcome: Result<SyncResult, Error>
+            do { outcome = .success(try await transfer(self, run)) }
+            catch { outcome = .failure(error) }
+            run.end()
+            let desks = Self.windows.allObjects.filter { $0.syncRun === run }
+            for desk in desks { desk.take(outcome, of: run, first: desk === self) }
+            if run.again { (desks.first { $0 === self } ?? desks.first)?.sync() }
+        }
+    }
+    private func join(_ run: SyncRun, answering: Bool) {
+        syncAnswers = answering && syncAsked
+        if answering { syncAsked = false }
+        syncRun = run
         connection = "Syncing"
-        perform {
-            defer {
-                self.syncing = false
-                self.syncedAt = .now
-                if self.syncAgain { self.syncAgain = false; self.sync() }
-            }
-            do {
-                let result = try await self.authenticated(SyncResult.self, "sync", current)
-                self.syncWorked()
-                if result.review { self.requireReview(); return }
-                if result.conflicts > 0 || result.drafts > 0 { self.connection = "Needs Attention" }
-                else if result.pending > 0 { self.connection = "Waiting to Send" }
-                else { self.connection = (result.held ?? 0) > 0 ? "Needs Attention" : "Synced" }
-                if result.received > 0 { self.refreshLibrary(index: false) }
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self.syncFailed(error, asked: answers) else { return }
-                throw error
-            }
-            try await self.reloadCurrent()
+    }
+    private func take(_ outcome: Result<SyncResult, Error>, of run: SyncRun, first: Bool) {
+        syncRun = nil
+        syncedAt = .now
+        guard syncPhase == .active else { return }
+        switch outcome {
+        case .success(let result):
+            syncWorked()
+            if result.review { requireReview(); return }
+            if result.conflicts > 0 || result.drafts > 0 { connection = "Needs Attention" }
+            else if result.pending > 0 { connection = "Waiting to Send" }
+            else { connection = (result.held ?? 0) > 0 ? "Needs Attention" : "Synced" }
+            // The other windows hear of new files as of everything that one window does.
+            if result.received > 0 && first { refreshLibrary(index: false) }
+            let asked = syncAnswers
+            perform { await self.lookAgain(asked: asked) }
+        case .failure(let error):
+            if run.stopped { connection = "Waiting to Send" }
+            else if syncFailed(error, asked: syncAnswers) { problem = error.localizedDescription }
         }
     }
     /// Whether a sync that nobody asked for disturbs nothing. What is being written begins one itself once it is saved.
@@ -3020,9 +3105,7 @@ extension EditorLink {
         while !Task.isCancelled, syncPhase == .active, syncID == id {
             let left = syncTrouble.pause - syncedAt.duration(to: .now)
             if left <= .zero, canSyncAlone, !system.spare { sync() }
-            // Another sync can end meanwhile, and fail.
-            let rest: Duration = max(.seconds(3), min(left, .seconds(30)))
-            try? await Task.sleep(for: rest)
+            try? await Task.sleep(for: SyncTrouble.rest(left, spare: system.spare))
         }
     }
     func conflicts() {
@@ -3050,7 +3133,16 @@ extension EditorLink {
     func settle(_ id: String, choice: String, merged: String) {
         transition {
             let record = self.records.first { $0.id == id }, path = record?.path
-            try await self.core.run("resolveConflict", ["id": id, "choice": choice, "text": merged])
+            do { try await self.core.run("resolveConflict", ["id": id, "choice": choice, "text": merged]) }
+            catch {
+                // Another version can have taken its place. What was merged by hand comes back with that one.
+                let now = try? await self.core.get([Version].self, "conflicts")
+                if let now, self.panel == .conflicts {
+                    self.records = now
+                    if now.isEmpty { self.panel = nil }
+                }
+                throw error
+            }
             if let record { self.merges[self.mergeKey(record)] = nil }
             self.panel = nil
             if path == self.note.path { try await self.reloadCurrent(resolving: true) }

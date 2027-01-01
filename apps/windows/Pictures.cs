@@ -46,7 +46,7 @@ public sealed partial class Workspace
         public readonly double Inset = inset;
         public readonly InlineUIContainer Item = new();
         public KeptPicture? Shows;
-        // Its file was not looked at since the page was drawn.
+        // Its file was not looked at since the page was drawn or something in the folder changed.
         public bool Waits = true;
     }
     private sealed class KeptEmbed(NoteEmbed? note, string words, Parsed? looks)
@@ -173,6 +173,14 @@ public sealed partial class Workspace
             if (!closed && previewDone == previewState) Guard(() => LoadNear(previewPage));
         });
     }
+    // Files came, went or changed. What the page shows of them is looked at again once it is near the
+    // screen, and stays as it is where the file is the same.
+    private void LookAgain()
+    {
+        foreach (var slot in previewPictures) slot.Waits = true;
+        foreach (var slot in previewEmbeds) slot.Waits = true;
+        LoadNearSoon();
+    }
     // Reads what is near the screen, one after the other, until all of it is there.
     private async Task LoadNear(int page)
     {
@@ -219,6 +227,13 @@ public sealed partial class Workspace
         var before = keptPictures.GetValueOrDefault(slot.File);
         var now = await ReadPicture(owner, slot.File, side, before);
         if (closed || owner != vault) return;
+        if (keptPictures.GetValueOrDefault(slot.File) != before)
+        {
+            // An older page was read at the same time. What was known is released or replaced by now.
+            if (now != before) (now.Source as IDisposable)?.Dispose();
+            slot.Waits = true;
+            return;
+        }
         now.Used = ++pictureUse;
         keptPictures[slot.File] = now;
         if (!stale() && slot.Shows != now) Grow(Above(slot.Item, PageView(true)), () => ShowPicture(slot, now));

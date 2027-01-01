@@ -36,8 +36,10 @@ public sealed partial class Workspace
         SelectMode("read");
         await Open((await vault.Save(new("絵の列.md", text, ""))).Path);
         await UntilRead("Reading view of many pictures");
+        string Seen(PictureSlot slot) => $"{slot.Item.Child?.GetType().Name} {(slot.Item.Child as Microsoft.UI.Xaml.FrameworkElement)?.Width}x{(slot.Item.Child as Microsoft.UI.Xaml.FrameworkElement)?.Height}" +
+            $"{(slot.Waits ? ", waits" : "")}{(slot.Shows is { Stamp: null } ? ", lost" : "")}";
         check(previewPictures.Count == 60 && previewPictures[0].Item.Child is Image { Width: 20, Height: 30 } && previewPictures[1].Item.Child is Image { Width: > 100 },
-            "A page shows sixty pictures, in the width that the note asks for");
+            $"A page shows sixty pictures, in the width that the note asks for ({previewPictures.Count}; {string.Join("; ", previewPictures.Take(2).Select(Seen))}; room {PreviewWidth:F0}, screen {PageView(true)?.ViewportHeight:F0}, first {Away(previewPictures[0].Item, PageView(true)):F0})");
         var last = previewPictures[59];
         check(last.Waits && last.Item.Child is TextBlock, "A picture far below the screen is not read yet");
         async Task Scroll(bool end, Func<bool> done, string what) => await Until(async () =>
@@ -50,9 +52,12 @@ public sealed partial class Workspace
         await Scroll(true, () => last.Item.Child is Image, "A picture that comes near the screen");
         await Scroll(false, () => PageView(true)!.VerticalOffset < 1, "The top of the page");
         double height = ((Image)last.Item.Child).ActualHeight;
+        var older = LoadPicture(vault, last, () => true);
         ForgetFar(0);
         check(last is { Waits: true, Shows: null } && last.Item.Child is Border room && room.Height == height && previewPictures[0].Item.Child is Image && !keptPictures.ContainsKey("並ぶ絵/終.bmp"),
             "What is far from the screen leaves the memory, and its room stays");
+        await older;
+        check(last is { Waits: true, Shows: null } && !keptPictures.ContainsKey("並ぶ絵/終.bmp"), "A page that was read before brings back no picture that was released");
         await Scroll(true, () => last.Item.Child is Image, "It comes back with the page");
         await Scroll(false, () => PageView(true)!.VerticalOffset < 1, "The top of the page again");
 
@@ -68,6 +73,17 @@ public sealed partial class Workspace
         previewState = default;
         await DrawPreview(text, parsed!);
         check(previewPictures[0].Item.Child is TextBlock, "One that is gone says so");
+
+        // From here on the page is not drawn again.
+        int page = previewPage;
+        var same = previewPictures[1].Shows;
+        await File.WriteAllBytesAsync(Folder("始.bmp"), Painted(100, 100));
+        await Refresh();
+        await Until(() => Task.FromResult(previewPictures[0].Item.Child is Image { Width: 20, Height: 20 } && !previewPictures[1].Waits), "A picture that arrives after its note was drawn");
+        check(same != null && previewPictures[1].Shows == same, "A picture with the same file is used again");
+        await File.WriteAllBytesAsync(Folder("始.bmp"), Painted(100, 200));
+        await Until(() => Task.FromResult(previewPictures[0].Item.Child is Image { Width: 20, Height: 40 }), "A picture that changes while its note is shown");
+        check(page == previewPage, "The page stays for a new picture");
 
         for (int i = 0; i < 10; ++i) await vault.Save(new($"並ぶ紙/紙{i}.md", $"中身{i}。", ""));
         await Refresh();
@@ -85,6 +101,14 @@ public sealed partial class Workspace
         previewState = default;
         await DrawPreview(outer, parsed!);
         await Scroll(false, () => PageWords() is var now && now.Contains("新しい中身。") && !now.Contains("中身0。"), "A note inside that changed");
+        await File.WriteAllTextAsync(Path.Combine(vault.Root, "並ぶ紙", "紙1.md"), "外からの中身。");
+        await Until(() => Task.FromResult(PageWords() is var now && now.Contains("外からの中身。") && !now.Contains("中身1。")), "A note inside that another program changed");
+        await Open((await vault.Save(new("待つ紙.md", "![[後の紙]]\n\n終わり", ""))).Path);
+        await UntilRead("Reading view of a note that waits for another");
+        check(!PageWords().Contains("届いた中身。"), "A note inside that is not there yet");
+        await File.WriteAllTextAsync(Path.Combine(vault.Root, "並ぶ紙", "後の紙.md"), "届いた中身。");
+        await Until(() => Task.FromResult(PageWords().Contains("届いた中身。")), "A note inside that arrives after its note was drawn");
+        await CloseTab("待つ紙.md");
         await CloseTab("紙の列.md");
         await CloseTab("絵の列.md");
         Notice.IsOpen = false;

@@ -2,6 +2,8 @@ package app.sanukite
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -84,6 +86,39 @@ internal fun importVault(target: File, copy: (File) -> Unit) {
     } finally {
         if (staged.exists()) staged.deleteRecursively()
     }
+}
+
+/** Calls [look] before every part that is read, which can end a long copy by throwing. */
+internal fun InputStream.watched(look: () -> Unit): InputStream = object : FilterInputStream(this) {
+    override fun read(bytes: ByteArray, from: Int, length: Int): Int {
+        look()
+        return super.read(bytes, from, length)
+    }
+}
+
+/** Hands out every file below [root] once, after the folders it is in, and also one that comes or gets another name while the
+ *  others are copied. One that is gone by its turn is no fault. [step] hears how many are done, and of how many. */
+internal fun eachFile(root: File, step: (Int, Int) -> Unit, folder: (String) -> Unit, copy: (File, String) -> Unit) {
+    fun own(file: File): Boolean {
+        if (file.name.startsWith('.')) return false
+        check(file.canonicalFile == file.absoluteFile)
+        return true
+    }
+    val seen = HashSet<String>()
+    var done = 0
+    do {
+        val next = root.walkTopDown().onEnter { it == root || own(it) }.filter { it != root && own(it) }
+            .map { it to it.relativeTo(root).invariantSeparatorsPath }.filter { it.second !in seen }.toList()
+        val all = done + next.count { !it.first.isDirectory }
+        for ((file, path) in next) {
+            step(done, all)
+            seen += path
+            if (file.isDirectory) { folder(path); continue }
+            try { copy(file, path) }
+            catch (gone: FileNotFoundException) { if (file.exists()) throw gone else seen -= path }
+            done++
+        }
+    } while (next.isNotEmpty())
 }
 
 internal fun verifiedCopy(length: Long, read: () -> InputStream, write: () -> OutputStream,

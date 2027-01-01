@@ -18,7 +18,16 @@ extension LinkCandidate {
     }
 }
 
-/// The names that fit the text after "[[", next to the caret. The editor keeps the focus and the keyboard.
+struct TagCandidates: Decodable {
+    let typed: String
+    let tags: [VaultTag]
+    var items: [LinkCandidate] {
+        tags.map { LinkCandidate(insert: $0.tag, label: "#" + $0.tag, detail: String($0.count), kind: "tag") }
+    }
+}
+
+/// The names that fit the text after "[[", or the tags after "#", next to the caret. The editor keeps the focus and
+/// the keyboard.
 struct LinkSuggestions: View {
     @ObservedObject var desk: Desk
     #if os(macOS)
@@ -62,7 +71,7 @@ struct LinkSuggestions: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(item.insert == item.label || item.kind == "new" ? "" : item.insert)
+                        .help(item.insert == item.label || ["new", "tag"].contains(item.kind) ? "" : item.insert)
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }.padding(4)
@@ -72,6 +81,6 @@ struct LinkSuggestions: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(tr("Link suggestions"))
+        .accessibilityLabel(desk.matching.first?.kind == "tag" ? tr("Tags") : tr("Link suggestions"))
     }
 }

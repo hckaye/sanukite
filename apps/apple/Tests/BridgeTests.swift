@@ -3896,6 +3896,81 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testALastNoteThatCannotBeReadDoesNotKeepItsFolderClosed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data([0x82, 0xa0]).write(to: root.appendingPathComponent("読めない.md"))
+        try Data("本文".utf8).write(to: root.appendingPathComponent("旅.md"))
+        // A folder of somewhere else needs an access that the system of the test may not give.
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        for selected in access ? [false, true] : [false] {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set(Data([7]), forKey: "folder")
+            defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
+            let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false, selected: selected) }
+            func check(_ step: String) {
+                XCTAssertEqual(desk.core.root, root, step)
+                XCTAssertTrue(desk.ready && desk.note.version.isEmpty && desk.source.isEmpty && !desk.folderWaits, step)
+                XCTAssertTrue(desk.problem.contains("読めない") && desk.problem.contains("UTF-8"), step + desk.problem)
+                XCTAssertNil(desk.panel, step)
+            }
+            await desk.start()
+            check("start")
+            try await waitForDesk(desk, inventory: true)
+            check("list")
+            desk.reconnect()
+            try await waitForDesk(desk, inventory: true)
+            check("reconnect")
+        }
+    }
+
+    @MainActor
+    func testEveryShareBecomesANoteAndNamesWhatCannotBeAttached() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let inbox = root.appendingPathComponent("共有", isDirectory: true), vault = root.appendingPathComponent("保管庫", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func put(_ name: String, _ bytes: Data) throws -> URL {
+            let file = inbox.appendingPathComponent(name)
+            try bytes.write(to: file)
+            return file
+        }
+        let pixel = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(pixel as CFData, nil)), drawn = NSMutableData()
+        let target = try XCTUnwrap(CGImageDestinationCreateWithData(drawn, "public.tiff" as CFString, 1, nil))
+        CGImageDestinationAddImage(target, try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        let files = [try put("a.tiff", drawn as Data), try put("b.heif", Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8)),
+                     try put("c.dng", Data("x".utf8))]
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: vault, external: false)
+        let late = SharedInbox.Refused(name: "d", reason: "遠い")
+        let made = try await desk.noteOf(SharedInbox.Item(folder: inbox, text: "海の写真", files: files, refused: [late]))
+        let text = try XCTUnwrap(made.note).text
+        XCTAssertTrue(text.hasPrefix("海の写真\n\n![[") && text.contains("a.png]]") && text.contains("b.heic]]"), text)
+        XCTAssertFalse(text.contains("c."), text)
+        XCTAssertEqual(made.refused.count, 2)
+        XCTAssertTrue(made.refused.first?.contains("遠い") == true && made.refused.last?.contains("c.dng") == true)
+        // Without words and a picture there is nothing to write.
+        let empty = try await desk.noteOf(SharedInbox.Item(folder: inbox, text: "", files: [files[2]]))
+        XCTAssertNil(empty.note)
+        XCTAssertEqual(empty.refused.count, 1)
+        // A good picture waits for a vault that takes it.
+        desk.core = Core(root: files[2].appendingPathComponent("保管庫"), external: false)
+        do {
+            _ = try await desk.noteOf(SharedInbox.Item(folder: inbox, text: "", files: [files[0]]))
+            XCTFail("保存できない写真を受け取り済みにしてはいけません")
+        } catch {}
+    }
+
+    @MainActor
     func testExplicitReconnectSupersedesPendingStartup() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -4531,6 +4606,109 @@ final class BridgeTests: XCTestCase {
                                ("---\nup: \"[[会\"\n---\n", "---\nup: \"[[会")] {
             try await edit(words, caret: (typed as NSString).length)
             XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"], words)
+        }
+    }
+
+    @MainActor
+    func testTypedTagsAreOfferedAndEscapeKeepsTheListClosed() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        // The note is not saved in the middle of the test.
+        defaults.set(2000, forKey: "saveDelay")
+        let desk = Desk(defaults: defaults)
+        defer {
+            desk.changed()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        desk.core = Core(root: root, external: false)
+        try await desk.core.run("save", ["path": "庭.md", "version": "", "text": "#home/garden #home\n"])
+        try await desk.core.run("save", ["path": "仕事/会議.md", "version": "", "text": "# 議題\n"])
+        let own = try await desk.core.get(Note.self, "save", ["path": "山.md", "version": "", "text": "#山の道 #山の道具\n"])
+        try await desk.core.run("index")
+        desk.note = own
+        desk.ready = true
+        let recorder = InsertRecorder()
+        desk.editor = recorder
+        func edit(_ text: String, caret: Int? = nil) async throws -> NSRange {
+            let place = NSRange(location: caret ?? text.utf16.count, length: 0)
+            desk.changed()
+            desk.selection = place
+            desk.snapshot(text, marked: false)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !desk.annotationsReady && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(desk.annotationsReady)
+            return place
+        }
+        // A tag that only this note has is complete too, once it was taken.
+        var caret = try await edit("#山の")
+        XCTAssertEqual(desk.matching.map(\.label), ["#山の道", "#山の道具"])
+        XCTAssertTrue(desk.completeChosen(at: caret))
+        caret = try await edit("#山の道")
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        _ = try await edit("#山の")
+        XCTAssertEqual(desk.matching.count, 2)
+
+        caret = try await edit("今日は #ho")
+        XCTAssertEqual(desk.matching, [LinkCandidate(insert: "home", label: "#home", detail: "1", kind: "tag"),
+                                       LinkCandidate(insert: "home/garden", label: "#home/garden", detail: "1", kind: "tag")])
+        // The list opens where the letters begin, and the tag takes their place in one step.
+        XCTAssertEqual(desk.suggestionLine, CGRect(x: 50, y: 0, width: 1, height: 20))
+        XCTAssertTrue(desk.stepMatching(1, at: caret))
+        XCTAssertTrue(desk.completeChosen(at: caret))
+        XCTAssertEqual(recorder.edits.last?.range, NSRange(location: 5, length: 2))
+        XCTAssertEqual(recorder.edits.last?.replacement, "home/garden")
+        XCTAssertEqual(recorder.edits.last?.selection, NSRange(location: 16, length: 0))
+        XCTAssertTrue(recorder.inserted.isEmpty && desk.matching.isEmpty)
+        // Behind a complete tag Enter breaks the line.
+        caret = try await edit("今日は #home")
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        // A late click finds the caret elsewhere and writes nothing.
+        caret = try await edit("今日は #ho")
+        let taken = recorder.edits.count, late = try XCTUnwrap(desk.matching.first)
+        desk.selection = NSRange(location: 1, length: 0)
+        desk.complete(late)
+        XCTAssertEqual(recorder.edits.count, taken)
+        XCTAssertTrue(desk.matching.isEmpty)
+        // Code has no tags, and brackets keep their headings.
+        _ = try await edit("`#ho` x", caret: 4)
+        XCTAssertTrue(desk.matching.isEmpty)
+        _ = try await edit("[[仕事/会議#議")
+        XCTAssertEqual(desk.matching.map(\.kind), ["heading"])
+
+        // Escape closes the list for this tag or link. The next one gets its own.
+        _ = try await edit("海 #ho")
+        XCTAssertEqual(desk.matching.count, 2)
+        XCTAssertTrue(desk.closeMatching())
+        XCTAssertFalse(desk.closeMatching())
+        caret = try await edit("海 #hom")
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        _ = try await edit("海 #hom #ho")
+        XCTAssertEqual(desk.matching.count, 2)
+        _ = try await edit("[[会")
+        XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"])
+        XCTAssertTrue(desk.closeMatching())
+        caret = try await edit("[[会議")
+        XCTAssertTrue(desk.matching.isEmpty)
+        XCTAssertFalse(desk.completeChosen(at: caret))
+        _ = try await edit("[[会議]] [[会")
+        XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"])
+    }
+
+    func testTheCoreIsAskedForTagsOnlyNearAHash() throws {
+        func found(_ text: String) throws -> (line: String, mark: Int) {
+            try XCTUnwrap(Markdown.tagLine(in: text as NSString, caret: text.utf16.count))
+        }
+        XCTAssertEqual(try found("海 #ho").line, "海 #ho")
+        XCTAssertEqual(try found("海 #ho").mark, 2)
+        XCTAssertEqual(try found("朝\n海 #ho").line, "海 #ho")
+        for text in ["本文", "#", "# 題", "海 #ho と", "#ho\n海", "#" + String(repeating: "あ", count: 100)] {
+            XCTAssertNil(Markdown.tagLine(in: text as NSString, caret: text.utf16.count), text)
         }
     }
 

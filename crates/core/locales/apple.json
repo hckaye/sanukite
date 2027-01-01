@@ -651,6 +651,7 @@
   "“{0}” could not be saved ({1}). Your text is kept in the scratchpad.": "「{0}」を保存できませんでした（{1}）。書いた文章は、一時ノートに残っています。",
   "“{0}” could not be saved ({1}). Your text is kept under “Drafts and History”.": "「{0}」を保存できませんでした（{1}）。書いた文章は残っています。「下書きと履歴」から戻せます。",
   "“{0}” couldn’t be opened. Its notes are not lost. Using the scratchpad.": "「{0}」を開けないため、一時ノートに切り替えました。中のノートはなくなっていません。",
+  "“{0}” couldn’t be opened. {1}": "「{0}」を開けませんでした。{1}",
   "“{0}” is now “{1}”.": "「{0}」は「{1}」になりました。",
   "“{0}” was deleted.": "「{0}」は削除されました。"
 }

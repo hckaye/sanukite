@@ -440,9 +440,8 @@ struct Editor: NSViewRepresentable {
         }
         // The keys of the open link candidates. Otherwise the text view handles them itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            if commandSelector == #selector(NSStandardKeyBindingResponding.cancelOperation(_:)), !textView.hasMarkedText(),
-               !desk.canChoose(at: textView.selectedRange()) {
-                stepBack()
+            if commandSelector == #selector(NSStandardKeyBindingResponding.cancelOperation(_:)), !textView.hasMarkedText() {
+                if desk.editor !== self || !desk.closeMatching() { stepBack() }
                 return true
             }
             guard !applying, document == desk.document, desk.editor === self, desk.editable,
@@ -458,11 +457,7 @@ struct Editor: NSViewRepresentable {
             case #selector(NSStandardKeyBindingResponding.insertBacktab(_:)):
                 _ = desk.format("outdent", at: caret, in: text)
                 return true
-            case #selector(NSStandardKeyBindingResponding.cancelOperation(_:)),
-                 #selector(NSStandardKeyBindingResponding.complete(_:)):
-                guard desk.canChoose(at: caret) else { return false }
-                desk.dismissMatching()
-                return true
+            case #selector(NSStandardKeyBindingResponding.complete(_:)): return desk.canChoose(at: caret) && desk.closeMatching()
             default: return false
             }
         }

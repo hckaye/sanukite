@@ -25,6 +25,7 @@ internal record Match(string Path, string Snippet, int? MatchStart = null, int? 
     }
 }
 internal record TagCount(string Tag, int Count);
+internal record TagOffer(string Typed, TagCount[] Tags);
 internal record NoteAlias(string Path, string Title);
 internal record NoteProperty(string Name, string Kind, string Value, bool Editable);
 internal record NoteOptions(string DailyFolder, string DailyTemplate, string TemplateFolder, string DateFormat);

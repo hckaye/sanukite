@@ -183,6 +183,12 @@ class MainActivity : ComponentActivity() {
                 (event.repeatCount > 0 || escape())) return true
             if (desk.ready && !desk.busy && press(event)) return true
         }
+        // A page or a source file is over the window. Of the commands, only this one is about it.
+        if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.APP &&
+            desk.preferences.keys.find(Chord.of(event)) == Shortcut.SAVE) {
+            desk.saveSource()
+            return true
+        }
         return super.dispatchKeyEvent(event) || undo(event)
     }
     /** Esc goes back one step. Menus, dialogs and sheets take it before it comes here. False leaves it to the text,
@@ -806,7 +812,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
     if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
     if (saved) command(tr("Share file…")) { d.shareFile() }
-    command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
+    command(tr("Export as PDF…"), d.source.isNotBlank() && !d.makingPdf) { d.closePanel(); d.exportPdf() }
     if (saved) command(tr("Delete…")) { action = FileAction.DELETE }
 
     if (d.tabs.any { it != path }) {
@@ -845,7 +851,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     command(tr("Switch vault…")) { d.panel = Panel.VAULT }
     command(tr("Open folder…"), run = openFolder)
     command(tr("New vault…")) { naming = true }
-    command(tr("Export vault…")) { export.launch(null) }
+    command(tr("Export vault…"), d.exported == null) { export.launch(null) }
     command(tr("HTML apps and source")) { d.listSources() }
     if (!attention) sync()
     if (d.hasSyncHistory) command(tr("Sync history")) { d.panel = Panel.SYNC_HISTORY }

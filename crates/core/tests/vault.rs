@@ -276,6 +276,13 @@ fn per_vault_daily_templates_follow_moves_and_apply_once() {
     let tomorrow = json!({"op":"dailyNote","date":"2028-03-01","time":"08:00"});
     assert!(execute(&d.req(tomorrow)).is_err());
     assert!(!d.root.join("記録/2028/03/2028-03-01.md").exists());
+    // The template is gone. That does not hold back the other choices.
+    let mut next = options;
+    next["op"] = json!("setNoteOptions");
+    next["dateFormat"] = json!("YYYY-MM-DD");
+    assert_eq!(d.call(next.clone())["dateFormat"], "YYYY-MM-DD");
+    next["dailyFolder"] = json!("ない");
+    assert!(execute(&d.req(next)).is_err());
 }
 
 #[test]

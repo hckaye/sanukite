@@ -129,6 +129,7 @@ public sealed partial class Workspace
         var text = Snapshot();
         var (from, to, name) = Bracketed(text, Math.Min(selection.StartPosition, text.Length), Math.Min(selection.EndPosition, text.Length));
         undoing = false;
+        quiet = (-1, null);
         if (from == to)
         {
             // In a link that is there already its name can be chosen again.
@@ -393,7 +394,7 @@ public sealed partial class Workspace
             parsedAt = tick;
             // The looks know better than the text alone whether a name is written in code.
             caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
-            if (LinkQueryStart(text, caret) is >= 0 and var name && CodeAt(text, name - 2) != InCode(text, name - 2, tick))
+            if (TypedStart(text, caret) is > 0 and var name && CodeAt(text, name - 1) != InCode(text, name - 1, tick))
                 Guard(() => UpdateCompletions(text, caret));
             folds = FoldsOf(text, parsed);
             if (unfolding is { } hidden)
@@ -1815,7 +1816,7 @@ public sealed partial class Workspace
             Foreground = Themed("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(place, 1);
         row.Children.Add(place);
-        AutomationProperties.SetName(row, candidate.Kind == "new" ? candidate.Label : candidate.Insert);
+        AutomationProperties.SetName(row, candidate.Kind is "new" or "tag" ? candidate.Label : candidate.Insert);
         return row;
     }
     // Start of the text typed after an open "[[", or -1 outside a link.
@@ -1826,8 +1827,18 @@ public sealed partial class Workspace
         if (bracket < 0) return -1;
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
     }
-    // Brackets in code begin no link. Right after a letter was typed its looks are not known yet, and
-    // the text tells it.
+    // Start of the tag that is typed, behind its "#", or -1. The core says whether it is one.
+    private static int TagStart(string text, int caret)
+    {
+        if (caret < 2 || caret > text.Length) return -1;
+        int hash = text.LastIndexOf('#', caret - 1, Math.Min(caret, 180));
+        return hash < 0 || hash == caret - 1 || text.AsSpan(hash + 1, caret - hash - 1).IndexOfAny(" \t\n\u3000") >= 0 ? -1 : hash + 1;
+    }
+    // Start of the name or the tag that gets a list. Behind "[[note#" stand the headings of the note.
+    private static int TypedStart(string text, int caret) => LinkQueryStart(text, caret) is >= 0 and var name ? name : TagStart(text, caret);
+    private static bool IsTag(string text, int start) => text[start - 1] == '#';
+    // Brackets in code begin no link, and "#" no tag. Right after a letter was typed its looks are not
+    // known yet, and the text tells it.
     private bool InCode(string text, int at, long tick) => parsedAt == tick && parsed != null
         ? parsed.Spans.Any(span => span.Kind == "code" && span.Start <= at && at < span.End) : CodeAt(text, at);
     // Whether this place is behind an open fence or between backticks in its line.
@@ -1887,11 +1898,18 @@ public sealed partial class Workspace
         }
         return await owner.Call<Candidate[]>("linkCandidates", request);
     }
+    private async Task<Candidate[]> TagCandidates(Vault owner, string text, int caret)
+    {
+        var request = new JsonObject { ["line"] = text[LineStart(text, caret)..caret], ["limit"] = 8 };
+        if (current is { } note) request["path"] = note.Path;
+        return [.. (await owner.Call<TagOffer>("tagCandidates", request)).Tags.Select(tag => new Candidate(tag.Tag, "#" + tag.Tag, $"{tag.Count:N0}", "tag"))];
+    }
     private async Task<Candidate[]> NamesFor(Vault owner, string text, int start, int caret)
     {
         string typed = text[start..caret].Trim();
         try
         {
+            if (IsTag(text, start)) return await TagCandidates(owner, text, caret);
             var found = await LinkCandidates(owner, text, start, caret);
             // A link can come before its note. A click on it makes the note.
             return found.Length > 0 || typed.Length == 0 || typed.Contains('#') ? found
@@ -1902,11 +1920,12 @@ public sealed partial class Workspace
     // Whether the names in the list are those for the letters before the caret.
     private bool NamesFit => Editor.TextDocument.Selection is var caret && candidatesAt == (caret.StartPosition, serial) &&
         caret.EndPosition == caret.StartPosition;
-    // Whether the caret still stands behind the brackets that the list belongs to.
+    // Whether the caret still stands in the name or the tag that the list belongs to.
     private bool InName()
     {
         int caret = Editor.TextDocument.Selection.StartPosition;
-        return linkStart >= 0 && caret >= linkStart && caret - linkStart < 180 && Words(linkStart, caret).IndexOfAny(['\n', ']', '[', '|']) < 0;
+        string ends = candidates is [{ Kind: "tag" }, ..] ? " \t\n\u3000#" : "\n][|";
+        return linkStart >= 0 && caret >= linkStart && caret - linkStart < 180 && Words(linkStart, caret).AsSpan().IndexOfAny(ends) < 0;
     }
     // The letters came faster than their names. The key takes the first of those that belong to them,
     // or does what it does without a list. What is written before the answer stays behind it.
@@ -1917,8 +1936,8 @@ public sealed partial class Workspace
         if (finishing is { } first && first.Serial == serial && first.Caret == caret) { first.Keys.Add(key); return; }
         var mine = finishing = new(serial, caret, [key]);
         var (owner, note, text) = (vault, current!, Snapshot());
-        int start = LinkQueryStart(text, caret);
-        if (start >= 0 && InCode(text, start - 2, serial)) start = -1;
+        int start = TypedStart(text, caret);
+        if (start >= 0 && InCode(text, start - 1, serial)) start = -1;
         Candidate[] found;
         try { found = start < 0 ? [] : await NamesFor(owner, text, start, caret); }
         finally { if (finishing == mine) finishing = null; }
@@ -1938,6 +1957,7 @@ public sealed partial class Workspace
             FocusEditor();
             Keep(false, new(0, Aim.Caret));
             suggests = false;
+            quiet = (from, behind);
             (place, caret, mine.Keys[0]) = (next, behind, VirtualKey.None);
         }
         else
@@ -1964,8 +1984,10 @@ public sealed partial class Workspace
     {
         var parts = TextChange.Parts(text, now);
         int end = TextChange.Moved(parts, caret, first: true), from = end - (caret - start), behind = TextChange.Moved(parts, caret);
-        if (from < 2 || now[(from - 2)..end] != text[(start - 2)..caret]) return null;
-        var (stop, words) = Completion(text, caret, chosen);
+        // The brackets or the "#" belong to it.
+        int signs = IsTag(text, start) ? 1 : 2;
+        if (from < signs || now[(from - signs)..end] != text[(start - signs)..caret]) return null;
+        var (stop, words) = Completion(text, caret, chosen, signs == 1);
         // What stood behind the caret goes with the name, if it is still there.
         int to = Math.Min(behind + stop - caret, now.Length);
         if (now[behind..to] != text[caret..stop]) return null;
@@ -1975,21 +1997,27 @@ public sealed partial class Workspace
     }
     // Names are offered to someone who writes one. A caret that only passes a link, or Undo, asks for none.
     private bool suggests, undoing;
+    // The name whose list was closed with Escape gets no other one while it is typed on, and a tag that
+    // was chosen gets none before its next letter.
+    private (int Start, int? Caret) quiet = (-1, null);
     private async Task UpdateCompletions(string text, int caret)
     {
-        int start = !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
-            Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : LinkQueryStart(text, caret);
+        int typed = TypedStart(text, caret);
+        if (typed != quiet.Start || quiet.Caret is { } settled && settled != caret) quiet = (-1, null);
+        int start = quiet.Start >= 0 || !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
+            Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : typed;
         long tick = serial;
-        if (start < 0 || InCode(text, start - 2, tick)) { CloseCompletions(); return; }
+        if (start < 0 || InCode(text, start - 1, tick)) { CloseCompletions(); return; }
         int ticket = ++completionTicket;
         var owner = vault;
         var found = await NamesFor(owner, text, start, caret);
         if (ticket != completionTicket || owner != vault || composing || closed) return;
-        if (found.Length == 0 || InCode(text, start - 2, tick)) { CloseCompletions(); return; }
+        if (found.Length == 0 || InCode(text, start - 1, tick)) { CloseCompletions(); return; }
         linkStart = start;
         candidatesAt = (caret, tick);
         candidates = found;
         var box = CompletionBox ?? (Microsoft.UI.Xaml.Controls.Primitives.Popup)FindName(nameof(CompletionBox));
+        AutomationProperties.SetName(Completions, IsTag(text, start) ? Tr("Tags") : Tr("Link suggestions"));
         Completions.Items.Clear();
         foreach (var candidate in found) Completions.Items.Add(CandidateRow(candidate));
         Completions.SelectedIndex = 0;
@@ -2001,22 +2029,30 @@ public sealed partial class Workspace
         int start = linkStart, end = Editor.TextDocument.Selection.StartPosition;
         CloseCompletions();
         var text = Source();
-        if (start < 2 || LinkQueryStart(text, end) != start) return;
-        var (stop, words) = Completion(text, end, chosen);
+        if (start < 1 || TypedStart(text, end) != start) return;
+        var (stop, words) = Completion(text, end, chosen, IsTag(text, start));
         Editor.TextDocument.Selection.SetRange(start, stop);
         Insert(words);
         suggests = false;
+        quiet = (start, start + words.Length);
     }
     // A chosen name takes the place of the whole target, also of what stands behind the caret. Another
-    // name for the link stays, unless the chosen one brings its own.
-    private static (int End, string Words) Completion(string text, int caret, string chosen)
+    // name for the link stays, unless the chosen one brings its own. A tag takes the place of its letters.
+    private static (int End, string Words) Completion(string text, int caret, string chosen, bool tag = false)
     {
+        if (tag) return (caret, chosen);
         int close = text.IndexOf("]]", caret, StringComparison.Ordinal);
         if (close < 0 || text.AsSpan(caret, close - caret).IndexOfAny('\n', '[') >= 0) return (caret, chosen + "]]");
         int bar = text.IndexOf('|', caret, close - caret);
         // In a row of a table a backslash belongs to the bar.
         if (bar > caret && text[bar - 1] == '\\') --bar;
         return (close + 2, chosen + (bar < 0 || chosen.Contains('|') ? "" : text[bar..close]) + "]]");
+    }
+    private void Dismiss()
+    {
+        quiet = (linkStart, null);
+        suggests = false;
+        CloseCompletions();
     }
     private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)((FrameworkElement)e.ClickedItem).Tag);
     private int CharacterAt(Windows.Foundation.Point point)
@@ -2076,7 +2112,7 @@ public sealed partial class Workspace
         }
         else if (candidates.Length > 0)
         {
-            if (e.Key == VirtualKey.Escape) { suggests = false; CloseCompletions(); e.Handled = true; }
+            if (e.Key == VirtualKey.Escape) { Dismiss(); e.Handled = true; }
             if (e.Key is VirtualKey.Down or VirtualKey.Up)
             {
                 Completions.SelectedIndex = (Completions.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1) + candidates.Length) % candidates.Length;
@@ -2091,6 +2127,7 @@ public sealed partial class Workspace
                 if (NamesFit && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected) Complete(selected.Insert);
                 else Guard(() => CompleteNewest(e.Key));
             }
+            if (!e.Handled) e.Handled = EditKey(e.Key);
         }
         else if (e.Key == VirtualKey.Escape) e.Handled = StepBack();
         else if (EditKey(e.Key)) e.Handled = true;

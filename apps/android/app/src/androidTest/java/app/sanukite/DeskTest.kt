@@ -543,6 +543,50 @@ class DeskTest {
         }
     }
 
+    @Test fun aTagIsTakenFromTheListAndEscLeavesItClosed() {
+        withNote("本文\n") { desk, editor, _ ->
+            val tag = "札" + UUID.randomUUID().toString().take(8)
+            val db = Bridge(instrumentation.targetContext, onMain { desk.vaultName })
+            val other = "札-" + UUID.randomUUID() + ".md"
+            val saved = db.obj("save", "path" to other, "text" to "#$tag\n", "version" to "")
+            fun press(key: Int) = onMain { editor.locateLink(); editor.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)) }
+            fun type(words: String) = onMain { editor.text.insert(editor.selectionStart, words) }
+            fun text() = onMain { editor.text.toString() }
+            fun offered() = onMain { desk.settledMatching && desk.canComplete }
+            fun quiet(what: String) {
+                until("the looks") { onMain { desk.annotationsReady } }
+                Thread.sleep(1_000)
+                assertFalse(what, offered())
+            }
+            onMain { editor.requestFocus(); editor.setSelection(editor.length()) }
+            type("#札")
+            until("the tags") { offered() && onMain { desk.matching.any { it.label == "#$tag" && it.detail == "1" } } }
+            type(tag.drop(1).take(6))
+            until("the one tag") { offered() && onMain { desk.matching.map { it.insert } == listOf(tag) } }
+            assertTrue(press(KeyEvent.KEYCODE_ENTER))
+            assertEquals("本文\n#$tag", text())
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals("One step takes it back", "本文\n#" + tag.take(7), text())
+            onMain { editor.onTextContextMenuItem(android.R.id.redo) }
+            quiet("A complete tag")
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals("本文\n#$tag\n", text())
+            for (sign in listOf("#札", "[[札")) {
+                type(sign)
+                until("the list") { offered() }
+                assertTrue(press(KeyEvent.KEYCODE_ESCAPE))
+                type(tag.drop(1).take(3))
+                quiet("After Esc")
+                val before = text()
+                press(KeyEvent.KEYCODE_ENTER)
+                assertEquals(before + "\n", text())
+            }
+            type("#札")
+            until("the next tag") { offered() }
+            db.run("delete", "path" to other, "version" to saved.getString("version"))
+        }
+    }
+
     @Test fun aTableGetsRowsAndColumnsAndALineChangesItsPlace() {
         withNote("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n") { desk, editor, _ ->
             val before = onMain { editor.text.toString() }
@@ -1879,6 +1923,66 @@ class DeskTest {
                 assertEquals(newer to "", text() to onMain { desk.sourceNotice })
                 assertFalse(onMain { desk.sourceDirty })
                 onMain { desk.closePanel() }
+            }
+        } finally { file.delete() }
+    }
+
+    @Test fun sourceThatChangedOutsideGoesIntoACopyAndCtrlSSaves() {
+        val path = "色-" + UUID.randomUUID() + ".css"
+        started { desk ->
+            val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+            val copy = File(file.parentFile, copyPath(path, emptySet()))
+            fun text() = onMain { desk.sourceField?.text?.toString() }
+            try {
+                file.writeText("p { color: teal }\n")
+                onMain { desk.openSource(path) }
+                until("the source") { text() == "p { color: teal }\n" }
+                onMain {
+                    desk.sourceField!!.setText("p { color: navy }\n")
+                    desk.sourceField!!.rootView.dispatchKeyEvent(
+                        KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_S, 0, KeyEvent.META_CTRL_ON))
+                }
+                until("the save") { onMain { !desk.sourceDirty } }
+                assertEquals("p { color: navy }\n", file.readText())
+                file.writeText("p { color: red }\n")
+                onMain { desk.sourceField!!.setText("p { color: gold }\n"); desk.checkSource() }
+                until("the offer") { onMain { desk.sourceClash } }
+                onMain { desk.saveSource("p { color: gold }\n") }
+                until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+                onMain { desk.copySource("p { color: gold }\n") }
+                until("the copy") { text() == "p { color: red }\n" }
+                assertEquals("p { color: gold }\n" to "p { color: red }\n", copy.readText() to file.readText())
+                onMain {
+                    assertFalse(desk.sourceDirty || desk.sourceClash)
+                    assertEquals(tr("Saved as {0}", copy.name) to "", desk.sourceNotice to desk.problem)
+                    desk.closePanel()
+                }
+            } finally { file.delete(); copy.delete() }
+        }
+    }
+
+    @Test fun aLastNoteThatCannotBeReadIsNamedAndAnotherOneOpens() {
+        val path = "読めない-" + UUID.randomUUID() + ".md"
+        lateinit var file: File
+        started { desk ->
+            file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+            file.writeText("本文\n")
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && desk.note.path == path } }
+        }
+        file.writeBytes(byteArrayOf(0x82.toByte(), 0xA0.toByte()))
+        try {
+            started { desk ->
+                onMain {
+                    val reason = runCatching { Bridge(instrumentation.targetContext, desk.vaultName).obj("read", "path" to path) }
+                        .exceptionOrNull()!!.forDisplay()
+                    assertEquals(unreadable(path, reason, desk.note.path.takeIf { desk.note.version.isNotEmpty() }), desk.problem)
+                    assertTrue(desk.note.path != path)
+                    desk.problem = ""
+                }
+                file.delete()
+                onMain { desk.closeTab(path) }
+                until("the tab is closed") { onMain { !desk.busy && path !in desk.tabs } }
             }
         } finally { file.delete() }
     }

@@ -428,7 +428,7 @@ impl Vault {
         let old = self.app_file(path, MAX_SOURCE)?;
         ensure!(
             rev(old.as_deref()) == version,
-            crate::t("The file changed. Compare the two versions.")
+            crate::t("The file was changed elsewhere, so it was not saved over.")
         );
         let Some(text) = text else {
             let previous = old.context(crate::t("File not found."))?;

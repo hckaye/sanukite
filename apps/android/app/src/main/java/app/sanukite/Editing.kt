@@ -412,6 +412,41 @@ fun linkQuery(text: CharSequence, caret: Int): String? {
     return typed.takeIf { query -> query.none { it == ']' || it == '[' || it == '|' || it == '\n' || it == '\r' } }
 }
 
+/** The tag that is typed before the caret, without its sign, or null. Whether it is one, the core decides. */
+private fun tagQuery(text: CharSequence, caret: Int): String? {
+    if (caret < 0 || caret > text.length) return null
+    val recent = text.subSequence((caret - 96).coerceAtLeast(0), caret).toString()
+    val sign = recent.lastIndexOf('#')
+    if (sign < 0) return null
+    return recent.substring(sign + 1).takeIf { tag -> tag.isNotEmpty() && tag.none { it.isWhitespace() } }
+}
+
+/** What is typed before the caret and can be completed: the name in a link, or else a [tag]. */
+internal data class Typed(val text: String, val tag: Boolean)
+internal fun typedName(text: CharSequence, caret: Int): Typed? = linkQuery(text, caret)?.let { Typed(it, tag = false) }
+    ?: tagQuery(text, caret)?.let { Typed(it, tag = true) }
+
+/** Where Esc closed the list of candidates, or where one was taken. For the same link or tag it stays closed. After a
+ *  candidate that holds only while the name is what was taken, so that a longer one can follow. */
+internal class Refusal {
+    private var start = -1
+    private var taken: String? = null
+    fun close(at: Int, name: String? = null) { start = at; taken = name }
+    fun clear() { start = -1 }
+    /** Whether the list stays closed for what begins [at] a place. Another place opens it again. */
+    fun holds(at: Int, name: String): Boolean {
+        if (at == start && (taken == null || taken == name)) return true
+        clear()
+        return false
+    }
+}
+
+/** What a chosen candidate makes of what is typed: a tag takes the place of the letters behind the sign. */
+internal fun completed(text: CharSequence, caret: Int, insert: String, row: Boolean = inRow(text, caret)): PropertyEdit? {
+    val typed = typedName(text, caret) ?: return null
+    return if (typed.tag) PropertyEdit(caret - typed.text.length, caret, insert) else completedLink(text, caret, insert, row)
+}
+
 /** What a chosen candidate makes of the link that is typed before the caret: the part of the text and what takes its place.
  *  Inside a link that is there already, that is the whole link, and the words it shows stay. In a table, the bar before them
  *  has a backslash, or it would end the cell. [row] is whether the caret is in one. */

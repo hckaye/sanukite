@@ -213,13 +213,18 @@ internal sealed class Vault(string root)
             else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Folder not found: {0}", Root));
             if (active == null) return null;
             bool There(string path) => File.Exists(Path.Combine(Root, path));
-            try { return await Read(active); }
+            async Task<Note?> Opened(string path)
+            {
+                try { return await Read(path); }
+                catch (IOException problem) when (There(path)) { throw new UnreadableException(path, problem); }
+            }
+            try { return await Opened(active); }
             catch (IOException) when (!There(active)) { }
             int index = Array.IndexOf(tabs, active);
             var beside = tabs.Skip(index + 1).Concat(tabs.Take(Math.Max(0, index)).Reverse())
                 .FirstOrDefault(tab => tab.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && There(tab));
             beside ??= (await Call<string[]>("list")).FirstOrDefault();
-            return beside == null ? null : await Read(beside);
+            return beside == null ? null : await Opened(beside);
         });
     }
 
@@ -303,6 +308,9 @@ internal sealed class Vault(string root)
 }
 
 internal sealed class TemporaryException(string? message) : IOException(message);
+// The last note is there, and its folder answers, but it cannot be read.
+internal sealed class UnreadableException(string path, Exception reason)
+    : IOException($"{Path.GetFileNameWithoutExtension(path)}: {reason.Message}", reason);
 
 internal static class LocalSecret
 {

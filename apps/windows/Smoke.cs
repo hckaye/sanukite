@@ -76,6 +76,22 @@ public sealed partial class Workspace
             Directory.CreateDirectory(away);
             Retry();
             await Until(() => Task.FromResult(!navigating && vault.Root == away), "The vault opens once its folder is back");
+            // The last note cannot be read, and its vault is fine.
+            await File.WriteAllBytesAsync(Path.Combine(away, "読めない.md"), [0x82, 0xa0]);
+            prefs.Select(away).Active = "読めない.md";
+            var unread = new Vault(away).FirstNote(prefs.Vaults[0]);
+            await Task.WhenAny(unread);
+            resume = new(prefs, away, unread);
+            bool Told() => vault.Root == away && current is { Version: "", Text: "" } && !Editor.IsReadOnly && Notice is { IsOpen: true, Severity: InfoBarSeverity.Warning,
+                Message: "読めない: このファイルは UTF-8 の文章ではありません。", ActionButton: null };
+            await RestoreFirst(Vault.OfflineFolder);
+            Check(Told(), "A vault whose last note cannot be read opens with a new one and the reason");
+            await Switch(fallback);
+            Check(!Notice.IsOpen, "The reason belongs to its vault");
+            prefs.Vaults.Single(known => known.Root == away).Active = "読めない.md";
+            await Switch(away);
+            await Task.Yield();
+            Check(Told(), "The reason stays when the vault is chosen from the list");
             await Switch(fallback);
             prefs.Vaults.RemoveAll(known => known.Root == away || known.Root == Vault.OfflineFolder);
             Notice.IsOpen = false;

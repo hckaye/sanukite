@@ -340,7 +340,7 @@ impl Sheet {
             t("Revoke permission"),
             t("Revoke permission to run this version"),
         );
-        let history = button(t("History"), t("View previous versions"));
+        let history = button(t("History"), t("Show older versions"));
         let toggle = button(t("Source"), t("Toggle source view   Ctrl+E"));
         let save = button(t("Save"), t("Save source   Ctrl+S"));
         bar.append(&files);
@@ -359,7 +359,7 @@ impl Sheet {
         layout.append(&banner);
         let surface = gtk::Box::new(Vertical, 0);
         let buffer = sourceview5::Buffer::new(None);
-        buffer.set_style_scheme(ui.text.style_scheme().as_ref());
+        buffer.set_style_scheme(ui.text().style_scheme().as_ref());
         buffer.set_implicit_trailing_newline(false);
         let editor = named(sourceview5::View::with_buffer(&buffer), t("Source"));
         editor.set_monospace(true);
@@ -651,7 +651,7 @@ impl Sheet {
             } else if !app.can_grant {
                 t("Scripts disabled")
             } else {
-                t("Scripts stopped")
+                t("Scripts paused")
             };
             if state.is_empty() {
                 extra.trim_start_matches([' ', '·']).into()
@@ -1552,13 +1552,10 @@ impl Ui {
     pub async fn choose_sheet(&self) -> Result<()> {
         let all: Vec<String> = serde_json::from_value(self.call("sourceList", json!({})).await?)?;
         if all.is_empty() {
-            self.report(t("No HTML apps or source files."));
+            self.inform(t("No HTML apps or source files."));
             return Ok(());
         }
-        if let Some(index) = self
-            .pick(t("HTML apps and source files"), all.clone())
-            .await
-        {
+        if let Some(index) = self.pick(t("HTML apps and source"), all.clone()).await {
             self.open_sheet(all[index].clone());
         }
         Ok(())
@@ -1604,7 +1601,7 @@ impl Ui {
         let choice = match found.len() {
             0 => return Ok(false),
             1 => Some(0),
-            _ => self.pick(t("Link target"), found.clone()).await,
+            _ => self.pick(t("Link target"), explorer::titles(&found)).await,
         };
         if let Some(index) = choice {
             self.open_sheet(found[index].clone());
@@ -1647,7 +1644,7 @@ impl Ui {
         for sheet in self.sheets.borrow().iter() {
             sheet
                 .buffer
-                .set_style_scheme(self.text.style_scheme().as_ref());
+                .set_style_scheme(self.text().style_scheme().as_ref());
         }
     }
     pub async fn close_folder_sheets(&self, folder: &str) -> bool {

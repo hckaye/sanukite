@@ -62,6 +62,10 @@ pub(crate) async fn stored_secret(root: PathBuf) -> Result<String> {
     found
 }
 
+fn path_of(conflict: &Value) -> String {
+    conflict["path"].as_str().unwrap_or_default().to_owned()
+}
+
 impl Ui {
     /// Paths that this vault had before, the latest first.
     pub(crate) async fn earlier_roots(root: &Path) -> Vec<PathBuf> {
@@ -114,12 +118,20 @@ impl Ui {
 
     // The reason stays available after the message at the bottom of the window is gone.
     fn set_sync_failure(&self, reason: Option<String>) {
+        if reason.is_none() {
+            self.forget_sync_problem();
+        }
         self.state
             .set_tooltip_text(Some(reason.as_deref().unwrap_or(t("Save and sync"))));
         self.sync_failure.replace(reason);
     }
 
     pub async fn synchronize(&self) -> Result<()> {
+        self.sync_once(false).await
+    }
+
+    /// `asked` by somebody who waits for it, and not by the clock or by a save.
+    async fn sync_once(&self, asked: bool) -> Result<()> {
         if self.config.borrow().os_folder
             || self.config.borrow().peer.is_none()
             || self.composing.get()
@@ -170,7 +182,14 @@ impl Ui {
         };
         self.set_sync_status(label);
         self.set_sync_failure(result.as_ref().err().map(ToString::to_string));
-        if result?["received"].as_u64().unwrap_or_default() > 0 {
+        let update = match result {
+            Ok(update) => update,
+            Err(error) => {
+                self.report_sync(&error, asked);
+                return Ok(());
+            }
+        };
+        if update["received"].as_u64().unwrap_or_default() > 0 {
             self.check_external().await?;
             if self.root() == root {
                 self.refresh().await?;
@@ -180,6 +199,7 @@ impl Ui {
     }
 
     pub async fn sync_menu(&self) -> Result<()> {
+        self.after_sync().await?;
         ensure!(
             !self.busy.get() && !self.syncing.replace(true),
             t("Another operation is in progress.")
@@ -189,7 +209,7 @@ impl Ui {
         let result = self.sync_settings().await;
         self.syncing.set(false);
         if result? {
-            self.synchronize().await?;
+            self.sync_once(true).await?;
         }
         Ok(())
     }
@@ -217,12 +237,18 @@ impl Ui {
             self.save().await?;
             let state = self.call("syncDetails", json!({})).await?;
             match self.sync_details(&peer, &state).await {
-                gtk::ResponseType::Accept if state["review"] == true => {
-                    return self.preview_sync(&peer).await;
+                sync_review::Way::Preview => return self.preview_sync(&peer).await,
+                sync_review::Way::Sync => return Ok(true),
+                sync_review::Way::Settings => (),
+                sync_review::Way::Conflicts(path) => {
+                    self.transition(|ui| async move { ui.conflicts(path.as_deref()).await });
+                    return Ok(false);
                 }
-                gtk::ResponseType::Accept => return Ok(true),
-                gtk::ResponseType::No => (),
-                _ => return Ok(false),
+                sync_review::Way::Drafts => {
+                    self.dispatch("recovery");
+                    return Ok(false);
+                }
+                sync_review::Way::Close => return Ok(false),
             }
             let mut actions = vec![
                 t("Review conflicts").into(),
@@ -257,7 +283,7 @@ impl Ui {
                     }
                     return Ok(confirmed);
                 }
-                Some(0) => self.transition(|ui| async move { ui.conflicts().await }),
+                Some(0) => self.transition(|ui| async move { ui.conflicts(None).await }),
                 Some(1) => self.dispatch("recovery"),
                 Some(2) => {
                     if self.confirm_disconnect(&peer, &state).await {
@@ -279,7 +305,7 @@ impl Ui {
         }
 
         let mut labels = vec![
-            t("This device only"),
+            t("On this device"),
             t("Open a system-synced folder"),
             "Sanukite Server",
             "Dropbox",
@@ -305,7 +331,7 @@ impl Ui {
             let os_folder = self.config.borrow().os_folder;
             if os_folder
                 && self.confirm(
-                    t("This device only"),
+                    t("On this device"),
                     t("This does not turn off OS sync. Disable it in the operating system before connecting another service."),
                     t("Continue"),
                 ).await
@@ -328,7 +354,7 @@ impl Ui {
         }
         ensure!(
             !self.config.borrow().os_folder,
-            t("Turn off OS sync and select “This device only” first.")
+            t("Turn off OS sync and select “On this device” first.")
         );
         let root = self.root();
         ensure!(
@@ -407,7 +433,7 @@ impl Ui {
                 if code.is_empty() {
                     return;
                 }
-                destination.set_text(t("Checking destination…"));
+                destination.set_text(t("Checking server…"));
                 let input = input.clone();
                 let (entry, connect, destination) =
                     (entry.clone(), connect.clone(), destination.clone());
@@ -420,7 +446,7 @@ impl Ui {
                         return Ok(());
                     }
                     if let Some(url) = preview.as_ref().and_then(|p| p["origin"].as_str()) {
-                        destination.set_text(&tr!("Destination: {0}", url));
+                        destination.set_text(&tr!("Server: {0}", url));
                         entry.set_sensitive(true);
                         connect.set_sensitive(true);
                     } else {
@@ -485,7 +511,7 @@ impl Ui {
         form.append(&message(place));
         let root = named(gtk::Entry::new(), place.lines().next().unwrap_or(place));
         form.append(&root);
-        let create = gtk::CheckButton::with_label(t("Create a sync folder"));
+        let create = gtk::CheckButton::with_label(t("Create sync folder"));
         if can_create {
             root.set_text(
                 self.root()
@@ -598,7 +624,7 @@ impl Ui {
         let result = self.call("keepAllConflicts", json!({})).await?;
         let path = self.page.borrow().path.clone();
         if records.iter().any(|c| c["path"] == path) {
-            self.load(self.read(&path).await?, self.text.cursor_position());
+            self.renew(self.read(&path).await?);
         }
         self.spawn(|ui| async move {
             ui.refresh().await?;
@@ -610,7 +636,8 @@ impl Ui {
         Ok(())
     }
 
-    async fn conflicts(&self) -> Result<()> {
+    /// Lists them, or goes to the one of this path.
+    pub async fn conflicts(&self, path: Option<&str>) -> Result<()> {
         let data = self.call("conflicts", json!({})).await?;
         let records = data.as_array().unwrap();
         let mut options: Vec<String> = records
@@ -621,7 +648,14 @@ impl Ui {
         if records.len() > 1 {
             options.push(all.clone());
         }
-        let Some(i) = self.pick(t("Review conflicts"), options).await else {
+        let one = path.and_then(|path| records.iter().position(|c| c["path"] == path));
+        // There is nothing to choose from one alone.
+        let one = one.or((records.len() == 1).then_some(0));
+        let chosen = match one {
+            Some(one) => Some(one),
+            None => self.pick(t("Review conflicts"), options).await,
+        };
+        let Some(i) = chosen else {
             return Ok(());
         };
         let Some(c) = records.get(i) else {
@@ -659,17 +693,13 @@ impl Ui {
         } else {
             layout.append(&full);
         }
-        let choices = choice(t("Version to keep"));
         let options = c["choices"].as_array().unwrap();
-        for choice in options {
-            choices.append_text(match choice.as_str() {
-                Some("both") => t("Keep both"),
-                Some("local") => t("This device"),
-                Some("remote") => t("Sync destination"),
-                _ => t("Merge manually"),
-            });
-        }
-        choices.set_active(Some(0));
+        // A text that was begun waits until the conflict is solved.
+        let begun = self.merges.borrow().get(&path_of(c)).cloned();
+        let manual = options.iter().position(|choice| choice == "manual");
+        let first = manual.filter(|_| begun.is_some()).unwrap_or(0);
+        let chosen = Rc::new(Cell::new(first));
+        let choices = version_choices(options, first, chosen.clone());
         layout.append(&choices);
         if self
             .ask(t("Choose a version"), &layout, t("Next"), "")
@@ -678,9 +708,7 @@ impl Ui {
         {
             return Ok(());
         }
-        let choice = options[choices.active().unwrap_or(0) as usize]
-            .as_str()
-            .unwrap();
+        let choice = options[chosen.get()].as_str().unwrap();
         let mut text = String::new();
         if choice == "manual" {
             let v = gtk::TextView::builder()
@@ -688,21 +716,20 @@ impl Ui {
                 .height_request(210)
                 .build();
             speak_as(&v, t("Merged text"));
-            v.buffer().set_text(
-                c["local"]
-                    .as_str()
-                    .or_else(|| c["remote"].as_str())
-                    .unwrap_or(""),
-            );
-            if self.ask(t("Merged text"), &scroll(&v), t("Save"), "").await
-                != gtk::ResponseType::Accept
-            {
-                return Ok(());
-            }
+            let own = c["local"].as_str().or_else(|| c["remote"].as_str());
+            let own = own.unwrap_or_default();
+            v.buffer().set_text(begun.as_deref().unwrap_or(own));
+            let answer = self.ask(t("Merged text"), &scroll(&v), t("Save"), "").await;
             text = v
                 .buffer()
                 .text(&v.buffer().start_iter(), &v.buffer().end_iter(), true)
                 .to_string();
+            if text != own {
+                self.merges.borrow_mut().insert(path_of(c), text.clone());
+            }
+            if answer != gtk::ResponseType::Accept {
+                return Ok(());
+            }
         } else if choice != "both"
             && !self
                 .confirm(
@@ -714,19 +741,34 @@ impl Ui {
         {
             return Ok(());
         }
-        self.call(
-            "resolveConflict",
-            json!({"id":c["id"],"choice":choice,"text":text}),
-        )
-        .await?;
+        let solved = self
+            .call(
+                "resolveConflict",
+                json!({"id":c["id"],"choice":choice,"text":text}),
+            )
+            .await;
+        if let Err(error) = solved {
+            let now = self.call("conflicts", json!({})).await?;
+            let known = |found: &Value| found["id"] == c["id"];
+            let now = now.as_array().into_iter().flatten().collect::<Vec<_>>();
+            if now.iter().any(|found| known(found)) {
+                return Err(error);
+            }
+            // A sync brought other versions while the question was open.
+            self.report(&error.to_string());
+            if now.is_empty() {
+                return Ok(());
+            }
+            return Box::pin(self.conflicts(c["path"].as_str())).await;
+        }
+        self.merges.borrow_mut().remove(&path_of(c));
         let path = self.page.borrow().path.clone();
         if c["path"] == path {
             if choice != "both" && choice != "manual" && c[choice].is_null() {
-                self.config.borrow_mut().tabs.retain(|p| p != &path);
-                self.load(Page::blank(), 0);
+                self.close_tab(&path, false).await?;
                 self.remember()?;
             } else {
-                self.load(self.read(&path).await?, self.text.cursor_position());
+                self.renew(self.read(&path).await?);
             }
         }
         self.spawn(|ui| async move {
@@ -734,5 +776,97 @@ impl Ui {
             ui.synchronize().await
         });
         Ok(())
+    }
+}
+
+/// The versions that can be kept, one below the other. Enter goes on with the chosen one, and the
+/// button says what it does.
+fn version_choices(options: &[Value], first: usize, chosen: Rc<Cell<usize>>) -> gtk::Box {
+    let list = named(gtk::Box::new(Vertical, 2), t("Version to keep"));
+    let mut group: Option<gtk::CheckButton> = None;
+    for (index, choice) in options.iter().enumerate() {
+        let both = choice == "both";
+        let row = gtk::CheckButton::with_label(match choice.as_str() {
+            Some("both") => t("Keep both"),
+            Some("local") => t("This device"),
+            Some("remote") => t("Sync destination"),
+            _ => t("Merge by hand"),
+        });
+        row.set_group(group.as_ref());
+        group.get_or_insert_with(|| row.clone());
+        row.set_active(index == first);
+        let name = move |row: &gtk::CheckButton| {
+            let dialog = row.root().and_downcast::<gtk::Dialog>();
+            let accept = dialog.and_then(|d| d.widget_for_response(gtk::ResponseType::Accept));
+            if let Some(accept) = accept.and_downcast::<gtk::Button>() {
+                // The others ask once more.
+                accept.set_label(if both { t("Keep both") } else { t("Next") });
+            }
+        };
+        let chosen = chosen.clone();
+        row.connect_toggled(move |row| {
+            if row.is_active() {
+                chosen.set(index);
+                name(row);
+            }
+        });
+        if index == first {
+            row.connect_map(move |row| {
+                name(row);
+                let row = row.clone();
+                glib::idle_add_local_once(move || {
+                    row.grab_focus();
+                    if let Some(dialog) = row.root().and_downcast::<gtk::Window>() {
+                        dialog.set_focus_visible(true);
+                    }
+                });
+            });
+        }
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let here = row.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let plain = (state & gtk::accelerator_get_default_mod_mask()).is_empty();
+            if !plain || !matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(row) = here.upgrade() {
+                row.set_active(true);
+                if let Some(dialog) = row.root().and_downcast::<gtk::Dialog>() {
+                    dialog.response(gtk::ResponseType::Accept);
+                }
+            }
+            glib::Propagation::Stop
+        });
+        row.add_controller(keys);
+        list.append(&row);
+    }
+    list
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+    #[gtk::test]
+    #[ignore = "Requires a GTK display"]
+    fn the_button_says_what_the_chosen_version_leads_to() {
+        let options: Vec<Value> = ["both", "local", "merge"].map(Value::from).into();
+        let chosen = Rc::new(Cell::new(0));
+        let list = version_choices(&options, 0, chosen.clone());
+        let dialog = gtk::Dialog::new();
+        dialog.add_button("", gtk::ResponseType::Accept);
+        dialog.content_area().append(&list);
+        let says = || {
+            let accept = dialog.widget_for_response(gtk::ResponseType::Accept);
+            accept.and_downcast::<gtk::Button>().unwrap().label()
+        };
+        let rows = list.observe_children();
+        let row = |at: u32| rows.item(at).and_downcast::<gtk::CheckButton>().unwrap();
+        for (at, label) in [(1, t("Next")), (0, t("Keep both")), (2, t("Next"))] {
+            row(at).set_active(true);
+            assert_eq!(chosen.get(), at as usize);
+            assert_eq!(says().unwrap(), label);
+        }
+        dialog.destroy();
     }
 }

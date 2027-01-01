@@ -1,5 +1,5 @@
 use super::*;
-use commands::{message, viewer};
+use commands::{differences, viewer};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
@@ -19,36 +19,17 @@ struct Row {
     status: gtk::Label,
 }
 
-// Show the replaced block, excluding unchanged leading and trailing lines.
-// split('\n') keeps the last empty line so a final newline is visible too.
-fn replacement(before: &str, after: &str) -> String {
-    let old: Vec<_> = before.split('\n').collect();
-    let new: Vec<_> = after.split('\n').collect();
-    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let tail = old[start..]
-        .iter()
-        .rev()
-        .zip(new[start..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut result = tr!("Replace from line {0}\n\n", start + 1);
-    for (mark, lines) in [
-        ("− ", &old[start..old.len() - tail]),
-        ("+ ", &new[start..new.len() - tail]),
-    ] {
-        for line in lines {
-            result.push_str(mark);
-            result.push_str(line);
-            result.push('\n');
-        }
-    }
-    result
-}
-
 #[derive(Clone)]
 struct Preview {
     body: gtk::Box,
     request: Rc<Cell<u64>>,
+}
+
+// Words that Tab goes past, from button to button.
+fn message(text: &str) -> gtk::Label {
+    let label = commands::message(text);
+    label.set_selectable(false);
+    label
 }
 
 impl Preview {
@@ -61,20 +42,25 @@ impl Preview {
         pane.body.append(&message(t("Checking current version…")));
         ui.spawn(move |ui| async move {
             let current = ui.target(&item.path).await;
+            let deleted = current.is_err() && ui.lacks(&item.path).await;
+            let texts = json!({"before":item.before,"after":item.after});
+            let changed = ui.call("compare", texts).await?;
             if pane.request.get() != request {
                 return Ok(());
             }
             clear(&pane.body);
             pane.body.append(&message(&item.path));
             let dirty = ui.unfinished(&item.path);
+            let gone = tr!("“{0}” was deleted.", explorer::note_title(&item.path));
             let status = match &current {
                 _ if dirty => t("Unsaved changes. Save and reopen."),
+                Err(_) if deleted => &gone,
                 Err(_) => t("Could not read the file. Check access permissions."),
                 Ok(page) if history && page.text != item.after => {
                     t("Changed since approval. Save the earlier version as a copy.")
                 }
                 Ok(page) if !history && page.version != item.version => {
-                    t("The file has changed. Request a new proposal.")
+                    t("The file has changed. Ask for a new suggestion.")
                 }
                 _ if history => t("Undo restores the earlier version."),
                 _ => "",
@@ -91,13 +77,18 @@ impl Preview {
                     Some(&gtk::Label::new(Some(title))),
                 );
             };
-            add(t("Diff"), &replacement(&item.before, &item.after));
+            let changes = gtk::Box::new(Vertical, 0);
+            let summary = caption(changed["summary"].as_str().unwrap_or_default());
+            summary.add_css_class("summary");
+            changes.append(&summary);
+            changes.append(&differences(changed["rows"].as_array().unwrap()));
+            tabs.append_page(&changes, Some(&gtk::Label::new(Some(t("Diff")))));
             add(t("Before"), &item.before);
             add(
                 if history {
                     t("Approved version")
                 } else {
-                    t("Proposal")
+                    t("Proposed")
                 },
                 &item.after,
             );
@@ -130,11 +121,12 @@ impl Ui {
             let saved = self
                 .call(
                     "saveNew",
-                    json!({"path":Page::blank().path,"text":item.before,"finished":true}),
+                    json!({"path":self.blank().path,"text":item.before,"finished":true}),
                 )
                 .await?;
             let path = saved["path"].as_str().unwrap_or_default().to_owned();
             self.filenames.borrow_mut().push(path.clone());
+            self.entries.borrow_mut().push(path.clone());
             return Ok(tr!("Saved as {0}", path));
         }
         if action != "reject" {
@@ -150,7 +142,7 @@ impl Ui {
             return Ok(t("Rejected").into());
         }
         if self.page.borrow().path == item.path && !self.unfinished(&item.path) {
-            self.load(serde_json::from_value(result)?, self.text.cursor_position());
+            self.renew(serde_json::from_value(result)?);
         }
         if crate::apps::is_source(&item.path) {
             // Code an agent wrote: the list shows a created file, and an open page of it stops.
@@ -213,7 +205,7 @@ impl Ui {
             .transient_for(&self.win)
             .modal(true)
             .title(if history {
-                t("Undo approval")
+                t("Approval history")
             } else {
                 t("Suggested changes")
             })
@@ -233,6 +225,7 @@ impl Ui {
         let list = gtk::Box::new(Vertical, 5);
         panels.set_start_child(Some(&scroll(&list)));
         panels.set_position(350);
+        panels.set_wide_handle(true);
         let preview = Preview {
             body: gtk::Box::new(Vertical, 8),
             request: Default::default(),
@@ -245,7 +238,7 @@ impl Ui {
         dialog.add_button(t("Close"), gtk::ResponseType::Cancel);
         dialog.add_button(
             if history {
-                t("Back to proposals")
+                t("Back to suggested changes")
             } else {
                 t("Approval history")
             },
@@ -271,9 +264,23 @@ impl Ui {
             .add_css_class("suggested-action");
         dialog.set_response_sensitive(gtk::ResponseType::Accept, false);
         dialog.set_response_sensitive(gtk::ResponseType::No, false);
+        let nothing = if history {
+            t("Nothing to undo. Changes that you approve appear here.")
+        } else {
+            t("No suggested changes. They wait here for your approval.")
+        };
         let mut groups = BTreeMap::<String, Vec<usize>>::new();
         let mut rows = Vec::new();
         let selected = Rc::new(Cell::new(0usize));
+        // The change on the right stands out in the list.
+        let open: Rc<RefCell<Option<gtk::Button>>> = Default::default();
+        let mark = |open: &RefCell<Option<gtk::Button>>, button: &gtk::Button| {
+            button.add_css_class("shown");
+            let before = open.replace(Some(button.clone()));
+            if let Some(before) = before.filter(|before| before != button) {
+                before.remove_css_class("shown");
+            }
+        };
         for item in proposals {
             groups
                 .entry(item.source.clone())
@@ -289,7 +296,11 @@ impl Ui {
             let pane = preview.clone();
             let ui = self.clone();
             let target = item.clone();
-            inspect.connect_clicked(move |_| pane.show(&ui, target.clone(), history));
+            let shown = open.clone();
+            inspect.connect_clicked(move |button| {
+                mark(&shown, button);
+                pane.show(&ui, target.clone(), history);
+            });
             let counter = selected.clone();
             let count = total.clone();
             let weak = dialog.downgrade();
@@ -327,9 +338,32 @@ impl Ui {
             let title = message(&source);
             title.add_css_class("section");
             title.set_max_width_chars(34);
-            list.append(&title);
-            let group = button(t("Toggle selection"), t("Select all pending changes"));
+            title.set_hexpand(true);
+            let group = button(t("Select all"), t("Select all"));
+            group.set_has_tooltip(false);
+            group.set_valign(gtk::Align::Center);
+            let head = gtk::Box::new(Horizontal, 5);
+            head.append(&title);
+            head.append(&group);
+            list.append(&head);
             let checks: Vec<_> = indices.iter().map(|&i| rows[i].check.clone()).collect();
+            // The button says what it does next.
+            for check in &checks {
+                let (all, label) = (checks.clone(), group.downgrade());
+                check.connect_toggled(move |_| {
+                    // The whole window cannot be used while the chosen ones are carried out.
+                    let mut open = all.iter().filter(|c| c.get_sensitive()).peekable();
+                    if let Some(group) = label.upgrade() {
+                        group.set_sensitive(open.peek().is_some());
+                        let left = open.any(|c| !c.is_active());
+                        group.set_label(if left {
+                            t("Select all")
+                        } else {
+                            t("Deselect all")
+                        });
+                    }
+                });
+            }
             group.connect_clicked(move |_| {
                 let enabled = || checks.iter().filter(|c| c.is_sensitive());
                 let select = enabled().any(|c| !c.is_active());
@@ -337,7 +371,6 @@ impl Ui {
                     c.set_active(select)
                 }
             });
-            list.append(&group);
             first.get_or_insert(group);
             for i in indices {
                 let row = &rows[i];
@@ -349,13 +382,20 @@ impl Ui {
             }
         }
         if let Some(row) = rows.first() {
+            mark(&open, &row.inspect);
             preview.show(self, row.item.clone(), history);
         } else {
-            list.append(&message(if history {
-                t("Nothing to undo.")
-            } else {
-                t("No pending changes.")
-            }));
+            // There is nothing to compare, choose or approve.
+            for part in [panels.upcast_ref::<gtk::Widget>(), total.upcast_ref()] {
+                part.set_visible(false);
+            }
+            for answer in [gtk::ResponseType::Accept, gtk::ResponseType::No] {
+                if let Some(button) = dialog.widget_for_response(answer) {
+                    button.set_visible(false);
+                }
+            }
+            dialog.set_default_size(520, 230);
+            area.append(&crate::commands::nothing(nothing));
         }
         // GTK 4.14 starts a dialog on its first text and GTK 4.8 on its first button. The
         // keyboard starts on the first choice of the list under both.
@@ -377,7 +417,12 @@ impl Ui {
             let mut done = 0;
             let mut pending = 0;
             // Preserve newest-first core order even though the UI groups sources.
-            for row in rows.iter().filter(|r| r.check.is_active()) {
+            let mut last = 0;
+            for (index, row) in rows.iter().enumerate() {
+                if !row.check.is_active() {
+                    continue;
+                }
+                last = index;
                 if root != self.root() {
                     break;
                 }
@@ -387,8 +432,8 @@ impl Ui {
                         changed |= action != "reject";
                         done += 1;
                         row.status.set_text(&status);
-                        row.check.set_active(false);
                         row.check.set_sensitive(action == "copy");
+                        row.check.set_active(false);
                         row.inspect.set_sensitive(action == "copy");
                     }
                     Err(error) => {
@@ -402,15 +447,33 @@ impl Ui {
             summary.set_visible(true);
             if let Some(row) = rows.iter().find(|r| r.check.is_active()) {
                 summary.set_text(&tr!("Completed: {0} · Pending: {1}", done, pending));
+                mark(&open, &row.inspect);
                 preview.show(self, row.item.clone(), history);
             } else {
                 summary.set_text(&tr!("Completed: {0}", done));
-                preview.request.set(preview.request.get() + 1);
-                clear(&preview.body);
+                // The next one that waits, from the place of the last.
+                let next = (rows.iter().cycle().skip(last).take(rows.len()))
+                    .find(|row| row.check.get_sensitive());
+                // The keyboard goes on with it.
+                let focus = match next {
+                    Some(row) => Some(row.check.clone().upcast()),
+                    None => dialog.widget_for_response(gtk::ResponseType::Cancel),
+                };
+                gtk::prelude::GtkWindowExt::set_focus(&dialog, focus.as_ref());
+                if let Some(row) = next {
+                    mark(&open, &row.inspect);
+                    preview.show(self, row.item.clone(), history);
+                } else {
+                    preview.request.set(preview.request.get() + 1);
+                    clear(&preview.body);
+                    let words = crate::commands::nothing(nothing);
+                    preview.body.append(&words);
+                }
             }
         };
         preview.request.set(preview.request.get() + 1);
         dialog.close();
+        self.spawn(|ui| async move { ui.count_proposals().await });
         if changed && root == self.root() {
             self.show_filenames();
             if let Err(error) = self.remember() {

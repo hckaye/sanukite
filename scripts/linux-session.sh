@@ -512,17 +512,17 @@ japanese_input() {
     await saved '日本語'
     test "$(cat notes/*.md | wc -l)" -le 2
     if grep -q '[a-z]' notes/*.md; then echo 'Keys reached the note without the input method'; exit 1; fi
-    echo 'Choosing a command by kana in the filter of the palette, then naming the note in kanji'
+    echo 'Choosing a command by kanji in the filter of the palette, then naming the note in kanji'
     with_ctrl p
     await shown '^コマンド$'
     sleep 1
-    # One command alone has this kana in its name. The Return that commits the kana leaves
-    # the palette open, and the next one runs the command.
-    compose ya Return
+    # One command alone has the word for a name in its own. The Return that commits the kanji
+    # leaves the palette open, and the next one runs the command.
+    compose namae space Return
     sleep 1
     shown '^コマンド$' > /dev/null
     press Return
-    await shown '^名前・場所を変更$'
+    await shown '^名前を変更$'
     sleep 1
     # The field starts with the old name selected, so the kanji replace it.
     compose nihongo space Return
@@ -1017,13 +1017,13 @@ elif [ "$mode" = names ]; then
         xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
     }
     sleep 2
-    seen 'The window' ノートを検索 '保管庫のノート' 'Markdown 本文' '表示モード: ライブ' 新規ノート 新規フォルダー サイドバー 戻る 集中モード 'アウトラインとリンク' タスクを挿入 first second 設定 書式 ノート内を検索
+    seen 'The window' ノートを検索 '保管庫のノート' 'Markdown 本文' '表示モード: ライブプレビュー' 新規ノート 新規フォルダー サイドバー 戻る 集中モード 'アウトラインとリンク' タスクを挿入 first second 設定 書式 ノート内を検索
     xdotool key ctrl+h
-    seen 'Find and replace' 検索と置換 ノート内を検索 置換後の文字列
+    seen 'Find and replace' 置換 ノート内を検索 置換後の文字列
     xdotool key Escape
     pick ctrl+comma '^設定$'
-    seen 'Appearance settings' 既定に戻す 適用
-    for label in 本文のフォント コードのフォント '文字サイズ（px）' テーマ '言語（再起動後に反映）'; do
+    seen 'Appearance settings' 既定値に戻す 適用
+    for label in 本文のフォント コードのフォント '文字サイズ' テーマ '言語（再起動後に反映）'; do
         grep -Fq "|$label" controls || { echo "Missing setting: $label"; nameless=$((nameless+1)); }
     done
     xdotool key Escape
@@ -1032,7 +1032,7 @@ elif [ "$mode" = names ]; then
     seen 'The window that shows the note for reading' '表示モード: 閲覧' 閲覧
     xdotool key ctrl+e
     xdotool key ctrl+grave
-    seen 'The window with the agent' 'AI エージェント: Codex' メッセージ 停止 送信
+    seen 'The window with the agent' 'AI パネル: Codex' メッセージ 停止 送信
     xdotool key ctrl+grave
     pick ctrl+p '^コマンド$'
     seen 'The commands' コマンドを検索 コマンド
@@ -1063,7 +1063,7 @@ elif [ "$mode" = names ]; then
         xdotool key Escape
         await focused '·  Sanukite'
     done
-    xdotool key ctrl+o
+    xdotool key ctrl+shift+f
     xdotool type --delay 50 second
     sleep 2
     xdotool key Return
@@ -1082,8 +1082,8 @@ elif [ "$mode" = names ]; then
     seen 'An earlier version' 内容
     xdotool key Escape
     await focused '·  Sanukite'
-    pick F2 '^名前・場所を変更$'
-    seen 'The form for a new name' 名前と場所
+    pick F2 '^名前を変更$'
+    seen 'The form for a new name' 名前
     xdotool type --delay 50 moved
     sleep 1
     last_button

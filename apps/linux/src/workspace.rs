@@ -1003,6 +1003,7 @@ pub(crate) fn start(app: &gtk::Application) {
         }
         glib::ControlFlow::Continue
     });
+    ui.watch_proposals();
     ui.wire(&ui.vault_button, "vault");
     ui.wire(&preferences_button, "settings");
     ui.wire(&create, "new");

@@ -249,6 +249,15 @@ fn begins_code(line: &str) -> bool {
     open > 0
 }
 
+type Written = [Option<(std::time::SystemTime, u64)>; 2];
+/// When the database of a vault was written last, and how long it is.
+fn written(home: &Path) -> Written {
+    ["state.sqlite", "state.sqlite-wal"].map(|name| {
+        let data = fs::metadata(home.join(name)).ok()?;
+        Some((data.modified().ok()?, data.len()))
+    })
+}
+
 impl Ui {
     /// A note that has no file yet, at the place this vault has for new notes.
     pub fn blank(&self) -> Page {
@@ -1698,6 +1707,48 @@ impl Ui {
                 self.relocate(&tab, &next);
             }
         }
+    }
+    /// An AI tool in a terminal proposes changes without a word to this window. Its database tells
+    /// by the time of its files, so that nothing is read while nothing happens.
+    pub fn watch_proposals(&self) {
+        // Of which vault, where its database is, and its time.
+        let seen: Rc<RefCell<(PathBuf, PathBuf, Written)>> = Default::default();
+        let asking = Rc::new(Cell::new(false));
+        let ui = self.clone();
+        glib::timeout_add_seconds_local(3, move || {
+            if ui.close.get() {
+                return glib::ControlFlow::Break;
+            }
+            if asking.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            let (seen, asking) = (seen.clone(), asking.clone());
+            ui.spawn(move |ui| async move {
+                let (root, known) = (ui.root(), seen.borrow().clone());
+                let home = if known.0 == root {
+                    known.1
+                } else {
+                    let root = root.clone();
+                    let open = move || sanukite::Vault::open(&json!({"root":root}));
+                    let state = move || open().map(|vault| vault.state).unwrap_or_default();
+                    gio::spawn_blocking(state).await.unwrap_or_default()
+                };
+                let written = || {
+                    let home = home.clone();
+                    async { gio::spawn_blocking(move || written(&home)).await }
+                };
+                let now = written().await.unwrap_or_default();
+                if known.0 != root || known.2 != now {
+                    let _ = ui.count_proposals().await;
+                    // The count itself can touch the files.
+                    let now = written().await.unwrap_or_default();
+                    seen.replace((root, home, now));
+                }
+                asking.set(false);
+                Ok(())
+            });
+            glib::ControlFlow::Continue
+        });
     }
     /// How many proposals wait for a decision stands on their button.
     pub async fn count_proposals(&self) -> Result<()> {

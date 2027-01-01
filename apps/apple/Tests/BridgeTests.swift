@@ -3981,6 +3981,41 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTextThatWasNotSavedIsToldOfOnceAnotherNoticeIsGone() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let core = Core(root: root, external: false)
+        try await core.run("save", ["path": "旅.md", "text": "本文", "version": ""])
+        let note = try await core.get(Note.self, "read", ["path": "旅.md"])
+        try await core.run("draft", ["path": "旅.md", "text": "手元の文章", "version": note.version])
+        try Data([0x82, 0xa0]).write(to: root.appendingPathComponent("読めない.md"))
+        defaults.set(Data([7]), forKey: "folder")
+        defaults.set(try JSONEncoder().encode(Position(path: "読めない.md", index: 0, scroll: 0)), forKey: "position." + root.path)
+        let desk = Desk(defaults: defaults) { _, _ in Core(root: root, external: false) }
+        await desk.start()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertTrue(desk.problem.contains("読めない"), desk.problem)
+        XCTAssertFalse(desk.draftsWait)
+        func settle() async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while desk.problem.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        desk.problem = ""
+        try await settle()
+        XCTAssertEqual(desk.problem, tr("There is text that was not saved."))
+        XCTAssertTrue(desk.draftsWait)
+        // It is told once.
+        desk.problem = ""
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(desk.problem, "")
+    }
+
+    @MainActor
     func testEveryShareBecomesANoteAndNamesWhatCannotBeAttached() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let inbox = root.appendingPathComponent("共有", isDirectory: true), vault = root.appendingPathComponent("保管庫", isDirectory: true)

@@ -182,9 +182,12 @@ extension EditorLink {
     @Published private(set) var syncFailure: String?
     @Published var problem = "" {
         didSet {
+            // A notice that leads to the drafts tells of all of them.
+            if draftsWait { draftsHeld = false }
             draftsWait = false
             folderWaits = false
             if !problem.isEmpty && problem != oldValue { announce(problem) }
+            if problem.isEmpty && draftsHeld { seekDrafts() }
         }
     }
     /// The problem is about text under the drafts, so its line leads there.
@@ -446,6 +449,8 @@ extension EditorLink {
     @Published private(set) var collapsed: Set<String> = []
     private var inventoryRevision = 0
     private var draftsSought = false
+    /// Text that was not saved is told of once the notice that is there now is gone.
+    private var draftsHeld = false
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
     private var syncAgain = false
@@ -745,6 +750,7 @@ extension EditorLink {
         lastApproval = nil
         connection = core.external ? "Synced Folder" : "On This Device"
         syncFailure = nil
+        draftsHeld = false
         problem = ""
         news = nil
         draftsSought = false
@@ -1364,15 +1370,25 @@ extension EditorLink {
     private func findDrafts() async {
         let current = core
         func waiting() async -> Bool {
-            guard let drafts = try? await current.get([Version].self, "drafts"), current.root == core.root, problem.isEmpty else { return false }
+            guard let drafts = try? await current.get([Version].self, "drafts"), current.root == core.root else { return false }
             return drafts.contains { $0.version?.isEmpty == false && !(dirty && $0.path == note.path) }
         }
         guard await waiting() else { return }
         // A save that is under way keeps its text as a draft until it knows the place of the note.
         if let saving { try? await saving.value }
-        guard await waiting() else { return }
+        guard await waiting(), !draftsWait else { return }
+        guard problem.isEmpty else { draftsHeld = true; return }
         problem = tr("There is text that was not saved.")
         draftsWait = true
+    }
+    /// Looks once more when the notice is gone that stood before.
+    private func seekDrafts() {
+        draftsHeld = false
+        Task {
+            // What took the notice away can still open another vault or fail.
+            while busy { try? await Task.sleep(for: .milliseconds(50)) }
+            await findDrafts()
+        }
     }
     func flush(finished: Bool = true) async throws {
         while let saving { try await saving.value }

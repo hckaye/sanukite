@@ -64,10 +64,11 @@ public sealed partial class Workspace
                 Notice.Message == $"フォルダーが見つかりません：{away}\n中のノートは失われていません。開けるまでは「オフラインメモ」に書けます。",
                 "The start says which folder is missing and offers two ways on");
             Insert("留守のメモ\n");
-            await Task.Yield();
+            await Until(() => Task.FromResult(dirty), "The text control tells that it changed");
             await Save();
-            Check(current!.Path == "留守のメモ.md" && prefs.Vaults[0].Root == away && prefs.Vaults[^1].Root == vault.Root,
-                "The vault that is away is the one to open next time");
+            Check(current!.Path == "留守のメモ.md", $"Writing goes on while the vault is away: {current.Path}");
+            Check(prefs.Vaults[0].Root == away && prefs.Vaults[^1].Root == vault.Root,
+                $"The vault that is away is the one to open next time: {string.Join(", ", prefs.Vaults.Select(known => Path.GetFileName(known.Root)))}");
             void Retry() => ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)
                 new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
             Notice.Message = "";

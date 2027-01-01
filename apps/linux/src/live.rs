@@ -467,18 +467,24 @@ impl Ui {
             let wide = (width * unit) as i32;
             let raise = unit * upwards(self.edit.upcast_ref());
             let rise = (above * raise) as i32;
-            let room = self.live_tag(
-                format!("wide-{wide}-{rise}"),
-                &[("letter-spacing", &wide), ("rise", &rise)],
-            );
-            let mut next = from;
-            next.forward_char();
-            buffer.apply_tag(&room, &from, &next);
             let sink = -(below * raise) as i32;
-            let sink = self.live_tag(format!("sink-{sink}"), &[("rise", &sink)]);
-            let mut last = next;
-            last.forward_char();
-            buffer.apply_tag(&sink, &next, &last);
+            // The line does not break inside of the source, so the room stays in one piece. Pango
+            // leaves out half of the spacing at the edge of a line, and the second character is
+            // never there.
+            let whole = self.live_tag("whole".into(), &[("allow-breaks", &false)]);
+            buffer.apply_tag(&whole, &from, &to);
+            let tags = [
+                self.live_tag(format!("rise-{rise}"), &[("rise", &rise)]),
+                self.live_tag(format!("wide-{wide}"), &[("letter-spacing", &wide)]),
+                self.live_tag(format!("rise-{sink}"), &[("rise", &sink)]),
+            ];
+            let mut at = from;
+            for tag in &tags {
+                let mut next = at;
+                next.forward_char();
+                buffer.apply_tag(tag, &at, &next);
+                at = next;
+            }
         }
         self.live.items.borrow_mut().push(Item {
             mark: buffer.create_mark(None, &from, false),
@@ -729,10 +735,10 @@ impl Ui {
                 found.push((*index, Rect::new(x.round(), top, width.min(room), height)));
                 continue;
             }
-            // The third character is neither raised nor lowered.
-            let mut third = buffer.iter_at_mark(&item.mark);
-            third.forward_chars(2);
-            let line = view.iter_location(&third);
+            // The second character is neither raised nor lowered.
+            let mut second = buffer.iter_at_mark(&item.mark);
+            second.forward_char();
+            let line = view.iter_location(&second);
             let base = f64::from(line.y()) + f64::from(line.height()) / 2.;
             let top = (base - above).round() as f32;
             found.push((*index, Rect::new(at.x() as f32, top, width as f32, height)));

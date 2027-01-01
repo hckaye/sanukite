@@ -1927,6 +1927,40 @@ class DeskTest {
         } finally { file.delete() }
     }
 
+    @Test fun sourceThatChangedOutsideGoesIntoACopyAndCtrlSSaves() {
+        val path = "色-" + UUID.randomUUID() + ".css"
+        started { desk ->
+            val file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+            val copy = File(file.parentFile, copyPath(path, emptySet()))
+            fun text() = onMain { desk.sourceField?.text?.toString() }
+            try {
+                file.writeText("p { color: teal }\n")
+                onMain { desk.openSource(path) }
+                until("the source") { text() == "p { color: teal }\n" }
+                onMain {
+                    desk.sourceField!!.setText("p { color: navy }\n")
+                    desk.sourceField!!.rootView.dispatchKeyEvent(
+                        KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_S, 0, KeyEvent.META_CTRL_ON))
+                }
+                until("the save") { onMain { !desk.sourceDirty } }
+                assertEquals("p { color: navy }\n", file.readText())
+                file.writeText("p { color: red }\n")
+                onMain { desk.sourceField!!.setText("p { color: gold }\n"); desk.checkSource() }
+                until("the offer") { onMain { desk.sourceClash } }
+                onMain { desk.saveSource("p { color: gold }\n") }
+                until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+                onMain { desk.copySource("p { color: gold }\n") }
+                until("the copy") { text() == "p { color: red }\n" }
+                assertEquals("p { color: gold }\n" to "p { color: red }\n", copy.readText() to file.readText())
+                onMain {
+                    assertFalse(desk.sourceDirty || desk.sourceClash)
+                    assertEquals(tr("Saved as {0}", copy.name) to "", desk.sourceNotice to desk.problem)
+                    desk.closePanel()
+                }
+            } finally { file.delete(); copy.delete() }
+        }
+    }
+
     @Test fun aNameIsCheckedBeforeItIsUsedAndANoteWithoutOneCanBeClosed() {
         val name = "名前-" + UUID.randomUUID()
         started { desk ->

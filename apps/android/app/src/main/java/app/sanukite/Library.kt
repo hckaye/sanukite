@@ -15,12 +15,15 @@ internal fun filePath(typed: String, from: String) = when {
 internal fun folderName(path: String) = path.split('/').all { part ->
     part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
 }
-/** The place of a copy: beside the note, with a number when the name is taken. [taken] are the names there in lower case. */
+/** The place of a copy: beside the note or the source file, with a number when the name is taken. [taken] are the names there
+ *  in lower case. */
 internal fun copyPath(path: String, taken: Set<String>): String {
-    val note = Entry(path)
-    val name = tr("{0} copy", note.title)
-    val free = generateSequence(1) { it + 1 }.map { "$name $it.md" }
-    return childPath(note.parent, (sequenceOf("$name.md") + free).first { it.lowercase() !in taken })
+    val file = Entry(path)
+    val note = noteName(path) != path
+    val ending = if (note) ".md" else "." + file.name.substringAfterLast('.')
+    val name = tr("{0} copy", if (note) file.title else file.name.substringBeforeLast('.'))
+    val free = generateSequence(1) { it + 1 }.map { "$name $it$ending" }
+    return childPath(file.parent, (sequenceOf("$name$ending") + free).first { it.lowercase() !in taken })
 }
 internal fun movedPath(path: String, from: String, to: String, folder: Boolean) = when {
     path == from -> to

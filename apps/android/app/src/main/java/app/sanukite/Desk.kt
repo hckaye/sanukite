@@ -433,6 +433,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var sourceDirty by mutableStateOf(false)
         private set
     var sourceNotice by mutableStateOf("")
+    /** Another program changed the file under unsaved text. Saving would write over that, so the text can go into a copy. */
+    var sourceClash by mutableStateOf(false)
+        private set
     /** What waits until the person saves or discards the source. */
     var sourceLeaving by mutableStateOf<(() -> Unit)?>(null)
         private set
@@ -1700,9 +1703,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sourceState = null
         sourceDraft = draft?.text
         sourceDirty = draft != null
-        sourceNotice = if (draft == null) "" else tr("Your unsaved changes from last time are here.") +
-            if (draft.version == file.version) "" else "\n" + tr("This file changed outside the app. Review both versions when you save.")
+        sourceNotice = if (draft == null) "" else tr("Your unsaved changes from last time are here.")
+        sourceClash = false
+        if (draft != null && draft.version != file.version) meetChange(sourceNotice + "\n")
         sourceLoad++
+    }
+    private fun meetChange(before: String = "") {
+        sourceClash = true
+        sourceNotice = before + tr("This file changed outside the app. Your text can be saved as a copy beside it.")
     }
     /** Keeps unsaved source until it is saved or discarded. Not on a worker: Android may end the app right after this. */
     fun keepSource() {
@@ -1740,7 +1748,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val next = sourceLeaving ?: return
         sourceLeaving = null
         when (save) {
-            true -> saveSource(text, next)
+            true -> if (sourceClash) copySource(text, next) else saveSource(text, next)
             false -> {
                 forgetSource()
                 sourceState = null
@@ -1750,6 +1758,36 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
             null -> Unit
         }
+    }
+    /** The command, from a keyboard. */
+    fun saveSource() {
+        val text = sourceField?.text?.toString() ?: return
+        if (sourceDirty) saveSource(text)
+    }
+    /** Keeps the typed text in a new file beside the one that another program changed, and goes on with that one. */
+    fun copySource(text: String, then: () -> Unit = {}) = task {
+        val file = sourceFile ?: return@task
+        if (sourceSaving) return@task
+        sourceSaving = true
+        val edits = sourceEdits
+        val (copy, latest) = try {
+            io { db ->
+                val names = db.vault.resolve(file.path).parentFile?.list().orEmpty().map { it.lowercase() }.toSet()
+                db.saveSource(Note(copyPath(file.path, names), "", ""), text) to runCatching { db.source(file.path) }.getOrNull()
+            }
+        } finally { sourceSaving = false }
+        if (sourceFile !== file) return@task
+        problem = ""
+        // What was typed meanwhile is in neither file yet.
+        if (edits == sourceEdits) {
+            forgetSource()
+            if (latest == null) showSource(copy.path) else beginSource(latest, null)
+        }
+        sourceNotice = tr("Saved as {0}", copy.path.substringAfterLast('/'))
+        if (sourceDirty) return@task
+        val told = sourceNotice
+        then()
+        if (panel != Panel.APP) inform(told)
     }
     /** Saves the source as typed. The page is read again, so the display shows the saved version. */
     fun saveSource(text: String, then: () -> Unit = {}) = task {
@@ -1768,6 +1806,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     runCatching { db.openPage(it) }
                 }
             }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (refused: Exception) {
+            val now = io { db -> runCatching { db.source(file.path).version }.getOrNull() }
+            if (sourceFile !== file || now == file.version) throw refused
+            meetChange()
+            error(tr("Could not save: {0}", tr("This file changed outside the app.")))
         } finally { sourceSaving = false }
         if (sourceFile !== file || page !== shown) {
             opened?.getOrNull()?.let { extra -> withContext(Dispatchers.IO) { runCatching { extra.vault.closePage(extra) } } }
@@ -1777,6 +1821,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sourceDirty = edits != sourceEdits
         if (!sourceDirty) forgetSource() else if (sourceKept) keepSource()
         sourceNotice = ""
+        sourceClash = false
         if (opened != null) {
             page = opened.getOrNull()
             pageError = opened.exceptionOrNull()?.forDisplay("Couldn’t display this page.").orEmpty()
@@ -1805,7 +1850,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (shown != null) sourceNotice = tr("Reloaded after an external change.")
         }
         if (latest.version != file.version) {
-            if (sourceDirty) sourceNotice = tr("This file changed outside the app. Review both versions when you save.")
+            if (sourceDirty) meetChange()
             else {
                 sourceFile = latest
                 sourceState = null
@@ -1832,6 +1877,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sourceDirty = false
         sourceLeaving = null
         sourceNotice = ""
+        sourceClash = false
         if (shown != null) viewModelScope.launch(Dispatchers.IO) { runCatching { shown.vault.closePage(shown) } }
     }
     private fun collapse(paths: Set<String>) {

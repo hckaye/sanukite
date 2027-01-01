@@ -183,6 +183,12 @@ class MainActivity : ComponentActivity() {
                 (event.repeatCount > 0 || escape())) return true
             if (desk.ready && !desk.busy && press(event)) return true
         }
+        // A page or a source file is over the window. Of the commands, only this one is about it.
+        if (event.action == KeyEvent.ACTION_DOWN && desk.panel == Panel.APP &&
+            desk.preferences.keys.find(Chord.of(event)) == Shortcut.SAVE) {
+            desk.saveSource()
+            return true
+        }
         return super.dispatchKeyEvent(event) || undo(event)
     }
     /** Esc goes back one step. Menus, dialogs and sheets take it before it comes here. False leaves it to the text,

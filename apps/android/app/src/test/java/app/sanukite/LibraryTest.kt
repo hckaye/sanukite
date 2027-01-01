@@ -72,6 +72,7 @@ class LibraryTest {
 
     @Test fun aCopyLiesBesideTheNoteUnderAFreeName() {
         assertEquals("A/朝 copy.md", copyPath("A/朝.md", setOf("朝.md")))
+        assertEquals("site/style.min copy 1.css", copyPath("site/style.min.css", setOf("style.min.css", "style.min copy.css")))
         assertEquals("Plan copy 2.md", copyPath("Plan.md", setOf("plan copy.md", "plan copy 1.md", "plan copy 3.md")))
     }
 

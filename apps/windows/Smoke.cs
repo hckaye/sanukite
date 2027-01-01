@@ -27,6 +27,8 @@ public sealed partial class Workspace
         }
         try
         {
+            Check(Preferences.Home.StartsWith(Path.Combine(Path.GetTempPath(), "sanukite-settings-"), StringComparison.Ordinal) && WebData.StartsWith(Preferences.Home, StringComparison.Ordinal),
+                "The test has settings of its own");
             // The window is hidden during the test. Its size follows the same limits as on the screen.
             Check(AppWindow.Size.Width == opened.Width && AppWindow.Size.Height == opened.Height,
                 "The window opens with the size made for the screen");

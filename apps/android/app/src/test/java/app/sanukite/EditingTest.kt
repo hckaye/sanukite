@@ -305,6 +305,15 @@ class EditingTest {
         assertTrue("The last line has no end", enterAsks("| a", 2, 3))
         assertFalse(enterAsks("| a", 0, 0))
         assertEquals(listOf(false, true, true, false), listOf(0, 7, 12, text.length).map { inRow(text, it) })
+        val quoted = "> > | a | b |"
+        assertTrue("In a quote", inRow(quoted, 9) && enterAsks(quoted, 6, 7))
+        assertFalse("Words in a quote", inRow("> a | b", 3))
+        // Only the parsed text tells a row without a bar at its start.
+        val bare = "a | b"
+        assertEquals(listOf(true, true, false), listOf(0 to 1, 1 to 1, 0 to 0).map { (from, to) -> enterAsks(bare, from, to) { true } })
+        assertFalse(enterAsks(bare, 0, 1) || enterAsks(bare, 1, 1))
+        assertEquals("Lists that do not go on leave the cells whole", listOf(true, false),
+            listOf(6 to 7, 7 to 7).map { (from, to) -> enterAsks(quoted, from, to, lists = false) })
     }
 
     @Test fun aLinkInARowKeepsItsCellTogether() {
@@ -320,6 +329,9 @@ class EditingTest {
         assertEquals("旅\\|京都", words("| 旅|京都 |", "旅|京都"))
         assertEquals("旅\\|京都", words("| 旅\\|京都 |", "旅\\|京都"))
         assertEquals("旅|京都", words("旅|京都", "旅|京都"))
+        assertEquals("旅\\|京都", words("> | 旅|京都 |", "旅|京都"))
+        assertEquals("旅\\|京都", linkWords("旅|京都 | 宿", 0, 4, row = true))
+        assertEquals("[[旅\\|古都]]", completedLink("[[き|古都]] | 宿", 3, "旅", row = true)?.value)
     }
 
     @Test fun wordsAndCharactersAreCountedWithoutMarksAndLineBreaks() {
@@ -504,6 +516,18 @@ class ReadingTest {
         assertEquals(emptyList<String>(), of("hidden") + of("property") + of("rule") + of("spent"))
     }
 
+    @Test fun aFormulaInAnEmbeddedNoteLooksLikeCodeWithoutItsSigns() {
+        val text = "前 \$x^2\$ と\n$$\na_b\n$$\n> $$\n> c\n> d\n> $$\n$$ e $$ \$5"
+        val math = listOf("\$x^2\$", "$$\na_b\n$$", "$$\n> c\n> d\n> $$", "$$ e $$").map { source ->
+            at(text, source).let { Formula(it.first, it.second, true, true, 0, "") } }
+        val quote = text.indexOf("> $$")
+        val hidden = Regex("(?m)^> ").findAll(text).map { Span("hidden", it.range.first, it.range.last + 1) }.toList()
+        val shown = excerpt(text, Structure(emptyList(), emptyList(), emptyList(), math = math,
+            reading = hidden + Span("inset", quote, text.indexOf("\n$$ e"))))
+        assertEquals("前 x^2 と\na_b\nc\nd\n e  \$5", shown.text)
+        assertEquals(listOf("x^2", "a_b", "c\nd", " e "), shown.marks.filter { it.kind == "code" }.map { shown.text.substring(it.start, it.end) })
+    }
+
     @Test fun aTableStaysWholeInAnEmbeddedNote() {
         val text = "\n**前**\n| **a** |\n|--|\n| ![[b]] |\n"
         val place = at(text, "| **a** |\n|--|\n| ![[b]] |")
@@ -603,6 +627,10 @@ class ReadingTest {
         val outline = listOf(Heading("**一**", "一", 5), Heading("二", "二", 20))
         assertEquals(listOf(-1, 0, 0, 1, 1), listOf(4, 5, 19, 20, 99).map(outline::around))
         assertEquals(-1, emptyList<Heading>().around(3))
+        val short = listOf(4, 10, 20).map { Heading("", "", it) }
+        assertEquals("The first one on a page that cannot move", listOf(0, 0, 0), listOf(0, 7, 30).map { short.onFirstPage(30, it) })
+        assertEquals("The one that someone went to", 2, short.onFirstPage(30, 20))
+        assertEquals("What cannot be seen", listOf(0, -1, -1), listOf(short.onFirstPage(15, 20), short.onFirstPage(3, 0), emptyList<Heading>().onFirstPage(3, 0)))
     }
 
     @Test fun aLargeNoteWaitsForAPauseAndAsLongAsReadingItTakes() {

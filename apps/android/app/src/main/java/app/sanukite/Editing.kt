@@ -69,10 +69,10 @@ internal enum class TableEdit(val label: String, val action: String, val refusal
     RIGHT("Align right", "alignRight")
 }
 
-/** Whether a place is in a row of a table that begins with a bar. */
+/** Whether a place is in a row of a table that begins with a bar, also in a quote. */
 internal fun inRow(text: CharSequence, at: Int): Boolean {
     var start = text.lastIndexOf('\n', at - 1) + 1
-    while (start < text.length && (text[start] == ' ' || text[start] == '\t')) start++
+    while (start < text.length && text[start] in " \t>") start++
     return start < text.length && text[start] == '|'
 }
 
@@ -177,12 +177,13 @@ internal fun startsWithMarker(line: CharSequence): Boolean {
 internal fun inTable(text: CharSequence, at: Int): Boolean =
     '|' in touchedLines(text, at, at).second.all && editLines("rowBelow", linesFor("rowBelow", text, at, at).second) != null
 
-/** Whether the core has to say what Enter does: with the caret in a list, a quote or a table, and with a part of one row
- *  selected, which a line break would take out of its cell. */
-internal fun enterAsks(text: CharSequence, from: Int, to: Int): Boolean {
-    if (from < to) return inRow(text, from) && text.indexOf('\n', from).let { it < 0 || it >= to }
+/** Whether the core has to say what Enter does: with the caret in a list, a quote or a table, unless nobody wants [lists] to
+ *  go on, and with a part of one row selected, which a line break would take out of its cell. [row] tells the rows without a
+ *  bar at their start. */
+internal fun enterAsks(text: CharSequence, from: Int, to: Int, lists: Boolean = true, row: (Int) -> Boolean = { inRow(text, it) }): Boolean {
+    if (from < to) return text.indexOf('\n', from).let { it < 0 || it >= to } && row(from)
     val start = text.lastIndexOf('\n', from - 1) + 1
-    return from > start && from - start <= 4096 && startsWithMarker(text.subSequence(start, from))
+    return lists && from > start && from - start <= 4096 && (startsWithMarker(text.subSequence(start, from)) || row(from))
 }
 
 /** Words as the system divides them, also in Japanese, and characters without line breaks. */
@@ -268,7 +269,7 @@ class EditBuffer {
     fun captured(version: Long) = revision == version && !pending
 }
 
-/** The texts of open tabs with what the editor knows of them, above all their undo history. It stays in memory
+/** The texts of open tabs with what the editor or the core knows of them, above all their undo history. It stays in memory
  *  and forgets the tab that was shown longest ago when the texts have more than [limit] characters. */
 internal class TabTexts(private val limit: Int = 4_000_000) {
     private class Kept(val size: Int, val state: Any)
@@ -287,6 +288,7 @@ internal class TabTexts(private val limit: Int = 4_000_000) {
         }
     }
     fun take(path: String) = kept.remove(path)?.state
+    fun look(path: String) = kept[path]?.state
     fun move(from: String, to: String) {
         if (shown == from) shown = to
         kept.remove(from)?.let { kept[to] = it }
@@ -403,8 +405,8 @@ fun linkQuery(text: CharSequence, caret: Int): String? {
 
 /** What a chosen candidate makes of the link that is typed before the caret: the part of the text and what takes its place.
  *  Inside a link that is there already, that is the whole link, and the words it shows stay. In a table, the bar before them
- *  has a backslash, or it would end the cell. */
-internal fun completedLink(text: CharSequence, caret: Int, insert: String): PropertyEdit? {
+ *  has a backslash, or it would end the cell. [row] is whether the caret is in one. */
+internal fun completedLink(text: CharSequence, caret: Int, insert: String, row: Boolean = inRow(text, caret)): PropertyEdit? {
     val start = caret - 2 - (linkQuery(text, caret) ?: return null).length
     val rest = text.subSequence(caret, minOf(text.length, caret + 1000)).toString().substringBefore('\n')
     val close = rest.indexOf("]]")
@@ -412,11 +414,11 @@ internal fun completedLink(text: CharSequence, caret: Int, insert: String): Prop
     val words = rest.substring(0, close).substringAfter('|', "")
     val target = insert.substringBefore('|').removeSuffix("\\")
     return PropertyEdit(start, caret + close + 2,
-        if (words.isEmpty()) "[[$insert]]" else "[[$target${if (inRow(text, caret)) "\\|" else "|"}$words]]")
+        if (words.isEmpty()) "[[$insert]]" else "[[$target${if (row) "\\|" else "|"}$words]]")
 }
 /** What is selected, as the inside of a link at this place. */
-internal fun linkWords(text: CharSequence, from: Int, to: Int): String = text.substring(from, to).let {
-    if (inRow(text, from)) it.replace(Regex("(?<!\\\\)\\|"), "\\\\|") else it
+internal fun linkWords(text: CharSequence, from: Int, to: Int, row: Boolean = inRow(text, from)): String = text.substring(from, to).let {
+    if (row) it.replace(Regex("(?<!\\\\)\\|"), "\\\\|") else it
 }
 
 /** Lowercase extension of a link target without its "#fragment" or "|size" suffix. */

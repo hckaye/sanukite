@@ -125,7 +125,8 @@ public sealed partial class Workspace
         while (!closed && landings.FirstOrDefault(place => place.Links != null && (!place.Stuck || Lands(place))) is { } place)
         {
             bool open = Lands(place);
-            if (!ready || navigating || open && (composing || dialogOpen || Editor.IsReadOnly)) { await Task.Delay(50); continue; }
+            // One file at a time: two lots of files can begin the same new note.
+            if (!ready || navigating || !open && writingLinks > 0 || open && (composing || dialogOpen || Editor.IsReadOnly)) { await Task.Delay(50); continue; }
             landings.Remove(place);
             if (!open) { await WriteLinks(place); continue; }
             if (prefs.Mode == "read" && !sheetVisible) ToggleReading();
@@ -146,7 +147,17 @@ public sealed partial class Workspace
         try
         {
             // A new note that was left without words begins with its files.
-            if (place.Unnamed) await place.Owner.SaveNew(new(place.Note, place.Filled, ""));
+            if (place.Unnamed)
+            {
+                var (provisional, filled) = (place.Note, place.Filled);
+                var saved = await place.Owner.SaveNew(new(provisional, filled, ""));
+                // Other files that were on their way to it follow it to its name.
+                foreach (var other in landings.Where(other => other.Unnamed && other.Note == provisional && other.Owner.Root == place.Owner.Root))
+                {
+                    other.Follow(filled);
+                    (other.Note, other.Unnamed) = (saved.Path, saved.Version.Length == 0);
+                }
+            }
             else
             {
                 var note = await place.Owner.Read(place.Note);

@@ -18,7 +18,7 @@ public sealed partial class Workspace
         : error.Message, InfoBarSeverity.Error);
 
     private void Message(string text, InfoBarSeverity severity = InfoBarSeverity.Informational,
-        string? label = null, Func<Task>? action = null, bool stays = false)
+        string? label = null, Func<Task>? action = null, bool stays = false, bool awaits = false)
     {
         if (closed) return;
         var notice = Notice ?? MakeNotice();
@@ -43,7 +43,17 @@ public sealed partial class Workspace
         notice.IsOpen = true;
         // A bar that opens tells the screen reader by itself. One that gets other words does not.
         if (shown) Announce(notice, text, problem);
-        if (!problem && !stays) Schedule(leaving, action == null ? 6000 : 12_000);
+        awaitedTime = !problem && !stays ? action == null ? 6000 : 12_000 : 0;
+        if (!awaits || windowActive) LeaveSoon();
+    }
+    // How long the news stays, as long as that time did not begin. What happened to the open note while
+    // another window was in front waits for the person to come back.
+    private int awaitedTime;
+    private void LeaveSoon()
+    {
+        if (awaitedTime == 0) return;
+        Schedule(leaving, awaitedTime);
+        awaitedTime = 0;
     }
 
     // Only the notice that says this. Another one stays for whoever has to read it.
@@ -53,10 +63,10 @@ public sealed partial class Workspace
     }
 
     /// Something that can be taken back.
-    private void OfferUndo(string text, Func<Task> back, InfoBarSeverity severity = InfoBarSeverity.Informational)
+    private void OfferUndo(string text, Func<Task> back, InfoBarSeverity severity = InfoBarSeverity.Informational, bool awaits = false)
     {
         var owner = vault;
-        Message(text, severity, Tr("Undo"), () => owner == vault ? Navigate(back) : Task.CompletedTask);
+        Message(text, severity, Tr("Undo"), () => owner == vault ? Navigate(back) : Task.CompletedTask, awaits: awaits);
     }
 
     private InfoBar MakeNotice()
@@ -69,6 +79,7 @@ public sealed partial class Workspace
         {
             if (notice.IsOpen) return;
             leaving.Stop();
+            awaitedTime = 0;
             overNotice = false;
             NoticeBox.Visibility = Visibility.Collapsed;
             KeepFocus();

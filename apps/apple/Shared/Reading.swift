@@ -92,9 +92,11 @@ enum CodeColors {
     static let kinds: Set<String> = ["item1", "item2", "item3", "item4", "item5", "item6", "continued",
                                      "bullet", "task", "footnote", "quote", "block"]
     private static let level: CGFloat = 20, hang: CGFloat = 14, padding: CGFloat = 10
+    /// How strong the ground of code is, and on the ground that another note has already.
+    static let ground: CGFloat = 0.09, deepGround: CGFloat = 0.18
 
     static func apply(_ kind: String, at range: NSRange, to storage: NSTextStorage,
-                      base: NSParagraphStyle, accent: NoteColor) {
+                      base: NSParagraphStyle, accent: NoteColor, embedded: Bool = false) {
         func indent(_ lines: NSRange? = nil, _ change: (NSMutableParagraphStyle) -> Void) {
             let current = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle ?? base
             guard let style = current.mutableCopy() as? NSMutableParagraphStyle else { return }
@@ -126,7 +128,7 @@ enum CodeColors {
             }
             indent(storage.mutableString.paragraphRange(for: range)) { $0.firstLineHeadIndent += 16; $0.headIndent += 16 }
         case "block":
-            storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.09), range: range)
+            storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(embedded ? deepGround : ground), range: range)
             indent { $0.firstLineHeadIndent += padding; $0.headIndent += padding }
         case "continued":
             indent { $0.firstLineHeadIndent = $0.headIndent }
@@ -276,7 +278,7 @@ enum CodeColors {
         }
         storage.enumerateAttribute(.backgroundColor, in: range) { value, place, _ in if value == nil { bare.append(place) } }
         for (style, place) in styles { storage.addAttribute(.paragraphStyle, value: style, range: place) }
-        for place in bare { storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(0.09), range: place) }
+        for place in bare { storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(ground), range: place) }
     }
 
     private static func embolden(_ storage: NSTextStorage, _ range: NSRange) {

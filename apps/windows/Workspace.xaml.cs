@@ -41,6 +41,7 @@ public sealed partial class Workspace : UserControl
     private FileSystemWatcher? watcher;
     private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new(), rewatch = new();
     private bool ready, navigating, dirty, composing, injecting, dialogOpen, closed, closing;
+    private bool windowActive = true;
     private bool focused, showNarrowRail, showNarrowDetails;
     private long serial;
     private string? editSnapshot;
@@ -50,6 +51,8 @@ public sealed partial class Workspace : UserControl
     private string? waitingExternal;
     // What the last save that failed was to write. The core keeps it as a draft.
     private Note? refused;
+    // A draft of the same text under the path that the note had before.
+    private Note? stray;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -170,6 +173,8 @@ public sealed partial class Workspace : UserControl
         };
         window.Activated += (_, e) =>
         {
+            windowActive = e.WindowActivationState != WindowActivationState.Deactivated;
+            if (windowActive) { RestAgain(); LeaveSoon(); }
             if (ready && e.WindowActivationState != WindowActivationState.Deactivated)
             {
                 ScheduleCheck();
@@ -466,6 +471,10 @@ public sealed partial class Workspace : UserControl
         forward.Clear();
         recentlyClosed.Clear();
         pasts.Clear();
+        seen.Clear();
+        knownLooks.Clear();
+        ahead = null;
+        stray = null;
         searchToken?.Cancel();
         returningTo = null;
         displayedQuery = "";
@@ -500,18 +509,13 @@ public sealed partial class Workspace : UserControl
         if (!navigating) Editor.IsReadOnly = false;
         // Another program took the last note away, and the one beside it opens.
         string? gone = initial != null && session.Active is { } last && last != initial.Path ? last : null;
-        if (gone != null)
-        {
-            session.Tabs.Remove(gone);
-            session.Pinned.Remove(gone);
-        }
         LoadNote(initial ?? Blank());
         DispatcherQueue.TryEnqueue(() =>
         {
             if (closed || vault != next) return;
             try { EnsurePanels(); }
             catch (Exception e) { if (IsSmoke) throw; Warn(e); return; }
-            if (gone != null) Message(Tr("“{0}” was deleted.", NoteTitle(gone)));
+            if (gone != null) Guard(() => LookForLast(next, gone));
             if (IsSmoke) return;
             Guard(async () =>
             {
@@ -679,6 +683,7 @@ public sealed partial class Workspace : UserControl
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
         var settled = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } ? current : null;
         var previous = settled?.Path == note.Path ? settled : null;
+        if (settled != null && previous == null && parsed != null && parsedAt == serial) KeepLooks(settled.Path, settled.Text, parsed);
         // The search goes on in a note that only got another text.
         if (previous == null)
         {
@@ -690,7 +695,7 @@ public sealed partial class Workspace : UserControl
         dirty = false;
         editSnapshot = null;
         waitingExternal = blockedReason = null;
-        refused = null;
+        refused = stray = null;
         long tick = ++serial;
         injecting = true;
         bool locked = Editor.IsReadOnly;
@@ -700,7 +705,7 @@ public sealed partial class Workspace : UserControl
             var doc = Editor.TextDocument;
             bool same = previous != null && previous.Text == note.Text;
             if (previous == null) askedTargets = null;
-            if (settled != null && previous == null) KeepPast(settled);
+            if (settled != null && previous == null) { KeepPast(settled); KeepSeen(settled); }
             // The steps of Undo come back with a tab that was open before.
             bool returned = previous == null && ReturnPast(note);
             var parts = previous == null || same ? [] : TextChange.Parts(previous.Text, note.Text);
@@ -749,7 +754,7 @@ public sealed partial class Workspace : UserControl
         if (!panelsReady) return;
         if (landings.Count > 0) Guard(LandLinks);
         UpdateTitle();
-        Schedule(syntax, 5);
+        DrawNow();
         Guard(UpdateBacklinks);
     }
 
@@ -783,8 +788,9 @@ public sealed partial class Workspace : UserControl
     }
     private void FocusEditor()
     {
-        if (prefs.Mode != "read" && !dialogOpen && !composing && !sheetVisible)
-            Editor.Focus(FocusState.Programmatic);
+        if (prefs.Mode == "read" || dialogOpen || composing || sheetVisible) return;
+        Editor.Focus(FocusState.Programmatic);
+        if (resting) EndRest();
     }
 
     private string Source()
@@ -828,6 +834,7 @@ public sealed partial class Workspace : UserControl
             var (open, note) = (current, current with { Text = Snapshot() });
             long tick = serial;
             var isNew = note.Version.Length == 0;
+            var left = stray;
             if (isNew || note.Text != current.Text)
             {
                 try
@@ -893,6 +900,13 @@ public sealed partial class Workspace : UserControl
             SaveWorked();
             if (session.Peer != null) { syncNeedsHelp = false; syncLabel = awaitingReview ? ReviewLabel : Tr("Waiting to send"); ScheduleSync(); }
             State.Text = dirty ? Tr("Editing") : syncLabel;
+            if (left != null)
+            {
+                stray = null;
+                try { await ForgetDraft(vault, left); }
+                catch (IOException) { }
+                Guard(CheckDrafts);
+            }
         }
         finally { saveGate.Release(); }
     }
@@ -975,7 +989,12 @@ public sealed partial class Workspace : UserControl
     {
         if (!ready || current == null) return;
         if (navigating || composing || dialogOpen || closing) { ScheduleCheck(); return; }
-        if (rescan) { rescan = false; Guard(() => TellOnce(Refresh)); }
+        if (rescan)
+        {
+            rescan = false;
+            Guard(() => TellOnce(Refresh));
+            Guard(() => TellOnce(CheckTabs));
+        }
         if (current.Version == "") return;
         var note = current;
         var owner = vault;

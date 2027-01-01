@@ -28,6 +28,42 @@ internal fun movedPath(path: String, from: String, to: String, folder: Boolean) 
     else -> path
 }
 
+/** Where notes are by now that got a name or that another program moved, by the path that a menu or a dialog can still hold.
+ *  A path that a file has again means that file and no other one. */
+internal class EarlierPaths {
+    private val now = HashMap<String, String>()
+    fun knows(path: String) = path in now
+    fun of(path: String) = now[path] ?: path
+    fun add(from: String, to: String) {
+        changed { if (it == from) to else it }
+        now[from] = to
+        now.remove(to)
+    }
+    /** The notes themselves went on to other paths. */
+    fun changed(path: (String) -> String) { for (entry in now) entry.setValue(path(entry.value)) }
+    /** There is a file at this path. */
+    fun taken(path: String) { now.remove(path) }
+    /** The note is gone or closed, so nothing leads to what may have its path later. */
+    fun forget(path: String) {
+        now.remove(path)
+        now.values.removeAll { it == path }
+    }
+    fun clear() = now.clear()
+}
+
+/** The folder that went elsewhere when a note came from one path to another: where it was, and where it is now. Folders at the
+ *  end that both paths have went along. Null for a note that stayed in its folder. */
+internal fun folderMove(from: String, to: String): Pair<String, String>? {
+    val (old, new) = listOf(from, to).map { path -> Entry(path).parent.split('/').filter { it.isNotEmpty() } }
+    if (old == new) return null
+    val same = old.asReversed().zip(new.asReversed()).takeWhile { (one, other) -> one == other }.size
+    return old.dropLast(same).joinToString("/") to new.dropLast(same).joinToString("/")
+}
+/** Where a file is when it went along with its folder. Null for one that was elsewhere. */
+internal fun Pair<String, String>.carry(path: String): String? =
+    if (first.isEmpty()) childPath(second, path)
+    else if (path.startsWith("$first/")) childPath(second, path.substring(first.length + 1)) else null
+
 /** What a person calls a note: its path without the ending that every note has. */
 internal fun noteName(path: String) = if (path.endsWith(".md", ignoreCase = true)) path.dropLast(3) else path
 /** The same for the target of a link, which can also name a heading. */

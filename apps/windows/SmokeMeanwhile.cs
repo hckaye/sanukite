@@ -109,6 +109,23 @@ public sealed partial class Workspace
             await vault.Run("index");
             return (await vault.Call<string[]>("backlinks", new() { ["path"] = $"{session.AttachmentFolder}/待った.pdf" })).Length == 2;
         }, "A new note that was left without words begins with its file");
+        LoadNote(Blank());
+        var late = new TaskCompletionSource<List<Incoming>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        found = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        attaching = AttachAll(() => found.Task);
+        var second = AttachAll(() => late.Task);
+        await Open("待つ.md");
+        string other = Path.Combine(folder, "別の場所", "もう一つ.pdf");
+        await File.WriteAllTextAsync(other, "%PDF-1.7\n%4\n");
+        int notes = (await vault.Call<string[]>("list")).Length;
+        found.SetResult([new("もう一つ.pdf", other)]);
+        late.SetResult([new("待った.pdf", outside)]);
+        await Task.WhenAll(attaching, second);
+        check(!Copying && landings.Count == 0, "Both links are written");
+        await vault.Run("index");
+        string[] holders = await vault.Call<string[]>("backlinks", new() { ["path"] = $"{session.AttachmentFolder}/もう一つ.pdf" });
+        check(holders.Length == 1 && (await vault.Call<string[]>("list")).Length == notes + 1 &&
+            (await vault.Read(holders[0])).Text is var both && both.Contains("もう一つ.pdf]]") && both.Contains("待った.pdf]]"), "Two lots of files for one new note stay in one note");
 
         // A new note gets its name while someone fills in a property.
         LoadNote(Blank());
@@ -188,15 +205,17 @@ public sealed partial class Workspace
         check(current?.Path == second && session.Active == second && session.Tabs.IndexOf(second) == tab && !session.Tabs.Contains(first) &&
             doc.Selection.StartPosition == 3 && doc.Selection.EndPosition == 5 && Notice is { IsOpen: true, Message: "「流れる紙」は「着いた紙」になりました。" },
             "A note that another program moved is followed, and the selection stays");
+        await vault.Run("index");
         File.Move(At(second), At(first));
         doc.Selection.SetRange(Source().Length, Source().Length);
         Insert("、そして続く");
         await Task.Yield();
-        await SaveOrTell(finished: false);
-        check(dirty && blockedReason != null, "What is written here waits for its note");
-        await CheckExternal();
+        var saving = SaveOrTell(finished: false);
+        await Task.Delay(500);
+        check(dirty && blockedReason != null && !Notice!.Message.StartsWith("保存できませんでした"), "What is written here waits for its note, and nothing is said before the search ends");
+        await saving;
         string text = Source();
-        check(!dirty && current?.Path == first && text.EndsWith("続く") && (await vault.Read(first)).Text == text &&
+        check(!dirty && Notice!.Message == "「着いた紙」は「流れる紙」になりました。" && current?.Path == first && text.EndsWith("続く") && (await vault.Read(first)).Text == text &&
             !(await vault.Call<Revision[]>("drafts")).Any(draft => draft.Path is first or second), "It is saved where the note is now, and no draft stays");
 
         doc.Selection.SetRange(4, 4);
@@ -205,11 +224,94 @@ public sealed partial class Workspace
         await CheckExternal();
         check(current?.Path != first && !session.Tabs.Contains(first) && !HasFocus(Editor) && Notice is { IsOpen: true, Message: "「流れる紙」は削除されました。" },
             "The note beside a deleted one opens without the keyboard");
+        if (HasFocus(KeyRest))
+        {
+            windowActive = false;
+            Editor.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+            await Task.Delay(50);
+            check(resting && KeyRest.Visibility == Microsoft.UI.Xaml.Visibility.Visible, "The keyboard has its place while another window is in front");
+            windowActive = true;
+            RestAgain();
+            await Until(() => Task.FromResult(HasFocus(KeyRest) && !returning), "It rests again on the way back");
+            FocusEditor();
+            check(!resting && HasFocus(Editor) && KeyRest.Visibility == Microsoft.UI.Xaml.Visibility.Collapsed, "A command takes the keyboard back to the text");
+        }
         ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice!.ActionButton)).Invoke();
         await Until(() => Task.FromResult(!navigating && current?.Path == first), "Undo brings a deleted note back");
-        check(Source() == text && doc.Selection.StartPosition == 4 && session.Tabs.IndexOf(first) == tab && (await vault.Read(first)).Text == text,
-            "It opens at its place again");
+        check(Source() == text && doc.Selection.StartPosition == 4 && session.Tabs.IndexOf(first) == tab && (await vault.Read(first)).Text == text &&
+            !recentlyClosed.Any(closed => closed.Path == first), "It opens at its place again");
+        doc.Selection.SetRange(0, 0);
+        Insert("頭");
+        await Task.Yield();
+        File.Delete(At(first));
+        await SaveOrTell(finished: false);
+        check(dirty && Notice is { IsOpen: true, Message: "「流れる紙」は削除されました。", ActionButton: Button { Content: "別のノートに保存…" } }, "A save whose file is nowhere says so and keeps the text");
+        await SaveAsAnother();
+        check(!dirty && Source() == "頭" + text, "It becomes a note of its own");
+
+        bool active = windowActive;
+        windowActive = false;
+        Message("知らせ", awaits: true);
+        check(Notice.IsOpen && !leaving.IsEnabled, "News about the open note waits while another window is in front");
+        windowActive = true;
+        LeaveSoon();
+        check(leaving.IsEnabled && leaving.Interval.TotalMilliseconds == 6000, "Its time begins on the way back");
+        windowActive = active;
         Notice.IsOpen = false;
+        await CheckMovedTabs(check);
+    }
+
+    // The tabs behind the open note, when another program moves or deletes their files.
+    private async Task CheckMovedTabs(Action<bool, string> check)
+    {
+        string At(string path) => Path.Combine(vault.Root, path);
+        check(MovedFolder("甲/一.md", "乙/一.md") == ("甲", "乙") && MovedFolder("甲/内/一.md", "乙/内/一.md") == ("甲", "乙") && MovedFolder("甲/一.md", "一.md") == ("甲", "") &&
+            MovedFolder("一.md", "甲/一.md") == ("", "甲") && MovedFolder("甲/一.md", "甲/二.md") == null, "What the ends of two paths tell about their folders");
+        foreach (string name in new[] { "一", "二", "三" }) await Open((await vault.Save(new($"棚/内/{name}.md", $"棚の{name}", ""))).Path);
+        await File.WriteAllTextAsync(At("棚/頁.css"), "b {}");
+        session.Tabs.Add("棚/頁.css");
+        await Open("棚/内/一.md");
+        await vault.Run("index");
+        Directory.Move(At("棚"), At("蔵"));
+        await CheckExternal();
+        check(current?.Path == "蔵/内/一.md" && new[] { "蔵/内/二.md", "蔵/内/三.md", "蔵/頁.css" }.All(session.Tabs.Contains) &&
+            !session.Tabs.Any(tab => Within(tab, "棚")), "The other tabs go along with their folder");
+        await Open("隣の紙.md");
+        await vault.Run("index");
+        Directory.Move(At("蔵"), At("棚"));
+        await CheckTabs();
+        check(new[] { "棚/内/一.md", "棚/内/二.md", "棚/内/三.md", "棚/頁.css" }.All(session.Tabs.Contains) && !session.Tabs.Any(tab => Within(tab, "蔵")),
+            "Tabs behind the open note are followed too");
+        await vault.Run("index");
+        File.Move(At("棚/内/二.md"), At("二の行き先.md"));
+        await Open("棚/内/二.md");
+        check(current?.Path == "二の行き先.md" && !session.Tabs.Contains("棚/内/二.md"), "A tab opens its note where another program put it");
+
+        if (Notice != null) Notice.IsOpen = false;
+        byte[] bytes = await File.ReadAllBytesAsync(At("棚/内/三.md"));
+        File.Delete(At("棚/内/三.md"));
+        var opening = Open("棚/内/三.md");
+        await Task.Delay(300);
+        await File.WriteAllBytesAsync(At("棚/内/三.md"), bytes);
+        await opening;
+        check(current?.Path == "棚/内/三.md" && Notice is not { IsOpen: true }, "A tab whose file was away for a moment opens");
+        await Open("隣の紙.md");
+        File.Delete(At("棚/内/三.md"));
+        await Open("棚/内/三.md");
+        check(current?.Path == "隣の紙.md" && !session.Tabs.Contains("棚/内/三.md") && Notice is { IsOpen: true, Message: "「三」は削除されました。" }, "A tab whose file is gone leaves");
+        await ReopenTab();
+        check(current?.Path != "棚/内/三.md" && recentlyClosed.Any(tab => tab.Path == "棚/内/三.md"), "It is kept among the closed ones");
+        await File.WriteAllBytesAsync(At("棚/内/三.md"), bytes);
+        await ReopenTab();
+        check(current?.Path == "棚/内/三.md", "It opens again once its file is back");
+
+        await Open("隣の紙.md");
+        await vault.Run("index");
+        File.Move(At("棚/内/一.md"), At("一の行き先.md"));
+        await LookForLast(vault, "棚/内/一.md");
+        check(current?.Path == "一の行き先.md" && Notice is { IsOpen: true, Message: "「一」は「一の行き先」になりました。" }, "The last note is found at the start under its new name");
+        foreach (string tab in new[] { "棚/頁.css", "棚/内/三.md", "二の行き先.md" }) await CloseTab(tab);
+        Notice!.IsOpen = false;
     }
 
     // Rows and columns of a table, lines that change places, and the keys for them.
@@ -253,7 +355,36 @@ public sealed partial class Workspace
         string[] usual = ["ノートを削除…", "太字"], rows = ["行を削除", "列を削除"];
         check(CommandsFor(usual, rows, "削除", false).SequenceEqual(["ノートを削除…", "行を削除", "列を削除"]) && CommandsFor(usual, rows, "", false).SequenceEqual(usual) &&
             CommandsFor(usual, rows, "", true).Length == 4, "The commands for a table stand behind the others");
-        check(InRow(text, At("1 |")) && InRow("  | a", 4) && !InRow(text, At("一")) && !InRow("|\na", 2), "A row of a table begins with a bar");
+        var also = Commands().Where(command => command.Also != null).ToDictionary(command => command.Title, command => command.Also!);
+        check(new[] { ("表を挿入", "表"), ("引用を挿入", "引用"), ("コードを挿入", "コードブロック"), ("線を挿入", "区切り線") }.All(pair =>
+            CommandsFor([.. also.Keys], [], pair.Item1, false, also).SequenceEqual([pair.Item2])) && CommandsFor([.. also.Keys], [], "挿入 表", false, also).SequenceEqual(["表"]),
+            "What is called insert elsewhere finds its command");
+        check(InRow(text, At("1 |")) && InRow("  | a", 4) && InRow("> | a", 4) && InRow("> > | a", 7) && !InRow("> a | b", 4) && !InRow(text, At("一")) && !InRow("|\na", 2),
+            "A row of a table begins with a bar, also in a quote");
+        string open = current!.Path;
+        const string bare = "a | b\n--|--\n甲 | 乙\n\nc | d\n\n> | e | f |\n> |--|--|\n> | 丙 | 丁 |";
+        int In(string words) => bare.IndexOf(words, StringComparison.Ordinal);
+        await Open((await vault.Save(new("線のない表.md", bare, ""))).Path);
+        bool lists = prefs.ContinueLists;
+        prefs.ContinueLists = false;
+        for (int turn = 0; turn < 2; ++turn)
+        {
+            // First before the parse, then after it.
+            if (turn == 1) await Until(async () => { await Render(); return parsedAt == serial; }, "Parse of the tables");
+            doc.Selection.SetRange(In("甲"), In("甲") + 1);
+            check(OnRow(bare, In("甲")), "A row without a bar at its start is one of its table");
+            check(ContinueList() && Snapshot() == bare.Replace("甲 | 乙", "甲 | 乙\n|  |  |"), "Enter on its cell keeps the words, also when lists do not go on");
+            doc.Undo();
+            doc.Selection.SetRange(In("c |"), In("c |") + 1);
+            check(!OnRow(bare, In("c |")) && !ContinueList() && Snapshot() == bare, "A bar between words makes no row");
+            doc.Selection.SetRange(In("丙"), In("丙") + 1);
+            check(ContinueList() && Snapshot() == bare + "\n> |  |  |", "Enter goes on in a table in a quote");
+            doc.Undo();
+        }
+        prefs.ContinueLists = lists;
+        await Task.Yield();
+        await Save();
+        await Open(open);
         var menu = (TextCommandBarFlyout)Editor.ContextFlyout;
         menu.ShowAt(Editor);
         await Until(() => Task.FromResult(menu.SecondaryCommands.OfType<AppBarButton>().Any(item => item is { Label: "表", Flyout: MenuFlyout { Items.Count: 11 } })),

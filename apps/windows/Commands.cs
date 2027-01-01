@@ -25,6 +25,8 @@ public sealed partial class Workspace
         public bool Writes { get; init; }
         // Changes the rows and columns of the table at the caret.
         public bool Table { get; init; }
+        // Other words that find it.
+        public string? Also { get; init; }
     }
     private const VirtualKeyModifiers CtrlShift = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
         CtrlAlt = VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu;
@@ -64,11 +66,11 @@ public sealed partial class Workspace
         Writing("Numbered list    Ctrl+Shift+7", "numbers", VirtualKey.Number7, CtrlShift),
         Writing("Bulleted list    Ctrl+Shift+8", "bullets", VirtualKey.Number8, CtrlShift),
         Writing("Insert task    Ctrl+Shift+9", "tasks", VirtualKey.Number9, CtrlShift),
-        Writing("Quote", "quote"),
-        Writing("Code block", "codeblock"),
-        Writing("Table", "table"),
+        Writing("Quote", "quote") with { Also = Get("Insert quote") },
+        Writing("Code block", "codeblock") with { Also = Get("Insert code") },
+        Writing("Table", "table") with { Also = Get("Insert table") },
         .. TableActions.Select(change => new ActionItem(change.Title, () => ChangeTable(change.Action)) { Early = true, Writes = true, Table = true }),
-        Writing("Horizontal line", "rule"),
+        Writing("Horizontal line", "rule") with { Also = Get("Insert line") },
         Writing("Web link    Ctrl+Shift+K", "weblink", VirtualKey.K, CtrlShift),
         new("Insert link    Ctrl+K", () => AddLink(), VirtualKey.K),
         new("Attach file…", () => Attach()),
@@ -403,11 +405,12 @@ public sealed partial class Workspace
         // Those for a table stand behind the others, and outside of one only a search has them.
         bool inside = InTable();
         string[] usual = [.. commands.Where(c => !c.Table).Select(LabelFor)], table = [.. commands.Where(c => c.Table).Select(LabelFor)];
-        string? selected = await FilterList(Tr("Commands"), Tr("Filter"), typed => CommandsFor(usual, table, typed, inside));
+        var also = commands.Where(c => c.Also != null).ToDictionary(LabelFor, c => c.Also!);
+        string? selected = await FilterList(Tr("Commands"), Tr("Filter"), typed => CommandsFor(usual, table, typed, inside, also));
         commands.FirstOrDefault(c => LabelFor(c) == selected)?.Run();
     }
-    private static string[] CommandsFor(string[] usual, string[] table, string typed, bool inside) =>
-        [.. Typed.Find(usual, null, typed), .. typed.Length > 0 || inside ? Typed.Find(table, null, typed) : []];
+    private static string[] CommandsFor(string[] usual, string[] table, string typed, bool inside, Dictionary<string, string>? also = null) =>
+        [.. Typed.Find(usual, label => (label, also?.GetValueOrDefault(label) ?? ""), typed), .. typed.Length > 0 || inside ? Typed.Find(table, null, typed) : []];
     private void PreferencesClick(object sender, RoutedEventArgs e) => Guard(Settings);
     private static TextBox Body(string title, string text, bool edit = false) => new()
     {

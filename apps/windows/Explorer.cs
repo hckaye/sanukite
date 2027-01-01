@@ -663,6 +663,7 @@ public sealed partial class Workspace
         bookmarks = bookmarks.Select(Map).ToHashSet();
         MapKeys(session.Positions);
         for (int i = 0; i < pasts.Count; ++i) pasts[i] = pasts[i] with { Path = Map(pasts[i].Path) };
+        for (int i = 0; i < seen.Count; ++i) seen[i] = seen[i] with { Path = Map(seen[i].Path) };
         session.Tabs = session.Tabs.Select(Map).Distinct().ToList();
         session.Collapsed = session.Collapsed.Select(Map).ToHashSet();
         session.Pinned = session.Pinned.Select(Map).ToHashSet();

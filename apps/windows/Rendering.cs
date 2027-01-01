@@ -94,7 +94,7 @@ public sealed partial class Workspace
         if (Finding) ReplaceToggle.IsEnabled = mode != "read";
         // Only live preview has to be told which pictures are missing.
         if (ready && mode == "live" && parsedAt == serial) Guard(CheckLinks);
-        if (ready) Schedule(syntax, 1);
+        if (ready) DrawNow();
         if (ready && focus) FocusEditor();
     }
     private void ApplyMode()
@@ -332,6 +332,49 @@ public sealed partial class Workspace
         finally { if (mentionToken == cancel) mentionToken = null; }
     }
 
+    // The looks of the texts that were on the page, and of the one that comes next.
+    private readonly List<(string Path, string Text, Parsed Looks)> knownLooks = [];
+    private (string Path, string Text, Task<Parsed> Reading)? ahead;
+    private const int MostLooks = 12, LongestLooks = 300_000, LooksWait = 150;
+    private void KeepLooks(string path, string text, Parsed looks)
+    {
+        knownLooks.RemoveAll(known => known.Path == path);
+        knownLooks.Add((path, text, looks));
+        while (knownLooks.Count > MostLooks || knownLooks.Count > 1 && knownLooks.Sum(known => (long)known.Text.Length) > LongestLooks) knownLooks.RemoveAt(0);
+    }
+    private Parsed? KnownLooks(string path, string text) =>
+        knownLooks.FindIndex(known => known.Path == path && known.Text == text) is >= 0 and var index ? knownLooks[index].Looks : null;
+    // The page before stays until a note can come with its looks, but not for long.
+    private async Task<Note> WithLooks(Note note)
+    {
+        if (!panelsReady || prefs.Mode == "source" || KnownLooks(note.Path, note.Text) != null) return note;
+        var (owner, reading) = (vault, vault.Parse(note.Text, note.Path));
+        ahead = (note.Path, note.Text, reading);
+        if (await Task.WhenAny(reading, Task.Delay(LooksWait)) == reading && reading.IsCompletedSuccessfully && owner == vault)
+        {
+            KeepLooks(note.Path, note.Text, await reading);
+            ahead = null;
+        }
+        return note;
+    }
+    // When the page got another text or another view.
+    private long turnedAt = -10_000;
+    private bool JustTurned => Environment.TickCount64 - turnedAt < 300;
+    // Draws the looks at once where they are known, so that nobody sees the signs of Markdown first.
+    private void DrawNow()
+    {
+        turnedAt = Environment.TickCount64;
+        if (panelsReady && !composing && !sheetVisible && current is { } note && prefs.Mode != "source" &&
+            (parsedAt == serial && parsed != null || KnownLooks(note.Path, Snapshot()) != null))
+        {
+            KeepHolds();
+            Panes.UpdateLayout();
+            Guard(Render);
+            if (prefs.Mode != "live") { Panes.UpdateLayout(); KeepHolds(); }
+        }
+        Schedule(syntax, 5);
+    }
+
     private async Task Render()
     {
         if (!ready || composing || current is null) return;
@@ -344,7 +387,7 @@ public sealed partial class Workspace
         Guard(() => UpdateCompletions(text, caret));
         if (parsedAt != tick || parsed == null)
         {
-            var result = await ParseNow(text, tick);
+            var result = KnownLooks(current.Path, text) ?? await ParseNow(text, tick);
             if (result == null || tick != serial || parsedAt == tick || composing || closed) return;
             parsed = result;
             parsedAt = tick;
@@ -386,7 +429,8 @@ public sealed partial class Workspace
             if (current is not { } note) return null;
             parsingAt = tick;
             parsingSince = Stopwatch.GetTimestamp();
-            parsing = vault.Parse(text, note.Path);
+            parsing = ahead is var (path, words, reading) && path == note.Path && words == text ? reading : vault.Parse(text, note.Path);
+            ahead = null;
         }
         var mine = parsing;
         try
@@ -422,7 +466,7 @@ public sealed partial class Workspace
         {
             if (prefs.Mode != "live") return;
             ClearLive();
-            if (render && ready && !composing && !injecting) Schedule(syntax, 70);
+            if (render && ready && !composing && !injecting) Schedule(syntax, JustTurned ? 1 : 70);
         }
         Editor.SizeChanged += (_, _) => Invalidate(true);
         if (Scroller(Editor) is { } view)
@@ -434,7 +478,7 @@ public sealed partial class Workspace
                 else if (prefs.Mode == "live")
                 {
                     FollowScroll();
-                    if (ready && !composing && !injecting) Schedule(syntax, 70);
+                    if (ready && !composing && !injecting) Schedule(syntax, JustTurned ? 1 : 70);
                 }
                 PlaceCompletions();
             };
@@ -948,37 +992,38 @@ public sealed partial class Workspace
     private static double LineMargin(List<Span> open)
     {
         double depth = 0, quotes = 0, callouts = 0, extra = 0;
+        bool code = false;
         foreach (var span in open)
         {
             if (span.Kind.StartsWith("item")) depth = Math.Max(depth, span.Kind[^1] - '0');
             else if (span.Kind == "quote") ++quotes;
             else if (IsCallout(span)) ++callouts;
             else if (span.Kind == "continued") extra = 14;
-            else if (span.Kind == "block") extra = 10;
+            else if (span.Kind == "block") code = true;
         }
-        return depth * 20 + Math.Max(quotes, callouts) * 16 + extra;
+        return depth * 20 + Math.Max(quotes, callouts) * 16 + (code ? 10 : extra);
     }
 
     private readonly List<FrameworkElement> previewRules = [];
-    private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted)> previewTables = [];
+    private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted, double Left)> previewTables = [];
     private bool previewSized;
     private double PreviewWidth => Preview.ActualWidth > 0 ? Math.Max(80, Preview.ActualWidth - 8) : 480;
     private void FitPreview()
     {
         double width = PreviewWidth;
         foreach (var rule in previewRules) rule.Width = Math.Max(20, width - (double)rule.Tag);
-        foreach (var (area, grid, wanted) in previewTables)
+        foreach (var (area, grid, wanted, left) in previewTables)
         {
             // The widest columns of a table that does not fit wrap first.
-            double limit = wanted.Max();
-            while (limit > 84 && wanted.Sum(w => Math.Min(w, limit)) > width) limit -= 4;
+            double limit = wanted.Max(), room = Math.Max(80, width - left);
+            while (limit > 84 && wanted.Sum(w => Math.Min(w, limit)) > room) limit -= 4;
             for (int i = 0; i < wanted.Length; ++i)
                 grid.ColumnDefinitions[i].Width = new(Math.Min(wanted[i], limit));
-            area.MaxWidth = width;
+            area.MaxWidth = room;
         }
     }
 
-    private ScrollViewer TableView(Table table)
+    private ScrollViewer TableView(Table table, double left)
     {
         var wanted = new double[Math.Max(1, table.Align.Length)];
         var grid = TableGrid(table, wanted);
@@ -987,7 +1032,7 @@ public sealed partial class Workspace
             Content = grid, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
-        previewTables.Add((area, grid, wanted));
+        previewTables.Add((area, grid, wanted, left));
         return area;
     }
 
@@ -1319,14 +1364,18 @@ public sealed partial class Workspace
             bool begins = fresh;
             if (fresh)
             {
-                double left = inset + LineMargin(open);
+                // Code begins behind the indentation and the marks of a quote, and its first line is one of it.
+                int words = at;
+                while (words < text.Length && " \t>".Contains(text[words])) ++words;
+                List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind == "block")];
+                double left = inset + LineMargin(here);
                 if (left != margin || divided) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 Trace(at, 0, waiting.Length);
                 fresh = divided = false;
-                foreach (var span in open.Where(IsCallout))
+                foreach (var span in here.Where(s => IsCallout(s) || s.Kind == "block"))
                 {
-                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - 14)));
+                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - (span.Kind == "block" ? 10 : 14))));
                     else previewAreas[callouts[span]] = previewAreas[callouts[span]] with { Last = rich };
                 }
             }
@@ -1342,7 +1391,7 @@ public sealed partial class Workspace
                 !found.Rows.Any(row => row.Any(cell => cell.Text.Length > LongLines.Most)) &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
-                Place(at, new InlineUIContainer { Child = TableView(found) });
+                Place(at, new InlineUIContainer { Child = TableView(found, margin) });
                 if (embeds != null) previewCells.Add((found, previewTables[^1].Grid));
                 at = found.End;
                 continue;
@@ -1436,8 +1485,9 @@ public sealed partial class Workspace
             {
                 if (titles.FirstOrDefault(fold => fold.Start - 1 == position) is { } turning)
                     Place(at, new InlineUIContainer { Child = FoldArrow(turning, shut.Contains(turning), reading: true) });
-                // Nothing stands above the properties of a note.
-                fresh = !open.Any(s => s.Kind == "properties" && text.IndexOf('\n', s.Start) == position);
+                // Nothing stands above the properties of a note, and no line is left where the fences of code are hidden.
+                fresh = !open.Any(s => s.Kind == "properties" && text.IndexOf('\n', s.Start) == position ||
+                    s.Kind == "block" && callouts.ContainsKey(s) && Fences(text, s, position));
                 ++at;
                 continue;
             }
@@ -1461,6 +1511,10 @@ public sealed partial class Workspace
         Flush();
         return page;
     }
+
+    // Whether the break at this place stands behind the first fence of a block of code or before the last one.
+    private static bool Fences(string text, Span block, int at) => text[block.Start] is '`' or '~' &&
+        (text.IndexOf('\n', block.Start) == at || text.LastIndexOf('\n', block.End - 1) == at && text.AsSpan(at + 1, block.End - at - 1).Trim(" \t>`~").IsEmpty);
 
     // A picture that is not there yet or cannot be shown stands as its name.
     private TextBlock Unshown(string name, bool lost = false)
@@ -1724,12 +1778,19 @@ public sealed partial class Workspace
         if (bracket < 0) return -1;
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
     }
-    // Whether the line of this place is a row of a table.
-    private static bool InRow(string text, int at) => text.AsSpan(LineStart(text, at)).TrimStart(" \t") is ['|', ..];
+    // Whether the line of this place begins as a row of a table, also in a quote.
+    private static bool InRow(string text, int at) => text.AsSpan(LineStart(text, at)).TrimStart(" \t>") is ['|', ..];
+    // A row can also begin without a bar. Then the table around it tells.
+    private bool OnRow(string text, int at)
+    {
+        int first = LineStart(text, at), last = LineEnd(text, at);
+        if (InRow(text, at) || !text.AsSpan(first, last - first).Contains('|')) return InRow(text, at);
+        return parsedAt == serial && parsed != null ? parsed.Tables.Any(t => t.Start < last && t.End > first) : InTable();
+    }
     // The core ranks notes, aliases and headings of any note identically on every OS.
     private async Task<Candidate[]> LinkCandidates(Vault owner, string text, int start, int caret)
     {
-        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8, ["table"] = InRow(text, caret) };
+        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8, ["table"] = OnRow(text, caret) };
         if (current is { } note)
         {
             request["path"] = note.Path;

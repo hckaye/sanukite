@@ -266,8 +266,24 @@ internal sealed class Vault(string root)
     public Task Run(string op, JsonObject? fields = null) => Call<JsonElement>(op, fields);
     public Task<Note> Read(string path) => Call<Note>("read", new() { ["path"] = path });
     /// <summary>Whether the folder shows its files and this one is not among them.</summary>
-    public Task<bool> Lacks(string path) => Task.Run(() => Directory.Exists(Root) &&
-        Directory.EnumerateFileSystemEntries(Root).Any() && !File.Exists(Path.Combine(Root, path)));
+    public async Task<bool> Lacks(string path) => (await Lacking([path])).Length > 0;
+    public Task<string[]> Lacking(string[] paths) => Task.Run(() => Directory.Exists(Root) && Directory.EnumerateFileSystemEntries(Root).Any()
+        ? paths.Where(path => !File.Exists(Path.Combine(Root, path))).ToArray() : []);
+    /// <summary>Where another program put a note that is away, its own path when it is there again, or null. The
+    /// core looks for what the note said last, here or in its own copy.</summary>
+    public async Task<string?> Moved(string path, Note? last)
+    {
+        if (!path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) return null;
+        async Task<string?> Find(Note note) => (await Call<JsonElement>("moved", new()
+            { ["path"] = path, ["version"] = note.Version, ["text"] = note.Text })).GetString();
+        try
+        {
+            string? to = last == null ? null : await Find(last);
+            if (to == null && await Call<Note>("missingNote", new() { ["path"] = path }) is var copy && copy.Version != last?.Version) to = await Find(copy);
+            return to?.EndsWith(".md", StringComparison.OrdinalIgnoreCase) == true ? to : null;
+        }
+        catch (IOException) { return null; }
+    }
     // The file a proposal changes: a note, or a source file that may not exist yet.
     public Task<Note> Target(string path) => Call<Note>("proposalTarget", new() { ["path"] = path });
     public async Task<string> InviteOrigin(string invite) =>

@@ -262,6 +262,7 @@
   "This file is not UTF-8 text.": "このファイルは UTF-8 の文章ではありません。",
   "This file is not part of the app.": "アプリの一覧にないファイルです。",
   "This file type can’t be attached.": "この種類のファイルは添付できません。",
+  "This name is too long.": "この名前は長すぎます。",
   "This note": "このノート",
   "This note is in the folder. Delete it first.": "このノートはフォルダーにあります。先に削除してください。",
   "This place can only be read.": "この場所には書き込めません。",

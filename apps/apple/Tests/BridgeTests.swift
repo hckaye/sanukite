@@ -4566,6 +4566,39 @@ final class BridgeTests: XCTestCase {
         try await settle { desk.reading == nil }
     }
 
+    @MainActor
+    func testAPageShowsAllOfManyNotesAndCountsPicturesApart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = Desk()
+        desk.core = Core(root: root, external: false)
+        let names = (1...20).map { "記録\($0)" }
+        for name in names { try await desk.core.run("save", ["path": name + ".md", "text": name + "の本文\n", "version": ""]) }
+        // Pictures and a note that comes twice do not take the places of others.
+        let pictures = (1...9).map { "![[図\($0).png]]\n\n" }.joined()
+        let text = pictures + (names + [names[0]]).map { "![[\($0)]]\n\n" }.joined()
+        try await desk.core.run("save", ["path": "旅.md", "text": text, "version": ""])
+        try await desk.core.run("index")
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        desk.mode = .read
+        let deadline = ContinuousClock.now + .seconds(15)
+        while desk.embedRequest?.indexing != false && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        await desk.loadEmbeds()
+        let page = try XCTUnwrap(desk.reading)
+        XCTAssertEqual(page.blocks.count, 21)
+        for name in names { XCTAssertTrue(page.text.contains(name + "の本文"), name) }
+        // Beyond the first sixty, a note stays the link that it is.
+        let many = (1...70).map { "![[記録\($0)]]" }.joined(separator: "\n") as NSString
+        var looks = Markdown()
+        looks.links = (1...70).map { number in
+            let place = many.range(of: "![[記録\(number)]]")
+            return NoteLink(target: "記録\(number)", start: place.location, end: NSMaxRange(place))
+        }
+        XCTAssertEqual(looks.embedLinks(in: many).count, 60)
+    }
+
     func testLinkCandidatesCoverNotesAliasesAndHeadings() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

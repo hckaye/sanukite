@@ -3,7 +3,7 @@ import SwiftUI
 /// The part of the note that is on the screen, by its heading. Only the outline listens to it, since it changes
 /// while the page scrolls.
 @MainActor final class PagePart: ObservableObject {
-    /// The place in the list of headings, or nil above the first one.
+    /// The place in the list of headings, or nil where the first one is still below the page.
     @Published private(set) var heading: Int?
     /// The heading that a person went to. It stays the present one until a hand moves the page.
     private var chosen: Int?
@@ -12,10 +12,13 @@ import SwiftUI
         chosen = offset
         saw(offset, byHand: false, headings)
     }
-    func saw(_ offset: Int, byHand: Bool, _ headings: [Heading]) {
+    /// `end` is the last place on the page. Above the first heading that one is the present one as soon as it can be
+    /// seen, and so it is at the top of a short note.
+    func saw(_ offset: Int, byHand: Bool, _ headings: [Heading], end: Int? = nil) {
         if byHand { chosen = nil }
         let place = chosen ?? offset, after = headings.firstPlace { $0.start > place }
-        let next = after > 0 ? after - 1 : nil
+        let begins = after == 0 && (headings.first?.start ?? .max) <= (end ?? -1)
+        let next = after > 0 ? after - 1 : begins ? 0 : nil
         if heading != next { heading = next }
     }
     /// The text changes.
@@ -69,6 +72,12 @@ extension NotePage {
         guard let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: max(0, pageTop + below - textTop))) else { return nil }
         return offset(fragment.rangeInElement.location)
     }
+    /// The place where the last line on the page begins, or the end of a text that ends before it.
+    var endOnScreen: Int? {
+        guard pageHeight > 1, let layout = textLayoutManager else { return nil }
+        let last = layout.textLayoutFragment(for: CGPoint(x: 0, y: max(0, pageTop + pageHeight - textTop - 1)))
+        return layout.offset(from: layout.documentRange.location, to: last?.rangeInElement.location ?? layout.documentRange.endLocation)
+    }
 }
 
 extension Editor.Coordinator {
@@ -83,7 +92,7 @@ extension Editor.Coordinator {
             @MainActor func source(_ place: Int) -> Int { self.reading?.sourceRange(NSRange(location: place, length: 0)).location ?? place }
             let byHand = page.handMoves
             if !self.preview, self.desk.looksReady, let place = page.partOnScreen {
-                self.desk.part.saw(source(place), byHand: byHand, self.desk.structure.headings)
+                self.desk.part.saw(source(place), byHand: byHand, self.desk.structure.headings, end: page.endOnScreen.map { source($0) })
             }
             guard self.desk.isSplit, let top = page.spot(withCaret: false) else { return }
             self.desk.sideMoved(preview: self.preview, byHand: byHand, to: PageSpot(line: source(top.line), below: top.below))

@@ -2039,6 +2039,13 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(part.heading, 2)
         part.saw(60, byHand: true, headings)
         XCTAssertEqual(part.heading, 1)
+        // Above the first heading, that one is the present one as soon as it is on the page.
+        part.saw(0, byHand: true, headings, end: 3)
+        XCTAssertNil(part.heading)
+        part.saw(0, byHand: true, headings, end: 60)
+        XCTAssertEqual(part.heading, 0)
+        part.saw(0, byHand: false, [], end: 60)
+        XCTAssertNil(part.heading)
         part.clear()
         XCTAssertNil(part.heading)
 
@@ -2056,6 +2063,8 @@ final class BridgeTests: XCTestCase {
         let text = (0..<200).map { "行 \($0)\n" }.joined(), page = LongPage(text)
         if let layout = page.textLayoutManager { layout.ensureLayout(for: layout.documentRange) }
         XCTAssertEqual(page.partOnScreen, 0)
+        let end = page.place(of: page.endOnScreen ?? 0)
+        XCTAssertEqual(end?.top ?? 0, page.pageTop + page.pageHeight, accuracy: 50)
         page.pageTop = 1000
         let place = page.place(of: page.partOnScreen ?? 0)
         XCTAssertEqual((place?.top ?? 0) - page.pageTop, 75, accuracy: 25)

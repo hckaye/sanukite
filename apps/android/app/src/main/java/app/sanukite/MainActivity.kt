@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
         editor = NativeEditor(this, desk)
         desk.settle = { editor.settle(); editor.snapshot() }
         desk.hand = editor::take
+        desk.rest = editor::rest
         QuickNoteWidget.refresh(applicationContext)
         // A rotation or a start from the recent apps brings the old intent once more.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) accept(intent)
@@ -170,6 +171,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         desk.settle = {}
         desk.hand = {}
+        desk.rest = {}
         store.close()
         super.onDestroy()
     }
@@ -566,6 +568,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         }
     }
     d.asking?.let { (entry, action) -> FileDialog(d, entry, action) { d.asking = null } }
+    FolderProgress(d)
     d.missingLink?.let { path ->
         AlertDialog(onDismissRequest = { d.settleMissingLink(false) },
             title = { Text(tr("Create “{0}”?", noteName(path))) },
@@ -722,8 +725,9 @@ private fun WordCount(d: Desk) {
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
-/** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. */
-private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val run: () -> Unit)
+/** [detail] says a number or a state at the end of the line, and [keys] what a keyboard does instead. A search puts what is
+ *  for a [table] after everything else. */
+private class PaletteAction(val label: String, val enabled: Boolean, val detail: String, val keys: String, val table: Boolean, val run: () -> Unit)
 
 @Composable private fun ColumnScope.Commands(d: Desk, editor: NativeEditor, pickers: Pickers) {
     val context = LocalContext.current
@@ -737,8 +741,8 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     val hints: Map<String, Chord?> = if (hasKeyboard()) Shortcut.entries.associate { tr(it.label) to d.preferences.keys.of(it).firstOrNull() }
         else emptyMap()
     val all = mutableListOf<PaletteAction>()
-    fun command(label: String, enabled: Boolean = true, detail: String = "", keys: String = label, run: () -> Unit) {
-        all.add(PaletteAction(label, enabled && !d.busy, detail, hints[keys]?.toString().orEmpty(), run))
+    fun command(label: String, enabled: Boolean = true, detail: String = "", keys: String = label, table: Boolean = false, run: () -> Unit) {
+        all.add(PaletteAction(label, enabled && !d.busy, detail, hints[keys]?.toString().orEmpty(), table, run))
     }
     fun keyed(shortcut: Shortcut) { command(tr(shortcut.label)) { d.closePanel(); perform(d, editor, shortcut) } }
     fun write(tool: EditorTool) { command(tr(tool.label)) { d.closePanel(); tool.use(editor) } }
@@ -776,9 +780,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         EditorTool.listed.forEach(::write)
         // Outside of a table they only show in a search.
         val inTable = editor.inTable
-        if (inTable || query.isNotBlank()) for (edit in TableEdit.entries) command(tr(edit.label), inTable) {
+        if (inTable || query.isNotBlank()) for (edit in TableEdit.entries) command(tr(edit.label), inTable, table = true) {
             d.closePanel()
-            editor.format(edit.action)
+            editor.changeTable(edit)
         }
         keyed(Shortcut.LINE_UP)
         keyed(Shortcut.LINE_DOWN)
@@ -862,7 +866,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     command(tr("Keyboard shortcuts")) { d.panel = Panel.SHORTCUTS }
     command(tr("Manual")) { d.openManual() }
     command(tr("About Sanukite")) { d.panel = Panel.ABOUT }
-    val commands = all.namedLike(query) { it.label }
+    val commands = all.namedLike(query, last = { it.table }) { it.label }
     val focus = remember { FocusRequester() }
     val keyboard = remember { d.focusCommands }
     LaunchedEffect(Unit) {

@@ -125,6 +125,10 @@ class LibraryTest {
         assertEquals(listOf("Close tab", "Close other tabs"), commands.namedLike("close tab") { it })
         assertEquals(listOf("Close other tabs", "Close tab"), commands.namedLike("TAB  cl") { it })
         assertEquals(emptyList<String>(), commands.namedLike("clt") { it })
+        val deletes = listOf("Delete row", "Delete column", "Undelete", "Delete…")
+        assertEquals("What a table needs comes last", listOf("Undelete", "Delete…", "Delete row", "Delete column"),
+            deletes.namedLike("delete", last = { it == "Delete row" || it == "Delete column" }) { it })
+        assertEquals(deletes, deletes.namedLike("", last = { it == "Delete row" }) { it })
         assertEquals(listOf("仕事/会議/2026"), listOf("仕事", "仕事/会議/2026", "旅/2026").namedLike("2026　仕事") { it })
     }
 

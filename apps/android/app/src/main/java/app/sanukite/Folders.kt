@@ -111,12 +111,15 @@ class Folders(private val context: Context) {
 
     // DocumentFile.listFiles followed by name, type and length makes multiple
     // provider calls per note. Read each directory in one query, rejecting partial results.
-    private fun inventory(tree: Uri): List<Remote> {
+    /** What is in the folder [top] of a tree, which has this [path] there. [step] comes before every folder. */
+    private fun inventory(tree: Uri, top: String = DocumentsContract.getTreeDocumentId(tree), path: String = "",
+                          step: () -> Unit = {}): List<Remote> {
         val files = mutableListOf<Remote>()
         val seen = mutableSetOf<String>()
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
         fun visit(id: String, parent: String, depth: Int) {
+            step()
             check(depth <= 64 && seen.add(id)) { tr("Check the folder structure.") }
             val directories = mutableListOf<Pair<String, String>>()
             val names = mutableSetOf<String>()
@@ -135,7 +138,7 @@ class Folders(private val context: Context) {
             }
             for ((child, path) in directories) visit(child, path, depth + 1)
         }
-        visit(DocumentsContract.getTreeDocumentId(tree), "", 0)
+        visit(top, if (path.isEmpty()) "" else "$path/", 0)
         return files
     }
     /** The names of opened folders by vault. A folder may use characters that a vault may not. */
@@ -281,7 +284,8 @@ class Folders(private val context: Context) {
         val tree = linkedTree(bridge.name)
         selected(tree)
         val types = bridge.list("attachmentTypes").strings().toSet()
-        val remote = inventory(tree).filter { !it.directory && managedPath(it.path, types) }.associateBy { it.path }
+        val job = currentCoroutineContext()
+        val remote = inventory(tree) { job.ensureActive() }.filter { !it.directory && managedPath(it.path, types) }.associateBy { it.path }
         val paths = bridge.list("list", "includeAttachments" to true).strings().toMutableSet()
         paths += remote.keys
         check(paths.map { it.lowercase() }.toSet().size == paths.size) { tr("File names differ only by case.") }
@@ -440,16 +444,31 @@ class Folders(private val context: Context) {
         override fun delete(id: Uri) = attempt { DocumentsContract.deleteDocument(resolver, id) } == true
     }
     private fun top(bridge: Bridge) = selected(linkedTree(bridge.name)).uri
-    /** Makes a file, or every file of a folder, the same on both sides before it gets another name or goes. One that is
-     *  [leaving] can be gone from the opened folder already. */
-    suspend fun settle(bridge: Bridge, path: String, folder: Boolean, leaving: Boolean = false) {
-        val paths = if (!folder) listOf(path) else
-            bridge.list("list", "includeAttachments" to true).strings().filter { it.startsWith("$path/") }
-        for (file in paths) {
+    /** Makes a file the same on both sides before it gets another name or goes. One that is [leaving] can be gone from the
+     *  opened folder already. */
+    suspend fun settle(bridge: Bridge, path: String, leaving: Boolean = false) {
+        try { reconcile(bridge, path) }
+        catch (missing: MissingOriginal) { if (!leaving || !missing.copy.external) throw missing }
+    }
+    /** The same for every file of a folder. [step] hears how many are done, and of how many, and ends it by throwing. */
+    suspend fun settleAll(bridge: Bridge, path: String, step: (Int, Int) -> Unit) {
+        val paths = bridge.list("list", "includeAttachments" to true).strings().filter { it.startsWith("$path/") }
+        // The way to a single file asks every folder on it. One look finds all of them.
+        val tree = linkedTree(bridge.name)
+        val top = shelf.find(selected(tree).uri, path)
+        val there = if (top == null) emptyMap() else
+            inventory(tree, DocumentsContract.getDocumentId(top), path) { step(0, paths.size) }.filter { !it.directory }.associateBy { it.path }
+        val versions = baseline(bridge.name)
+        for ((at, file) in paths.withIndex()) {
             currentCoroutineContext().ensureActive()
-            try { reconcile(bridge, file) }
-            catch (missing: MissingOriginal) { if (!leaving || !missing.copy.external) throw missing }
+            step(at, paths.size)
+            val here = digest(local(bridge, file))
+            val outside = there[file]?.let { entry -> digest(entry.uri, entry.length.takeIf { it > 0 } ?: -1) }
+            val last = versions.getString(file, null)
+            if (here != outside) { if (folderChange(last, here, outside) != FolderChange.SAME) reconcile(bridge, file) }
+            else if (last != "$here|$here") remember(bridge, file, here, here)
         }
+        step(paths.size, paths.size)
     }
     /** Gives a file or a folder another path in the opened folder, and then does the same [here]. */
     fun <T> move(bridge: Bridge, from: String, to: String, folder: Boolean, here: () -> T): T {

@@ -70,6 +70,9 @@ internal fun <T> List<T>.namedLike(typed: String, name: (T) -> String): List<T> 
     val (first, others) = partition { name(it).contains(whole, ignoreCase = true) }
     return first + others.filter { name(it).hasAll(words) }
 }
+/** The same, with what comes [last] after all others that fit. Before anything is typed the order is the usual one. */
+internal fun <T> List<T>.namedLike(typed: String, last: (T) -> Boolean, name: (T) -> String): List<T> =
+    namedLike(typed, name).let { found -> if (typed.isBlank()) found else found.sortedBy { last(it) } }
 
 /** The templates among what the core offers. Without a [folder] that was chosen and one of the usual name, it offers
  *  every note. */

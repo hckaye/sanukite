@@ -515,10 +515,27 @@ class DeskTest {
             assertTrue(onMain { editor.inTable })
             assertTrue(onMain { editor.format("rowBelow") })
             assertEquals("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|  |  |\n", onMain { editor.text.toString() })
+            // Enter with a cell selected goes to the next row and leaves the words as they are.
+            onMain { editor.setSelection(editor.text.indexOf("1 | 2"), editor.text.indexOf("1 | 2") + 1) }
+            val rows = onMain { editor.text.toString() }
+            assertTrue(onMain { editor.onKeyDown(KeyEvent.KEYCODE_ENTER, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)) })
+            assertEquals(rows to rows.indexOf("|  |") + 2, onMain { editor.text.toString() to editor.selectionEnd })
+            caret("| a")
+            onMain { desk.news = null; editor.changeTable(TableEdit.ROW_DELETE) }
+            assertEquals(tr("The heading row cannot be deleted.") to rows, onMain { desk.news?.text to editor.text.toString() })
+            onMain { desk.news = null }
+            caret("| 1")
             settled()
             assertTrue(onMain { editor.format("alignRight") })
             onMain { repeat(2) { editor.onTextContextMenuItem(android.R.id.undo) } }
             assertEquals(before, onMain { editor.text.toString() })
+            settled()
+            caret("| a")
+            onMain {
+                editor.text.insert(editor.selectionEnd, "b")
+                assertTrue("A new letter does not hide the table", editor.inTable && !desk.annotationsReady)
+                editor.onTextContextMenuItem(android.R.id.undo)
+            }
             settled()
             caret("朝")
             assertFalse(onMain { editor.inTable })
@@ -528,6 +545,31 @@ class DeskTest {
             assertEquals("朝", onMain { editor.text.substring(editor.selectionStart - 1, editor.selectionStart) })
             onMain { editor.onTextContextMenuItem(android.R.id.undo) }
             assertEquals(before, onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun aTaskIsTickedRightAfterALetterAndNotOnceTheCaretHasLeft() {
+        withNote("- [ ] 牛乳\n- [ ] 卵\n") { desk, editor, _ ->
+            fun text() = onMain { editor.text.toString() }
+            fun settled() = until("the looks") { onMain { desk.annotationsReady && editor.isEnabled } }
+            onMain {
+                editor.setSelection(8)
+                editor.text.insert(8, "2")
+                assertFalse(desk.annotationsReady)
+                assertTrue(editor.activate(links = false))
+            }
+            until("the tick") { text() == "- [x] 牛乳2\n- [ ] 卵\n" }
+            settled()
+            onMain {
+                editor.text.insert(8, "3")
+                assertTrue(editor.activate(links = false))
+                editor.setSelection(editor.length() - 1)
+            }
+            settled()
+            Thread.sleep(500)
+            assertEquals("- [x] 牛乳32\n- [ ] 卵\n", text())
             onMain { editor.snapshot() }
             until("the end") { onMain { !desk.dirty } }
         }
@@ -866,6 +908,16 @@ class DeskTest {
                 assertFalse(onMain { desk.dirty })
             } finally { onMain { desk.mode = mode } }
         }
+        withNote("海&amp;山\n\n終わり\n") { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun letters() = onMain { editor.text.getSpans(1, 6, LetterSpan::class.java).map { it.letters } }
+            try {
+                onMain { desk.mode = Mode.LIVE; editor.setSelection(editor.length()) }
+                until("the character", 10) { letters() == listOf("&") }
+                onMain { editor.setSelection(0) }
+                until("its name", 10) { letters().isEmpty() }
+            } finally { onMain { desk.mode = mode } }
+        }
     }
 
     @Test fun livePreviewDrawsBlocksUntilTheCaretReachesThem() {
@@ -949,7 +1001,7 @@ class DeskTest {
     }
 
     @Test fun theReadingViewCanBeCopiedAndMovesWithTheKeys() {
-        val text = "# 題\n\n**太字**の文。[[先]]\n\n" + (1..200).joinToString("\n\n") { "段落 $it" } + "\n"
+        val text = "# 題\n\n**太字**&amp;の文。[[先]]\n\n" + (1..200).joinToString("\n\n") { "段落 $it" } + "\n"
         withNote(text) { desk, editor, _ ->
             val mode = onMain { desk.mode }
             fun press(key: Int) = onMain { editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)) }
@@ -961,7 +1013,7 @@ class DeskTest {
                     editor.setSelection(at, text.indexOf("文。") + 2)
                     assertTrue(editor.onTextContextMenuItem(android.R.id.copy))
                     val copied = editor.context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
-                    assertEquals("太字の文。", copied?.getItemAt(0)?.text.toString())
+                    assertEquals("太字&の文。", copied?.getItemAt(0)?.text.toString())
                 }
                 assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN))
                 until("the next page", 10) { onMain { editor.scrollY > 0 } }
@@ -1219,6 +1271,48 @@ class DeskTest {
                 until("the deletion of $path") { onMain { !desk.busy && path !in desk.tabs } }
             }
             File(files, folder).deleteRecursively()
+        }
+    }
+
+    @Test fun aNoteIsFollowedToItsNewNameAndComesBackWhenItIsDeletedElsewhere() {
+        withNote("一\n二番\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            val other = File(file.parentFile, "別名-" + file.name)
+            fun text() = onMain { editor.text.toString() }
+            onMain { editor.requestFocus(); editor.setSelection(3); editor.text.insert(3, "つ"); editor.snapshot() }
+            until("the saved note") { onMain { !desk.dirty } && file.readText() == "一\n二つ番\n" }
+            // Gone for a moment only.
+            val kept = file.readBytes()
+            assertTrue(file.delete())
+            onMain { desk.sync() }
+            Thread.sleep(500)
+            file.writeBytes(kept)
+            Thread.sleep(3000)
+            assertEquals(path to null, onMain { desk.note.path to desk.news })
+            assertTrue(file.renameTo(other))
+            onMain { desk.sync() }
+            until("the new name") { onMain { desk.note.path == other.name } }
+            assertEquals(tr("“{0}” is now “{1}”.", Entry(path).title, Entry(other.name).title), onMain { desk.news?.text })
+            assertEquals("一\n二つ番\n" to 4, text() to onMain { editor.selectionStart })
+            assertTrue(onMain { editor.isFocused && other.name in desk.tabs && path !in desk.tabs })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("The steps to undo are still there", "一\n二番\n", text())
+            onMain { editor.snapshot() }
+            until("the next save") { onMain { !desk.dirty } && other.readText() == "一\n二番\n" }
+            // What is typed before anyone looked goes along as well.
+            assertTrue(other.renameTo(file))
+            onMain { editor.append("三"); editor.snapshot() }
+            until("the text at the new place") { onMain { !desk.dirty && desk.note.path == path } && file.readText() == "一\n二番\n三" }
+            assertEquals("", onMain { desk.problem })
+            onMain { editor.setSelection(3) }
+            assertTrue(file.delete())
+            onMain { desk.sync() }
+            until("the note beside it") { onMain { desk.note.path != path && !desk.busy } }
+            assertTrue("Nobody writes into another note", onMain { !editor.isFocused && path !in desk.tabs })
+            onMain { desk.news!!.also { desk.news = null }.run() }
+            until("the note again") { onMain { !desk.busy && desk.note.path == path && editor.isEnabled } }
+            assertEquals("一\n二番\n三" to 3, text() to onMain { editor.selectionStart })
+            assertEquals("一\n二番\n三", file.readText())
         }
     }
 

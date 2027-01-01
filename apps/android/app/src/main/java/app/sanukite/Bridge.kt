@@ -245,9 +245,10 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             it.getString("target") to note
         }
 
-    /** Notes, aliases and headings for the text typed after "[[". Unsaved [text] supplies own headings. */
-    fun linkCandidates(query: String, path: String, text: String?): List<Candidate> {
-        val input = mutableListOf<Pair<String, Any>>("query" to query, "path" to path, "limit" to 8)
+    /** Notes, aliases and headings for the text typed after "[[", as a row of a [table] can hold them. Unsaved [text]
+     *  supplies own headings. */
+    fun linkCandidates(query: String, path: String, text: String?, table: Boolean = false): List<Candidate> {
+        val input = mutableListOf<Pair<String, Any>>("query" to query, "path" to path, "limit" to 8, "table" to table)
         if (text != null) input += "text" to text
         return list("linkCandidates", *input.toTypedArray()).objects().map {
             Candidate(it.getString("insert"), it.getString("label"), it.getString("detail"))
@@ -275,6 +276,21 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         return HtmlPage(this, opened.getString("session"), entry, opened.getString("start"), files,
             opened.getJSONArray("missing").length() + opened.getJSONArray("blocked").length(),
             opened.getBoolean("scripts"))
+    }
+    /** The note as it is now, or null when its file is gone. */
+    internal fun current(path: String): Note? {
+        val found = try { run("readCurrent", "path" to path) }
+            catch (error: Exception) { if (vault.resolve(path).exists()) throw error else JSONObject.NULL }
+        return if (found === JSONObject.NULL) null else (found as JSONObject).note()
+    }
+    /** Where the file of a note is that is no longer at its place, or null when no other one has its text. */
+    internal fun moved(note: Note): String? =
+        run("moved", "path" to note.path, "version" to note.version, "text" to note.text) as? String
+    /** Writes a note again whose file is gone. The core has its last version, apart from a file that only other programs wrote. */
+    internal fun bringBack(note: Note) {
+        val kept = try { obj("missingNote", "path" to note.path).getString("version") } catch (_: Exception) { "" }
+        if (kept == note.version) run("restoreMissing", "path" to note.path, "version" to note.version)
+        else run("save", "path" to note.path, "version" to "", "text" to note.text)
     }
     /** The version of an attachment, which the core asks for before it takes the file away. */
     internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
@@ -347,6 +363,9 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             Formula(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("display"),
                 it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
         }
+        val letters = parsed.getJSONArray("entities").objects().map {
+            letterMark(it.getString("text"), offsets[it.getInt("start")], offsets[it.getInt("end")])
+        }
         val comments = parsed.getJSONArray("comments").objects().map {
             Span("comment", offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
@@ -361,8 +380,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val drawnTables = tables.outside(long, whole = true)
         val drawnMath = math.outside(long, whole = true)
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments).outside(long), drawnTables, drawnMath, web,
-            liveMarks(text, spans, hidden, links + web, embeds).outside(long),
+            (readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments) + letters).outside(long), drawnTables, drawnMath, web,
+            (liveMarks(text, spans, hidden, links + web, embeds) + letters).outside(long),
             liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds)
     }
 }

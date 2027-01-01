@@ -207,6 +207,28 @@ private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
     }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
 }
 
+/** While the files of a folder are compared before it moves. It can be stopped, as nothing was changed by then. */
+@Composable
+internal fun FolderProgress(d: Desk) {
+    val running = d.settling != null
+    var long by remember { mutableStateOf(false) }
+    LaunchedEffect(running) {
+        // Most folders are done before anyone could read this.
+        if (running) delay(500)
+        long = running
+    }
+    val (done, all) = d.settling ?: return
+    if (long) AlertDialog(onDismissRequest = d::stopSettling, properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text(tr("Comparing files")) }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(tr("{0} of {1} files", done, all))
+                LinearProgressIndicator(progress = { if (all == 0) 0f else done.toFloat() / all }, modifier = Modifier.fillMaxWidth())
+                Text(tr("The folder gets its new name or place afterwards."), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }, confirmButton = { TextButton(d::stopSettling) { Text(tr("Stop")) } })
+}
+
 /** The button of a question that Enter presses on a keyboard. */
 @Composable
 internal fun Modifier.takesEnter(): Modifier {

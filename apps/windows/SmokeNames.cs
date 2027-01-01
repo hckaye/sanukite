@@ -849,6 +849,22 @@ public sealed partial class Workspace
         ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
         await Until(async () => !navigating && (await vault.Read("提案 2.md")).Text == items[1].Before, "Undo takes an approved suggestion back");
 
+        Proposal[] more = [await Suggest("続き 1.md"), await Suggest("続き 2.md"), await Suggest("続き 3.md")];
+        deciding = Navigate(() => Review(more));
+        first = await Opened("変更を確認");
+        await Until(() => Task.FromResult(Inside(first).OfType<CheckBox>().Count() == 4), "Every new suggestion has its box");
+        Box(first, "続き 1").IsChecked = true;
+        Box(first, "続き 2").IsChecked = true;
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(first).OfType<Button>().Single(button => button.Content as string == first.PrimaryButtonText))).Invoke();
+        await Until(() => Task.FromResult(openDialog is { } shown && shown != first && Inside(shown).OfType<TextBlock>().Any(line => line.Text == "完了 2件   保留 1件")),
+            "The word about several says how many still wait");
+        openDialog!.Hide();
+        await deciding;
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(async () => !navigating && (await vault.Read("続き 1.md")).Text == more[0].Before && (await vault.Read("続き 2.md")).Text == more[1].Before,
+            "Undo takes both back");
+        await vault.Run("reject", new() { ["id"] = more[2].Id });
+
         File.Delete(Path.Combine(vault.Root, "提案 3.md"));
         Outcome[] decided = [];
         await Navigate(async () => { decided = await ProcessChanges([items[2]], ReviewAction.Approve); });

@@ -153,7 +153,7 @@ public sealed partial class Workspace
             if (worked && (open.Length > 0 || outcomes.Length == 1))
             {
                 if (approved) done.AddRange(outcomes.Select(r => r.Item));
-                told = outcomes is [var only] ? $"{PlainPath(only.Item.Path)}    {only.Detail}" : Tr("Completed: {0}   Pending: {1}", outcomes.Length, 0);
+                told = outcomes is [var only] ? $"{PlainPath(only.Item.Path)}    {only.Detail}" : Tr("Completed: {0}   Pending: {1}", outcomes.Length, open.Length);
                 next = NextOf(items, decision.Items);
                 items = open;
                 if (open.Length > 0) continue;
@@ -165,7 +165,7 @@ public sealed partial class Workspace
             var failures = outcomes.Where(r => !r.Success).Select(r => r.Item).ToArray();
             var status = string.Join("\n\n", outcomes.Select(r => $"{(r.Success ? Tr("Done") : Tr("Pending"))}   {PlainPath(r.Item.Path)}\n{r.Detail}"));
             bool canUndo = decision.Action == ReviewAction.Approve && successes.Length > 0;
-            var answer = await Ask(Tr("Completed: {0}   Pending: {1}", successes.Length, failures.Length),
+            var answer = await Ask(Tr("Completed: {0}   Pending: {1}", successes.Length, failures.Length + open.Length),
                 new ScrollViewer { MaxHeight = 360, Content = Label(status) },
                 failures.Length + open.Length > 0 ? Tr("Review pending changes") : "", canUndo ? Tr("Review undo") : "", Tr("Close"));
             (told, next) = ("", null);

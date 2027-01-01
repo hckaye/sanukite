@@ -52,6 +52,16 @@ pub fn cancel(r: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The note that is meant among those with the same content: the only one, or the only one that
+/// kept its name, as when a folder with several empty notes has a new name.
+pub(crate) fn the_one(path: &str, mut found: Vec<String>) -> Option<String> {
+    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+    if found.len() > 1 {
+        found.retain(|other| name(other) == name(path));
+    }
+    (found.len() == 1).then(|| found.remove(0))
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, modified TEXT, stem TEXT, title TEXT);
 CREATE INDEX IF NOT EXISTS stems ON files(stem);
@@ -172,11 +182,7 @@ impl Vault {
                 new.push(to);
             }
         }
-        Ok(if new.len() == 1 {
-            json!(new[0])
-        } else {
-            Value::Null
-        })
+        Ok(json!(the_one(path, new)))
     }
     pub fn update_index(&self, path: &str, data: Option<&[u8]>) -> Result<()> {
         if !note_path(path) {

@@ -334,7 +334,6 @@ extension EditorLink {
     /// Other tabs whose files are gone, until it is known what became of them.
     var lostTabs: Set<String> = []
     var seeksTabs = false
-    var shifts: [FolderShift] = []
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
     /// The line where the typed name begins. The candidates open next to it.
@@ -720,7 +719,6 @@ extension EditorLink {
         journal = TextJournal("")
         named = ("", "")
         lostTabs = []
-        shifts = []
         query = ""
         hits = []
         syncID = UUID()
@@ -1085,7 +1083,7 @@ extension EditorLink {
                 let found = try await current.get(Note.self, "read", ["path": place])
                 if place != path {
                     goOn(path, at: place)
-                    bringOthers(of: path, to: place)
+                    bringOthers()
                     tellMove(from: path, to: place)
                 }
                 return found
@@ -2660,8 +2658,10 @@ extension EditorLink {
                     while isOpen(), busy || composing || saving != nil { try await Task.sleep(for: .milliseconds(200)) }
                     guard isOpen() else { return }
                     // What was typed since belongs to the text that the file had.
-                    let found = try await current.get(String?.self, "moved",
+                    var found = try await current.get(String?.self, "moved",
                                                       ["path": lost.path, "version": lost.version, "text": lost.text])
+                    // Another program can have written in the note before it moved it.
+                    if found == nil { found = try await current.get(String?.self, "moved", ["path": lost.path, "version": ""]) }
                     guard isOpen() else { return }
                     if busy || composing || saving != nil { continue }
                     missed = nil
@@ -2670,7 +2670,10 @@ extension EditorLink {
                         if dirty { checkpoint(finished: false) } else { try await reloadCurrent() }
                     }
                     // A note that has a tab was there before, so the lost one did not become it.
-                    else if let found, !tabs.contains(found) { follow(to: found) }
+                    else if let found, !tabs.contains(found) {
+                        follow(to: found)
+                        if !dirty { try await reloadCurrent() }
+                    }
                     else { try await closeMissed(lost) }
                     return
                 }
@@ -2684,7 +2687,7 @@ extension EditorLink {
         let old = note.path
         missTrouble = nil
         relocate(old, to: path)
-        bringOthers(of: old, to: path)
+        bringOthers()
         tellMove(from: old, to: path)
         refreshLibrary(index: false)
         if dirty && saving { checkpoint(finished: false) }

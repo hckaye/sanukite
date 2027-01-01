@@ -531,6 +531,7 @@ public sealed partial class Workspace
         await CheckMeanwhile(folder, check);
         await CheckRows(check);
         await CheckLongLines(check);
+        await CheckUnnamed(check);
         await CheckVanished(check);
         await CheckListed(check);
         await CheckSorting(check);

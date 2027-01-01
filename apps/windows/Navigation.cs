@@ -469,6 +469,7 @@ public sealed partial class Workspace
     private async Task Open(string path, string? heading = null, string? query = null, Match? hit = null)
     {
         if (await Show(path, heading, query, hit)) return;
+        path = Settled(path);
         // Another program took it away, and the list or a tab still has it.
         var (owner, shown) = (vault, current?.Path);
         string? now = await LookForTab(path);
@@ -484,7 +485,9 @@ public sealed partial class Workspace
     }
     private async Task<bool> ShowNote(string path, string? heading, string? query, Match? hit)
     {
-        if (current?.Path != path || current.Version == "")
+        // A new note can have got its name on the way here. Without one it has no file to read.
+        path = Settled(path);
+        if (current?.Path != path)
         {
             Note note;
             try { note = await WithLooks(await vault.Read(path)); }

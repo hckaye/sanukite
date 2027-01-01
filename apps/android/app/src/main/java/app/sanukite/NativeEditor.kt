@@ -92,6 +92,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** Tables that were measured already. Text beside them changes more often than they do. */
     private var measured = HashMap<TableLook, TableLayout>()
     private val formulas = mutableMapOf<Formula, List<ReplacementSpan>>()
+    /** The pictures of formulas that the tables and the cards of the reading view still wait for, each with its room. */
+    private var tablesWait = emptySet<Pair<FormulaLook, Int>>()
+    private var cardsWait = emptySet<Pair<FormulaLook, Int>>()
     /** A block that live preview drew. [look] is what the drawing depends on, and [places] are those of its spans. */
     private class Placed(var block: LiveBlock, val look: Any, val spans: List<ReplacementSpan>, val places: List<IntRange>) {
         /** A row of a table counts once. A picture needs the memory of many. */
@@ -600,9 +603,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             owned.clear()
             decorate()
             applyTables()
-            applyFormulas()
             applyEmbeds(notes.orEmpty())
             applyPictures(images.orEmpty())
+            applyFormulas()
         }
     }
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -857,15 +860,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (changed || repaint && paintMode == Mode.LIVE) decorate(near)
         if (changed) removeCallbacks(restyleAll)
         if (near) postDelayed(restyleAll, 400)
-        if (changed || repaint) {
-            applyTables()
-            applyFormulas()
-        }
+        if (changed || repaint) applyTables()
         // What belongs to an earlier text stays where it is until the new one is ready.
         val cardsChange = embeds.revision == desk.revision && (embedded != embeds.items || (repaint || foldsChange) && embeds.items.isNotEmpty())
         val picturesChange = images.revision == desk.revision && (pictured !== images.items || (repaint || foldsChange) && images.items.isNotEmpty())
         if (cardsChange) applyEmbeds(embeds.items)
         if (picturesChange) applyPictures(images.items)
+        if (changed || repaint || cardsChange) applyFormulas()
         // The name of what is embedded stands there until the thing itself does.
         if ((cardsChange || picturesChange) && paintMode == Mode.READ) decorate()
         if (changed || repaint || cardsChange || picturesChange) {
@@ -1097,6 +1098,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         formulas.clear()
         embedded = emptyList()
         pictured = emptyList()
+        cardsWait = emptySet()
         placed = emptyList()
         widths.clear()
     }
@@ -1106,15 +1108,19 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         cards.forEach { text.removeSpan(it) }
         cards.clear()
         embedded = notes
+        cardsWait = emptySet()
         val available = room
         if (available <= 0 || paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
+        val waiting = LinkedHashSet<Pair<FormulaLook, Int>>()
         for (note in notes) {
             val link = note.link
             if (link.start < 0 || link.end > length() || link.start >= link.end || folded(link.start)) continue
-            val card = NoteEmbedSpan(note, available, ink(), accent, muted, codeFace, lineSpacingMultiplier)
+            val ready = cellFormulas(note.excerpt?.formulas.orEmpty(), available) { waiting.add(it) }
+            val card = NoteEmbedSpan(note, available, ink(), accent, muted, codeFace, lineSpacingMultiplier, ready)
             text.setSpan(card, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             cards.add(card)
         }
+        cardsWait = waiting
     }
     private fun applyPictures(images: List<NotePicture>) {
         pictures.forEach { text.removeSpan(it) }
@@ -1134,6 +1140,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (paintMode == Mode.READ && !desk.annotationsReady) return
         rows.forEach { text.removeSpan(it) }
         rows.clear()
+        tablesWait = emptySet()
         if (paintMode == Mode.LIVE) return
         val before = measured
         measured = HashMap()
@@ -1141,6 +1148,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (room <= 0 || paintMode != Mode.READ || parsed.tables.isEmpty() || !desk.annotationsReady ||
             parsed !== desk.structure || bufferRevision != desk.revision) return
         var cells = 0
+        var sources = 0
+        val waiting = LinkedHashSet<Pair<FormulaLook, Int>>()
         val missing = desk.missing
         val (found, faded) = accent to muted
         val colour: (CellPiece) -> Int = { if (it.target != null && it.target in missing) faded else found }
@@ -1150,7 +1159,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             if (cells > MOST_CELLS || table.end > length()) break
             if (folded(table.start)) continue
             val inset = parsed.read.margin(table.start)
-            val look = TableLook(table.align, table.rows, (room - dp(inset)).coerceAtLeast(1))
+            val available = (room - dp(inset)).coerceAtLeast(1)
+            sources += table.formulas.size
+            val ready = cellFormulas(if (sources > 3 * MOST_CELL_FORMULAS) emptyList() else table.formulas, available) { waiting.add(it) }
+            val look = TableLook(table.align, table.rows, available, formulas = ready)
             val drawn = before[look] ?: TableLayout(look, ink(), codeFace)
             measured[look] = drawn
             for ((line, range) in tableLines(text, table).withIndex()) {
@@ -1160,7 +1172,22 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 rows.add(span)
             }
         }
+        tablesWait = waiting
     }
+    /** The pictures of the formulas in cells that are there, by their source. It [asks] for the others. One that was made
+     *  for another width stays until the right one is there. */
+    private inline fun cellFormulas(sources: List<String>, room: Int, asks: (Pair<FormulaLook, Int>) -> Unit): Map<String, FormulaPicture> {
+        if (sources.isEmpty()) return emptyMap()
+        val found = HashMap<String, FormulaPicture>()
+        for (tex in sources) {
+            val look = lookOf(tex)
+            val picture = desk.formulas[look]
+            if (picture != null) found[tex] = picture
+            if (if (picture == null) look !in desk.formulas else !picture.fits(room)) asks(look to room)
+        }
+        return found
+    }
+    /** Comes last, as it asks for what the tables and the cards wait for as well. */
     private fun applyFormulas() {
         if (paintMode == Mode.READ && !desk.annotationsReady) return
         formulas.values.forEach { spans -> spans.forEach { text.removeSpan(it) } }
@@ -1168,8 +1195,14 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         // The source beside a reading view must not stop the pictures of that view.
         if (paintMode != Mode.READ && !drawsFormulas) return
         drawsFormulas = paintMode == Mode.READ
-        val waiting = if (drawsFormulas) placeFormulas() else emptyList()
-        desk.drawFormulas(waiting) { steadily { placeFormulas() } }
+        val waiting = if (drawsFormulas) placeFormulas() + tablesWait + cardsWait else emptyList()
+        desk.drawFormulas(waiting) { steadily { placeFormulas(); placeCells() } }
+    }
+    /** Draws the tables and the cards again that waited for a picture that is there now. */
+    private fun placeCells() {
+        if (paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
+        if (tablesWait.any { it.first in desk.formulas }) applyTables()
+        if (cardsWait.any { it.first in desk.formulas }) embedded?.let(::applyEmbeds)
     }
     /** Shows the pictures that are ready and returns the others, each with the width it has. */
     private fun placeFormulas(): List<Pair<FormulaLook, Int>> {
@@ -1244,7 +1277,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 val missing = desk.missing
                 val lost = if (missing.isEmpty()) emptySet() else
                     item.rows.flatten().flatMap { it.pieces }.mapNotNull { it.target }.filter { it in missing }.toSet()
-                TableLook(item.align, item.rows, available, shrinks = true) to lost
+                TableLook(item.align, item.rows, available, shrinks = true, cellFormulas(item.formulas, available) { wanted.ask(it) }) to lost
             }
             is Formula -> {
                 val look = lookOf(item)
@@ -1252,9 +1285,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 if (picture != null && picture.fits(available)) picture to available
                 else if (picture == null && look in desk.formulas) null
                 else {
-                    // The same formula on places of different widths has one picture. Each width asks for its own only once.
-                    val ask = look to available
-                    if (picture == null || wanted.loads && widths.add(ask)) wanted.formulas.add(ask)
+                    wanted.ask(look to available)
                     WAITING
                 }
             }
@@ -1262,11 +1293,21 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 val target = item.target
                 val known = if (block.note) desk.liveNotes[target] else desk.livePictures[target]
                 if (known?.age != desk.vaultAge) (if (block.note) wanted.notes else wanted.pictures).add(target)
-                if (known == null) WAITING else known.item?.let { it to available }
+                val shown = known?.item
+                if (known == null) WAITING
+                else if (shown is NoteText) shown to CardLook(available, cellFormulas(shown.excerpt?.formulas.orEmpty(), available) { wanted.ask(it) })
+                else shown?.let { it to available }
             }
             else -> null
         }
     }
+    private data class CardLook(val room: Int, val formulas: Map<String, FormulaPicture>)
+    /** The same formula on places of different widths has one picture. Each width asks for its own only once. */
+    private fun Wanted.ask(what: Pair<FormulaLook, Int>) {
+        if (desk.formulas[what.first] == null || loads && widths.add(what)) formulas.add(what)
+    }
+    /** A formula in a cell, as large as its words. */
+    private fun lookOf(tex: String) = FormulaLook(tex, false, textSize * 1.12f, currentTextColor)
     private fun lookOf(formula: Formula) = FormulaLook(formula.tex, formula.display,
         textSize * 1.12f * if (formula.heading > 0) headingScale(formula.heading) else 1f, currentTextColor)
     /** The spans of the reading view for the lines of a block. */
@@ -1289,8 +1330,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             is FormulaPicture -> FormulaSpan(what, (item as Formula).tex, about as Int, item.alone, lineSpacingMultiplier)
             is Bitmap -> PictureSpan(NotePicture(item as NoteLink, what, block.width), about as Int,
                 resources.displayMetrics.density, lineSpacingMultiplier)
-            is NoteText -> NoteEmbedSpan(NoteEmbed(item as NoteLink, what), about as Int, ink(), accent, muted, codeFace,
-                lineSpacingMultiplier)
+            is NoteText -> (about as CardLook).let {
+                NoteEmbedSpan(NoteEmbed(item as NoteLink, what), it.room, ink(), accent, muted, codeFace, lineSpacingMultiplier, it.formulas)
+            }
             else -> return emptyList()
         }
         return List(lines) { if (it == 0) first else SpentLineSpan() }
@@ -1602,11 +1644,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         setSelection(getOffsetForPosition(x, y).coerceIn(0, length()))
         replace(link)
     }
-    private fun tableAt(at: Int) = if (desk.annotationsReady) desk.structure.inTable(at) else inTable(text, at)
+    private fun tableAt(at: Int): Boolean = if (desk.annotationsReady) desk.structure.inTable(at) else inTable(text, at)
     /** Whether a place is in a row, also in one without a bar at its start. */
     private fun rowAt(at: Int) = inRow(text, at) || tableAt(at)
     /** Whether the rows and the columns around the caret can be changed. */
-    val inTable get() = showing != Mode.READ && selectionEnd >= 0 && tableAt(selectionEnd)
+    val inTable: Boolean get() = showing != Mode.READ && selectionEnd >= 0 && tableAt(selectionEnd)
     private fun addTableCommands(menu: Menu) {
         for (edit in TableEdit.entries) menu.add(R.id.table_commands, edit.ordinal + 1, 50 + edit.ordinal, tr(edit.label))
     }

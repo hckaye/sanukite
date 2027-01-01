@@ -90,8 +90,6 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     internal val texts = TabTexts()
     /** The notes of tabs as they were left, to find them again when another program moved them. */
     private val known = TabTexts(2_000_000)
-    /** The folders that other programs moved, as the notes in them showed, the last one first. */
-    private val folderMoves = mutableListOf<Pair<String, String>>()
     val tabs = mutableStateListOf<String>()
     /** A note without a name has a tab as well, beside the others. */
     val unnamedTab get() = ready && note.version.isEmpty() && tabs.isNotEmpty()
@@ -623,21 +621,16 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
      *  it is there. */
     private suspend fun pursue(path: String): String? {
         val last = known.look(path) as? Note
-        val guesses = folderMoves.mapNotNull { it.carry(path) }
-        val place = io { it.whereabouts(path, last, guesses) } ?: return null
+        val place = io { it.whereabouts(path, last) } ?: return null
         if (place == path) return path
         if (place in tabs) forgetTab(path)
         carryOver(path, place)
         return place
     }
-    /** What leads to a note goes along with it, and shows where the other notes of its folder can be. */
+    /** What leads to a note goes along with it. */
     private fun carryOver(from: String, to: String) {
         movePlaces(from, to)
         earlier.add(from, to)
-        val move = folderMove(from, to) ?: return
-        folderMoves.remove(move)
-        folderMoves.add(0, move)
-        if (folderMoves.size > 8) folderMoves.removeAt(folderMoves.lastIndex)
     }
     private fun tellMoved(from: String, to: String) {
         if (from == to) return
@@ -658,16 +651,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             var gone = goneTabs()
             while (gone.isNotEmpty()) {
                 delay(MOMENT)
-                // The open note can tell where its folder is.
-                vanishing?.join()
                 snapshotFlow { busy }.first { !it }
-                serial.withLock {
-                    val before = folderMoves.toList()
-                    var lost = gone.filter { it in tabs && it != note.path && pursue(it) == null }
-                    // One of them showed where the others are.
-                    if (folderMoves != before) lost = lost.filter { pursue(it) == null }
-                    lost.forEach(::vanish)
-                }
+                serial.withLock { gone.filter { it in tabs && it != note.path && pursue(it) == null }.forEach(::vanish) }
                 gone = goneTabs()
             }
         }
@@ -686,14 +671,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 // Saving what was typed meanwhile finds the new place as well.
                 fun same() = note === base && !dirty && !edit.composing && !busy
                 if (!same()) return@withLock
-                suspend fun look() = folderMoves.mapNotNull { it.carry(base.path) }.let { guesses ->
-                    io { it.whereabouts(base.path, base, guesses) }
-                }
-                var place = look()
-                val before = folderMoves.toList()
+                val place = io { it.whereabouts(base.path, base) }
                 val next = if (place == null || place != base.path && place in tabs) neighbour(base.path) else null
-                // Another tab can have shown where the folder is.
-                if (place == null && folderMoves != before) place = look()
                 if (!same()) return@withLock
                 if (place == base.path) reloadCurrent()
                 else if (place != null && place !in tabs) {
@@ -945,7 +924,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         catch (error: Exception) {
             // Another program may have given the file a new name, or is just writing it again.
             val gone = base.version.isNotEmpty() && io { !it.vault.resolve(base.path).exists() }
-            val place = if (!gone) null else try { io { it.moved(base) } }
+            val place = if (!gone) null else try { io { it.whereabouts(base.path, base) } }
                 catch (cancel: CancellationException) { throw cancel }
                 catch (_: Exception) { null }
             if (place != null && note === base && (place == base.path || place !in tabs)) {
@@ -1459,8 +1438,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (more) show()
         }
     }
-    /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. */
-    internal val formulas = HashMap<FormulaLook, FormulaPicture?>()
+    /** Pictures by their look, for the main thread. Null marks a formula that the core cannot read. Those that nobody
+     *  looked at for the longest time go first. */
+    internal val formulas = object : LinkedHashMap<FormulaLook, FormulaPicture?>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FormulaLook, FormulaPicture?>) = size > 500
+    }
     private var formulaJob: Job? = null
     /** Calls [shown] after every part of the pictures. A new request takes the place of the last one. */
     internal fun drawFormulas(looks: List<Pair<FormulaLook, Int>>, shown: () -> Unit) {
@@ -1475,7 +1457,6 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun keepFormulas(looks: List<Pair<FormulaLook, Int>>, shown: () -> Unit) {
         for ((room, group) in looks.distinct().groupBy({ it.second }, { it.first })) for (part in group.chunked(40)) {
             val drawn = io { it.formulas(part, room) }
-            if (formulas.size > 500) formulas.clear()
             part.zip(drawn).forEach { (look, picture) -> formulas[look] = picture }
             shown()
         }
@@ -2515,7 +2496,6 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         tabs.clear()
         texts.clear()
         known.clear()
-        folderMoves.clear()
         behind.clear()
         earlier.clear()
         tabPositions.clear()

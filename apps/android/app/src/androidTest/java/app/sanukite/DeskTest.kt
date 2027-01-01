@@ -970,6 +970,27 @@ class DeskTest {
         }
     }
 
+    @Test fun aFormulaInACellIsDrawnInBothViews() {
+        val text = "| 場所 |\n|--|\n| 浜 |\n| \$\\begin{matrix}1\\\\2\\\\3\\\\4\\end{matrix}\$ と |\n\n終わり\n"
+        withNote(text) { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun heights() = onMain {
+                editor.text.getSpans(0, editor.length(), TableRowSpan::class.java).filter { it.row != null }.sortedBy { it.row }.map {
+                    val lines = android.graphics.Paint.FontMetricsInt()
+                    it.getSize(editor.paint, editor.text, editor.text.getSpanStart(it), editor.text.getSpanEnd(it), lines)
+                    lines.descent - lines.ascent
+                }
+            }
+            try {
+                for (view in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = view; desk.formulas.clear(); editor.setSelection(editor.length()) }
+                    until("the picture in the cell: $view") { heights().let { it.size == 3 && it[2] > it[1] * 3 / 2 } }
+                    assertEquals(text, onMain { editor.text.toString() })
+                }
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
     @Test fun aCalloutFoldsWithoutAChangeToTheNoteAndCommentsAreNotRead() {
         val text = "前\n\n> [!tip]-\n> 中身\n>\n> 次\n\n%%\n私用\n%%\n\n終わり\n"
         withNote(text) { desk, editor, _ ->
@@ -1396,10 +1417,11 @@ class DeskTest {
             try {
                 onMain { desk.pinTab("$old/一.md") }
                 assertTrue(File(files, old).renameTo(File(files, new)))
-                // Nobody can tell this one by its words.
+                // Nothing tells that this one is the same note.
                 File(files, "$new/二.md").writeText("# 別\n")
                 onMain { desk.sync(); desk.refreshLibrary() }
-                until("the folder") { onMain { names.all { "$new/$it.md" in desk.tabs } && desk.tabs.none { it.startsWith(old) } } }
+                until("the folder") { onMain { listOf("一", "三").all { "$new/$it.md" in desk.tabs } && desk.tabs.none { it.startsWith(old) } } }
+                assertTrue(onMain { "$new/二.md" !in desk.tabs })
                 assertEquals("$new/三.md", onMain { desk.note.path })
                 assertTrue(onMain { "$new/一.md" in desk.pinned })
                 assertEquals("", onMain { desk.problem })
@@ -1418,6 +1440,39 @@ class DeskTest {
                     until("the deletion of $name") { onMain { !desk.busy } }
                 }
                 File(files, new).deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun aDeletedNoteIsNotTheOneOfItsNameWhereAnotherNoteWent() {
+        val (old, new) = UUID.randomUUID().let { "前-$it" to "後-$it" }
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            for (folder in listOf(old, new)) File(files, folder).mkdirs()
+            val names = listOf("一", "二", "三")
+            for (name in names.drop(1)) File(files, "$new/$name.md").writeText("# 別の$name\n")
+            for (name in names) {
+                File(files, "$old/$name.md").writeText("# $name\n")
+                onMain { desk.go("$old/$name.md") }
+                until(name) { onMain { !desk.busy && desk.note.path == "$old/$name.md" } }
+            }
+            try {
+                assertTrue(File(files, "$old/一.md").renameTo(File(files, "$new/一.md")))
+                onMain { desk.sync(); desk.refreshLibrary() }
+                until("the note in the other folder") { onMain { "$new/一.md" in desk.tabs && "$old/一.md" !in desk.tabs } }
+                // One in a tab, and the open one.
+                for (name in names.drop(1)) assertTrue(File(files, "$old/$name.md").delete())
+                onMain { desk.sync(); desk.refreshLibrary() }
+                until("the deleted notes") { onMain { !desk.busy && desk.tabs.none { it.startsWith(old) } } }
+                assertEquals(tr("“{0}” was deleted.", "三"), onMain { desk.news?.text })
+                assertEquals(listOf("$new/一.md"), onMain { desk.tabs.filter { it.startsWith(new) } })
+                assertTrue(onMain { desk.note.path != "$new/三.md" })
+            } finally {
+                for (name in names) {
+                    onMain { desk.trash("$new/$name.md") }
+                    until("the deletion of $name") { onMain { !desk.busy } }
+                }
+                for (folder in listOf(old, new)) File(files, folder).deleteRecursively()
             }
         }
     }

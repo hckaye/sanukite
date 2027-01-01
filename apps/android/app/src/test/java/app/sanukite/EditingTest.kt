@@ -777,6 +777,17 @@ class ReadingTest {
         assertEquals(listOf(4, 6, 6), listOf(endOfCell("| 場所 |  |", 1, 5), endOfCell("a |   |", 3, 6), endOfCell("|  あ い  ", 1, 8)))
     }
 
+    @Test fun aTableKnowsTheFormulasInItsCells() {
+        fun cell(vararg pieces: CellPiece) = TableCell(pieces.joinToString("") { it.text }, pieces.toList())
+        fun formula(tex: String) = CellPiece(tex, listOf("code", "math"))
+        fun table(rows: List<List<TableCell>>) = NoteTable(0, 9, listOf("left", "left"), rows)
+        val rows = listOf(listOf(cell(CellPiece("式 ", emptyList()), formula("x")), TableCell("x")),
+            listOf(cell(formula("y"), CellPiece("y", listOf("code"))), cell(formula("x"))))
+        assertEquals(listOf("x", "y"), table(rows).formulas)
+        assertEquals(listOf("x", "y", "0"), Excerpt("", emptyList(), listOf(table(rows), table(listOf(listOf(cell(formula("x")), cell(formula("0"))))))).formulas)
+        assertEquals("The rest of a very large table stays code", MOST_CELL_FORMULAS, table(List(500) { listOf(cell(formula("$it"))) }).formulas.size)
+    }
+
     @Test fun aMarkerShowsOnlyWhereTheCaretTouchesIt() {
         val text = "- a\n- [ ] b\n"
         val view = Structure(emptyList(), emptyList(), emptyList(), drawn = listOf(Span("bullet", 0, 1), Span("lead", 4, 6), Span("unchecked", 6, 9)))

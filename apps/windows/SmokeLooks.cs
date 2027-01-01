@@ -100,9 +100,59 @@ public sealed partial class Workspace
             "The columns of a table in an embedded note line up, and its formula is drawn");
         check(previewAreas.Select(area => area.Kind).Order().SequenceEqual(["block", "callout-blue", "embed"]) && PreviewAreas.Children.Count == 3 &&
             PreviewAreas.Children.OfType<Grid>().Count(area => area.Children.OfType<Border>().Any(bar => bar.Width == 3)) == 2, "Its code has a ground, and its callout has one bar for all of its lines");
+        await CheckCellFormulas(check);
         while (prefs.FontSize < size) ResizeText(1);
         Notice.IsOpen = false;
         SelectMode(mode);
+    }
+
+    // Formulas in the cells of a table, in both views and in a note inside another one.
+    private async Task CheckCellFormulas(Action<bool, string> check)
+    {
+        const string text = "| 名 | 式 |\n|:--|:-:|\n| 二乗 | ==$x^2$== と |\n| なし | $\\no$ |\n| 長い | $\\displaystyle\\displaystyle\\displaystyle\\displaystyle y$ |\n\n終わり";
+        static Paragraph? Line(UIElement? view) => view switch
+        {
+            Grid { Children: [Canvas, RichTextBlock words] } => Line(words),
+            RichTextBlock { Blocks: [Paragraph line] } => line,
+            _ => null
+        };
+        static bool Drawn(Inline item) => item is InlineUIContainer { Child: Image { Width: > 3, Height: > 3 } };
+        bool AllDrawn(Grid grid)
+        {
+            Border[] boxes = [.. grid.Children.OfType<Border>()];
+            return boxes.Length == 8 && boxes[2].Child is TextBlock && Line(boxes[3].Child)?.Inlines is [var square, Run { Text: " と" }] && Drawn(square) &&
+                Line(boxes[5].Child)?.Inlines is [Run { Text: "\\no" }] && Line(boxes[7].Child)?.Inlines is [var letter] && Drawn(letter);
+        }
+        double Words(string words)
+        {
+            var (view, line) = CellText(pictures: false, heading: false);
+            line.Add(new Run { Text = words });
+            view.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            return view.DesiredSize.Width;
+        }
+        double most = Words("displaystyledisplaystyledisplaystyle");
+
+        SelectMode("read");
+        await Open((await vault.Save(new("表の式.md", text, ""))).Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of formulas in a table");
+        check(previewTables is [{ Least: [0, > 20] } read] && AllDrawn(read.Grid) && read.Wanted[1] >= read.Least![1] && read.Wanted[1] < most,
+            "The reading view draws the formulas of a table, keeps one that it cannot read as code, and its columns fit the pictures");
+        previewState = default;
+        await DrawPreview(text, parsed!);
+        check(previewTables is [{ Least: [0, > 20] } again] && AllDrawn(again.Grid) && again.Wanted[1] < most, "Pictures that are there already come with the page");
+        await vault.Save(new("表の式の外.md", "![[表の式]]", ""));
+        await Refresh();
+        await Open("表の式の外.md");
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of formulas in a table of another note");
+        check(previewTables is [var inner] && AllDrawn(inner.Grid), "A note inside another one draws them too");
+
+        SelectMode("live");
+        await Open("表の式.md");
+        Editor.TextDocument.Selection.SetRange(text.Length, text.Length);
+        await Until(async () => { await Render(); return parsedAt == serial && liveTables is [{ Grid: var grid }] && AllDrawn(grid); }, "Live preview draws the formulas of a table");
+        check(liveTables.Single().Look.Words[1] < most && InlineStyles.Children.OfType<Grid>().Select(box => box.Tag).OfType<DrawnTable>().Single().Pictures.Count == 2,
+            "Its columns fit the pictures too");
+        await Save();
     }
 
     // The outline beside the text, and the two sides of the split view.

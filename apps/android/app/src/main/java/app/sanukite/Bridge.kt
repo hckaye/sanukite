@@ -287,19 +287,12 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             catch (error: Exception) { if (vault.resolve(path).exists()) throw error else JSONObject.NULL }
         return if (found === JSONObject.NULL) null else (found as JSONObject).note()
     }
-    /** Where the file of a note is that is no longer at its place, or null when no other one has its text. */
-    internal fun moved(note: Note): String? =
-        run("moved", "path" to note.path, "version" to note.version, "text" to note.text) as? String
-    /** The same for a note that may not have been open: its own path when it is there. [last] is what was read of it, if
-     *  anything was, and [guesses] are where it would be if it went along with other notes. */
-    internal fun whereabouts(path: String, last: Note?, guesses: List<String>): String? {
+    /** Where a note is: its own path when it is there, the one that another program moved it to, or null when it is gone.
+     *  [last] is what was read of it, if anything was. The index also knows what it held since. */
+    internal fun whereabouts(path: String, last: Note?): String? {
         if (vault.resolve(path).exists()) return path
-        val kept = runCatching { obj("missingNote", "path" to path).note() }.getOrNull()
-        val known = listOfNotNull(last?.copy(path = path), kept).distinctBy { it.version }
-        val there = guesses.filter { vault.resolve(it).isFile }
-        fun version(file: String) = runCatching { obj("read", "path" to file).getString("version") }.getOrNull()
-        return there.firstOrNull { file -> version(file).let { now -> known.any { it.version == now } } }
-            ?: known.firstNotNullOfOrNull { runCatching { moved(it) }.getOrNull() } ?: there.firstOrNull()
+        fun moved(vararg known: Pair<String, Any>) = runCatching { run("moved", "path" to path, *known) as? String }.getOrNull()
+        return last?.let { moved("version" to it.version, "text" to it.text) } ?: moved("version" to "")
     }
     /** Writes a note again whose file is gone. The core has its last version, apart from a file that only other programs wrote. */
     internal fun bringBack(note: Note) {

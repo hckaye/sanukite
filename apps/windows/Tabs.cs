@@ -202,8 +202,9 @@ public sealed partial class Workspace
     // Closes the tabs beside this one. Those with a fixed place stay.
     private async Task CloseOthers(string path)
     {
-        path = Settled(path);
         await OpenTab(path);
+        // A new note can have got its name by this.
+        path = Settled(path);
         if (ActiveTab != path) return;
         await Navigate(async () =>
         {

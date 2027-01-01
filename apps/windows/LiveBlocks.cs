@@ -63,6 +63,7 @@ public sealed partial class Workspace
     {
         public readonly Table Table = table;
         public readonly LiveRows Rows = rows;
+        public CellPictures Pictures { get; init; } = [];
         public override (int Start, int Length) Seen => seen;
         // The cell at a place, or the nearest one, and how far inside its text the place is.
         public (int Row, int Column, double Inside) CellAt(Point point)
@@ -182,7 +183,8 @@ public sealed partial class Workspace
         if (count == 0 || columns == 0 || count * columns > 3000 || table.Rows.Any(row => row.Length < columns)) return null;
         // In a quote or a list it begins where its text does.
         double left = Math.Max(0, Letter(table.Start).X), room = page.Width - left - 1;
-        if (ColumnWords(table, text[table.Start..table.End], room) is not { } words) return null;
+        var pictures = TablePictures(table, room, page);
+        if (ColumnWords(table, text[table.Start..table.End], room, pictures) is not { } words) return null;
         double pad = words.Sum() + columns * 21 <= room ? 10 : 4;
         double[] widths = [.. words.Select(width => width + 2 * pad + 1)];
         if (widths.Sum() > room) return null;
@@ -207,7 +209,7 @@ public sealed partial class Workspace
         }
         else
         {
-            grid = TableGrid(table, widths, rows);
+            grid = TableGrid(table, widths, rows, pictures);
             grid.HorizontalAlignment = HorizontalAlignment.Left;
             grid.VerticalAlignment = VerticalAlignment.Top;
             grid.Margin = new(left, first * row, 0, 0);
@@ -216,30 +218,43 @@ public sealed partial class Workspace
         var seen = table.Rows[first..(last + 1)];
         int from = LineStart(text, seen[0][0].Start), to = LineEnd(text, seen[^1][0].Start);
         int[][] ends = [.. seen.Select(cells => cells.Take(columns).Select(cell => CellEnd(text, cell) - lines.Start).ToArray())];
-        return (grid, new(lines.Start, lines.Text, lines.Top, table, rows, left, widths, (from - lines.Start, to - from), ends));
+        return (grid, new(lines.Start, lines.Text, lines.Top, table, rows, left, widths, (from - lines.Start, to - from), ends) { Pictures = pictures });
+    }
+
+    // A formula without a picture, or too high for its row, stays code. So do those of a table with very many.
+    private CellPictures TablePictures(Table table, double room, LiveSheet page)
+    {
+        var found = new CellPictures();
+        string[] all = [.. table.Rows.SelectMany(row => row).SelectMany(cell => cell.Pieces ?? []).Where(IsFormula).Select(piece => piece.Text).Distinct()];
+        if (all.Length is 0 or > 200) return found;
+        var line = LineAround(table.Start);
+        foreach (string tex in all)
+            if (FittingFormula(CellFormula(tex), room, page, line) is var (picture, scale, _)) found[tex] = (picture, scale);
+        return found;
     }
 
     // Null when the table is plainly wider than its room. One text for each column is enough to measure it.
-    private double[]? ColumnWords(Table table, string source, double room)
+    private double[]? ColumnWords(Table table, string source, double room, CellPictures pictures)
     {
         int columns = table.Align.Length;
         double least = 0;
         for (int x = 0; x < columns; ++x) least += table.Rows.Max(row => row[x].Text.Length) * Editor.FontSize * 0.1;
         if (least > room) return null;
         string key = $"{Editor.FontFamily.Source}\n{Editor.FontSize}\n{prefs.CodeFont}\n{source}";
+        foreach (var (tex, (picture, scale)) in pictures) key += $"\n{tex} {picture.Width * scale:F1}";
         if (tableWords.TryGetValue(key, out var words)) return words;
         if (tableWords.Count >= 60) tableWords.Clear();
         words = new double[columns];
         for (int x = 0; x < columns; ++x)
         {
-            var column = new TextBlock { FontFamily = Editor.FontFamily, FontSize = Editor.FontSize, TextWrapping = TextWrapping.NoWrap };
+            var (column, lines) = CellText(pictures.Count > 0, heading: false);
             for (int y = 0; y < table.Rows.Length; ++y)
             {
                 if (y == 1)
-                    foreach (var run in column.Inlines.OfType<Run>())
+                    foreach (var run in lines.OfType<Run>())
                         if (run.FontWeight.Weight < FontWeights.SemiBold.Weight) run.FontWeight = FontWeights.SemiBold;
-                if (y > 0) column.Inlines.Add(new LineBreak());
-                FillCell(column.Inlines, table.Rows[y][x], live: true);
+                if (y > 0) lines.Add(new LineBreak());
+                FillCell(lines, table.Rows[y][x], live: true, pictures: pictures);
             }
             column.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
             words[x] = Math.Ceiling(column.DesiredSize.Width) + 1;
@@ -255,14 +270,10 @@ public sealed partial class Workspace
         if (cell.Pieces is not { Length: > 0 } pieces) return null;
         double Width(int count)
         {
-            var words = new TextBlock
-            {
-                FontFamily = Editor.FontFamily, FontSize = Editor.FontSize, TextWrapping = TextWrapping.NoWrap,
-                FontWeight = row == 0 ? FontWeights.SemiBold : FontWeights.Normal
-            };
-            FillCell(words.Inlines, cell with { Pieces = pieces[..count] }, live: true);
-            words.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
-            return words.DesiredSize.Width;
+            var (view, words) = CellText(drawn.Pictures.Count > 0, heading: row == 0);
+            FillCell(words, cell with { Pieces = pieces[..count] }, live: true, pictures: drawn.Pictures);
+            view.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            return view.DesiredSize.Width;
         }
         double free = drawn.WordsWidth(column) - Width(pieces.Length);
         inside -= drawn.Table.Align[column] switch { "center" => free / 2, "right" => free, _ => 0 };
@@ -301,15 +312,20 @@ public sealed partial class Workspace
 
     // The picture and the size of a formula between words, where the line has the height for it.
     // `above` is the height over the feet of the letters.
-    private (DrawnFormula Picture, double Scale, double Above)? FittingFormula(Formula formula, double room, LiveSheet page)
+    private (DrawnFormula Picture, double Scale, double Above)? FittingFormula(Formula formula, double room, LiveSheet page, (double Above, double Below)? line = null)
     {
         if (KnownFormula(formula, page.Width) is not { } drawn) return null;
-        var line = Letter(formula.Start);
-        Editor.TextDocument.GetRange(formula.Start, formula.Start).GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, OnPage, out var feet);
-        double above = feet.Y - line.Y;
+        var (above, below) = line ?? LineAround(formula.Start);
         // The room between the lines takes a little more.
-        double scale = FormulaScale(drawn.Width, drawn.Height, drawn.Depth, room, above + 2, line.Height - above + 1);
+        double scale = FormulaScale(drawn.Width, drawn.Height, drawn.Depth, room, above + 2, below + 1);
         return scale >= SmallestFormula ? (drawn, scale, above) : null;
+    }
+    // The height of a line over the feet of its letters and under them.
+    private (double Above, double Below) LineAround(int at)
+    {
+        var line = Letter(at);
+        Editor.TextDocument.GetRange(at, at).GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, OnPage, out var feet);
+        return (feet.Y - line.Y, line.Bottom - feet.Y);
     }
     private static double FormulaScale(double width, double height, double depth, double room, double above, double below)
     {
@@ -344,13 +360,7 @@ public sealed partial class Workspace
     private Inline LiveItem(Piece piece, Link[] links, LiveSheet page)
     {
         if (piece.Task) return TaskMark(piece.Text);
-        if (piece.Math is { } formula && FittingFormula(formula, page.Width, page) is var (drawn, scale, _))
-        {
-            var picture = FormulaImage(drawn, scale);
-            picture.Margin = new(0, 0, 0, -drawn.Depth * scale);
-            AutomationProperties.SetAccessibilityView(picture, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-            return new InlineUIContainer { Child = picture };
-        }
+        if (piece.Math is { } formula && FittingFormula(formula, page.Width, page) is var (drawn, scale, _)) return LivePicture(drawn, scale);
         if (!piece.Look.Small || piece.Text.Length == 0) return LiveRun(piece, links);
         // It stands on the feet of the letters, so its own room below raises it.
         var number = new TextBlock
@@ -360,6 +370,14 @@ public sealed partial class Workspace
         };
         AutomationProperties.SetAccessibilityView(number, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         return new InlineUIContainer { Child = number };
+    }
+
+    private static InlineUIContainer LivePicture(DrawnFormula drawn, double scale)
+    {
+        var picture = FormulaImage(drawn, scale);
+        picture.Margin = new(0, 0, 0, -drawn.Depth * scale);
+        AutomationProperties.SetAccessibilityView(picture, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        return new() { Child = picture };
     }
 
     private double GroundStep => Editor.FontSize * 0.8;

@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.json.JSONObject
 import uniffi.sanukite.call
+import java.io.File
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -52,10 +53,35 @@ class LocalTest {
         assertEquals(listOf(CellPiece("日誌", emptyList(), target = "日誌"), CellPiece("と", emptyList()), CellPiece("6:15", listOf("code"))),
             table.rows[1][1].pieces)
         assertEquals(emptyList<CellPiece>(), table.rows[0][0].pieces)
+        assertEquals(emptyList<String>(), table.formulas)
         assertEquals(listOf("| **北**の浜", "`6:15`"), listOf(text.substring(text.indexOf("| **"), table.ends[1][0]),
             text.substring(text.indexOf("`6"), table.ends[1][1])))
         assertEquals(listOf(text.substring(0, text.indexOf("\n\n")), "\$x\$", "\$\$\ny\n\$\$", "![[旅]]"),
             parsed.drawable.map { text.substring(it.start, it.end) })
+    }
+
+    @Test fun aCellTellsItsFormulasAndTheCoreDrawsThem() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "formulas-" + UUID.randomUUID())
+        val table = db.parse("| 式 \$a\$ |\n|--|\n| \$\\frac{1}{2}\$ と `\$b\$` |\n", "旅.md").tables.single()
+        assertEquals(listOf("a", "\\frac{1}{2}"), table.formulas)
+        assertEquals("式 a", table.rows[0][0].text)
+        val drawn = db.formulas((table.formulas + "\\nope{").map { FormulaLook(it, false, 40f, 0xFF112233.toInt()) }, 300)
+        assertEquals(listOf(true, true, false), drawn.map { it != null })
+        assertTrue(drawn[1]!!.bitmap.height > drawn[0]!!.bitmap.height)
+    }
+
+    @Test fun aMovedNoteIsFoundByWhatTheIndexKnowsAndADeletedOneIsNot() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "moved-" + UUID.randomUUID())
+        fun write(path: String, text: String) = File(db.vault, path).run { parentFile!!.mkdirs(); writeText(text) }
+        for (name in listOf("一", "二", "三")) write("前/$name.md", "# $name\n")
+        write("後/三.md", "# 別\n")
+        db.run("index")
+        assertEquals("前/一.md", db.whereabouts("前/一.md", null))
+        for (name in listOf("一", "二")) assertTrue(File(db.vault, "前/$name.md").renameTo(File(db.vault, "後/$name.md")))
+        assertEquals("Nobody has read it", "後/一.md", db.whereabouts("前/一.md", null))
+        assertEquals("It changed since it was read", "後/二.md", db.whereabouts("前/二.md", Note("前/二.md", "二\n", "0".repeat(64))))
+        assertTrue(File(db.vault, "前/三.md").delete())
+        assertEquals("Another note has its name there", null, db.whereabouts("前/三.md", null))
     }
 
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {

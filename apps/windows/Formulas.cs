@@ -17,7 +17,15 @@ public sealed partial class Workspace
         // Where a formula breaks depends on the room, unless it needs only one line.
         public bool Fits(double room) => Room == room || Whole <= Math.Min(room, Room);
     }
-    private sealed record FormulaSlot(Formula Formula, Paragraph Line, Inline Item);
+    // Marks: in a cell of a table the words that are marked there.
+    private sealed record FormulaSlot(Formula Formula, Paragraph Line, Inline Item, List<(Inline First, Inline Last)>? Marks = null);
+
+    // A formula in a cell of a table. One that leads somewhere stays code, as a link holds only words.
+    private static bool IsFormula(CellPiece piece) => piece.Target == null && piece.Web == null && piece.Look.Contains("math");
+    private static bool HasFormula(Cell cell) => cell.Pieces?.Any(IsFormula) == true;
+    private static Formula CellFormula(string tex) => new(0, 0, Display: false, Alone: false, Heading: 0, tex);
+    // The pictures for a drawn table and their scales, by the TeX.
+    private sealed class CellPictures : Dictionary<string, (DrawnFormula Picture, double Scale)>;
 
     private readonly Dictionary<string, DrawnFormula?> formulas = [];
     private readonly List<FormulaSlot> previewFormulas = [];
@@ -46,11 +54,14 @@ public sealed partial class Workspace
     {
         var item = new Run { Text = source };
         line.Inlines.Add(item);
-        var slot = new FormulaSlot(formula, line, item);
-        if (!formulas.TryGetValue(FormulaKey(formula), out var known)) previewFormulas.Add(slot);
+        PlaceFormula(new(formula, line, item));
+    }
+    private void PlaceFormula(FormulaSlot slot)
+    {
+        if (!formulas.TryGetValue(FormulaKey(slot.Formula), out var known)) previewFormulas.Add(slot);
         else if (known != null)
         {
-            if (!known.Fits(FormulaRoom(line))) previewFormulas.Add(slot);
+            if (!known.Fits(FormulaRoom(slot.Line))) previewFormulas.Add(slot);
             else previewFormulas.Add(ShowFormula(slot, known));
         }
     }
@@ -79,6 +90,11 @@ public sealed partial class Workspace
         int at = slot.Line.Inlines.IndexOf(slot.Item);
         slot.Line.Inlines.RemoveAt(at);
         slot.Line.Inlines.Insert(at, place);
+        for (int i = 0; i < slot.Marks?.Count; ++i)
+        {
+            var (first, last) = slot.Marks[i];
+            slot.Marks[i] = (first == slot.Item ? place : first, last == slot.Item ? place : last);
+        }
         return slot with { Item = place };
     }
 
@@ -131,6 +147,10 @@ public sealed partial class Workspace
                     if (previewFormulas.IndexOf(slot) is >= 0 and var at && formulas.GetValueOrDefault(FormulaKey(slot.Formula)) is { } drawn)
                         previewFormulas[at] = ShowFormula(slot, drawn);
             }
+        // A picture is seldom as wide as its TeX.
+        foreach (var (_, grid, wanted, least, _) in previewTables)
+            if (least != null) MeasureCells(grid, wanted, least);
+        FitPreview();
     }
 
     // A narrower or wider page breaks long formulas at other places.

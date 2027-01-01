@@ -189,7 +189,9 @@ fn formulas_are_found_and_prices_are_not() {
             ("x\ny", true)
         ]
     );
-    assert_eq!(doc["tables"][0]["rows"][1][0]["text"], "$b$");
+    let cell = &doc["tables"][0]["rows"][1][0];
+    assert_eq!(cell["text"], "b");
+    assert_eq!(cell["pieces"][0]["look"], json!(["code", "math"]));
     assert_eq!(spans(text, "italic").len(), 0);
 }
 

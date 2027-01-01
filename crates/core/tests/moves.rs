@@ -173,6 +173,16 @@ fn a_note_that_another_program_moved_is_found() {
     assert_eq!(d.call(back.clone()), "波.md");
     d.call(json!({"op":"index"}));
     assert_eq!(d.call(back), "波.md");
+    // Nobody needs to have read a note.
+    let unread = |path: &str| json!({"op":"moved","path":path,"version":""});
+    fs::create_dir(d.root.join("岬")).unwrap();
+    fs::write(d.root.join("岬/灯.md"), "灯台\n").unwrap();
+    d.call(json!({"op":"index"}));
+    fs::rename(d.root.join("岬"), d.root.join("港")).unwrap();
+    assert_eq!(d.call(unread("岬/灯.md")), "港/灯.md");
+    assert_eq!(d.call(unread("無い.md")), Value::Null);
+    fs::remove_dir_all(d.root.join("港")).unwrap();
+    assert_eq!(d.call(unread("港/灯.md")), Value::Null);
     // What was there before is a copy, and two new ones are no answer.
     fs::copy(d.root.join("波.md"), d.root.join("控え.md")).unwrap();
     d.call(json!({"op":"index"}));

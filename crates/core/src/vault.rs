@@ -585,11 +585,14 @@ impl Vault {
     }
     /// Where a note is that is no longer at its path: its own path when it came back, or that of
     /// the only file with the same content, which another program gave a new name. Else null.
-    fn moved(&self, path: &str, version: &str, text: &str) -> Result<Value> {
+    fn moved(&self, path: &str, version: &str, text: Option<&str>) -> Result<Value> {
         ensure!(note_path(path), crate::t("Select a Markdown file."));
         if self.bytes(path)?.is_some() {
             return Ok(json!(path));
         }
+        let Some(text) = text else {
+            return self.moved_unread(path);
+        };
         // The file can have a mark at its start and two characters at each end of a line.
         let least = text.len() as u64;
         let most = least + text.matches('\n').count() as u64 + 3;
@@ -847,7 +850,7 @@ impl Vault {
             "checkName" => Ok(json!(self.name_problem(p()?, r["from"].as_str()))),
             "movedFrom" => Ok(json!(self.from)),
             "missingNotes" => self.missing_notes(r["includeAttachments"] == true),
-            "moved" => self.moved(p()?, version()?, field(r, "text")?),
+            "moved" => self.moved(p()?, version()?, r["text"].as_str()),
             "missingNote" => self.missing_note(p()?, None),
             "restoreMissing" => self.missing_note(p()?, Some(version()?)),
             "eraseWarning" => self.erase_warning(p()?),

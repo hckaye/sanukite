@@ -636,15 +636,23 @@ impl<'a> Layout<'a> {
             }
             Event::InlineMath(tex) | Event::DisplayMath(tex) => {
                 self.reach(range);
-                if self.inside_table(range) {
-                    self.write(&self.text[range.clone()].to_owned());
-                    return;
-                }
                 let display = matches!(event, Event::DisplayMath(_));
                 // Two prices in one sentence are no formula: "$5 or $6".
                 let price =
                     !display && self.text[range.end..].starts_with(|c: char| c.is_ascii_digit());
-                if !price && !tex.trim().is_empty() {
+                let formula = !price && !tex.trim().is_empty();
+                if self.inside_table(range) {
+                    if formula {
+                        // Without a picture of it, a formula looks like code.
+                        self.look.extend(["code", "math"]);
+                        self.write(tex.trim());
+                        self.look.truncate(self.look.len() - 2);
+                    } else {
+                        self.write(&self.text[range.clone()].to_owned());
+                    }
+                    return;
+                }
+                if formula {
                     let before = &self.text[self.line_start(range.start)..range.start];
                     let after = self.text[range.end..].split('\n').next().unwrap_or("");
                     self.math.push(Formula {

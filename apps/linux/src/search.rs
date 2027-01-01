@@ -1,4 +1,5 @@
 use super::*;
+use crate::explorer::{FOUND, note_title, split};
 use std::collections::HashMap;
 
 const LIMIT: usize = 50;
@@ -133,7 +134,8 @@ impl Pager {
 impl Ui {
     pub fn show_search(&self, initial: Option<&str>) {
         self.rail.set_visible(true);
-        if let Some(text) = initial {
+        // The same words again keep the page of the results.
+        if let Some(text) = initial.filter(|text| *text != self.query.text()) {
             self.query.set_text(text);
         }
         self.query.grab_focus();
@@ -144,7 +146,7 @@ impl Ui {
         let buffer = if self.mode.get() == Mode::Read || self.reader.has_focus() {
             self.reader.buffer()
         } else {
-            self.text.clone().upcast::<gtk::TextBuffer>()
+            self.text().upcast::<gtk::TextBuffer>()
         };
         let selected = buffer.selection_bounds().and_then(|(a, b)| {
             (b.offset() - a.offset() <= 4096).then(|| buffer.text(&a, &b, false))
@@ -165,7 +167,7 @@ impl Ui {
             return Ok(());
         }
         if tags.is_empty() {
-            self.report(t("No tags."));
+            self.inform(t("No tags."));
         } else {
             let labels = tags
                 .iter()
@@ -197,10 +199,12 @@ impl Ui {
             .connect_visible_notify(move |_| ui.refresh_mentions());
         let ui = self.clone();
         self.query.connect_changed(move |entry| {
-            ui.reset_results(Position::default());
             if entry.text().trim().is_empty() {
+                ui.reset_results(Position::default());
                 ui.show_filenames();
             } else {
+                // The rows stay until the next ones are there, so that nothing flickers.
+                ui.renew_results(Position::default());
                 ui.pager.queued.set(true);
             }
         });
@@ -213,7 +217,8 @@ impl Ui {
         });
         let ui = self.clone();
         self.query.connect_activate(move |_| {
-            if ui.paths.borrow().is_empty() && !ui.query.text().trim().is_empty() {
+            let waits = ui.pager.queued.get() || ui.search_id.borrow().is_some();
+            if (waits || ui.paths.borrow().is_empty()) && !ui.query.text().trim().is_empty() {
                 ui.activate_query.set(true);
                 if ui.search_id.borrow().is_none() {
                     ui.spawn(|ui| async move { ui.search().await });
@@ -231,9 +236,27 @@ impl Ui {
         });
         let ui = self.clone();
         self.query.connect_next_match(move |_| ui.step_result(1));
+        // Enter in the field opens the row that the arrows chose.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let ui = self.clone();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let step = match key {
+                gdk::Key::Down => 1,
+                gdk::Key::Up => -1,
+                _ => return glib::Propagation::Proceed,
+            };
+            if !(state & gtk::accelerator_get_default_mod_mask()).is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            ui.step_result(step);
+            glib::Propagation::Stop
+        });
+        self.query.add_controller(keys);
         let ui = self.clone();
         self.query.connect_stop_search(move |field| {
             field.set_text("");
+            ui.close_over();
             ui.focus_document();
         });
         let ui = self.clone();
@@ -265,6 +288,15 @@ impl Ui {
     }
 
     pub fn reset_results(&self, position: Position) {
+        self.renew_results(position);
+        self.pager.controls(t("Searching…"), true);
+        self.paths.borrow_mut().clear();
+        self.results.splice(0, self.results.n_items(), &[]);
+        self.pager.scroller.vadjustment().set_value(0.0);
+    }
+
+    /// Begins another search. What the last one found is still shown.
+    fn renew_results(&self, position: Position) {
         self.cancel_search(&self.search_id);
         self.pager.queued.set(false);
         self.pager.epoch.set(self.pager.epoch.get().wrapping_add(1));
@@ -273,13 +305,9 @@ impl Ui {
         self.pager
             .row
             .set_visible(!self.query.text().trim().is_empty());
-        self.pager.controls(t("Searching…"), true);
         self.activate_query.set(false);
         self.return_result.take();
         self.pager.hits.borrow_mut().clear();
-        self.paths.borrow_mut().clear();
-        self.results.splice(0, self.results.n_items(), &[]);
-        self.pager.scroller.vadjustment().set_value(0.0);
     }
 
     fn turn_page(&self, forward: bool) {
@@ -311,11 +339,35 @@ impl Ui {
             .get(self.selection()?.selected() as usize)
             .cloned()
     }
+    /// Says why the list is empty. A vault without notes also shows where to begin.
+    pub fn say_empty(&self, reason: Option<&str>, start: bool) {
+        self.empty.set_visible(reason.is_some());
+        self.empty_text.set_text(reason.unwrap_or_default());
+        let mut next = self.empty_text.next_sibling();
+        while let Some(button) = next {
+            button.set_visible(start);
+            next = button.next_sibling();
+        }
+    }
     pub fn select_path(&self, path: &str) {
-        if let Some(i) = self.paths.borrow().iter().position(|p| p == path)
-            && let Some(sel) = self.selection()
-        {
-            sel.set_selected(i as u32);
+        let Some(selection) = self.selection() else {
+            return;
+        };
+        match self.paths.borrow().iter().position(|p| p == path) {
+            Some(i) => {
+                if selection.selected() != i as u32 {
+                    selection.set_selected(i as u32);
+                    // New rows have no height until they are laid out, and a list that is
+                    // told to scroll before that moves although the row is in sight.
+                    let ui = self.clone();
+                    glib::idle_add_local_once(move || ui.show_selected());
+                }
+            }
+            // A note without a name, or one in a closed folder, has no row to mark.
+            None if self.query.text().trim().is_empty() => {
+                selection.set_selected(gtk::INVALID_LIST_POSITION);
+            }
+            None => {}
         }
     }
     fn step_result(&self, direction: i32) {
@@ -335,6 +387,19 @@ impl Ui {
         let _ = self
             .list
             .activate_action("list.scroll-to-item", Some(&index.to_variant()));
+        self.tell_result();
+    }
+    /// The keyboard stays in the field, so a screen reader is told what Enter would open.
+    fn tell_result(&self) {
+        if self.typing_a_search() {
+            let path = self.selected_path();
+            let name = path.as_deref().map(explorer::note_title);
+            notice::announce(&self.query, name.unwrap_or(t("No results")), false);
+        }
+    }
+    fn typing_a_search(&self) -> bool {
+        let now = gtk::prelude::GtkWindowExt::focus(&self.win);
+        now.is_some_and(|now| now.is_ancestor(&self.query))
     }
     fn open_result(&self) {
         let path = self
@@ -418,25 +483,19 @@ impl Ui {
                 .as_array()
                 .context(t("Could not load search results."))?;
             if items.is_empty() {
-                rows.append(&caption(t("No matches")));
+                rows.append(&caption(t("No results")));
             }
             for item in items {
                 let Some(note) = item["path"].as_str() else {
                     continue;
                 };
-                let snippet = item["snippet"].as_str().unwrap_or("").replace('\n', " ");
-                let row = button("", &format!("{note}\n{snippet}"));
-                let labels = gtk::Box::new(Vertical, 3);
-                let name = caption(note);
-                name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                labels.append(&name);
-                let context = quotation(&snippet);
-                context.set_lines(3);
-                context.add_css_class("dim-label");
-                labels.append(&context);
-                row.set_child(Some(&labels));
-                ui.wire_hit(&row, note, item);
-                rows.append(&row);
+                let target = note.to_owned();
+                let open = move |ui: Ui| ui.go(target.clone(), String::new());
+                ui.section(rows, note_title(split(note).1), open);
+                if let Some(row) = rows.last_child() {
+                    row.set_tooltip_text(Some(note));
+                }
+                rows.append(&ui.sentence(note, item));
             }
             let next = answer["next"]
                 .as_str()
@@ -466,6 +525,7 @@ impl Ui {
         let target = note.to_string();
         let owner = self.clone();
         row.connect_clicked(move |_| {
+            owner.close_over();
             let note = target.clone();
             let hit = hit.clone();
             owner.transition(move |ui| async move {
@@ -474,6 +534,26 @@ impl Ui {
                 ui.navigate_to(page, "", None, selection).await
             });
         });
+    }
+
+    // A sentence of another note with the words that point here. It opens them there.
+    fn sentence(&self, note: &str, item: &Value) -> gtk::Button {
+        let word = |name: &str| item[name].as_str().unwrap_or_default();
+        let escape = |name: &str| glib::markup_escape_text(word(name));
+        let row = button("", word("snippet"));
+        speak_as(&row, word("snippet"));
+        let label = quotation("");
+        label.set_markup(&format!(
+            "{}<b>{}</b>{}",
+            escape("lead"),
+            escape("name"),
+            escape("tail")
+        ));
+        label.set_lines(4);
+        row.set_child(Some(&label));
+        row.add_css_class("linking-sentence");
+        self.wire_hit(&row, note, item);
+        row
     }
 
     pub async fn backlinks(&self) -> Result<()> {
@@ -518,23 +598,13 @@ impl Ui {
             if word("path") != note {
                 note = word("path").to_owned();
                 let target = note.clone();
-                self.section(rows, &note, move |ui| ui.go(target.clone(), String::new()));
+                let open = move |ui: Ui| ui.go(target.clone(), String::new());
+                self.section(rows, note_title(split(&note).1), open);
+                if let Some(row) = rows.last_child() {
+                    row.set_tooltip_text(Some(&note));
+                }
             }
-            let escape = |name: &str| glib::markup_escape_text(word(name));
-            let row = button("", word("snippet"));
-            speak_as(&row, word("snippet"));
-            let label = quotation("");
-            label.set_markup(&format!(
-                "{}<b>{}</b>{}",
-                escape("lead"),
-                escape("name"),
-                escape("tail")
-            ));
-            label.set_lines(4);
-            row.set_child(Some(&label));
-            row.add_css_class("linking-sentence");
-            self.wire_hit(&row, &note, item);
-            rows.append(&row);
+            rows.append(&self.sentence(&note, item));
         }
         if let Some(next) = page["next"].as_str().map(str::to_owned) {
             let more = button(t("Show more"), t("Show more"));
@@ -586,20 +656,22 @@ impl Ui {
             .as_array()
             .context(t("Could not load search results."))?
         {
-            let path = item["path"].as_str().context(t("Missing note path."))?;
+            let path = item["path"].as_str().context(t("Note not found."))?;
             paths.push(path.to_string());
             if let Ok(hit) = serde_json::from_value::<SearchHit>(item.clone()) {
                 hits.insert(path.to_owned(), hit);
             }
-            items.push(format!(
-                "{path}\n{}",
-                item["snippet"].as_str().unwrap_or("").replace('\n', " ")
-            ));
+            let part = |name: &str| item[name].as_str().unwrap_or_default();
+            items.push([path, part("lead"), part("name"), part("tail")].join(FOUND));
         }
-        let selected = self
-            .selected_path()
-            .or_else(|| self.return_result.borrow().clone());
+        self.say_empty(paths.is_empty().then_some(t("No note matches.")), false);
+        // The best result is the choice, unless someone comes back to another one.
+        let selected = self.return_result.borrow().clone();
         let count = paths.len();
+        let more = response["next"].as_str().is_some_and(|s| !s.is_empty());
+        let found = position.offset + count;
+        let found = format!("{found}{}", if more { "+" } else { "" });
+        self.show_count(Some(&tr!("Results ({0})", found)));
         self.pager.hits.replace(hits);
         self.paths.replace(paths);
         self.results.splice(
@@ -607,13 +679,18 @@ impl Ui {
             self.results.n_items(),
             &items.iter().map(String::as_str).collect::<Vec<_>>(),
         );
+        self.pager.scroller.vadjustment().set_value(0.0);
         if let Some(path) = selected {
             self.select_path(&path);
         } else if count > 0
             && let Some(selection) = self.selection()
         {
             selection.set_selected(0);
+            // A list that was scrolled holds on to its place when it is laid out again.
+            let ui = self.clone();
+            glib::idle_add_local_once(move || ui.show_selected());
         }
+        self.tell_result();
         self.pager.next.replace(
             response["next"]
                 .as_str()
@@ -621,7 +698,7 @@ impl Ui {
                 .map(str::to_owned),
         );
         let range = if count == 0 {
-            t("No matches").to_string()
+            t("No results").to_string()
         } else {
             tr!(
                 "Matches: {0}–{1}",

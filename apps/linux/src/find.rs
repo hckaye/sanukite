@@ -6,6 +6,7 @@ pub(crate) struct FindBar {
     replacement: gtk::Entry,
     replace_row: gtk::Box,
     expand: gtk::ToggleButton,
+    arrow: gtk::DrawingArea,
     case: gtk::ToggleButton,
     words: gtk::ToggleButton,
     regex: gtk::ToggleButton,
@@ -15,7 +16,14 @@ pub(crate) struct FindBar {
     all: gtk::Button,
     close: gtk::Button,
     counter: gtk::Label,
-    context: sourceview5::SearchContext,
+    context: RefCell<sourceview5::SearchContext>,
+    /// What colors all of the matches.
+    matches: RefCell<Option<gtk::TextTag>>,
+    /// The match that is marked, and the version of the text that it belongs to.
+    marked: Cell<Option<(i32, i32, u64)>>,
+    /// Where the search began, and in which version of the text. Other words are looked for from
+    /// there, not from a match of the letters before.
+    origin: Cell<Option<(i32, u64)>>,
 }
 
 fn toggle(label: &str, name: &str) -> gtk::ToggleButton {
@@ -31,12 +39,14 @@ impl FindBar {
             .wrap_around(true)
             .case_sensitive(false)
             .build();
-        let context = sourceview5::SearchContext::new(buffer, Some(&settings));
+        let (context, matches) = search_in(buffer, &settings);
         let area = gtk::Box::new(Vertical, 4);
         area.add_css_class("find");
         area.set_visible(false);
         let row = gtk::Box::new(Horizontal, 3);
-        let expand = toggle("▸", t("Find and replace"));
+        let expand = toggle("", t("Replace"));
+        let arrow = icon(Icon::Fold);
+        expand.set_child(Some(&arrow));
         let query = named(gtk::Entry::new(), t("Find in note"));
         query.set_placeholder_text(Some(t("Find")));
         query.set_hexpand(true);
@@ -44,11 +54,12 @@ impl FindBar {
         let counter = caption("");
         counter.add_css_class("counter");
         let case = toggle("Aa", t("Match case"));
-        let words = toggle("↔", t("Whole words"));
+        let words = toggle("", t("Whole words"));
+        words.set_child(Some(&icon(Icon::Words)));
         let regex = toggle(".*", t("Regular expression"));
-        let previous = button("↑", t("Previous match   Shift+Enter"));
-        let next = button("↓", t("Next match   Enter"));
-        let close = button("×", t("Close   Esc"));
+        let previous = icon_button(Icon::Up, t("Previous match   Shift+Enter"));
+        let next = icon_button(Icon::Down, t("Next match   Enter"));
+        let close = icon_button(Icon::Close, t("Close   Esc"));
         row.append(&expand);
         row.append(&query);
         row.append(&counter);
@@ -78,6 +89,7 @@ impl FindBar {
             replacement,
             replace_row,
             expand,
+            arrow,
             case,
             words,
             regex,
@@ -87,18 +99,128 @@ impl FindBar {
             all,
             close,
             counter,
-            context,
+            context: RefCell::new(context),
+            matches: RefCell::new(matches),
+            marked: Default::default(),
+            origin: Default::default(),
         }
+    }
+
+    fn context(&self) -> sourceview5::SearchContext {
+        self.context.borrow().clone()
     }
 }
 
+/// The search in a buffer and the tag of its matches. The colors of a style can only come from a
+/// file, so they are given to the tag, which is above all others when it is new.
+fn search_in(
+    buffer: &sourceview5::Buffer,
+    settings: &sourceview5::SearchSettings,
+) -> (sourceview5::SearchContext, Option<gtk::TextTag>) {
+    let context = sourceview5::SearchContext::new(buffer, Some(settings));
+    let table = buffer.tag_table();
+    let (top, mut found) = (table.size() - 1, None);
+    table.foreach(|tag| {
+        if tag.priority() == top && tag.name().is_none() {
+            found = Some(tag.clone());
+        }
+    });
+    (context, found)
+}
+
+const MARKED: &str = "marked-match";
+
 impl Ui {
+    fn count_matches(&self) {
+        let ui = self.clone();
+        self.find
+            .context()
+            .connect_occurrences_count_notify(move |_| ui.update_matches());
+    }
+
+    /// The editor shows another buffer, so that one is searched from now on.
+    pub fn find_in_buffer(&self) {
+        let settings = self.find.context().settings();
+        let (context, matches) = search_in(&self.text(), &settings);
+        self.find.context.replace(context);
+        self.find.matches.replace(matches);
+        self.color_matches();
+        self.count_matches();
+    }
+
+    /// The matches in a quiet color and the one that Replace would change in a strong one, both
+    /// with letters that can be read on them.
+    pub fn color_matches(&self) {
+        let palette = self.palette.get();
+        let (all, one, letters) = if palette.dark() {
+            ("#4D421C", "#F5D48B", "#1A1E21")
+        } else {
+            ("#FFEDB3", "#F5B83D", "#1F2322")
+        };
+        if let Some(tag) = &*self.find.matches.borrow() {
+            tag.set_background(Some(all));
+            tag.set_foreground(Some(palette.ink));
+        }
+        for buffer in [self.text().upcast(), self.reader.buffer()] {
+            let table = buffer.tag_table();
+            let tag = table.lookup(MARKED).unwrap_or_else(|| {
+                let tag = gtk::TextTag::new(Some(MARKED));
+                table.add(&tag);
+                tag
+            });
+            tag.set_background(Some(one));
+            tag.set_foreground(Some(letters));
+        }
+        self.show_marked();
+    }
+
+    /// Colors the marked match. The selection does not show it once a field of the bar has one.
+    fn show_marked(&self) {
+        let found = self.find.marked.get();
+        let found = found.filter(|m| self.find.area.is_visible() && m.2 == self.generation.get());
+        // The color of the selection would lie over that of the match.
+        let chosen = self.text().selection_bounds();
+        let same = |m: (i32, i32, u64)| {
+            (chosen.as_ref()).is_none_or(|(a, b)| a.offset() == m.0 && b.offset() == m.1)
+        };
+        for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
+            if found.is_some_and(same) {
+                view.add_css_class("finding");
+                if self.palette.get().dark() {
+                    view.add_css_class("night");
+                } else {
+                    view.remove_css_class("night");
+                }
+            } else {
+                view.remove_css_class("finding");
+            }
+        }
+        for buffer in [
+            self.text().upcast::<gtk::TextBuffer>(),
+            self.reader.buffer(),
+        ] {
+            let Some(tag) = buffer.tag_table().lookup(MARKED) else {
+                continue;
+            };
+            buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+            if let Some((start, end, _)) = found {
+                // The editor puts the color of all matches above every new tag.
+                tag.set_priority(buffer.tag_table().size() - 1);
+                let (start, end) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
+                buffer.apply_tag(&tag, &start, &end);
+            }
+        }
+    }
+
     pub fn wire_find(&self) {
         let f = &self.find;
         let ui = self.clone();
         f.expand.connect_toggled(move |toggle| {
             let replace = toggle.is_active();
-            toggle.set_label(if replace { "▾" } else { "▸" });
+            show_icon(
+                &ui.find.arrow,
+                if replace { Icon::Unfold } else { Icon::Fold },
+            );
             ui.find.replace_row.set_visible(replace);
             ui.find.query.grab_focus();
         });
@@ -126,12 +248,7 @@ impl Ui {
             ui.hide_find();
             ui.focus_document();
         });
-        let ui = self.clone();
-        f.context
-            .connect_occurrences_count_notify(move |_| ui.update_matches());
-        let ui = self.clone();
-        self.text
-            .connect_cursor_position_notify(move |_| ui.update_matches());
+        self.count_matches();
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let ui = self.clone();
@@ -200,7 +317,7 @@ impl Ui {
         let buffer: gtk::TextBuffer = if read {
             self.reader.buffer()
         } else {
-            self.text.clone().upcast()
+            self.text().upcast()
         };
         let f = &self.find;
         if let Some((start, end)) = buffer.selection_bounds()
@@ -215,7 +332,16 @@ impl Ui {
         f.expand.set_sensitive(self.mode.get() != Mode::Read);
         f.expand.set_active(replace);
         self.hide_suggestions();
+        if !f.area.is_visible() || self.text().has_selection() {
+            let caret = self.text().cursor_position();
+            let start = self
+                .text()
+                .selection_bounds()
+                .map_or(caret, |b| b.0.offset());
+            f.origin.set(Some((start, self.generation.get())));
+        }
         f.area.set_visible(true);
+        self.show_folds(false);
         self.find_changed();
         f.query.grab_focus();
         f.query.select_region(0, -1);
@@ -225,7 +351,9 @@ impl Ui {
         let f = &self.find;
         if f.area.is_visible() {
             f.area.set_visible(false);
-            f.context.settings().set_search_text(None);
+            f.context().settings().set_search_text(None);
+            self.show_marked();
+            self.show_folds(false);
         }
     }
 
@@ -235,25 +363,43 @@ impl Ui {
             return;
         }
         let query = f.query.text();
-        let settings = f.context.settings();
+        let settings = f.context().settings();
         settings.set_case_sensitive(f.case.is_active());
         settings.set_at_word_boundaries(f.words.is_active());
         settings.set_regex_enabled(f.regex.is_active());
         settings.set_search_text((!query.is_empty()).then_some(query.as_str()));
+        let version = self.generation.get();
+        let origin = f.origin.get().filter(|(_, of)| *of == version);
+        if let Some((origin, _)) = origin {
+            f.marked.set(None);
+            self.text()
+                .place_cursor(&self.text().iter_at_offset(origin));
+        }
         if !query.is_empty() {
             self.select_match(true, true);
+        }
+        // Nothing was found: back to where it began.
+        if let Some((origin, _)) = origin
+            && f.marked.get().is_none()
+        {
+            if self.mode.get() == Mode::Read {
+                let shown = self.reader.buffer();
+                shown.place_cursor(&shown.iter_at_offset(origin));
+            }
+            self.show_spot(origin, Aim::Show(0.25));
         }
         self.update_matches();
     }
 
-    fn update_matches(&self) {
+    pub fn update_matches(&self) {
         let f = &self.find;
         if !f.area.is_visible() {
             return;
         }
-        let count = f.context.occurrences_count();
+        self.show_marked();
+        let count = f.context().occurrences_count();
         let empty = f.query.text().is_empty();
-        let invalid = f.regex.is_active() && !empty && f.context.regex_error().is_some();
+        let invalid = f.regex.is_active() && !empty && f.context().regex_error().is_some();
         for b in [&f.previous, &f.next, &f.replace, &f.all] {
             b.set_sensitive(!invalid && !empty && count != 0);
         }
@@ -262,14 +408,29 @@ impl Ui {
         } else if empty || count < 0 {
             f.counter.set_text("");
         } else if count == 0 {
-            f.counter.set_text(t("No matches"));
+            f.counter.set_text(t("No results"));
         } else {
             let pos = self
-                .text
-                .selection_bounds()
-                .map_or(0, |(a, b)| f.context.occurrence_position(&a, &b));
-            f.counter.set_text(&format!("{} / {count}", pos.max(0)));
+                .marked_match()
+                .map_or(0, |(a, b)| f.context().occurrence_position(&a, &b));
+            f.counter.set_text(&if pos > 0 {
+                format!("{pos} / {count}")
+            } else {
+                tr!("{0} matches", count)
+            });
         }
+    }
+
+    /// The marked match, or else what is selected. On X11 the text loses its selection as soon as
+    /// something is selected in a field of this bar, so the bar keeps the match in mind.
+    fn marked_match(&self) -> Option<(gtk::TextIter, gtk::TextIter)> {
+        let text = self.text();
+        text.selection_bounds().or_else(|| {
+            let (start, end, version) = self.find.marked.get()?;
+            let caret = text.cursor_position();
+            (version == self.generation.get() && (caret == start || caret == end))
+                .then(|| (text.iter_at_offset(start), text.iter_at_offset(end)))
+        })
     }
 
     pub fn find_next(&self, forward: bool) {
@@ -277,27 +438,32 @@ impl Ui {
             self.show_find(false);
         } else if !self.find.query.text().is_empty() {
             self.select_match(forward, false);
+            // Whoever goes on from match to match starts from there.
+            let marked = self.find.marked.get();
+            self.find.origin.set(marked.map(|m| (m.0, m.2)));
         }
     }
 
     fn select_match(&self, forward: bool, include_current: bool) {
-        let context = &self.find.context;
+        let context = self.find.context();
         if context.regex_error().is_some() {
             return;
         }
-        let at = match self.text.selection_bounds() {
+        let at = match self.marked_match() {
             Some((_, b)) if forward && !include_current => b,
             Some((a, _)) => a,
-            None => self.text.iter_at_offset(self.text.cursor_position()),
+            None => self.text().iter_at_offset(self.text().cursor_position()),
         };
         let found = if forward {
             context.forward(&at)
         } else {
             context.backward(&at)
         };
-        if let Some((mut a, b, _)) = found {
-            self.text.select_range(&b, &a);
-            self.edit.scroll_to_iter(&mut a, 0.2, false, 0., 0.);
+        if let Some((a, b, _)) = found {
+            self.text().select_range(&b, &a);
+            let place = (a.offset(), b.offset(), self.generation.get());
+            self.find.marked.set(Some(place));
+            self.show_spot(a.offset(), Aim::Show(0.25));
             self.show_read_selection();
         }
         self.update_matches();
@@ -305,26 +471,30 @@ impl Ui {
 
     fn replace_match(&self, all: bool) {
         let f = &self.find;
-        if !self.can_edit() || f.query.text().is_empty() || f.context.regex_error().is_some() {
+        if !self.can_edit() || f.query.text().is_empty() || f.context().regex_error().is_some() {
             return;
         }
         let replacement = f.replacement.text();
         let result = if all {
-            f.context.replace_all(&replacement).map(|_| ())
-        } else if let Some((mut a, mut b)) = self.text.selection_bounds()
-            && f.context
+            f.context().replace_all(&replacement).map(|_| ())
+        } else if let Some((mut a, mut b)) = self.marked_match()
+            && f.context()
                 .forward(&a)
                 .is_some_and(|(x, y, _)| x == a && y == b)
         {
-            let changed = f.context.replace(&mut a, &mut b, &replacement);
+            let changed = f.context().replace(&mut a, &mut b, &replacement);
             if changed.is_ok() {
-                self.text.place_cursor(&b);
+                self.text().place_cursor(&b);
             }
             changed
         } else {
             self.select_match(true, true);
             return;
         };
+        // The buttons are of no use once nothing is left to replace.
+        if [&f.replace, &f.all].iter().any(|b| b.has_focus()) {
+            f.replacement.grab_focus_without_selecting();
+        }
         if result.is_err() {
             self.report(t("Could not replace the selected text."));
         } else if !all {

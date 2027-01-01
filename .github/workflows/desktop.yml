@@ -191,7 +191,7 @@ jobs:
           test -x apps/linux/target/release/sanukite-desktop
       - name: Test GTK input, persistence, an HTML app and pairing with a keyring on Xvfb
         if: runner.os == 'Linux'
-        timeout-minutes: 8
+        timeout-minutes: 15
         run: xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh apps/linux/target/release target/release
       - name: Test Japanese input through IBus with Mozc on Xvfb
         if: ${{ !cancelled() && steps.gtk.outcome == 'success' }}

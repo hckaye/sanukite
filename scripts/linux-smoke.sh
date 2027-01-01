@@ -133,14 +133,14 @@ wait_for grep -qr keyboardtest notes
 wait_for xdotool search --onlyvisible --name '\.md .*Sanukite'
 sleep 1
 echo 'Selecting an indexed note in GTK'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 uniquefind
 sleep 2
 xdotool key Return
 wait_for xdotool search --onlyvisible --name 'target.md'
 sleep 1
 echo 'Restoring previous cursor, query and selected result'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool key ctrl+a
 xdotool type --delay 50 noresults
 xdotool key alt+Left
@@ -148,7 +148,7 @@ sleep 2
 xdotool type --delay 50 returnmarker
 xdotool key ctrl+s
 wait_for grep -qr keyboardtestreturnmarker notes
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool key Return
 wait_for xdotool search --onlyvisible --name 'target.md'
 sleep 1
@@ -175,14 +175,14 @@ xdotool type --delay 50 taskList
 sleep 1
 xdotool key Return
 # The marker inside the code fence is not a second task.
-wait_for xdotool search --onlyvisible --name '未完了タスクの一覧.*1件'
-dialog=$(xdotool search --onlyvisible --name '未完了タスクの一覧' | head -1)
+wait_for xdotool search --onlyvisible --name '選択範囲の未完了タスク.*1件'
+dialog=$(xdotool search --onlyvisible --name '選択範囲の未完了タスク' | head -1)
 xdotool windowfocus --sync "$dialog"
 xdotool getwindowname "$dialog"
 sleep 1
 xdotool key Escape
 sleep 1
-if xdotool search --onlyvisible --name '未完了タスクの一覧' >/dev/null; then echo 'The list is still open'; exit 1; fi
+if xdotool search --onlyvisible --name '選択範囲の未完了タスク' >/dev/null; then echo 'The list is still open'; exit 1; fi
 xdotool windowfocus --sync "$window"
 sleep 1
 cmp before-list.md notes/target.md
@@ -221,6 +221,36 @@ xdotool key ctrl+End
 xdotool type --delay 50 reopened
 xdotool key ctrl+s
 wait_for grep -q savedmarkerreopened notes/target.md
+echo 'Saying that the folder of the vault is missing, and going on with it once it is back'
+missing() {
+    wait_for xdotool search --onlyvisible --name '^保管庫が見つかりません$'
+    xdotool windowfocus --sync "$(xdotool search --onlyvisible --name '^保管庫が見つかりません$')"
+}
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+mv notes away
+start_client
+missing
+test ! -e Sanukite
+# Without an answer the vault in the home folder opens, and the next start looks for the other.
+xdotool key Escape
+wait_for test -d Sanukite
+wait_for xdotool search --onlyvisible --name '^無題 .*Sanukite$'
+sleep 1
+xdotool windowfocus --sync "$window"
+xdotool type --delay 50 meanwhile
+xdotool key ctrl+s
+wait_for grep -qr meanwhile Sanukite
+wait_for grep -Fq "\"last\":\"$work/notes\"" data/sanukite/desktop.json
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+start_client
+missing
+mv away notes
+wait_for xdotool search --onlyvisible --name 'target.md'
+rm -r Sanukite
 echo 'Reviewing the initial upload and approving it over TLS'
 approve_first_sync notes create 3 0
 grep -q '"path":"target.md"' queue.json
@@ -252,7 +282,7 @@ printf '{"op":"index","root":"%s/pages"}' "$work" | "$bin/sanukite" call | grep 
 start_client pages
 # Let the emulated GTK process finish its initial index refresh before paging.
 sleep 3
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 x
 sleep 2
 for page in 2 3 4 5; do
@@ -262,22 +292,26 @@ done
 xdotool key --delay 100 ctrl+g Return
 wait_for xdotool search --onlyvisible --name 'body-hit.md'
 sleep 2
-xdotool key ctrl+o ctrl+a
+xdotool key ctrl+shift+f ctrl+a
 xdotool type --delay 50 noresults
 xdotool key alt+Left
 wait_for xdotool search --onlyvisible --name '無題'
 sleep 2
 echo 'Returning to the last body match on page 5'
-xdotool key ctrl+o Return
+xdotool key ctrl+shift+f Return
 wait_for xdotool search --onlyvisible --name 'body-hit.md'
 sleep 2
 echo 'Moving to the preceding results, then resetting to a two-character query'
-xdotool key ctrl+o ctrl+Page_Up
+# An opened note empties the search; going back brings the results again.
+xdotool key alt+Left
+wait_for xdotool search --onlyvisible --name '無題'
+sleep 2
+xdotool key ctrl+shift+f ctrl+Page_Up
 sleep 2
 xdotool key Return
 wait_for xdotool search --onlyvisible --name 'xy1151.md'
 sleep 2
-xdotool key ctrl+o ctrl+a
+xdotool key ctrl+shift+f ctrl+a
 xdotool type --delay 50 xy
 sleep 2
 xdotool key ctrl+Page_Down
@@ -489,7 +523,7 @@ wait "$client" 2>/dev/null || :
 client=
 mkdir -p links "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/mime" "$XDG_CONFIG_HOME"
 printf '# Far heading\n' > links/destination.md
-printf 'See [[destination]]\n' > links/first.md
+printf 'See [[destination]]\n\n#harvest\n' > links/first.md
 printf 'Also [[destination]] here\n' > links/second.md
 cp notes/pixel.png links/pixel.png
 # The desktop of this test knows one type and one program for it. The program records the
@@ -525,6 +559,23 @@ sleep 2
 xdotool key Escape Tab
 xdotool type --delay 50 kept
 xdotool key Return
+echo 'Writing a list that goes on with Enter and ends with an empty item'
+xdotool key ctrl+shift+8
+xdotool type --delay 50 one
+xdotool key Return Tab
+xdotool type --delay 50 two
+# The empty item goes one level up first, then the list ends.
+xdotool key Return Return Return
+echo 'Completing a tag with Tab, and breaking the line with Enter after Escape'
+xdotool type --delay 50 '#harv'
+sleep 2
+xdotool key Tab Return
+xdotool type --delay 50 '#harv'
+sleep 2
+xdotool key Escape
+xdotool type --delay 50 e
+sleep 1
+xdotool key Return
 echo 'Opening an attachment with the program the desktop names for its type'
 xdotool type --delay 50 '![[pixel.png]]'
 xdotool key ctrl+s
@@ -533,19 +584,24 @@ sleep 1
 note=$(grep -Fl linknote links/*.md)
 grep -Fxq '[[destination]]' "$note"
 grep -Eq '^\[\[dest[[:space:]]+kept$' "$note"
+grep -Fxq -- '- one' "$note"
+grep -Fxq -- '    - two' "$note"
+grep -Fxq '#harvest' "$note"
+grep -Fxq '#harve' "$note"
+grep -Fxq '![[pixel.png]]' "$note"
 test ! -e opened
 xdotool key Left ctrl+Return
 await test -s opened
 test "$(cat opened)" = "$work/links/pixel.png"
 echo 'Renaming the linked note and approving the link updates of three notes together'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 destination
 sleep 2
 xdotool key Return
 await focused 'destination.md'
 sleep 1
 xdotool key F2
-await focused '^名前・場所を変更$'
+await focused '^名前を変更$'
 sleep 1
 # The keyboard is on the field, with the old name selected.
 xdotool type --delay 50 moved
@@ -572,7 +628,7 @@ pending() { printf '{"op":"proposals","root":"%s/links"}' "$work" | "$bin/sanuki
 none() { test "$(pending)" = '{"data":[],"ok":true}'; }
 await none
 xdotool key F2
-await focused '^名前・場所を変更$'
+await focused '^名前を変更$'
 sleep 1
 xdotool type --delay 50 again
 sleep 1
@@ -583,8 +639,8 @@ sleep 1
 if none; then echo 'The second rename proposed no link update'; exit 1; fi
 xdotool key space
 sleep 1
-# Backwards from the first choice: the group title, then Approve and Reject.
-for step in 1 2 3; do
+# Backwards from the first choice: Approve, then Reject. The words between are no stop.
+for step in 1 2; do
     xdotool key shift+Tab
     sleep 0.3
 done
@@ -600,7 +656,7 @@ xdotool key Escape
 echo 'Taking back the approved link updates from the list of approvals'
 sleep 1
 palette 承認
-await focused '^承認の取り消し$'
+await focused '^承認履歴$'
 sleep 1
 xdotool key space
 sleep 1
@@ -615,7 +671,7 @@ xdotool key Escape
 echo 'Loading what another program wrote to the open note'
 sleep 1
 await focused 'again.md'
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 50 again
 sleep 2
 xdotool key Return
@@ -643,12 +699,12 @@ sleep 2
 outside() { printf '# Far heading\n\nwritten outside again\n' | cmp -s - links/again.md; }
 outside
 printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fq 'typed during the other write'
-# With unsaved text, the command for drafts offers to keep the text at hand as another note.
+# The text at hand is the first of the drafts, and the button in the middle keeps it as another note.
 palette 下書き
-await focused '^未保存のノート$'
-sleep 1
+await focused '^下書きと履歴$'
+sleep 2
 eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
-xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+xdotool mousemove $((X + WIDTH - 190)) $((Y + HEIGHT - 21)) click 1
 # The new note has the text of the window: what the first write left and what was typed since.
 kept() {
     for file in links/*.md; do
@@ -665,6 +721,152 @@ outside
 without_drafts() { printf '{"op":"drafts","root":"%s/links"}' "$work" | "$bin/sanukite" call | grep -Fxq '{"data":[],"ok":true}'; }
 await without_drafts
 
+echo 'Joining what another program writes to other lines during typing'
+printf '# Joined\n\nfirst\n\n1. one\n2. two\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nlast' > links/joined.md
+sleep 3
+xdotool key ctrl+shift+f
+xdotool type --delay 50 joined
+sleep 2
+xdotool key Return
+await focused 'joined.md'
+sleep 1
+xdotool key ctrl+End
+xdotool type --delay 120 ' and typed meanwhile' &
+typing=$!
+sleep 1.2
+sed -i 's/^first$/first from outside/' links/joined.md
+wait "$typing"
+xdotool key ctrl+s
+await grep -Fxq 'last and typed meanwhile' links/joined.md
+grep -Fxq 'first from outside' links/joined.md
+sleep 1
+
+echo 'Moving a numbered line and adding a row to a table'
+xdotool key ctrl+Home Down Down Down Down alt+Down
+xdotool key ctrl+s
+await grep -Fxq '1. two' links/joined.md
+grep -Fxq '2. one' links/joined.md
+xdotool key ctrl+Home Down Down Down Down Down Down Down Down Down End Left Left
+palette 下に行を挿入
+sleep 1
+xdotool type --delay 60 row
+xdotool key ctrl+s
+await grep -Fxq '| row |  |' links/joined.md
+echo 'Following the open note to its new name, and leaving the next note alone once it is deleted'
+mv links/joined.md links/followed.md
+await focused 'followed.md'
+xdotool type --delay 60 more
+xdotool key ctrl+s
+await grep -Fxq '| rowmore |  |' links/followed.md
+test ! -e links/joined.md
+rm links/followed.md
+sleep 4
+if focused 'followed.md'; then exit 1; fi
+xdotool type --delay 60 nowhere
+sleep 2
+if grep -rq nowhere links/*.md; then exit 1; fi
+
+echo 'Following two open notes into the new name of their folder'
+mkdir links/trip
+for name in harbour market; do printf '# Visit %s\n' "$name" > "links/trip/$name.md"; done
+sleep 3
+for name in market harbour; do
+    xdotool key ctrl+o
+    sleep 1
+    xdotool type --delay 50 "$name"
+    sleep 1
+    xdotool key Return
+    await focused "$name.md"
+    sleep 1
+done
+xdotool key ctrl+End
+xdotool type --delay 60 boats
+await grep -Fxq boats links/trip/harbour.md
+mv links/trip links/journey
+sleep 6
+xdotool type --delay 60 more
+await grep -Fxq boatsmore links/journey/harbour.md
+xdotool key ctrl+shift+Tab
+await focused 'market.md'
+sleep 1
+xdotool key ctrl+End
+xdotool type --delay 60 fish
+await grep -Fxq fish links/journey/market.md
+test ! -e links/trip
+echo 'Saving by itself what was written while the folder of the vault was away'
+mv links drive
+xdotool type --delay 60 er
+sleep 2
+xdotool type --delay 60 man
+sleep 2
+mv drive links
+await grep -Fxq fisherman links/journey/market.md
+xdotool key ctrl+w
+sleep 1
+xdotool key ctrl+w
+sleep 1
+rm -r links/journey
+sleep 2
+
+echo 'Going past the tab of a note that cannot be read, and closing the one beside it'
+for name in reed moss fern; do
+    printf '# %s\n' "$name" > "links/$name.md"
+    sleep 2
+    xdotool key ctrl+o
+    sleep 1
+    xdotool type --delay 50 "$name"
+    sleep 1
+    xdotool key Return
+    await focused "$name.md"
+    sleep 1
+done
+printf '\202\240\n' > links/moss.md
+sleep 3
+xdotool key ctrl+shift+Tab
+await focused 'reed.md'
+sleep 1
+xdotool key ctrl+Tab
+await focused 'fern.md'
+sleep 1
+xdotool key ctrl+w
+await focused 'reed.md'
+sleep 1
+xdotool key ctrl+w
+sleep 2
+if focused 'reed.md'; then exit 1; fi
+rm links/reed.md links/moss.md links/fern.md
+sleep 3
+
+echo 'Following the tabs of notes that were only read, while a note of another folder is open'
+mkdir links/shelf
+for name in lamp vase; do printf '# Look at the %s\n' "$name" > "links/shelf/$name.md"; done
+printf '# Sit on the porch\n' > links/porch.md
+sleep 3
+for name in lamp vase porch; do
+    xdotool key ctrl+o
+    sleep 1
+    xdotool type --delay 50 "$name"
+    sleep 1
+    xdotool key Return
+    await focused "$name.md"
+    sleep 1
+done
+mv links/shelf links/cupboard
+sleep 7
+xdotool key ctrl+shift+Tab
+await focused 'vase.md'
+sleep 1
+xdotool key ctrl+End
+xdotool type --delay 60 blue
+await grep -Fxq blue links/cupboard/vase.md
+test ! -e links/shelf
+for name in vase lamp porch; do
+    xdotool key ctrl+w
+    sleep 1
+done
+rm -r links/cupboard links/porch.md
+sleep 2
+
 echo 'Listing notes that another program adds, one of them in a new folder'
 for name in early middle; do printf '# Record\n' > "links/$name.md"; done
 mkdir links/later
@@ -672,7 +874,7 @@ sleep 3
 printf '[jump](#Far%%20heading)\nFar heading\n# Far heading\n' > links/later/late.md
 sleep 3
 for name in early middle late; do
-    xdotool key ctrl+o
+    xdotool key ctrl+shift+f
     xdotool type --delay 50 "$name"
     sleep 2
     xdotool key Return
@@ -696,7 +898,7 @@ sleep 2
 xdotool key alt+Left
 await focused 'early.md'
 sleep 1
-xdotool key ctrl+o ctrl+a
+xdotool key ctrl+shift+f ctrl+a
 xdotool type --delay 50 late
 sleep 2
 xdotool key Return
@@ -759,7 +961,7 @@ await test -d editor/books
 await focused '^first\.md .*Sanukite'
 sleep 1
 xdotool key F2
-await focused '^Rename or move$'
+await focused '^Rename$'
 sleep 1
 xdotool key ctrl+a
 xdotool type --delay 60 books/first
@@ -775,6 +977,12 @@ await focused '^second\.md .*Sanukite'
 await grep -Fxq second editor/*.md
 xdotool key ctrl+Tab
 await focused '^books/first\.md .*Sanukite'
+echo 'Undoing in a tab that was renamed and left for another one'
+sleep 1
+xdotool key ctrl+z
+await grep -Fxq 'fox red fox' editor/books/first.md
+xdotool key ctrl+shift+z
+await grep -Fxq 'sky red fox' editor/books/first.md
 xdotool key ctrl+w
 await focused '^second\.md .*Sanukite'
 echo 'Reopening a tab and returning by history'
@@ -786,21 +994,119 @@ xdotool key alt+Right
 await focused '^books/first\.md .*Sanukite'
 xdotool key ctrl+w
 await focused '^second\.md .*Sanukite'
-echo 'Filtering settings and opening graph view'
-xdotool key ctrl+comma
-await focused '^Settings$'
-sleep 1
-xdotool type --delay 70 'attachment'
+echo 'Filtering settings, changing one and taking it back, and opening graph view'
+# Finds a setting, and presses these keys in its control.
+setting() {
+    xdotool key ctrl+comma
+    await focused '^Settings$'
+    sleep 1
+    xdotool type --delay 70 "$1"
+    sleep 1
+    shift
+    xdotool key --delay 200 Tab Tab "$@"
+    sleep 1
+    xdotool key Escape
+    await focused 'Sanukite$'
+}
+kept() { grep -Fq "$1" data/sanukite/desktop.json; }
+setting 'character count' space
+await kept '"show_count":false'
+# The arrow that takes a changed setting back stands before its control.
+setting 'character count' space
+await kept '"show_count":true'
+echo 'Changing the keys of a command, being told of a clash, and taking them back'
+# The first Escape gives up the keys.
+setting 'suggested changes' space ctrl+b Escape
+if kept '"changes":'; then echo 'Two commands got the same keys'; exit 1; fi
+# After a clash the button waits for other keys.
+setting 'suggested changes' space ctrl+b ctrl+shift+5
+await kept '"changes":"<Ctrl><Shift>5"'
+xdotool key ctrl+shift+5
+await focused '^Suggested changes$'
 sleep 1
 xdotool key Escape
-await focused '^second\.md .*Sanukite'
+await focused 'Sanukite$'
+setting 'suggested changes' space
+await kept '"keys":{}'
+setting 'auto-save' space Down Down Return
+await kept '"save_delay":1000'
+setting 'auto-save' space
+await kept '"save_delay":300'
+setting 'new note location' space Down Return
+await kept '"new_note_in_folder":true'
+setting 'new note location' Tab space Up Return
+await kept '"new_note_in_folder":false'
 palette graph Commands
-await focused '^Graph view$'
+await focused '^Graph$'
 sleep 2
 xdotool type --delay 70 first
 sleep 1
 xdotool key Escape
 await focused '^second\.md .*Sanukite'
+echo 'Going on in the text after a window closes, and in the list after an entry is renamed'
+xdotool key ctrl+comma
+await focused '^Settings$'
+sleep 1
+xdotool key Escape
+await focused '^second\.md .*Sanukite'
+xdotool key ctrl+End
+xdotool type --delay 80 ' back'
+await grep -Fxq 'second back' editor/*.md
+xdotool key ctrl+a
+xdotool type --delay 80 second
+await grep -Fxq second editor/*.md
+# The search field, two buttons, and the list, where the folder comes first.
+xdotool key --delay 200 ctrl+shift+f Tab Tab Tab Home F2
+await focused '^Rename$'
+sleep 1
+xdotool key ctrl+a
+xdotool type --delay 80 shelf
+xdotool key Return
+await test -d editor/shelf
+await focused '^second\.md .*Sanukite'
+sleep 2
+xdotool key F2
+await focused '^Rename$'
+sleep 1
+xdotool key ctrl+a
+xdotool type --delay 80 books
+xdotool key Return
+await test -d editor/books
+await focused '^second\.md .*Sanukite'
+xdotool key --delay 200 ctrl+shift+f Escape
+echo 'Opening a note by its name, and making the one that nobody has written yet'
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+xdotool type --delay 70 FIR
+sleep 1
+xdotool key Return
+await focused '^books/first\.md .*Sanukite'
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+# With nothing typed, the note before this one comes first.
+xdotool key Return
+await focused '^second\.md .*Sanukite'
+xdotool key ctrl+o
+await focused '^Open note$'
+sleep 1
+xdotool type --delay 70 books/third
+sleep 1
+xdotool key Return
+await focused '^books/third\.md .*Sanukite'
+await test -f editor/books/third.md
+# Three tabs are open. Each press of a quick row counts, so four of them lead to the next one.
+xdotool key --delay 20 ctrl+Tab ctrl+Tab ctrl+Tab ctrl+Tab
+sleep 2
+xdotool key ctrl+shift+Tab
+await focused '^books/third\.md .*Sanukite'
+xdotool key ctrl+w
+await focused 'Sanukite$'
+sleep 1
+xdotool key ctrl+w
+await focused '^second\.md .*Sanukite'
+rm editor/books/third.md
 echo 'Editing note properties and undoing the change'
 doc=$(grep -Flx 'second' editor/*.md)
 cp "$doc" before-property.md
@@ -831,7 +1137,7 @@ xdotool key Return
 await focused '^tagged\.md .*Sanukite'
 xdotool key alt+Left
 await focused '^second\.md .*Sanukite'
-xdotool key --delay 100 ctrl+o Escape
+xdotool key --delay 100 ctrl+shift+f Escape
 sleep 1
 echo 'Following an unresolved internal link only creates a file after confirmation'
 xdotool key --delay 100 ctrl+End Return
@@ -877,17 +1183,18 @@ printf '\n- **one**\n  1. two\n- [ ] three\n\n| name | note |\n|:--|--:|\n| a | 
 cp editor/view.md before-view.md
 xdotool key F5
 sleep 2
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 60 'file:minutes.md'
 xdotool key Return
 await focused '^minutes\.md .*Sanukite'
 palette 'unlinked' Commands
 sleep 1
-xdotool key --delay 120 Tab Return
+# The name of the note comes first, then the sentence that selects its words.
+xdotool key --delay 120 Tab Tab Return
 await focused '^context\.md .*Sanukite'
 xdotool type --delay 60 meeting
 await grep -Fxq 'Start meeting end' editor/context.md
-xdotool key ctrl+o
+xdotool key ctrl+shift+f
 xdotool type --delay 60 'file:view.md'
 xdotool key Return
 await focused '^view\.md .*Sanukite'
@@ -906,6 +1213,54 @@ await grep -aq '^%%EOF' view.pdf
 test "$(head -c 5 view.pdf)" = '%PDF-'
 await focused '^view\.md .*Sanukite'
 cmp -s before-view.md editor/view.md
+echo 'Deleting a note and bringing it back'
+accept() {
+    sleep 1
+    eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+    xdotool mousemove $((X + WIDTH - 44)) $((Y + HEIGHT - 17)) click 1
+}
+palette delete Commands
+await focused '^Delete note?$'
+accept
+await test ! -e editor/view.md
+await focused 'Sanukite$'
+sleep 1
+# News lies over the lower edge of the page, in the middle between the list and the right edge.
+eval "$(xdotool getwindowgeometry --shell "$(xdotool getwindowfocus)")"
+xdotool mousemove $((X + (WIDTH + 246) / 2 + 45)) $((Y + HEIGHT - 71)) click 1
+await cmp -s before-view.md editor/view.md
+await focused '^view\.md .*Sanukite'
+echo 'Closing with text that cannot be saved keeps it as a draft'
+sleep 1
+# Every line is another one, so that the change is no other line's.
+sed -i 's/$/ outside/' editor/view.md
+cp editor/view.md outside-view.md
+xdotool type --delay 60 mine
+sleep 1
+xdotool key ctrl+q
+await focused '^The note could not be saved$'
+accept
+wait "$client"
+cmp -s outside-view.md editor/view.md
+printf '{"op":"drafts","root":"%s/editor"}' "$work" | "$bin/sanukite" call | grep -q mine
+SANUKITE_LANGUAGE=en "$desktop/sanukite-desktop" "$work/editor" >> editor.log 2>&1 &
+client=$!
+await focused '^view\.md .*Sanukite'
+sleep 1
+echo 'Making a vault, and opening an earlier one from the list'
+palette newvault Commands
+await focused '^New vault$'
+sleep 1
+xdotool type --delay 80 shelf
+sleep 1
+xdotool key Return
+await test -d shelf
+await focused '^Untitled .*Sanukite'
+sleep 1
+xdotool key ctrl+shift+o
+sleep 1
+xdotool key Return
+await focused '\.md .*Sanukite'
 kill "$client"
 wait "$client" 2>/dev/null || :
 client=
@@ -1189,7 +1544,7 @@ last_button() {
 client=$!
 await focused 'Sanukite'
 sleep 2
-palette 同期と競合
+palette 同期と
 await focused '^同期先$'
 xdotool type --delay 50 Server
 sleep 1
@@ -1242,7 +1597,7 @@ await cmp -s replica/later.md paired/later.md
 echo 'Holding a file that another program removed, then deleting it once the person confirms'
 rm paired/later.md
 sync_status() {
-    palette 同期と競合
+    palette 同期と
     await focused '^同期の状態$'
     sleep 1
 }
@@ -1379,7 +1734,7 @@ if [ -n "${SANUKITE_CAMERA:-}" ]; then
     client=$!
     await focused 'Sanukite'
     sleep 2
-    palette 同期と競合
+    palette 同期と
     await focused '^同期先$'
     xdotool type --delay 50 Server
     sleep 1

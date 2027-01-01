@@ -424,11 +424,7 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                 // the opening hash in prose, then read the whole tag from the source.
                 for (offset, _) in raw.match_indices('#') {
                     let at = start + offset;
-                    if text[..at]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| !c.is_whitespace() && !"(（「『【、，>*~".contains(c))
-                    {
+                    if !begins_tag(&text[..at]) {
                         continue;
                     }
                     let Some(tag) = tag_prefix(&text[at + 1..]) else {
@@ -493,6 +489,14 @@ fn property_links(raw: &str, start: usize, doc: &mut Document) {
             wiki: true,
         });
     }
+}
+
+/// Whether a hash behind this text can begin a tag.
+pub(crate) fn begins_tag(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || "(（「『【、，>*~".contains(c))
 }
 
 fn picture_size(text: &str) -> bool {

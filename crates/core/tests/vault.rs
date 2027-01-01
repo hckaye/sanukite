@@ -1339,3 +1339,38 @@ fn an_attachment_gets_a_name_that_a_link_can_hold() {
         assert_eq!(saved.unwrap()["path"], kept);
     }
 }
+
+#[test]
+fn a_tag_that_is_typed_offers_those_that_it_can_become() {
+    let d = Device::new();
+    fs::write(
+        d.root.join("家.md"),
+        "#home/garden #home/kitchen #homework #買い物",
+    )
+    .unwrap();
+    fs::write(d.root.join("庭.md"), "#home/garden #work #home").unwrap();
+    fs::write(d.root.join("今.md"), "買う #ho と #買").unwrap();
+    d.call(json!({"op":"index"}));
+    let ask = |line: &str| {
+        let found = d.call(json!({"op":"tagCandidates","line":line,"path":"今.md"}));
+        let tags = found["tags"].as_array().unwrap().iter();
+        let tags: Vec<_> = tags
+            .map(|tag| tag["tag"].as_str().unwrap().to_owned())
+            .collect();
+        (found["typed"].as_str().unwrap().to_owned(), tags.join(" "))
+    };
+    let found = |typed: &str, tags: &str| (typed.to_owned(), tags.to_owned());
+    assert_eq!(
+        ask("買う #ho"),
+        found("ho", "home home/garden homework home/kitchen")
+    );
+    assert_eq!(ask("- #HOMEW"), found("HOMEW", "homework"));
+    assert_eq!(ask("（#買"), found("買", "買い物"));
+    assert_eq!(ask("#home/"), found("home/", "home/garden home/kitchen"));
+    assert_eq!(ask("#gar"), found("gar", "home/garden"));
+    for line in [
+        "#home", "#", "## ho", "x#ho", "[a](#ho", "a #ho ", "#1", "ho",
+    ] {
+        assert_eq!(ask(line), found("", ""), "{line}");
+    }
+}

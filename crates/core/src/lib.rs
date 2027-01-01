@@ -151,7 +151,9 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialHistoryCleanup" => v.sync_ops(op, r),
         "index" | "backlinks" | "linkedMentions" | "mentions" | "noteEmbeds" | "resolve"
         | "newLinkPath" | "missingLinks" | "search" | "searchPage" | "aliases"
-        | "renamePreview" | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
+        | "renamePreview" | "linkCandidates" | "tagCandidates" | "tags" | "graph" => {
+            v.index_ops(op, r)
+        }
         "exportPdf" => v.export_pdf(r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),

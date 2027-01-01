@@ -339,6 +339,7 @@ impl Ui {
         self.previous.borrow_mut().clear();
         self.forward.borrow_mut().clear();
         self.closed.borrow_mut().clear();
+        self.unread.borrow_mut().clear();
         // The note on the screen is one of the other vault.
         self.pasts.borrow_mut().clear();
         self.page.take();
@@ -370,8 +371,8 @@ impl Ui {
                     path = page.path.clone();
                     page
                 }
-                Err(e) => {
-                    self.report(&e.to_string());
+                Err(error) => {
+                    self.report(&self.unread(&path, error).await);
                     self.blank()
                 }
             }
@@ -541,7 +542,8 @@ impl Ui {
                 self.follow_neighbours(path, &now).await;
                 self.read(&now).await?
             }
-            page => page?,
+            Err(error) => bail!(self.unread(path, error).await),
+            Ok(page) => page,
         };
         let matched = self.search_match(query, &page);
         self.navigate_to(page, query, heading, matched).await
@@ -620,25 +622,53 @@ impl Ui {
         self.restore_scroll(pos.place, pos.offset);
     }
     pub async fn switch_tab(&self, next: bool) -> Result<()> {
-        let path = {
+        let others: Vec<_> = {
             let cfg = self.config.borrow();
-            let n = cfg.tabs.len();
-            if n == 0 {
-                return Ok(());
+            let here = (cfg.tabs.iter()).position(|path| *path == self.page.borrow().path);
+            let (before, after) = cfg.tabs.split_at(here.unwrap_or(0));
+            let after = after.iter().skip(usize::from(here.is_some()));
+            let others = after.chain(before).cloned();
+            if next {
+                others.collect()
+            } else {
+                others.rev().collect()
             }
-            let current = cfg
-                .tabs
-                .iter()
-                .position(|path| *path == self.page.borrow().path);
-            let index = match (current, next) {
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-                (None, true) => 0,
-                (None, false) => n - 1,
-            };
-            cfg.tabs[index].clone()
         };
-        self.navigate(&path, "", None).await
+        let mut trouble = None;
+        for path in others {
+            // A tab whose note is gone is closed on the way there, with a word.
+            if let Err(error) = self.read(&path).await
+                && !self.lacks(&path).await
+            {
+                let words = self.unread(&path, error).await;
+                trouble.get_or_insert((path, words));
+                continue;
+            }
+            self.navigate(&path, "", None).await?;
+            self.tell_passed(trouble);
+            return Ok(());
+        }
+        trouble.map_or(Ok(()), |(_, words)| Err(anyhow::anyhow!(words)))
+    }
+    /// Names a note that cannot be read. When the whole vault is away, that is what matters.
+    async fn unread(&self, path: &str, error: anyhow::Error) -> String {
+        let reason = error.to_string();
+        if reason == t(notice::LOST) || self.lacks(path).await {
+            return reason;
+        }
+        tr!(
+            "“{0}” couldn’t be opened. {1}",
+            explorer::note_title(path),
+            reason
+        )
+    }
+    /// A note that was passed is told once. Whoever wants to know more chooses it.
+    fn tell_passed(&self, trouble: Option<(String, String)>) {
+        if let Some((path, words)) = trouble
+            && self.unread.borrow_mut().insert(path)
+        {
+            self.inform(&words);
+        }
     }
     pub async fn close_tab(&self, path: &str, remember: bool) -> Result<()> {
         if self.page.borrow().path != path {
@@ -654,10 +684,10 @@ impl Ui {
             after.chain(before.iter().rev()).cloned().collect()
         };
         // The tab goes together with its page. A page without a tab would get a new one from
-        // whatever draws the tabs until the next note is read.
+        // whatever draws the tabs until the next note is read. One that cannot be read keeps its
+        // tab, and says why when somebody chooses it.
         for next in candidates {
-            if !self.lacks(&next).await {
-                let page = self.read(&next).await?;
+            if let Ok(page) = self.read(&next).await {
                 self.drop_tab(path, remember);
                 self.restore_tab(page);
                 return Ok(());
@@ -718,8 +748,11 @@ impl Ui {
             if opened || self.lacks(&tab.path).await {
                 continue;
             }
-            let page = self.read(&tab.path).await?;
             self.closed.borrow_mut().retain(|t| t.path != tab.path);
+            let page = match self.read(&tab.path).await {
+                Ok(page) => page,
+                Err(error) => bail!(self.unread(&tab.path, error).await),
+            };
             if !self.page.borrow().version.is_empty() {
                 self.remember_location(None);
             }
@@ -769,25 +802,41 @@ impl Ui {
         if from.borrow().is_empty() {
             return Ok(());
         }
-        let point = loop {
+        let (mut unread, mut trouble) = (vec![], None::<(String, String)>);
+        let (point, page) = loop {
             let last = from.borrow().last().cloned();
             let Some(point) = last else {
-                self.inform(t("Note deleted."));
-                return Ok(());
+                // With none that can be read, the whole folder may be away for a while.
+                unread.reverse();
+                from.replace(unread);
+                let Some((_, words)) = trouble else {
+                    self.inform(t("Note deleted."));
+                    return Ok(());
+                };
+                bail!(words)
             };
-            // Another program or device may have deleted a note since.
-            if point.blank || !self.lacks(&point.path).await {
-                break point;
+            if point.blank {
+                let path = point.path.clone();
+                let page = Page {
+                    path,
+                    ..Default::default()
+                };
+                break (point, page);
+            }
+            match self.read(&point.path).await {
+                Ok(page) => break (point, page),
+                // Another program or device may have deleted a note since.
+                Err(_) if self.lacks(&point.path).await => (),
+                // One note that cannot be read does not end the way to the others.
+                Err(error) => {
+                    if trouble.is_none() {
+                        let words = self.unread(&point.path, error).await;
+                        trouble = Some((point.path.clone(), words));
+                    }
+                    unread.push(point);
+                }
             }
             from.borrow_mut().pop();
-        };
-        let page = if point.blank {
-            Page {
-                path: point.path.clone(),
-                ..Default::default()
-            }
-        } else {
-            self.read(&point.path).await?
         };
         from.borrow_mut().pop();
         to.borrow_mut().push(self.location(None));
@@ -799,6 +848,7 @@ impl Ui {
         } else {
             self.load(page, point.caret);
         }
+        self.tell_passed(trouble);
         self.restore_scroll(point.place, point.scroll);
         if !point.query.is_empty() {
             self.rail.set_visible(true);

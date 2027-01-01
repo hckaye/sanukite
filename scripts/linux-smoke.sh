@@ -808,6 +808,35 @@ sleep 1
 rm -r links/journey
 sleep 2
 
+echo 'Going past the tab of a note that cannot be read, and closing the one beside it'
+for name in reed moss fern; do
+    printf '# %s\n' "$name" > "links/$name.md"
+    sleep 2
+    xdotool key ctrl+o
+    sleep 1
+    xdotool type --delay 50 "$name"
+    sleep 1
+    xdotool key Return
+    await focused "$name.md"
+    sleep 1
+done
+printf '\202\240\n' > links/moss.md
+sleep 3
+xdotool key ctrl+shift+Tab
+await focused 'reed.md'
+sleep 1
+xdotool key ctrl+Tab
+await focused 'fern.md'
+sleep 1
+xdotool key ctrl+w
+await focused 'reed.md'
+sleep 1
+xdotool key ctrl+w
+sleep 2
+if focused 'reed.md'; then exit 1; fi
+rm links/reed.md links/moss.md links/fern.md
+sleep 3
+
 echo 'Following the tabs of notes that were only read, while a note of another folder is open'
 mkdir links/shelf
 for name in lamp vase; do printf '# Look at the %s\n' "$name" > "links/shelf/$name.md"; done

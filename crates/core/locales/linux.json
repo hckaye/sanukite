@@ -713,6 +713,7 @@
   "{1}\nConnect to {0} to review the initial sync. Do not connect a folder already synced by the operating system.": "{1}\n{0} に接続して同期内容を確認します。OS が同期中のフォルダーは選択しないでください。",
   "{1}\n{0} may send your message and notes it reads to the AI provider. Direct file edits bypass MCP approval.": "{1}\n{0} がメッセージや参照したノートを AI 提供元に送る場合があります。CLI が直接編集したファイルは MCP の承認対象外です。",
   "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
+  "“{0}” couldn’t be opened. {1}": "「{0}」を開けませんでした。{1}",
   "“{0}” is now “{1}”.": "「{0}」は「{1}」になりました。",
   "“{0}” was deleted.": "「{0}」は削除されました。"
 }

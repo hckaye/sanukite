@@ -93,6 +93,8 @@ pub(crate) struct Desktop {
     pub previous: RefCell<Vec<ReturnPoint>>,
     pub forward: RefCell<Vec<ReturnPoint>>,
     pub closed: RefCell<Vec<ClosedTab>>,
+    /// Notes that cannot be read and were named on the way past them.
+    pub unread: RefCell<std::collections::BTreeSet<String>>,
     pub return_result: RefCell<Option<String>>,
     pub activate_query: Cell<bool>,
     pub filenames: RefCell<Vec<String>>,
@@ -845,6 +847,7 @@ pub(crate) fn start(app: &gtk::Application) {
         previous: Default::default(),
         forward: Default::default(),
         closed: Default::default(),
+        unread: Default::default(),
         return_result: Default::default(),
         activate_query: Default::default(),
         filenames: Default::default(),

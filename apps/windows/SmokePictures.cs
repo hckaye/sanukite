@@ -38,8 +38,8 @@ public sealed partial class Workspace
         await UntilRead("Reading view of many pictures");
         string Seen(PictureSlot slot) => $"{slot.Item.Child?.GetType().Name} {(slot.Item.Child as Microsoft.UI.Xaml.FrameworkElement)?.Width}x{(slot.Item.Child as Microsoft.UI.Xaml.FrameworkElement)?.Height}" +
             $"{(slot.Waits ? ", waits" : "")}{(slot.Shows is { Stamp: null } ? ", lost" : "")}";
-        check(previewPictures.Count == 60 && previewPictures[0].Item.Child is Image { Width: 20, Height: 30 } && previewPictures[1].Item.Child is Image { Width: > 100 },
-            $"A page shows sixty pictures, in the width that the note asks for ({previewPictures.Count}; {string.Join("; ", previewPictures.Take(2).Select(Seen))}; room {PreviewWidth:F0}, screen {PageView(true)?.ViewportHeight:F0}, first {Away(previewPictures[0].Item, PageView(true)):F0})");
+        check(previewPictures.Count == 60 && previewPictures[0].Item.Child is Image { Width: 20, Height: 30 } && previewPictures[1].Item.Child is Image wide && wide.Width >= Math.Min(150, PreviewWidth),
+            $"A page shows sixty pictures, in the width that the note asks for ({previewPictures.Count}; {string.Join("; ", previewPictures.Take(2).Select(Seen))}; room {PreviewWidth:F0}, page {Preview.ActualWidth:F0}, window {AppWindow.Size.Width}, screen {PageView(true)?.ViewportHeight:F0}, first {Away(previewPictures[0].Item, PageView(true)):F0})");
         var last = previewPictures[59];
         check(last.Waits && last.Item.Child is TextBlock, "A picture far below the screen is not read yet");
         async Task Scroll(bool end, Func<bool> done, string what) => await Until(async () =>

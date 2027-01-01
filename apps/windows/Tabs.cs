@@ -146,16 +146,19 @@ public sealed partial class Workspace
         }
     }
     // What opens in the place of a tab that goes: the one after it, or else the nearest before it,
-    // whose note is still there. Without any it is a new note.
-    private async Task<Note> Neighbour(string path)
+    // whose file is still there.
+    private async Task<string?> Beside(string path, bool notes = false)
     {
         var tabs = session.Tabs.ToArray();
         int index = Array.IndexOf(tabs, path);
         if (index < 0) index = tabs.Length;
         foreach (string tab in tabs.Skip(index + 1).Concat(tabs.Take(index).Reverse()))
-            if (!IsSource(tab) && !(current is { Version.Length: 0 } && current.Path == tab) && !await vault.Lacks(tab)) return await vault.Read(tab);
-        return Blank();
+            if (!(notes && IsSource(tab)) && !(current is { Version.Length: 0 } && current.Path == tab) && !await vault.Lacks(tab)) return tab;
+        return null;
     }
+    // The same for the note, which stands behind an HTML page too. Without any it is a new one.
+    private async Task<Note> Neighbour(string path) =>
+        await Beside(path, notes: true) is { } tab ? await vault.Read(tab) : Blank();
     private void RemoveTab(string path)
     {
         int index = session.Tabs.IndexOf(path);
@@ -193,9 +196,10 @@ public sealed partial class Workspace
         await Navigate(async () =>
         {
             if (sheet != null && sheet.Path != path && !session.Pinned.Contains(sheet.Path) && !await LeaveSheet()) return;
+            // Behind a page that stays alone waits a new note, which has no tab until it is shown.
+            if (IsSource(path) && current is { Version.Length: > 0 } note && !session.Pinned.Contains(note.Path)) LoadNote(Blank(), reveal: false);
             foreach (var other in session.Tabs.ToArray())
-                if (other != path && !session.Pinned.Contains(other) && (!IsSource(path) || current?.Path != other))
-                    RemoveTab(other);
+                if (other != path && !session.Pinned.Contains(other)) RemoveTab(other);
             UpdateTitle();
         });
     }

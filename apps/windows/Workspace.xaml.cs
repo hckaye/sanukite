@@ -706,7 +706,7 @@ public sealed partial class Workspace : UserControl
         }
         finally { Editor.IsReadOnly = locked; injecting = false; }
         session.Active = note.Version == "" ? null : note.Path;
-        if (!session.Tabs.Contains(note.Path)) session.Tabs.Add(note.Path);
+        if (!session.Tabs.Contains(note.Path) && !(sheetVisible && !reveal && Unwritten)) session.Tabs.Add(note.Path);
         // The note that was chosen in a panel over the text can be seen.
         if (reveal)
         {
@@ -935,9 +935,9 @@ public sealed partial class Workspace : UserControl
         listed = true;
         if (current is { Version.Length: 0 } && !dirty && files.Contains(current.Path, StringComparer.OrdinalIgnoreCase))
         {
-            session.Tabs.Remove(current.Path);
+            bool shown = session.Tabs.Remove(current.Path);
             current = Blank(ParentPath(current.Path));
-            session.Tabs.Add(current.Path);
+            if (shown) session.Tabs.Add(current.Path);
             UpdateTitle();
         }
         if (Query.Text.Trim().Length == 0) RefreshTree();

@@ -586,23 +586,30 @@ public sealed partial class Workspace
     private Task CloseTab(string path) => Navigate(async () =>
     {
         path = Settled(path);
+        // Only the tab in front gives its place to another one. A page gives it to the note behind it.
+        bool front = path == ActiveTab && (!IsSource(path) || Unwritten);
+        string? next = front ? await Beside(path) : null;
+        bool page = next != null && IsSource(next);
         if (IsSource(path))
         {
+            var note = next != null && !page && next != current?.Path ? await vault.Read(next) : null;
             if (sheet?.Path == path && !await LeaveSheet()) return;
             RemoveTab(path);
-            UpdateTitle();
+            if (note != null) LoadNote(note);
+            else UpdateTitle();
         }
         else if (current?.Path == path)
         {
             var note = await Neighbour(path);
             RemoveTab(path);
-            LoadNote(note);
+            LoadNote(note, reveal: front && !page);
         }
         else
         {
             RemoveTab(path);
             UpdateTitle();
         }
+        if (page) await OpenPage(next!);
     });
 
     private static void Item(MenuFlyout menu, string title, Action action)

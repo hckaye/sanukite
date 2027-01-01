@@ -784,7 +784,7 @@ public sealed partial class Workspace
         }
         // The marks of a quote and the fences of code are hidden also where nothing else stands.
         if (pieces.Count == 0 && (quote || block || properties)) pieces.Add(new(start, "", default, false, false));
-        return properties && hidden.Length == 0 && pieces.All(p => p.Look == default) ? [] : pieces;
+        return properties && hidden.Length == 0 && pieces.All(p => p.Look == default && p.Text != "•") ? [] : pieces;
     }
 
     private Run LiveRun(Piece piece, Link[] links)

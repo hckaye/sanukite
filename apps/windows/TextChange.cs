@@ -85,13 +85,14 @@ internal static class TextChange
         return lines;
     }
 
-    // Where a character went that stood here. What is written in front of it moves it on.
-    internal static int Moved(List<Part> parts, int at)
+    // Where a character went that stood here. What is written in front of it moves it on, or with
+    // `first` it stays in front of what is written right there.
+    internal static int Moved(List<Part> parts, int at, bool first = false)
     {
         int shift = 0;
         foreach (var part in parts)
         {
-            if (at < part.Start) break;
+            if (first ? at <= part.Start : at < part.Start) break;
             if (at < part.End) return Math.Min(part.From + at - part.Start, part.To);
             shift = part.To - part.End;
         }

@@ -435,6 +435,7 @@ public sealed partial class Workspace : UserControl
         session = prefs.Select(vault.Root);
         if (osFolder) session.OsFolder = true;
         approvals.Clear();
+        landings.Clear();
         if (Notice != null) Notice.IsOpen = false;
         back.Clear();
         forward.Clear();
@@ -718,6 +719,7 @@ public sealed partial class Workspace : UserControl
         // A note that changes behind someone does not take the keyboard from where they are.
         if (reveal) FocusEditor();
         if (!panelsReady) return;
+        if (landings.Count > 0) Guard(LandLinks);
         UpdateTitle();
         Schedule(syntax, 5);
         Guard(UpdateBacklinks);
@@ -771,6 +773,7 @@ public sealed partial class Workspace : UserControl
         editSnapshot = null;
         ++serial;
         suggests = !undoing;
+        if (landings.Count > 0) FollowLandings();
         if (!composing) AfterEditing();
     }
     private void AfterEditing()

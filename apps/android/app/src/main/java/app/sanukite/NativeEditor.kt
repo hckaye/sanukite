@@ -1602,11 +1602,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         setSelection(getOffsetForPosition(x, y).coerceIn(0, length()))
         replace(link)
     }
-    private fun tableAt(at: Int) = if (desk.annotationsReady) desk.structure.inTable(at) else inTable(text, at)
+    private fun tableAt(at: Int): Boolean = if (desk.annotationsReady) desk.structure.inTable(at) else inTable(text, at)
     /** Whether a place is in a row, also in one without a bar at its start. */
     private fun rowAt(at: Int) = inRow(text, at) || tableAt(at)
     /** Whether the rows and the columns around the caret can be changed. */
-    val inTable get() = showing != Mode.READ && selectionEnd >= 0 && tableAt(selectionEnd)
+    val inTable: Boolean get() = showing != Mode.READ && selectionEnd >= 0 && tableAt(selectionEnd)
     private fun addTableCommands(menu: Menu) {
         for (edit in TableEdit.entries) menu.add(R.id.table_commands, edit.ordinal + 1, 50 + edit.ordinal, tr(edit.label))
     }

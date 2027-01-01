@@ -163,6 +163,9 @@ class LibraryTest {
         assertEquals("What a table needs comes last", listOf("Undelete", "Delete…", "Delete row", "Delete column"),
             deletes.namedLike("delete", last = { it == "Delete row" || it == "Delete column" }) { it })
         assertEquals(deletes, deletes.namedLike("", last = { it == "Delete row" }) { it })
+        val words = listOf("Insert link", "Quote\nInsert quote", "Table\nInsert table", "Bold\n")
+        assertEquals("Other words for a command", words.take(3), words.namedLike("insert") { it })
+        assertEquals(listOf(words[2]), words.namedLike("insert table") { it })
         assertEquals(listOf("仕事/会議/2026"), listOf("仕事", "仕事/会議/2026", "旅/2026").namedLike("2026　仕事") { it })
     }
 

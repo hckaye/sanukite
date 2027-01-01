@@ -3053,7 +3053,16 @@ extension EditorLink {
     func settle(_ id: String, choice: String, merged: String) {
         transition {
             let record = self.records.first { $0.id == id }, path = record?.path
-            try await self.core.run("resolveConflict", ["id": id, "choice": choice, "text": merged])
+            do { try await self.core.run("resolveConflict", ["id": id, "choice": choice, "text": merged]) }
+            catch {
+                // Another version can have taken its place. What was merged by hand comes back with that one.
+                let now = try? await self.core.get([Version].self, "conflicts")
+                if let now, self.panel == .conflicts {
+                    self.records = now
+                    if now.isEmpty { self.panel = nil }
+                }
+                throw error
+            }
             if let record { self.merges[self.mergeKey(record)] = nil }
             self.panel = nil
             if path == self.note.path { try await self.reloadCurrent(resolving: true) }

@@ -43,7 +43,8 @@ extension Array {
 
 extension Markdown {
     static let largestTable = 3000
-    private static let mostPictures = 60
+    /// The most pictures of one page, and the most notes in it.
+    static let mostPictures = 60
 
     /// Finds what live preview draws, once for each reading of the note. A page then looks up its own part.
     mutating func findBlocks(in text: NSString) {

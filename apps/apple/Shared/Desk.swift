@@ -182,8 +182,9 @@ extension EditorLink {
     @Published private(set) var syncFailure: String?
     @Published var problem = "" {
         didSet {
-            // A notice that leads to the drafts tells of all of them.
-            if draftsWait { draftsHeld = false }
+            // A notice that leads to the drafts tells of all of them. Another problem that takes its place only
+            // stands before it.
+            if draftsWait { draftsHeld = !problem.isEmpty }
             draftsWait = false
             folderWaits = false
             if !problem.isEmpty && problem != oldValue { announce(problem) }
@@ -194,6 +195,8 @@ extension EditorLink {
     @Published var draftsWait = false
     /// The problem is about the folder that did not open, so its line offers to try again.
     @Published private(set) var folderWaits = false
+    /// What was said about syncs that did not work.
+    private(set) var syncTrouble = SyncTrouble()
     /// How the problem was put that is over once the note is saved.
     private var saveTroubles: [String] = []
     /// The last save of the open note did not work, and its text is still only here.
@@ -343,6 +346,8 @@ extension EditorLink {
     /// Other tabs whose files are gone, until it is known what became of them.
     var lostTabs: Set<String> = []
     var seeksTabs = false
+    /// The notes that cannot be read and were named when something went past them.
+    var toldUnread: Set<String> = []
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
     /// Where the brackets or the "#" of the typed name stand.
@@ -454,6 +459,10 @@ extension EditorLink {
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
     private var syncAgain = false
+    /// When the last sync ended, whether it worked or not.
+    private var syncedAt = ContinuousClock.now
+    /// Somebody asked for the next sync and waits for an answer.
+    private var syncAsked = false
     let defaults: UserDefaults
     private let restore: @Sendable (Data, Bool) throws -> Core
     init(defaults: UserDefaults = .standard,
@@ -626,7 +635,7 @@ extension EditorLink {
         panel = .library
     }
     func syncNow() {
-        if syncPhase == .active { sync() }
+        if syncPhase == .active { sync(asked: true) }
         else if core.selectedFolder && syncPhase == .unlinked { sync(); refreshLibrary() }
         else if !busy { present(.sync) }
     }
@@ -737,6 +746,7 @@ extension EditorLink {
         journal = TextJournal("")
         named = ("", "")
         lostTabs = []
+        toldUnread = []
         query = ""
         hits = []
         syncID = UUID()
@@ -750,6 +760,8 @@ extension EditorLink {
         lastApproval = nil
         connection = core.external ? "Synced Folder" : "On This Device"
         syncFailure = nil
+        syncTrouble = SyncTrouble()
+        syncAsked = false
         draftsHeld = false
         problem = ""
         news = nil
@@ -820,7 +832,7 @@ extension EditorLink {
         let path = path ?? note.path
         let text = path == note.path ? source : nil
         leaveSource {
-            self.problem = ""
+            self.dropProblem()
             self.pdf = nil
             self.panel = .pdf
             let session = self.panelSession, core = self.core, typography = EditorPreferences().typography
@@ -849,7 +861,7 @@ extension EditorLink {
     /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile. A path that is in the
     /// list stands for the note that it names.
     private func settled(_ path: String) -> String { path == named.from && !tree.contains(path) ? named.to : path }
-    private func untitled() -> Note {
+    func untitled() -> Note {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd HHmmss-SSS"
@@ -942,6 +954,7 @@ extension EditorLink {
         textGeneration += 1
         turnJournal(to: value)
         note = value
+        toldUnread.remove(value.path)
         source = value.text
         dirty = false
         let count = value.text.utf16.count
@@ -1069,7 +1082,8 @@ extension EditorLink {
     func cycleTab(_ delta: Int) {
         let paths = visibleTabs
         guard paths.count > 1, panel == nil, let index = paths.firstIndex(of: note.path) else { return }
-        go(paths[(index + paths.count + delta) % paths.count])
+        let others = (1..<paths.count).map { paths[(index + paths.count + delta * $0) % paths.count] }
+        go(others[0], orOneOf: others)
     }
     func closeTab(_ path: String) {
         guard panel == nil, !busy else { return }
@@ -1087,15 +1101,22 @@ extension EditorLink {
             self.show(self.untitled())
         }
     }
-    /// The note of the tab that takes the place of this one. A tab whose note is gone goes too. One whose note cannot be
-    /// read stays, and says why when somebody chooses it.
+    /// The note of the tab that takes the place of this one.
     func nextTab(beside path: String) async -> Note? {
-        let current = core, index = tabs.firstIndex(of: path) ?? tabs.count
-        let candidates = Array(tabs.dropFirst(index + 1)) + Array(tabs.prefix(index).reversed())
-        for other in candidates {
-            guard let place = await whereabouts(of: other, in: current) else { close(other); continue }
-            if place != other { goOn(other, at: place) }
-            if let next = try? await current.get(Note.self, "read", ["path": place]) { return next }
+        let index = tabs.firstIndex(of: path) ?? tabs.count
+        return await firstTab(of: Array(tabs.dropFirst(index + 1)) + Array(tabs.prefix(index).reversed()))
+    }
+    /// The first of these tabs whose note can be read. A tab whose note is gone leaves. One whose note cannot be read
+    /// stays, is named once, and says why whenever somebody chooses it.
+    func firstTab(of paths: [String]) async -> Note? {
+        let current = core
+        var unread: [UnreadNote] = []
+        defer { if current.root == core.root { tellPassed(unread) } }
+        for path in paths {
+            guard let place = await whereabouts(of: path, in: current) else { close(path); continue }
+            if place != path { goOn(path, at: place) }
+            do { return try await current.get(Note.self, "read", ["path": place]) }
+            catch { unread.append(UnreadNote(path: place, reason: error.localizedDescription)) }
         }
         return nil
     }
@@ -1139,7 +1160,8 @@ extension EditorLink {
         return false
         #endif
     }
-    func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil,
+    /// With `others`, the first of these tabs that can be read comes to the screen.
+    func go(_ path: String? = nil, orOneOf others: [String] = [], fromSearch: Bool = false, heading: String? = nil,
             replaceTab: Bool = false, matching: Hit? = nil, atTab tab: Int? = nil, pinned fixed: Bool = false) {
         let search = found
         let hit = fromSearch ? hits.first(where: { $0.path == path }) : matching
@@ -1148,7 +1170,10 @@ extension EditorLink {
             let from = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: search, anchor: fromSearch ? path : nil, reopen: reopen)
             let destination: Note
-            if let path { destination = try await self.readChosen(path) }
+            if !others.isEmpty {
+                guard let next = await self.firstTab(of: others) else { throw CancellationError() }
+                destination = next
+            } else if let path { destination = try await self.readChosen(path) }
             else { destination = self.newNote() }
             var selected: Position?
             if let hit, hit.path == destination.path {
@@ -1195,7 +1220,7 @@ extension EditorLink {
             let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: nil, anchor: nil, reopen: false)
             @MainActor func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
-            var target: Note?, unread: [BackEntry] = [], trouble: Error?
+            var target: Note?, unread: [BackEntry] = [], passed: [UnreadNote] = []
             while let entry = forward ? self.ahead.last : self.stack.last {
                 let path = entry.position.path
                 if entry.blank {
@@ -1210,7 +1235,7 @@ extension EditorLink {
                         break
                     } catch {
                         // One note that cannot be read does not end the way to the others.
-                        if trouble == nil { trouble = Failure(Self.unread(place, error.localizedDescription)) }
+                        passed.append(UnreadNote(path: place, reason: error.localizedDescription))
                         unread.append(entry.moved { $0 == path ? place : $0 })
                     }
                 } else { self.close(path) }
@@ -1219,13 +1244,14 @@ extension EditorLink {
             guard let destination = target, let last = forward ? self.ahead.last : self.stack.last else {
                 // With none that can be read, the whole folder may be away for a while.
                 if forward { self.ahead = unread.reversed() } else { self.stack = unread.reversed() }
-                throw trouble ?? Failure(tr("The previous note was deleted."))
+                throw Failure(passed.first?.words ?? tr("The previous note was deleted."))
             }
             let looks = await self.looks(of: destination)
             drop()
             if !here.blank { if forward { self.stack.append(here) } else { self.ahead.append(here) } }
             if !last.blank { self.handTab(of: here.position.path, to: destination.path) }
             self.show(destination, at: last.position, looks: looks)
+            self.tellPassed(passed)
             if let search = last.search {
                 self.selectSearch(search, anchor: last.anchor)
                 if last.reopen { self.panel = .library }
@@ -1380,6 +1406,10 @@ extension EditorLink {
         guard problem.isEmpty else { draftsHeld = true; return }
         problem = tr("There is text that was not saved.")
         draftsWait = true
+    }
+    /// Something begins anew, so what went wrong before is over. Text that was not saved is not.
+    private func dropProblem() {
+        if !draftsWait && !saveTroubles.contains(problem) { problem = "" }
     }
     /// Looks once more when the notice is gone that stood before.
     private func seekDrafts() {
@@ -2544,7 +2574,7 @@ extension EditorLink {
         guard valid else { problem = tr("Invalid invitation link."); return }
         pairingPin = ""
         invite = code
-        problem = ""
+        dropProblem()
     }
     func pair() {
         let code = invite.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2678,7 +2708,7 @@ extension EditorLink {
             self.defaults.removeObject(forKey: "provider." + name)
             self.defaults.removeObject(forKey: "destination." + name)
             self.connection = "On This Device"
-            self.syncFailure = nil
+            self.syncWorked()
             try await Task.detached {
                 try Secret.put(name, nil)
                 if official { try Secret.put("official-vault-" + name, nil) }
@@ -2927,7 +2957,20 @@ extension EditorLink {
             }
         }.value
     }
-    func sync() {
+    /// A sync worked, or there is none any more. What was said about the ones before is over.
+    func syncWorked() {
+        syncFailure = nil
+        let told = syncTrouble.told
+        syncTrouble = SyncTrouble()
+        if told.contains(problem) { problem = "" }
+    }
+    /// Keeps why a sync did not work for the state above the text and the panel. True where a notice tells it too.
+    func syncFailed(_ error: Error, asked: Bool = false) -> Bool {
+        connection = error is TemporaryFailure ? "Waiting to Send" : "Needs Attention"
+        syncFailure = error.localizedDescription
+        return syncTrouble.tells(error, asked: asked)
+    }
+    func sync(asked: Bool = false) {
         #if os(iOS)
         // A wake for app refresh must use only the explicitly enabled vaults.
         guard UIApplication.shared.applicationState != .background else { return }
@@ -2937,18 +2980,21 @@ extension EditorLink {
             return
         }
         guard syncPhase == .active else { return }
+        if asked { syncAsked = true }
         if syncing { syncAgain = true; return }
-        let current = core
+        let current = core, answers = syncAsked
+        syncAsked = false
         syncing = true
         connection = "Syncing"
         perform {
             defer {
                 self.syncing = false
+                self.syncedAt = .now
                 if self.syncAgain { self.syncAgain = false; self.sync() }
             }
             do {
                 let result = try await self.authenticated(SyncResult.self, "sync", current)
-                self.syncFailure = nil
+                self.syncWorked()
                 if result.review { self.requireReview(); return }
                 if result.conflicts > 0 || result.drafts > 0 { self.connection = "Needs Attention" }
                 else if result.pending > 0 { self.connection = "Waiting to Send" }
@@ -2957,11 +3003,26 @@ extension EditorLink {
             } catch is CancellationError {
                 return
             } catch {
-                self.connection = error is TemporaryFailure ? "Waiting to Send" : "Needs Attention"
-                self.syncFailure = error.localizedDescription
+                guard self.syncFailed(error, asked: answers) else { return }
                 throw error
             }
             try await self.reloadCurrent()
+        }
+    }
+    /// Whether a sync that nobody asked for disturbs nothing. What is being written begins one itself once it is saved.
+    var canSyncAlone: Bool {
+        !syncing && !busy && !composing && !needsSnapshot && saving == nil && (!dirty || saveFailed)
+    }
+    /// Most services do not tell when another device wrote something, and what could not be sent waits for the next
+    /// attempt. So the vault syncs again from time to time while its window is in front.
+    func keepSyncing() async {
+        let id = syncID, system = SystemWishes.shared
+        while !Task.isCancelled, syncPhase == .active, syncID == id {
+            let left = syncTrouble.pause - syncedAt.duration(to: .now)
+            if left <= .zero, canSyncAlone, !system.spare { sync() }
+            // Another sync can end meanwhile, and fail.
+            let rest: Duration = max(.seconds(3), min(left, .seconds(30)))
+            try? await Task.sleep(for: rest)
         }
     }
     func conflicts() {

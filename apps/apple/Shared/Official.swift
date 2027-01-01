@@ -450,7 +450,7 @@ struct OfficialView: View {
             fields["redirect_uri"] = "app.sanukite.oauth://callback"
             let request = try await desk.core.get(Challenge.self, "oidcBegin", ["settings": fields])
             guard request.url.scheme == "https" else { throw Failure(tr("Invalid sign-in address.")) }
-            let reply = try await browser.authenticate(using: request.url, callbackURLScheme: "app.sanukite.oauth")
+            let reply = try await browser.answer(from: request.url)
             let token = try await desk.core.get(LoginToken.self, "oidcComplete", [
                 "pending": request.pending, "callback": reply.absoluteString
             ])

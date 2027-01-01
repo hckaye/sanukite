@@ -401,7 +401,10 @@ struct Workspace: View {
         .task(id: phase == .active && desk.canWatch ? desk.syncID : nil) {
             if phase == .active && desk.canWatch { await desk.watch() }
         }
+        .task(id: syncs ? desk.syncID : nil) { if syncs { await desk.keepSyncing() } }
     }
+
+    private var syncs: Bool { phase == .active && desk.syncPhase == .active }
 
     /// Whether other programs are listened to. A Mac shows windows that are not in front.
     private var listens: Bool {

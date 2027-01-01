@@ -163,7 +163,7 @@ extension Markdown {
             guard link.end <= text.length, link.end - link.start > 4, text.character(at: link.start) == 33, Self.isPicture(link.target),
                   !isLong(NSRange(location: link.start, length: link.end - link.start)) else { return false }
             return !tables.contains { $0.start <= link.start && link.start < $0.end }
-        }.prefix(60))
+        }.prefix(Self.mostPictures))
     }
     /// A number behind the bar of a picture is its width, as other programs write it: `200` or `200x100`.
     private static func width(_ words: Substring) -> CGFloat? {

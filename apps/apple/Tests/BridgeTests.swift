@@ -1,3 +1,4 @@
+import AuthenticationServices
 import ImageIO
 import PDFKit
 import SwiftUI
@@ -3950,12 +3951,29 @@ final class BridgeTests: XCTestCase {
         desk.back()
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "b.md")
-        XCTAssertEqual(desk.problem, "")
+        func names(_ name: String) -> Bool {
+            ["“\(name)”", "「\(name)」"].contains { desk.problem.hasPrefix($0) } && desk.problem.contains("UTF-8")
+        }
+        XCTAssertTrue(names("c"), desk.problem)
+        desk.problem = ""
         XCTAssertEqual(desk.stack.map(\.position.path), ["a.md"])
         XCTAssertEqual(desk.ahead.map(\.position.path), ["d.md"])
         desk.forward()
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "d.md")
+        // So does the way through the tabs, in both directions. The note was named already.
+        for (step, name) in [(-1, "b.md"), (1, "d.md")] {
+            desk.cycleTab(step)
+            try await waitForDesk(desk)
+            XCTAssertEqual(desk.note.path, name)
+            XCTAssertEqual(desk.problem, "")
+        }
+        // Who chooses it hears why it does not open.
+        desk.go("c.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "d.md")
+        XCTAssertTrue(desk.problem.contains("UTF-8"), desk.problem)
+        desk.problem = ""
         // The tab beside it takes the place of a closed one. The one that cannot be read stays.
         desk.closeTab("d.md")
         try await waitForDesk(desk)
@@ -3971,12 +3989,27 @@ final class BridgeTests: XCTestCase {
         try await waitForDesk(desk)
         XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
         XCTAssertEqual(desk.tabs, ["a.md", "c.md"])
-        XCTAssertEqual(desk.problem, "")
+        XCTAssertTrue(names("a"), desk.problem)
+        try spoil("d.md")
         desk.back()
         try await waitForDesk(desk)
         XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
-        XCTAssertTrue(["“b”", "「b」"].contains { desk.problem.hasPrefix($0) } && desk.problem.contains("UTF-8"), desk.problem)
+        XCTAssertTrue(names("b"), desk.problem)
         XCTAssertEqual(desk.stack.map(\.position.path), before)
+        // One that could be read again meanwhile is named anew.
+        desk.problem = ""
+        try Data("戻った".utf8).write(to: root.appendingPathComponent("c.md"))
+        try Data("本文".utf8).write(to: root.appendingPathComponent("b.md"))
+        desk.go("c.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.source, "戻った")
+        try spoil("c.md")
+        desk.go()
+        try await waitForDesk(desk)
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertTrue(names("c"), desk.problem)
     }
 
     @MainActor
@@ -4045,6 +4078,118 @@ final class BridgeTests: XCTestCase {
         desk.problem = ""
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(desk.problem, "")
+    }
+
+    @MainActor
+    func testAnotherProblemOnlyStandsBeforeTextThatWasNotSaved() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let core = Core(root: root, external: false)
+        let note = try await core.get(Note.self, "save", ["path": "旅.md", "text": "本文", "version": ""])
+        try await core.run("draft", ["path": "旅.md", "text": "手元の文章", "version": note.version])
+        let desk = Desk(defaults: defaults)
+        desk.core = core
+        desk.ready = true
+        desk.problem = tr("There is text that was not saved.")
+        desk.draftsWait = true
+        for other in ["一つ目", "二つ目"] {
+            desk.problem = other
+            XCTAssertFalse(desk.draftsWait)
+        }
+        desk.problem = ""
+        let deadline = ContinuousClock.now + .seconds(15)
+        while desk.problem.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(desk.problem, tr("There is text that was not saved."))
+        XCTAssertTrue(desk.draftsWait)
+        // Who closes it has read it.
+        desk.problem = ""
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(desk.problem, "")
+    }
+
+    @MainActor
+    func testALostConnectionMakesNoNoticeAndAnotherFailureOfTheSyncOne() {
+        let desk = Desk()
+        // As `perform` does it with an error.
+        func fail(_ error: Error, asked: Bool = false) {
+            if desk.syncFailed(error, asked: asked) { desk.problem = error.localizedDescription }
+        }
+        fail(TemporaryFailure("遠い"))
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(desk.syncFailure, "遠い")
+        XCTAssertEqual(desk.connection, "Waiting to Send")
+        XCTAssertEqual(desk.syncTrouble.pause, .seconds(30))
+        fail(Failure("満杯"))
+        XCTAssertEqual(desk.problem, "満杯")
+        XCTAssertEqual(desk.connection, "Needs Attention")
+        XCTAssertEqual(desk.syncTrouble.pause, .seconds(90))
+        // Closed once, it does not come back with the next save, also when the connection was lost in between.
+        desk.problem = ""
+        fail(TemporaryFailure("遠い"))
+        fail(Failure("満杯"))
+        XCTAssertEqual(desk.problem, "")
+        // A sync that somebody asked for answers.
+        fail(TemporaryFailure("遠い"), asked: true)
+        XCTAssertEqual(desk.problem, "遠い")
+        desk.syncWorked()
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertNil(desk.syncFailure)
+        // After a sync that worked, a failure is a new one. Another notice is not about the sync and stays.
+        fail(Failure("満杯"))
+        XCTAssertEqual(desk.problem, "満杯")
+        desk.problem = "ほかのこと"
+        desk.syncWorked()
+        XCTAssertEqual(desk.problem, "ほかのこと")
+    }
+
+    func testTheChoicesForAVaultFollowItsFolder() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let old = root.appendingPathComponent("旧", isDirectory: true), new = root.appendingPathComponent("新", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        _ = try Core(root: old, external: false).process("save", ["path": "旅.md", "text": "本文", "version": ""])
+        let plugins = Data("[]".utf8)
+        defaults.set("modified", forKey: "sort." + old.path)
+        defaults.set(plugins, forKey: "permissions." + old.path)
+        try FileManager.default.moveItem(at: old, to: new)
+        Core(root: new, external: false).followMove(defaults)
+        XCTAssertEqual(defaults.string(forKey: "sort." + new.path), "modified")
+        XCTAssertEqual(defaults.data(forKey: "permissions." + new.path), plugins)
+        XCTAssertNil(defaults.object(forKey: "permissions." + old.path))
+    }
+
+    func testClosingTheBrowserOfASignInIsNoError() {
+        XCTAssertTrue(ASWebAuthenticationSessionError(.canceledLogin).closesSignIn)
+        XCTAssertFalse(ASWebAuthenticationSessionError(.presentationContextInvalid).closesSignIn)
+        XCTAssertFalse(Failure("遠い").closesSignIn)
+    }
+
+    @MainActor
+    func testASyncThatNobodyAskedForWaitsForTheWriting() async {
+        let desk = Desk()
+        XCTAssertTrue(desk.canSyncAlone)
+        desk.changed()
+        XCTAssertFalse(desk.canSyncAlone)
+        desk.snapshot("か", marked: true)
+        desk.dirty = false
+        XCTAssertFalse(desk.canSyncAlone)
+        desk.snapshot("蚊", marked: false)
+        XCTAssertTrue(desk.canSyncAlone)
+        desk.busy = true
+        XCTAssertFalse(desk.canSyncAlone)
+        // Without a service there is nothing to keep up.
+        desk.busy = false
+        await desk.keepSyncing()
+        XCTAssertFalse(desk.syncing)
     }
 
     @MainActor
@@ -4419,6 +4564,39 @@ final class BridgeTests: XCTestCase {
         XCTAssertNotNil(desk.reading)
         write("続き\n")
         try await settle { desk.reading == nil }
+    }
+
+    @MainActor
+    func testAPageShowsAllOfManyNotesAndCountsPicturesApart() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = Desk()
+        desk.core = Core(root: root, external: false)
+        let names = (1...20).map { "記録\($0)" }
+        for name in names { try await desk.core.run("save", ["path": name + ".md", "text": name + "の本文\n", "version": ""]) }
+        // Pictures and a note that comes twice do not take the places of others.
+        let pictures = (1...9).map { "![[図\($0).png]]\n\n" }.joined()
+        let text = pictures + (names + [names[0]]).map { "![[\($0)]]\n\n" }.joined()
+        try await desk.core.run("save", ["path": "旅.md", "text": text, "version": ""])
+        try await desk.core.run("index")
+        desk.ready = true
+        desk.go("旅.md")
+        try await waitForDesk(desk)
+        desk.mode = .read
+        let deadline = ContinuousClock.now + .seconds(15)
+        while desk.embedRequest?.indexing != false && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        await desk.loadEmbeds()
+        let page = try XCTUnwrap(desk.reading)
+        XCTAssertEqual(page.blocks.count, 21)
+        for name in names { XCTAssertTrue(page.text.contains(name + "の本文"), name) }
+        // Beyond the first sixty, a note stays the link that it is.
+        let many = (1...70).map { "![[記録\($0)]]" }.joined(separator: "\n") as NSString
+        var looks = Markdown()
+        looks.links = (1...70).map { number in
+            let place = many.range(of: "![[記録\(number)]]")
+            return NoteLink(target: "記録\(number)", start: place.location, end: NSMaxRange(place))
+        }
+        XCTAssertEqual(looks.embedLinks(in: many).count, 60)
     }
 
     func testLinkCandidatesCoverNotesAliasesAndHeadings() async throws {

@@ -20,10 +20,12 @@ public sealed partial class Workspace
             "The backslash of an escape is hidden, and a plain line stays as it is");
         check(Words("a %%c%% b") == "a |~%%c%%| b" && Words("<u>下線</u> と") == "_下線| と" && Words("> [!tip]\n> a") == "Tip",
             "Comments are muted, tags become looks, and a kind that stands as a title begins with a capital");
+        check(Words("a &amp; **&copy;** &unknown;") == "a |&| |©| &unknown;" && Words("`&amp;`") == "&amp;" && Words("![a &lt; b](c.png)") == "a < b",
+            "The name of a character stands as the character, but not in code");
         check(Words("絵 ![[a.png]] と ![代](b.pdf)") == "絵 |a.png| と |代" && Words("![[a.png|40]]", 0, ["a.png"]) == "a.png|~  画像がありません。",
             "What cannot be shown stands as its name");
 
-        const string text = "前\n\n> [!tip]- 畳む\n> 中の言葉\n\n%%内緒%% 後ろ \\*印\\*\n";
+        const string text = "前\n\n> [!tip]- 畳む\n> 中の言葉\n\n%%内緒%% 後ろ \\*印\\* 前&amp;後 [甲 &lt; 乙](https://example.org)\n";
         string mode = prefs.Mode;
         SelectMode("live");
         await Open((await vault.Save(new("畳む.md", text, ""))).Path);
@@ -57,6 +59,8 @@ public sealed partial class Workspace
         await Until(async () => { await Render(); return Drawn(); }, "Reading view of a callout that folds");
         check(Said().Contains("畳む") && !Said().Contains("中の言葉") && !Said().Contains("内緒") && Said().Contains("*印*") && !Said().Contains('\\'),
             "The reading view leaves out comments and what is folded");
+        check(Said().Contains("前&後") && Preview.Blocks.OfType<Paragraph>().SelectMany(p => p.Inlines).OfType<Hyperlink>().Any(link => link.Inlines is [Run { Text: "甲 < 乙" }]),
+            "The reading view shows characters in place of their names");
         var arrow = Preview.Blocks.OfType<Paragraph>().SelectMany(p => p.Inlines).OfType<InlineUIContainer>().Select(slot => slot.Child).OfType<Button>().Single();
         check(AutomationProperties.GetName(arrow) == "畳む、折りたたみ" && arrow.IsTabStop, "The arrow says that the callout is folded, and Tab reaches it");
         ShowFind(false);
@@ -96,7 +100,8 @@ public sealed partial class Workspace
             var (end, words) = Completion(text, caret, name);
             return text[..LinkQueryStart(text, caret)] + words + text[end..];
         }
-        check(Chosen("[[No^te]] b", "Note") == "[[Note]] b" && Chosen("[[No^ と [[x]]", "Note") == "[[Note]] と [[x]]" && Chosen("[[No^t|別]]", "Note") == "[[Note|別]]",
+        check(Chosen("[[No^te]] b", "Note") == "[[Note]] b" && Chosen("[[No^ と [[x]]", "Note") == "[[Note]] と [[x]]" && Chosen("[[No^t|別]]", "Note") == "[[Note|別]]" &&
+            Chosen("| [[No^t\\|別]] |", "Note") == "| [[Note\\|別]] |",
             "A chosen name takes the place of the whole target");
         string[] many = [.. Enumerable.Range(0, 10_000).Select(i => $"山/{i}/記録 {i}.md")];
         var others = new[] { new NoteAlias(many[42], "お出かけ") }.ToLookup(a => a.Path, a => a.Title);

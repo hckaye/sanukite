@@ -65,6 +65,12 @@ public sealed partial class Workspace
         ("Insert column before", "columnBefore"), ("Insert column after", "columnAfter"), ("Delete column", "columnDelete"),
         ("Align left", "alignLeft"), ("Align center", "alignCenter"), ("Align right", "alignRight")
     ];
+    private void ChangeTable(string action)
+    {
+        if (Format(action) || !InTable()) return;
+        if (action == "rowDelete") Message(Tr("The heading row cannot be deleted."));
+        else if (action == "columnDelete") Message(Tr("The last column cannot be deleted."));
+    }
     private bool InTable()
     {
         if (!CanEdit) return false;
@@ -79,6 +85,7 @@ public sealed partial class Workspace
             if (i > 0 && i % 3 == 0) menu.Items.Add(new MenuFlyoutSeparator());
             var (title, action) = TableActions[i];
             MenuAction(menu, Tr(title), "", () => { done(); Format(action); });
+            menu.Items[^1].IsEnabled = action is not ("rowDelete" or "columnDelete") || Edit(action) != null;
         }
         return menu;
     }
@@ -122,9 +129,17 @@ public sealed partial class Workspace
     // Most lines are prose. They keep the key without a look at the whole note.
     private bool ContinueList()
     {
-        if (!CanEdit || !prefs.ContinueLists) return false;
-        int caret = Editor.TextDocument.Selection.StartPosition;
-        if (caret != Editor.TextDocument.Selection.EndPosition) return false;
+        if (!CanEdit) return false;
+        int caret = Editor.TextDocument.Selection.StartPosition, end = Editor.TextDocument.Selection.EndPosition;
+        // Tab selects the cells of a table, and Enter goes on from there. It would put a line break in
+        // the place of the words otherwise.
+        bool cell = caret != end;
+        if (!cell && !prefs.ContinueLists) return false;
+        if (cell && SelectedLines() is var (first, last))
+        {
+            string row = Words(first, last);
+            return !row.Contains('\n') && InRow(row, 0) && Format("enter");
+        }
         Editor.TextDocument.GetRange(SelectedLines().start, caret).GetText(TextGetOptions.None, out string line);
         return line.AsSpan().TrimStart(" \t") is [var mark, ..] &&
             (mark is '-' or '*' or '+' or '>' or '|' || char.IsAsciiDigit(mark)) && Format("enter");

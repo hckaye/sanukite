@@ -347,6 +347,10 @@ public sealed partial class Workspace
             string typing = "参照 [[次";
             var suggested = await LinkCandidates(vault, typing, LinkQueryStart(typing, typing.Length), typing.Length);
             var otherNote = await LinkCandidates(vault, "[[次回#", 2, 5);
+            string row = "| a |\n| [[夜更";
+            await vault.Save(new Note("別名.md", "---\naliases: [夜更かし]\n---\n", ""));
+            await vault.Run("index");
+            Check((await LinkCandidates(vault, row, LinkQueryStart(row, row.Length), row.Length)).Any(c => c.Insert.EndsWith("\\|夜更かし")), "A name for a link in a table does not end its cell");
             string unsaved = "# 下書きの見出し\n[[#下書";
             var ownNote = await LinkCandidates(vault, unsaved, LinkQueryStart(unsaved, unsaved.Length), unsaved.Length);
             Check(LinkQueryStart(typing, typing.Length) == 5 && LinkQueryStart("[[a]] b", 7) == -1 &&

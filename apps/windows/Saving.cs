@@ -16,7 +16,9 @@ public sealed partial class Workspace
         catch (Exception error) when (dirty && !composing)
         {
             SaveAgainSoon();
-            if (asked || waitingExternal == null && error.Message != toldReason) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
+            // A note that is looked for now tells the end of the search.
+            bool known = waitingExternal != null || error.Message == toldReason || ReferenceEquals(vanishing.Note, current);
+            if (asked || !known) Tell(Tr("Could not save: {0}", error.Message), error.Message, InfoBarSeverity.Error);
         }
     }
     private void Tell(string words, string reason, InfoBarSeverity severity)
@@ -41,6 +43,7 @@ public sealed partial class Workspace
         // The draft that a failed save left is gone, and its button with it.
         if (blockedReason != null) Guard(CheckDrafts);
         blockedReason = waitingExternal = null;
+        refused = null;
         ForgetProblem();
     }
 
@@ -198,10 +201,12 @@ public sealed partial class Workspace
         closing = true;
         try
         {
-            // An open dialog is canceled. Work that goes on gets a few seconds to end.
-            for (int i = 0; i < 100 && (dialogOpen || navigating || savingSettings || exporting); ++i)
+            // An open dialog is canceled. A file that is copied and other work that goes on gets a few seconds to end.
+            for (int i = 0; i < 100 && (dialogOpen || navigating || savingSettings || exporting || Copying); ++i)
             {
                 openDialog?.Hide();
+                // A link waits for the end of a word, and the window waits for the link.
+                if (Copying && !dialogOpen && !navigating) await EndComposition();
                 await Task.Delay(50);
             }
             await EndComposition();
@@ -215,7 +220,7 @@ public sealed partial class Workspace
             catch (Exception) { }
             watcher?.Dispose();
             searchToken?.Cancel();
-            foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer, leaving })
+            foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, rewatch, syncTimer, agentTimer, leaving })
                 timer.Stop();
             closed = true;
             // All is written. The next start need not wait for the end of this process.

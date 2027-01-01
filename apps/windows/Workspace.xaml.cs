@@ -39,7 +39,7 @@ public sealed partial class Workspace : UserControl
     private readonly Stack<Visit> back = [], forward = [];
     private readonly SemaphoreSlim saveGate = new(1, 1);
     private FileSystemWatcher? watcher;
-    private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new();
+    private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new(), rewatch = new();
     private bool ready, navigating, dirty, composing, injecting, dialogOpen, closed, closing;
     private bool focused, showNarrowRail, showNarrowDetails;
     private long serial;
@@ -48,6 +48,8 @@ public sealed partial class Workspace : UserControl
     private string syncLabel = "";
     private string? blockedReason;
     private string? waitingExternal;
+    // What the last save that failed was to write. The core keeps it as a draft.
+    private Note? refused;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -150,10 +152,16 @@ public sealed partial class Workspace : UserControl
         monitor.Tick += (_, _) =>
         {
             monitor.Stop();
-            if (unwatched) { WatchAgain(); return; }
-            Guard(CheckExternal);
-            Guard(CheckSheet);
+            // Without a watcher nothing tells of a change, so the folder is looked at from time to time.
+            if (unwatched)
+            {
+                rescan = true;
+                Schedule(monitor, 30_000);
+            }
+            Guard(() => TellOnce(CheckExternal));
+            Guard(() => TellOnce(CheckSheet));
         };
+        rewatch.Tick += (_, _) => { rewatch.Stop(); WatchAgain(); };
         lookup.Tick += (_, _) =>
         {
             // A tick queued before Enter/Back must not cancel their newer search.
@@ -446,15 +454,13 @@ public sealed partial class Workspace : UserControl
         settingsWindow?.Close();
         graphWindow?.Close();
         await EndAgent();
-        watcher?.Dispose();
-        unwatched = false;
+        StopWatching();
         ready = false;
         syncTimer.Stop();
         vault = next;
         session = prefs.Select(vault.Root);
         if (osFolder) session.OsFolder = true;
         approvals.Clear();
-        landings.Clear();
         if (Notice != null) Notice.IsOpen = false;
         back.Clear();
         forward.Clear();
@@ -509,7 +515,8 @@ public sealed partial class Workspace : UserControl
             if (IsSmoke) return;
             Guard(async () =>
             {
-                BeginMonitor();
+                try { BeginMonitor(); }
+                catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { WatchFailed(); }
                 prefs.Persist();
                 await Refresh();
             });
@@ -683,6 +690,7 @@ public sealed partial class Workspace : UserControl
         dirty = false;
         editSnapshot = null;
         waitingExternal = blockedReason = null;
+        refused = null;
         long tick = ++serial;
         injecting = true;
         bool locked = Editor.IsReadOnly;
@@ -859,6 +867,7 @@ public sealed partial class Workspace : UserControl
                     current = saved;
                     session.Active = current.Path;
                     if (isNew) named = (note.Path, current.Path);
+                    foreach (var place in landings.Where(place => OfVault(place) && place.Note == note.Path)) (place.Note, place.Unnamed) = (current.Path, false);
                     if (isNew && previewNote == note.Path) previewNote = current.Path;
                     if (isNew && tab >= 0) session.Tabs[tab] = current.Path;
                     if (isNew)
@@ -873,6 +882,7 @@ public sealed partial class Workspace : UserControl
                 catch (Exception error)
                 {
                     if (!ReferenceEquals(current, open)) return;
+                    refused = note;
                     blockedReason = error.Message;
                     State.Text = Tr("Cannot save");
                     Recovery.Visibility = Visibility.Visible;
@@ -889,6 +899,7 @@ public sealed partial class Workspace : UserControl
 
     private void BeginMonitor()
     {
+        watchedSince = Environment.TickCount64;
         watcher = new FileSystemWatcher(vault.Root)
         {
             IncludeSubdirectories = true,
@@ -906,11 +917,15 @@ public sealed partial class Workspace : UserControl
         watcher.Deleted += Change;
         watcher.Renamed += Change;
         // After an error it can stay silent, and what it missed is not told again.
-        watcher.Error += (sender, _) => DispatcherQueue.TryEnqueue(() => { if (sender == watcher && !closed) WatchAgain(); });
+        watcher.Error += (sender, _) => DispatcherQueue.TryEnqueue(() => { if (sender == watcher && !closed) WatchFailed(); });
         watcher.EnableRaisingEvents = true;
     }
-    // The folder can be away for a while, as on a drive that was pulled out.
+    // The folder can be away for a while, as on a drive that was pulled out, and some cannot report
+    // their changes at all.
     private bool unwatched;
+    private long watchedSince;
+    private int watchPause;
+    private const int FirstPause = 5000, LongestPause = 60_000;
     private void WatchAgain()
     {
         watcher?.Dispose();
@@ -919,14 +934,39 @@ public sealed partial class Workspace : UserControl
         {
             BeginMonitor();
             unwatched = false;
+            toldLooks.Clear();
             ScheduleCheck();
         }
-        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException)
-        {
-            watcher?.Dispose();
-            unwatched = true;
-            Schedule(monitor, 5000);
-        }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { WatchFailed(); }
+    }
+    // One error after a long time is followed by a new watcher at once. Where the last one did not last,
+    // the next waits, longer each time. The folder is looked at meanwhile.
+    private void WatchFailed()
+    {
+        watchPause = NextPause(watchPause, Environment.TickCount64 - watchedSince);
+        if (watchPause == 0) { WatchAgain(); return; }
+        watcher?.Dispose();
+        watcher = null;
+        unwatched = rescan = true;
+        Schedule(rewatch, watchPause);
+        ScheduleCheck();
+    }
+    private static int NextPause(int last, long lasted) => lasted > LongestPause ? 0 : Math.Clamp(last * 2, FirstPause, LongestPause);
+    private void StopWatching()
+    {
+        watcher?.Dispose();
+        watcher = null;
+        rewatch.Stop();
+        unwatched = false;
+        watchPause = 0;
+        toldLooks.Clear();
+    }
+    // A folder that is away says so once, and not each time that it is looked at.
+    private readonly HashSet<string> toldLooks = [];
+    private async Task TellOnce(Func<Task> look)
+    {
+        try { await look(); }
+        catch (Exception e) when (unwatched && !toldLooks.Add(e.Message)) { }
     }
     private bool rescan;
     private void ScheduleCheck() => Schedule(monitor, 600);
@@ -935,7 +975,7 @@ public sealed partial class Workspace : UserControl
     {
         if (!ready || current == null) return;
         if (navigating || composing || dialogOpen || closing) { ScheduleCheck(); return; }
-        if (rescan) { rescan = false; Guard(Refresh); }
+        if (rescan) { rescan = false; Guard(() => TellOnce(Refresh)); }
         if (current.Version == "") return;
         var note = current;
         var owner = vault;
@@ -946,40 +986,30 @@ public sealed partial class Workspace : UserControl
             // The core never sent a deletion of it. The folder still tells that the file is gone.
             if (!await owner.Lacks(note.Path)) throw;
         }
-        // The note beside it takes the place of one that is gone.
-        var beside = latest == null ? await Neighbour(note.Path) : null;
         if (owner != vault || current != note || closing || closed || latest?.Version == current.Version) return;
-        string gone = Tr("“{0}” was deleted.", NoteTitle(note.Path));
+        if (latest == null)
+        {
+            // Once is enough to say that what is written here has no file any more.
+            if (!dirty || waitingExternal != "") await LookForNote(owner, current);
+            return;
+        }
         if (composing || navigating || dialogOpen) { ScheduleCheck(); return; }
         if (dirty)
         {
-            string found = latest?.Version ?? "";
+            string found = latest.Version;
             // Once is enough for each change. The state goes on saying it.
             if (waitingExternal == found) return;
             // Changes to other lines are joined without a question.
-            if (latest != null)
-            {
-                try { await Save(finished: false); }
-                catch (Exception) when (dirty) { }
-                if (current != note || !dirty || composing || navigating || dialogOpen) return;
-            }
+            try { await Save(finished: false); }
+            catch (Exception) when (dirty) { }
+            if (current != note || !dirty || composing || navigating || dialogOpen) return;
             waitingExternal = found;
             State.Text = Tr("Needs attention");
-            Tell(latest == null ? gone : Tr("Another program changed this note while you were writing. Both texts are kept."), "", InfoBarSeverity.Warning);
+            Tell(Tr("Another program changed this note while you were writing. Both texts are kept."), "", InfoBarSeverity.Warning);
             SaveAgainSoon();
             return;
         }
-        if (beside != null)
-        {
-            // Whoever was writing here goes on in the text.
-            bool writing = FocusManager.GetFocusedElement(Shell.XamlRoot) is null or RichEditBox or RichTextBlock;
-            session.Tabs.Remove(note.Path);
-            LoadNote(beside, reveal: false);
-            if (writing) FocusText();
-            Message(gone);
-            if (!IsSmoke) prefs.Persist();
-        }
-        else LoadNote(latest!, Here, reveal: false);
+        LoadNote(latest, Here, reveal: false);
     }
 
     private async Task Refresh()

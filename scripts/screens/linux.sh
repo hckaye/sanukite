@@ -89,8 +89,15 @@ tour() {
     picture read-end
     keys ctrl+e ctrl+shift+e
     picture split
-    keys ctrl+shift+e ctrl+o
-    write tag
+    run 'live preview'
+    xdotool windowfocus "$window"
+    keys ctrl+Home ctrl+o
+    front
+    write 12
+    picture open-note
+    back
+    keys ctrl+shift+f
+    write 2026
     picture search
     keys Escape
     xdotool windowfocus "$window"
@@ -108,9 +115,9 @@ tour() {
     front
     picture settings
     back
-    for action in graph tags sync changes recovery missing extensions bookmarks properties; do
+    for action in history 'manage vaults' 'keyboard shortcuts' graph tags sync changes recovery missing extensions bookmarks properties; do
         run "$action"
-        picture "$action"
+        picture "$(printf %s "$action" | tr ' ' -)"
         back
     done
     keys ctrl+grave

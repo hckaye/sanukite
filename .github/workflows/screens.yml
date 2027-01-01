@@ -206,3 +206,44 @@ jobs:
           name: screens-android
           path: screens
           retention-days: 14
+
+  # The pictures of the last run, where everybody can look at them: the branch "screens" has one
+  # commit and no history. They show invented notes only. No other job may write to the repository.
+  publish:
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: [linux, windows, apple, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: screens-branch
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: screens
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Put the pictures on their branch
+        run: |
+          git init -q -b "$BRANCH" pictures
+          cd pictures
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git config credential.helper '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+          # A client that was not looked at this time keeps its pictures.
+          if git fetch -q --depth 1 origin "$BRANCH"; then git checkout -q FETCH_HEAD -- .; fi
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -p 'screens-*' -D ../new
+          for folder in ../new/screens-*/; do
+            client="$(basename "$folder")"
+            client="${client#screens-}"
+            find "$folder" -name '*.png' | grep -q . || continue
+            rm -rf -- "${client:?}"
+            mkdir "$client"
+            find "$folder" -name '*.png' -exec cp -t "$client" {} +
+            printf '%s\n' "$REVISION" > "$client/revision.txt"
+          done
+          printf '# Pictures of every client\n\nTaken by the workflow "Screens" with invented notes. `revision.txt` names the commit.\n' > README.md
+          git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Pictures of every client [skip ci]"
+          git push -q --force origin "HEAD:refs/heads/$BRANCH"

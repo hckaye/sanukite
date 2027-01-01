@@ -528,6 +528,7 @@ public sealed partial class Workspace
         await CheckPast(check);
         await CheckVersions(check);
         await CheckAttachments(folder, check);
+        await CheckMeanwhile(folder, check);
         await CheckSorting(check);
         await Open(note.Path);
         var doc = Editor.TextDocument;
@@ -581,6 +582,7 @@ public sealed partial class Workspace
         await DailyNote();
         check(current.Path == today && Source() == "今日の予定", "Opening today's note twice keeps the first entry");
         await CheckOrganization(check);
+        await CheckPages(folder, check);
     }
 
     private async Task CheckVaults(string folder, Action<bool, string> check)

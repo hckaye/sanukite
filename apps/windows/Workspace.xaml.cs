@@ -133,10 +133,16 @@ public sealed partial class Workspace : UserControl
         ConfigureDivider(RightDivider, false);
         Shell.SizeChanged += (_, _) => Layout();
         Shell.Loaded += Start;
-        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => SaveOrTell(finished: false)); };
-        naming.Tick += (_, _) => { naming.Stop(); Guard(() => SaveOrTell(finished: true)); };
+        autosave.Tick += (_, _) => { autosave.Stop(); Guard(() => SaveOrTell(finished: false, asked: false)); };
+        naming.Tick += (_, _) => { naming.Stop(); Guard(() => SaveOrTell(finished: true, asked: false)); };
         syntax.Tick += (_, _) => { syntax.Stop(); Guard(Render); };
-        monitor.Tick += (_, _) => { monitor.Stop(); Guard(CheckExternal); Guard(CheckSheet); };
+        monitor.Tick += (_, _) =>
+        {
+            monitor.Stop();
+            if (unwatched) { WatchAgain(); return; }
+            Guard(CheckExternal);
+            Guard(CheckSheet);
+        };
         lookup.Tick += (_, _) =>
         {
             // A tick queued before Enter/Back must not cancel their newer search.
@@ -149,6 +155,7 @@ public sealed partial class Workspace : UserControl
             {
                 ScheduleCheck();
                 ScheduleSync();
+                if (dirty && blockedReason != null) Schedule(autosave, 1);
                 Guard(CountSuggestions);
             }
         };
@@ -429,6 +436,7 @@ public sealed partial class Workspace : UserControl
         graphWindow?.Close();
         await EndAgent();
         watcher?.Dispose();
+        unwatched = false;
         ready = false;
         syncTimer.Stop();
         vault = next;
@@ -658,6 +666,7 @@ public sealed partial class Workspace : UserControl
         {
             HideFind();
             foldChoices.Clear();
+            saveProblem = toldReason = null;
         }
         current = note;
         dirty = false;
@@ -804,16 +813,32 @@ public sealed partial class Workspace : UserControl
             {
                 try
                 {
-                    var saved = isNew ? await vault.SaveNew(note, finished) : await vault.Save(note);
+                    var (saved, joined) = isNew ? (await vault.SaveNew(note, finished), false) : await SaveOrJoin(vault, open, note);
                     // A slow disk can answer after the note was left. That says nothing about the open one.
                     if (!ReferenceEquals(current, open)) return;
+                    if (joined && (serial != tick || composing))
+                    {
+                        // What was written meanwhile is joined with the next save. Until then the file
+                        // has what was sent, and the changes of the others with it.
+                        current = open with { Text = note.Text };
+                        SaveWorked();
+                        ScheduleCheck();
+                        return;
+                    }
+                    if (joined)
+                    {
+                        current = note;
+                        dirty = false;
+                        SaveWorked();
+                        LoadNote(saved, Here, reveal: false);
+                        tick = serial;
+                    }
                     if (saved.Version.Length == 0)
                     {
                         bool blank = string.IsNullOrWhiteSpace(note.Text), settled = serial == tick;
                         if (blank) current = saved;
                         dirty = !blank || !settled;
-                        blockedReason = null;
-                        ForgetProblem();
+                        SaveWorked();
                         if (!settled) return;
                         State.Text = blank ? "" : Tr("Draft saved");
                         if (!blank) Schedule(naming, 30_000);
@@ -844,8 +869,7 @@ public sealed partial class Workspace : UserControl
                 }
             }
             dirty = serial != tick;
-            blockedReason = waitingExternal = null;
-            ForgetProblem();
+            SaveWorked();
             if (session.Peer != null) { syncNeedsHelp = false; syncLabel = awaitingReview ? ReviewLabel : Tr("Waiting to send"); ScheduleSync(); }
             State.Text = dirty ? Tr("Editing") : syncLabel;
         }
@@ -870,8 +894,28 @@ public sealed partial class Workspace : UserControl
         watcher.Created += Change;
         watcher.Deleted += Change;
         watcher.Renamed += Change;
-        watcher.Error += (_, _) => DispatcherQueue.TryEnqueue(() => { rescan = true; ScheduleCheck(); });
+        // After an error it can stay silent, and what it missed is not told again.
+        watcher.Error += (sender, _) => DispatcherQueue.TryEnqueue(() => { if (sender == watcher && !closed) WatchAgain(); });
         watcher.EnableRaisingEvents = true;
+    }
+    // The folder can be away for a while, as on a drive that was pulled out.
+    private bool unwatched;
+    private void WatchAgain()
+    {
+        watcher?.Dispose();
+        rescan = true;
+        try
+        {
+            BeginMonitor();
+            unwatched = false;
+            ScheduleCheck();
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            watcher?.Dispose();
+            unwatched = true;
+            Schedule(monitor, 5000);
+        }
     }
     private bool rescan;
     private void ScheduleCheck() => Schedule(monitor, 600);
@@ -895,15 +939,23 @@ public sealed partial class Workspace : UserControl
         var beside = latest == null ? await Neighbour(note.Path) : null;
         if (owner != vault || current != note || closing || closed || latest?.Version == current.Version) return;
         string gone = Tr("“{0}” was deleted.", NoteTitle(note.Path));
-        if (dirty || composing || navigating || dialogOpen)
+        if (composing || navigating || dialogOpen) { ScheduleCheck(); return; }
+        if (dirty)
         {
-            string found = latest?.Version ?? "";
+            string found = latest?.Version ?? "", reason = "";
             // Once is enough for each change. The state goes on saying it.
             if (waitingExternal == found) return;
+            // Changes to other lines are joined without a question.
+            if (latest != null)
+            {
+                try { await Save(finished: false); }
+                catch (Exception error) when (dirty) { reason = error.Message; }
+                if (current != note || !dirty || composing || navigating || dialogOpen) return;
+            }
             waitingExternal = found;
             State.Text = Tr("Needs attention");
-            Message(latest == null ? gone : Tr("Another program changed this note while you were writing. Both texts are kept."),
-                InfoBarSeverity.Warning, Tr("Save as another note…"), SaveAsAnother);
+            Tell(latest == null ? gone : Tr("Another program changed this note while you were writing. Both texts are kept."), reason, InfoBarSeverity.Warning);
+            SaveAgainSoon();
             return;
         }
         if (beside != null)

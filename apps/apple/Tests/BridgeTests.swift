@@ -952,8 +952,13 @@ final class BridgeTests: XCTestCase {
         desk.core = Core(root: root, external: false)
         desk.ready = true
         desk.editor = editor
+        // The first item of a list has nothing to stand under.
         desk.source = "- 香川"
         desk.selection = NSRange(location: 4, length: 0)
+        _ = desk.format("indent")
+        XCTAssertTrue(editor.edits.isEmpty)
+        desk.source = "- 四国\n- 香川"
+        desk.selection = NSRange(location: 9, length: 0)
         XCTAssertTrue(desk.format("indent"))
         XCTAssertEqual(editor.edits.last?.replacement, "  ")
         XCTAssertTrue(desk.format("enter"))
@@ -1604,6 +1609,8 @@ final class BridgeTests: XCTestCase {
             desk.ready = true
             desk.go("海.md")
             try await waitForDesk(desk)
+            desk.refreshLibrary()
+            try await settle { desk.tree.contains("海.md") }
         }
         apart.ready = true
         other.selection = NSRange(location: 5, length: 2)
@@ -2186,10 +2193,11 @@ final class BridgeTests: XCTestCase {
             XCTAssertNil(marked("です"))
             for sign in ["==大事", "==です", "==潮"] { XCTAssertFalse(seen(sign), sign) }
             // The names stand back, and the lines around them are gone or only a line.
-            let name: UIColor? = value(.foregroundColor, "tags"), word: UIColor? = value(.foregroundColor, "[海]")
+            let name: UIColor? = value(.foregroundColor, "tags"), word: UIColor? = value(.foregroundColor, "海]")
             XCTAssertEqual(name, Look.muted)
             XCTAssertEqual(word, .label)
-            let ground: UIColor? = value(.backgroundColor, "[海]"), style: NSParagraphStyle? = value(.paragraphStyle, "date")
+            XCTAssertFalse(seen("[海]"))
+            let ground: UIColor? = value(.backgroundColor, "海]"), style: NSParagraphStyle? = value(.paragraphStyle, "date")
             XCTAssertNil(ground)
             XCTAssertEqual(style?.headIndent, 0)
             XCTAssertFalse(seen("---\ntags"))
@@ -2257,9 +2265,20 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(markdown.blocks.map { String(text.substring(with: $0.range).prefix(8)) }, ["![](data", "![海](dat", "![[a.png"])
         let storage = NSTextStorage(string: source), place = text.range(of: letters).location
         _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: text.length), markdown: markdown, reading: true, width: 600)
-        var same = NSRange()
-        _ = storage.attributes(at: place, longestEffectiveRange: &same, in: NSRange(location: 0, length: text.length))
-        XCTAssertGreaterThanOrEqual(same.length, letters.utf16.count)
+        // The system can take another font for some letters, but nothing is bold, hidden or a link.
+        let plain = NSRange(location: place, length: letters.utf16.count)
+        for key in [NSAttributedString.Key.foregroundColor, .underlineStyle, .backgroundColor, .marked] {
+            var same = NSRange()
+            _ = storage.attribute(key, at: place, longestEffectiveRange: &same, in: plain)
+            XCTAssertEqual(same, plain, key.rawValue)
+        }
+        storage.enumerateAttribute(.font, in: plain) { value, range, stop in
+            guard let font = value as? UIFont, font.pointSize > 1, !font.fontDescriptor.symbolicTraits.contains(.traitBold) else {
+                XCTFail("The letters at \(range) have a look")
+                stop.pointee = true
+                return
+            }
+        }
         let address = storage.attribute(.font, at: text.range(of: "iVBOR").location, effectiveRange: nil) as? UIFont
         XCTAssertLessThan(try XCTUnwrap(address).pointSize, 1)
         // The outline has room for some words only.

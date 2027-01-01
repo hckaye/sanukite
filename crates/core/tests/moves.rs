@@ -178,7 +178,11 @@ fn a_note_that_another_program_moved_is_found() {
     fs::create_dir(d.root.join("岬")).unwrap();
     fs::write(d.root.join("岬/灯.md"), "灯台\n").unwrap();
     d.call(json!({"op":"index"}));
+    fs::write(d.root.join("岬/空.md"), "").unwrap();
+    fs::write(d.root.join("岬/無.md"), "").unwrap();
+    d.call(json!({"op":"index"}));
     fs::rename(d.root.join("岬"), d.root.join("港")).unwrap();
+    assert_eq!(d.call(unread("岬/空.md")), "港/空.md");
     assert_eq!(d.call(unread("岬/灯.md")), "港/灯.md");
     assert_eq!(d.call(unread("無い.md")), Value::Null);
     fs::remove_dir_all(d.root.join("港")).unwrap();

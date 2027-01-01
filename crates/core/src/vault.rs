@@ -596,18 +596,18 @@ impl Vault {
         // The file can have a mark at its start and two characters at each end of a line.
         let least = text.len() as u64;
         let most = least + text.matches('\n').count() as u64 + 3;
-        let (mut found, index) = (None, self.index_db()?);
+        let (mut found, index) = (vec![], self.index_db()?);
         for file in self.listing(true)?.files {
             if least == 0 || file.bytes < least || file.bytes > most {
                 continue;
             }
             let same = self.bytes(&file.path)?.is_some_and(|b| hash(&b) == version)
                 && self.may_be_moved(&index, path, &file.path)?;
-            if same && found.replace(file.path).is_some() {
-                return Ok(Value::Null);
+            if same {
+                found.push(file.path);
             }
         }
-        Ok(json!(found))
+        Ok(json!(index::the_one(path, found)))
     }
     /// Saves a text over a version that another program or device wrote meanwhile, when both
     /// changed different lines of `base`. What the file held stays in the history.

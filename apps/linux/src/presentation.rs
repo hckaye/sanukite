@@ -71,6 +71,7 @@ impl EmbeddedNote {
         reader: &gtk::TextView,
         link: &Link,
         ink: embed::Ink,
+        room: i32,
         follow: impl Fn(Way) + Clone + 'static,
     ) {
         let block = gtk::Box::new(Vertical, 3);
@@ -88,7 +89,11 @@ impl EmbeddedNote {
         block.append(&open);
         let more = if self.truncated { "…" } else { "" };
         let text = format!("{}{more}", self.text.trim_end());
-        let (text, ways) = embed::markup(&text, &self.path, ink, true);
+        let space = embed::Room {
+            view: reader,
+            width: room,
+        };
+        let (text, ways) = embed::markup(&text, &self.path, ink, true, Some(space));
         let body = gtk::Label::new(None);
         body.set_markup(&text);
         let path = self.path.clone();
@@ -1418,7 +1423,8 @@ impl Ui {
                     gdk::Key::Tab => ui.complete(None) || ui.format("indent"),
                     gdk::Key::Return | gdk::Key::KP_Enter => {
                         let continues = ui.preferences.borrow().continue_lists;
-                        ui.complete(None) || continues && ui.format("enter")
+                        // A cell that Tab chose is no text to replace with a line break.
+                        ui.complete(None) || (continues || ui.in_table()) && ui.format("enter")
                     }
                     gdk::Key::Escape => ui.hide_suggestions(),
                     _ => false,
@@ -1774,6 +1780,9 @@ impl Ui {
             return;
         }
         let place = self.resting_place();
+        if mode != self.mode.get() {
+            self.keep_page(mode);
+        }
         let previous = self.mode.replace(mode);
         if mode != previous {
             self.hide_find();
@@ -2051,6 +2060,7 @@ impl Ui {
                 }
             }
         }
+        self.dressed.set(true);
         let (start, end) = (lo.offset(), hi.offset());
         let old = view.visible.replace((start, end));
         if old == Some((start, end)) {
@@ -2671,6 +2681,17 @@ impl Ui {
         let margins = self.reader.left_margin() + self.reader.right_margin();
         (width > 1).then(|| (width - margins - 4).max(120))
     }
+    // What the text of a card has in the reading view: the page, but no more than 90 letters.
+    fn card_room(&self) -> i32 {
+        let metrics = self.reader.pango_context().metrics(None, None);
+        let most = 88 * metrics.approximate_char_width() / gtk::pango::SCALE;
+        // The page has the place of the editor, which has its size before the first time.
+        let width = self.formula_room().unwrap_or_else(|| {
+            let editor = self.source_pane.hadjustment().page_size() as i32;
+            (editor - self.reader.left_margin() - self.reader.right_margin()).max(120)
+        });
+        (width - 44).min(most)
+    }
     fn place_formula(&self, place: (i32, i32, bool), page: &Drawing, room: i32) {
         let widest = self.widest_formula.get().max(page.whole.ceil() as i32);
         self.widest_formula.set(widest);
@@ -2786,9 +2807,15 @@ impl Ui {
                         ui.found_embeds(vec![(link.target.clone(), why)]);
                         if let Some(note) = note {
                             let owner = ui.clone();
-                            note.show(&ui.reader, &link, ui.card_ink(), move |way| {
-                                owner.go_along(way);
-                            });
+                            note.show(
+                                &ui.reader,
+                                &link,
+                                ui.card_ink(),
+                                ui.card_room(),
+                                move |way| {
+                                    owner.go_along(way);
+                                },
+                            );
                         }
                     }
                     ui.size_note_previews();
@@ -3536,7 +3563,7 @@ mod tests {
             muted: "#665E5C",
             dark: false,
         };
-        note.show(&reader, &view.links[0], ink, |_| {});
+        note.show(&reader, &view.links[0], ink, 400, |_| {});
         assert_eq!(buffer.char_count(), source.chars().count() as i32);
         let anchor = buffer
             .iter_at_offset(view.links[0].start)

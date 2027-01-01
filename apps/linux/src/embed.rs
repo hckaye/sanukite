@@ -16,10 +16,45 @@ pub(crate) struct Ink {
     pub muted: &'static str,
     pub dark: bool,
 }
+impl Ink {
+    /// The ground of code and formulas, a little off the card.
+    fn code(self) -> &'static str {
+        if self.dark { "#2F383D" } else { "#E9E6DF" }
+    }
+}
+
+/// Where a card is drawn: the page that has its fonts, and how wide a line can be.
+#[derive(Clone, Copy)]
+pub(crate) struct Room<'a> {
+    pub view: &'a gtk::TextView,
+    pub width: i32,
+}
+impl Room<'_> {
+    fn measure(self, markup: &str) -> i32 {
+        let layout = self.view.create_pango_layout(None);
+        layout.set_markup(markup);
+        layout.size().0
+    }
+    /// One space that is this wide. A space at the edge of a line would lose a half of it, so a
+    /// sign without a width stands on its other side.
+    fn space(self, width: i32, style: &str) -> String {
+        let more = width - self.measure(&format!("<span{style}>\u{a0}</span>"));
+        if more <= 0 {
+            return String::new();
+        }
+        format!("\u{200b}<span{style} letter_spacing=\"{more}\">\u{a0}</span>\u{200b}")
+    }
+}
 
 /// What a click on the link of this number opens, and the text with its looks. A label follows
 /// links by itself. A layout only shows them.
-pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, Vec<Way>) {
+pub(crate) fn markup(
+    text: &str,
+    path: &str,
+    ink: Ink,
+    label: bool,
+    room: Option<Room>,
+) -> (String, Vec<Way>) {
     let doc = markdown::layout_at(text, Some(path));
     let mut ways = vec![];
     let mut out = String::new();
@@ -43,6 +78,23 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
     for sign in &doc.entities {
         edges.extend([sign.start, sign.end]);
     }
+    for math in &doc.math {
+        edges.extend([math.start, math.end]);
+    }
+    let blocks = code_widths(text, &doc, ink, room);
+    // The lines of the fences are out of sight as a whole.
+    let fences: Vec<usize> = doc
+        .spans
+        .iter()
+        .filter(|span| span.kind == "block")
+        .flat_map(|span| [span.start, span.end.saturating_sub(1).max(span.start)])
+        .filter_map(|at| {
+            let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+            let end = start + text[start..].find('\n')?;
+            let line = text[start..end].trim_start_matches([' ', '\t', '>']);
+            (line.starts_with("```") || line.starts_with("~~~")).then_some(end)
+        })
+        .collect();
     edges.extend(text.match_indices('\n').map(|(at, _)| at + 1));
     edges.sort_unstable();
     edges.dedup();
@@ -70,17 +122,18 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         let raw = &text[start..end];
         if let Some(table) = table.peek().filter(|t| t.start <= start) {
             if start == table.start {
-                out.push_str(&rows(table, ink));
+                out.push_str(&rows(table, ink, room));
             }
             continue;
         }
         if !reads
             || has("properties")
             || start < whole
+            || fences.contains(&start) && raw == "\n"
             || hidden.peek().is_some_and(|h| h.start <= start)
         {
             // The line break after a mark that is alone on its line goes with it.
-            fresh |= start < whole && raw.ends_with('\n');
+            fresh |= (start < whole || raw == "\n") && raw.ends_with('\n');
             continue;
         }
         let quotes = open.iter().filter(|s| s.kind == "quote").count();
@@ -91,7 +144,10 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         if std::mem::take(&mut fresh) {
             let bar = tone.unwrap_or(ink.link);
             for _ in 0..quotes {
-                out.push_str(&format!("<span foreground=\"{bar}\">▎</span> "));
+                // The ground of a space reaches from line to line.
+                out.push_str(&format!(
+                    "<span background=\"{bar}\">\u{2009}</span>\u{2002}"
+                ));
             }
             let depth = open.iter().filter_map(|s| s.kind.strip_prefix("item"));
             let depth = depth.filter_map(|n| n.parse::<usize>().ok()).max();
@@ -109,11 +165,15 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         } else if let Some(embed) = doc.embeds.iter().find(|e| e.start == start) {
             whole = embed.end;
             words = text[embed.name.clone()].to_owned();
+        } else if let Some(math) = doc.math.iter().find(|m| m.start == start) {
+            whole = math.end;
+            words = math.tex.trim().replace('\n', " ");
         } else if let Some(sign) = doc.entities.iter().find(|e| e.start == start) {
             words = sign.text.clone();
         } else if has("titlecase") {
             words = words[..1].to_uppercase() + &words[1..];
         }
+        let code = has("block").then(|| blocks.iter().find(|(part, _)| part.contains(&start)));
         fresh = raw.ends_with('\n');
         let mut style = String::new();
         let mut add = |name: &str, value: &str| {
@@ -139,8 +199,10 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         }) {
             add("weight", "bold");
         }
-        if has("code") || has("block") {
+        let formula = doc.math.iter().any(|m| m.start == start);
+        if has("code") || has("block") || formula {
             add("face", "monospace");
+            add("background", ink.code());
         }
         let way = link.map(|l| Way::Note(l.target.clone()));
         let way = way.or_else(|| web.map(|w| Way::Web(w.address.clone())));
@@ -161,6 +223,14 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         if !style.is_empty() && !words.is_empty() {
             piece = format!("<span{style}>{piece}</span>");
         }
+        // The ground of a block of code is as wide as its widest line.
+        if let (Some(Some((_, widest))), Some(room)) = (code, room)
+            && *widest > 0
+        {
+            let edge = format!("<span{style}>\u{a0}</span>");
+            let left = widest - room.measure(&piece);
+            piece = format!("{edge}{piece}{}", room.space(left, &style));
+        }
         if let Some(way) = way.filter(|_| label && !words.is_empty()) {
             piece = format!("<a href=\"{}\">{piece}</a>", ways.len());
             ways.push(way);
@@ -171,21 +241,87 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
     (out.trim_matches('\n').to_owned(), ways)
 }
 
-fn rows(table: &markdown::Table, ink: Ink) -> String {
-    let line = |(index, row): (usize, &Vec<markdown::Cell>)| {
-        let cells: Vec<_> = row
-            .iter()
-            .map(|cell| cell_markup(cell, Some(ink.link), ink.dark))
-            .collect();
-        let bar = format!("<span foreground=\"{}\">  │  </span>", ink.muted);
-        let line = cells.join(&bar);
-        if index == 0 {
-            format!("<b>{line}</b>")
-        } else {
-            line
-        }
+/// The blocks of code, each with the width that its lines get.
+fn code_widths(
+    text: &str,
+    doc: &markdown::Document,
+    ink: Ink,
+    room: Option<Room>,
+) -> Vec<(std::ops::Range<usize>, i32)> {
+    let Some(room) = room else { return vec![] };
+    let blocks = doc.spans.iter().filter(|span| span.kind == "block");
+    let width = |span: &markdown::Span| {
+        let lines = text[span.start..span.end].lines();
+        let style = format!(" face=\"monospace\" background=\"{}\"", ink.code());
+        let widest = lines
+            .filter(|line| !line.trim_start().starts_with("```"))
+            .map(|line| {
+                let line = glib::markup_escape_text(line);
+                room.measure(&format!("<span{style}>{line}</span>"))
+            })
+            .max();
+        let space = room.measure(&format!("<span{style}>\u{a0}</span>"));
+        let all = widest.unwrap_or(0) + space * 2;
+        // Longer lines wrap.
+        all.min(room.width * gtk::pango::SCALE - space * 2)
     };
-    let lines: Vec<_> = table.rows.iter().enumerate().map(line).collect();
+    blocks
+        .take(40)
+        .map(|span| (span.start..span.end, width(span)))
+        .collect()
+}
+
+fn rows(table: &markdown::Table, ink: Ink, room: Option<Room>) -> String {
+    let cells: Vec<Vec<String>> = table
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let text = |cell| cell_markup(cell, Some(ink.link), ink.dark).replace('\n', " ");
+            let bold = |text: String| match index {
+                0 => format!("<b>{text}</b>"),
+                _ => text,
+            };
+            row.iter().map(|cell| bold(text(cell))).collect()
+        })
+        .collect();
+    let sizes: Option<Vec<Vec<i32>>> = room.filter(|_| cells.len() <= 200).map(|room| {
+        let wide = |row: &Vec<String>| row.iter().map(|cell| room.measure(cell)).collect();
+        cells.iter().map(wide).collect()
+    });
+    let columns: Vec<i32> = (0..cells.iter().map(Vec::len).max().unwrap_or(0))
+        .map(|x| {
+            let sizes = sizes.iter().flatten().filter_map(|row| row.get(x));
+            sizes.copied().max().unwrap_or(0)
+        })
+        .collect();
+    let bar = format!("<span foreground=\"{}\">  │  </span>", ink.muted);
+    let lines_up = room.zip(sizes).filter(|(room, _)| {
+        let bars = room.measure(&bar) * columns.len() as i32;
+        columns.iter().sum::<i32>() + bars < room.width * gtk::pango::SCALE
+    });
+    let line = |(index, row): (usize, &Vec<String>)| {
+        let cells: Vec<String> = row
+            .iter()
+            .enumerate()
+            .map(|(x, cell)| {
+                let Some((room, sizes)) = &lines_up else {
+                    return cell.clone();
+                };
+                let left = columns[x] - sizes[index][x];
+                match table.align.get(x).copied() {
+                    Some("right") => room.space(left, "") + cell,
+                    Some("center") => {
+                        let half = room.space(left / 2, "");
+                        format!("{half}{cell}{}", room.space(left - left / 2, ""))
+                    }
+                    _ => cell.clone() + &room.space(left, ""),
+                }
+            })
+            .collect();
+        cells.join(&bar)
+    };
+    let lines: Vec<_> = cells.iter().enumerate().map(line).collect();
     lines.join("\n")
 }
 
@@ -200,7 +336,7 @@ mod tests {
     };
     /// The text as it is read, without its looks.
     fn plain(source: &str) -> String {
-        let (markup, _) = markup(source, "日記.md", INK, false);
+        let (markup, _) = markup(source, "日記.md", INK, false, None);
         let (_, text, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
         text.to_string()
     }
@@ -211,7 +347,7 @@ mod tests {
             plain(
                 "---\ntags: x\n---\n# 題 **名**\n\n- [ ] 一\n  - 二 ==大事==\n\n> 引用\n> 続き\n"
             ),
-            "題 名\n\n☐ 一\n\u{2003}• 二 大事\n\n▎ 引用\n▎ 続き"
+            "題 名\n\n☐ 一\n\u{2003}• 二 大事\n\n\u{2009}\u{2002}引用\n\u{2009}\u{2002}続き"
         );
         assert_eq!(plain("a &amp; <!-- b -->&lt;c&gt;\n"), "a & <c>");
         assert_eq!(
@@ -227,15 +363,26 @@ mod tests {
             plain("![[予定]] ![[海.png|200]] ![絵](a.png)"),
             "予定 海.png 絵"
         );
-        assert_eq!(plain("> [!warning] 満潮\n> 岩場\n"), "▎ 満潮\n▎ 岩場");
-        assert_eq!(plain("> [!tip]-\n> 靴\n"), "▎ Tip\n▎ 靴");
+        assert_eq!(
+            plain("> [!warning] 満潮\n> 岩場\n"),
+            "\u{2009}\u{2002}満潮\n\u{2009}\u{2002}岩場"
+        );
+        assert_eq!(
+            plain("> [!tip]-\n> 靴\n"),
+            "\u{2009}\u{2002}Tip\n\u{2009}\u{2002}靴"
+        );
+        assert_eq!(
+            plain("甲\n\n```rs\na\n\nb\n```\n\n乙\n"),
+            "甲\n\na\n\nb\n\n乙"
+        );
+        assert_eq!(plain("$x^2$ と\n\n$$\na\n$$\n"), "x^2 と\n\na");
         assert_eq!(plain("a %%b%%c\n%%d\n\ne%%\nf\n"), "a c\nf");
     }
 
     #[test]
     fn every_link_of_a_label_leads_somewhere() {
         let source = "[[次]] と https://example.com と ![[予定]]";
-        let (text, ways) = markup(source, "日記.md", INK, true);
+        let (text, ways) = markup(source, "日記.md", INK, true, None);
         assert_eq!(ways.len(), 3);
         assert!(ways[0] == Way::Note("次".into()) && ways[2] == Way::Note("予定".into()));
         assert!(ways[1] == Way::Web("https://example.com".into()));
@@ -280,7 +427,7 @@ mod tests {
                 text.push_str(parts[(seed % parts.len() as u64) as usize]);
             }
             for label in [false, true] {
-                let (markup, _) = markup(&text, "a.md", INK, label);
+                let (markup, _) = markup(&text, "a.md", INK, label, None);
                 // A plain layout knows no links, so they are taken out before the check.
                 let markup = regex_free(&markup);
                 assert!(

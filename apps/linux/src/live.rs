@@ -301,7 +301,11 @@ impl Card {
         title.set_width(width);
         title.set_ellipsize(pango::EllipsizeMode::Middle);
         let text = view.create_pango_layout(None);
-        text.set_markup(&embed::markup(&note.text, &note.path, ink, false).0);
+        let space = embed::Room {
+            view,
+            width: width / pango::SCALE,
+        };
+        text.set_markup(&embed::markup(&note.text, &note.path, ink, false, Some(space)).0);
         text.set_width(width);
         text.set_wrap(pango::WrapMode::WordChar);
         let height = (title.pixel_size().1 + text.pixel_size().1) as f32 + 22.;
@@ -643,7 +647,7 @@ impl Ui {
             };
             if ui.root() == root && !ui.close.get() {
                 // The caret, or else the top line, stays where it is while the others move.
-                if !ui.follows_caret()
+                if !ui.keeps_going(false)
                     && let Some(place) = ui.spot(false)
                 {
                     ui.go_to_spot(false, place);

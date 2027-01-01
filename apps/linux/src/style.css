@@ -94,6 +94,7 @@ expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-o
 .inspector button { padding:3px 8px; font-weight:normal; }
 .completions { background:@canvas; border-top:1px solid @rule; padding:6px 14px; }
 .completion-active { background:@tint; color:@ink; box-shadow:inset 3px 0 @jade; }
+.veil { background:@canvas; }
 .note-embed { border-left:3px solid alpha(@jade,0.45); background:@panel; border-radius:0 8px 8px 0; padding:8px 12px; margin:5px 0; }
 .note-embed button { padding:2px 0; color:@jade; }
 .table { border-top:1px solid @rule; border-left:1px solid @rule; }

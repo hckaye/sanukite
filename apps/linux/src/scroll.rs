@@ -220,6 +220,54 @@ impl Ui {
         self.hold(reading, place.line, Aim::Below(place.below));
     }
 
+    /// Whether the page is still on its way to a line. The way starts anew then, as for more that
+    /// came in between and moves the lines.
+    pub fn keeps_going(&self, reading: bool) -> bool {
+        let held = &self.scrolling.held[usize::from(reading)];
+        if let Some(mut hold) = held.get() {
+            (hold.frames, hold.still) = (0, 0);
+            held.set(Some(hold));
+        }
+        held.get().is_some()
+    }
+
+    /// Shows the page as it is for a moment longer, while the next one gets its looks behind it, so
+    /// that nobody sees Markdown turn into what it means.
+    pub fn keep_page(&self, next: Mode) {
+        let now = self.mode.get();
+        let (page, _) = self.page_view(now == Mode::Read);
+        if [now, next].contains(&Mode::Split)
+            || next == Mode::Source
+            || !page.is_mapped()
+            || self.veil.is_visible()
+        {
+            return;
+        }
+        self.dressed.set(false);
+        let image = gtk::WidgetPaintable::new(Some(&page)).current_image();
+        self.veil.set_paintable(Some(&image));
+        self.veil.set_visible(true);
+        let (ui, since) = (self.clone(), Instant::now());
+        let ready = std::cell::Cell::new(0);
+        self.veil.add_tick_callback(move |veil, _| {
+            let at_rest = ui.scrolling.held.iter().all(|held| {
+                let held = held.get();
+                held.is_none_or(|hold| hold.still > 0)
+            });
+            ready.set(if ui.dressed.get() && at_rest {
+                ready.get() + 1
+            } else {
+                0
+            });
+            if ready.get() < 2 && since.elapsed() < Duration::from_millis(150) {
+                return glib::ControlFlow::Continue;
+            }
+            veil.set_visible(false);
+            veil.set_paintable(gdk::Paintable::NONE);
+            glib::ControlFlow::Break
+        });
+    }
+
     pub fn hold(&self, reading: bool, line: i32, aim: Aim) {
         let index = usize::from(reading);
         let next = Hold {
@@ -284,10 +332,31 @@ impl Ui {
 
     // Moves the page so that the line comes from one place to another.
     fn bring(&self, reading: bool, mut hold: Hold, below: f64, wanted: f64) -> Hold {
-        let (_, pane) = self.page_view(reading);
+        let (view, pane) = self.page_view(reading);
         let bar = pane.vadjustment();
+        // A note that is shorter than the one before can leave the page where its end was, although
+        // the scroll bar is at the start. The page looks there again when the bar says so.
+        let shown = f64::from(view.visible_rect().y() + view.top_margin());
+        if (shown - bar.value()).abs() >= 2. {
+            bar.emit_by_name::<()>("value-changed", &[]);
+            hold.still = 0;
+            return hold;
+        }
         let last = (bar.upper() - bar.page_size()).max(bar.lower());
-        let goal = (bar.value() + below - wanted).clamp(bar.lower(), last);
+        let goal = bar.value() + below - wanted;
+        if goal > last + 1. && hold.frames % 8 == 1 {
+            // GTK does not know the height of the lines up to there yet. It measures those around
+            // the line first when it is asked for a mark, and not all of a long note.
+            let buffer = view.buffer();
+            let at = buffer.iter_at_offset(hold.line.clamp(0, buffer.char_count()));
+            let mark = buffer.create_mark(None, &at, true);
+            let part = (wanted / bar.page_size().max(1.)).clamp(0., 1.);
+            view.scroll_to_mark(&mark, 0., true, 0., part);
+            buffer.delete_mark(&mark);
+            hold.still = 0;
+            return hold;
+        }
+        let goal = goal.clamp(bar.lower(), last);
         if (goal - bar.value()).abs() >= 1. {
             // This also ends the animation of GTK, which goes to where the line was before.
             bar.set_value(goal);

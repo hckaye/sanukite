@@ -35,6 +35,9 @@ pub(crate) struct Desktop {
     pub find: find::FindBar,
     pub source_pane: gtk::ScrolledWindow,
     pub read_pane: gtk::ScrolledWindow,
+    /// The page as it was, until the next one has its looks.
+    pub veil: gtk::Picture,
+    pub dressed: Rc<Cell<bool>>,
     pub reader: gtk::TextView,
     pub display: RefCell<Presentation>,
     pub snapshot: RefCell<Option<std::sync::Arc<glib::GString>>>,
@@ -42,6 +45,8 @@ pub(crate) struct Desktop {
     pub external_check: RefCell<Option<glib::SourceId>>,
     /// The open note that is not at its path, and when that was seen first.
     pub gone: RefCell<Option<(String, std::time::Instant)>>,
+    /// The tabs in the background whose file is missing, and since when.
+    pub missed: RefCell<std::collections::HashMap<String, std::time::Instant>>,
     pub preview_ticket: Cell<u64>,
     pub widest_formula: Cell<i32>,
     pub shown_room: Cell<i32>,
@@ -623,7 +628,17 @@ pub(crate) fn start(app: &gtk::Application) {
         .resize_end_child(true)
         .vexpand(true)
         .build();
-    page.append(&document);
+    let veil = gtk::Picture::builder()
+        .visible(false)
+        .can_target(false)
+        .can_shrink(true)
+        .content_fit(gtk::ContentFit::ScaleDown)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    let layers = gtk::Overlay::builder().child(&document).build();
+    veil.add_css_class("veil");
+    layers.add_overlay(&veil);
+    page.append(&layers);
     // The candidates for a link stand below the caret and never take the keyboard from it.
     let suggestions = gtk::Box::new(Vertical, 0);
     let candidates = gtk::Popover::builder()
@@ -770,12 +785,15 @@ pub(crate) fn start(app: &gtk::Application) {
         find,
         source_pane,
         read_pane,
+        veil,
+        dressed: Default::default(),
         reader,
         display: Default::default(),
         snapshot: Default::default(),
         live_marks: Default::default(),
         external_check: Default::default(),
         gone: Default::default(),
+        missed: Default::default(),
         preview_ticket: Default::default(),
         widest_formula: Default::default(),
         shown_room: Default::default(),

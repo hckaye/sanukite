@@ -703,7 +703,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** The words of a part of the reading view, without the marks and lines that it leaves out. */
     private fun shownText(from: Int, to: Int): String {
         val gaps = text.getSpans(from, to, HiddenSpan::class.java).toList<Any>() + text.getSpans(from, to, GoneSpan::class.java) +
-            text.getSpans(from, to, LetterSpan::class.java)
+            text.getSpans(from, to, LetterSpan::class.java) + text.getSpans(from, to, SlimLineSpan::class.java)
         val shown = StringBuilder()
         var at = from
         for ((gap, start, end) in gaps.map { Triple(it, text.getSpanStart(it), text.getSpanEnd(it)) }.sortedBy { it.second }) {
@@ -1473,7 +1473,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val start = text.lastIndexOf('\n', from - 1) + 1
         return Revealed(start, end, structure?.markerAt(selectionEnd) ?: -1,
             if (writes) touched.map { it.start }.toSet() else emptySet(), shut,
-            if (writes) structure?.live?.codeAround(start, end) ?: start..end else start..end)
+            if (writes) structure?.live?.codeAround(text, start, end) ?: start..end else start..end)
     }
     /** The rest of a line keeps its look while the caret is on it. A bullet or a box stays until the caret touches it. */
     private fun Revealed.hides(mark: Span) = when (mark.kind) {
@@ -1660,7 +1660,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             // Android draws a block once for every style that begins inside it. The ground around it stays.
             fun covers(mark: Span) = shut.isNotEmpty() && gone(mark.start, mark.end) ||
                 drawn?.at(mark.start)?.let { it.start <= mark.start && it.end >= mark.end } == true &&
-                mark.kind != "inset" && !mark.kind.startsWith("callout")
+                mark.kind != "inset" && mark.kind != "quote" && !mark.kind.startsWith("callout")
             val missing = desk.missing
             val links = structure?.destinations
             fun lost(at: Int) = missing.isNotEmpty() && links?.at(at)?.target.let { it != null && it in missing }

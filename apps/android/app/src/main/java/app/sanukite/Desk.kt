@@ -168,7 +168,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     private val exporting get() = exported != null
     @Volatile private var stopsExport = false
-    fun stopExport() { stopsExport = true }
+    /** The export begins when a sync that runs is through. */
+    private var exportWaits: Job? = null
+    fun stopExport() {
+        stopsExport = true
+        exportWaits?.cancel()
+    }
     /** A PDF is being made. */
     var makingPdf by mutableStateOf(false)
         private set
@@ -2942,7 +2947,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val from = vault
         task {
             try {
-                syncing?.join()
+                coroutineScope { exportWaits = launch { syncing?.join() } }
+                if (stopsExport) throw CancellationException()
                 val name = withContext(Dispatchers.IO) {
                     folders.export(uri, from) { done, all ->
                         if (stopsExport) throw CancellationException()

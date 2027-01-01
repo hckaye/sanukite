@@ -599,6 +599,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val place = current.copy(tab = tabs.indexOf(gone.path))
         val (pin, marked) = (gone.path in pinned) to (gone.path in bookmarks)
         rest()
+        findLost = findOpen
         closeDeleted(next, keepPanel = true)
         refreshLibrary(index = false)
         inform(tr("“{0}” was deleted.", Entry(gone.path).title), tr("Undo")) { undelete(gone, open = true, marked, place, pin) }
@@ -835,6 +836,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     var settle: () -> Unit = {}
     /** Takes the caret and the keyboard away from the text. The editor puts this here. */
     var rest: () -> Unit = {}
+    /** The find bar closes because its note is gone. The keyboard does not go on in the note that takes its place. */
+    internal var findLost = false
     /** Saves the open note and then does [action]. With [leaving], a note that cannot be saved does not
      *  hold the person: its text stays behind as a draft. */
     private fun transition(leaving: Boolean = false, action: suspend () -> Unit) {

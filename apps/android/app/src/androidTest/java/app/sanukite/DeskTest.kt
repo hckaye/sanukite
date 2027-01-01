@@ -1343,6 +1343,24 @@ class DeskTest {
         }
     }
 
+    @Test fun theKeyboardRestsWhenANoteVanishesDuringASearch() {
+        withNote("一\n二\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            onMain { editor.requestFocus(); desk.findOpen = true }
+            until("the field") { onMain { !editor.isFocused } }
+            assertTrue(file.delete())
+            onMain { desk.sync() }
+            until("the note beside it") { onMain { desk.note.path != path && !desk.busy && !desk.findOpen } }
+            Thread.sleep(1000)
+            assertFalse("Nobody searches in another note", onMain { editor.isFocused })
+            onMain { desk.findOpen = true }
+            until("the field again") { onMain { desk.findOpen && !editor.isFocused } }
+            Thread.sleep(500)
+            onMain { desk.findOpen = false }
+            until("the text") { onMain { editor.isFocused } }
+        }
+    }
+
     @Test fun whatWasTypedToMergeStaysAfterARestart() {
         val file = File(instrumentation.targetContext.noBackupFilesDir, "merges/試験-${UUID.randomUUID()}.json")
         val open = listOf("a" to "海.md", "b" to "山.md")

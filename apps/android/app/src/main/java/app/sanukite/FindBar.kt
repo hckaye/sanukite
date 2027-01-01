@@ -57,8 +57,9 @@ internal fun FindBar(d: Desk, editor: NativeEditor) {
     DisposableEffect(editor) {
         onDispose {
             editor.clearMatch()
-            // The field leaves with the focus. The text takes it back.
-            if (d.panel == Panel.CLOSED) editor.requestFocus()
+            // The field leaves with the focus. The text takes it back, unless it is another one by now that nobody chose.
+            if (d.panel == Panel.CLOSED && !d.findLost) editor.requestFocus()
+            d.findLost = false
         }
     }
     var written by remember { mutableLongStateOf(d.findRevision) }

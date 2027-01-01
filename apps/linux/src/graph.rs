@@ -387,6 +387,16 @@ impl GraphWindow {
             view.graph.replace(graph);
             view.canvas.set_sensitive(true);
             view.list.set_sensitive(true);
+            if !view.query.text().trim().is_empty() {
+                // Enter opens the note that stands first among those with the words.
+                let words = open::words(&view.query.text());
+                let fits = |index: i32| {
+                    let graph = view.graph.borrow();
+                    let node = graph.nodes.get(index as usize);
+                    node.is_some_and(|node| open::has_all(&open::key(&node.path), &words))
+                };
+                open::choose_best(&view.list, fits);
+            }
             view.canvas.queue_draw();
             Ok(())
         });
@@ -446,6 +456,7 @@ impl Ui {
         body.append(&status);
         let dialog = self.dialog(t("Graph"), &body);
         commands::dismiss_filter(&dialog, &query);
+        open::steer(&query, &list);
         dialog.set_default_size(960, 650);
         dialog.add_button(t("Close"), gtk::ResponseType::Close);
         let view = Rc::new(GraphWindow {

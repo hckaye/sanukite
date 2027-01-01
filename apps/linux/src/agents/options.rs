@@ -258,13 +258,11 @@ impl Controls {
         (name.to_string(), self.settings.borrow().endpoint.clone())
     }
 
-    /// Why nobody can answer yet, while the panel says what to do about it.
-    pub(super) fn needs(&self) -> Option<&'static str> {
-        let missing = self.settings.borrow().provider != API && !self.ready.get();
-        self.setup.is_visible().then(|| match missing {
-            true => t("The selected command-line tool is not installed."),
-            false => t(NEEDS),
-        })
+    /// Puts the keyboard on the way to the settings while nobody can answer yet.
+    pub(super) fn show_way(&self) {
+        if let Some(way) = self.setup.last_child().filter(|_| self.setup.is_visible()) {
+            way.grab_focus();
+        }
     }
 
     pub(super) fn title(&self) -> String {

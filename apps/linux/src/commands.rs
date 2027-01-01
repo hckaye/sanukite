@@ -134,6 +134,8 @@ const ALSO: &[(&str, &str)] = &[
     ("search", "search in all files 全文検索"),
     ("commands", "command palette コマンドパレット"),
     ("settings", "preferences options 環境設定"),
+    ("sync", "set up sync 同期を設定"),
+    ("help", "help ヘルプ 使い方"),
 ];
 
 /// The commands that wait for what is under way. The others can go on beside it.
@@ -466,6 +468,7 @@ impl Ui {
                 // A text that has no place now holds nobody. It waits as a draft.
                 let Some(kept) = ui.keep_draft().await else {
                     ui.tell_unsaved(&error);
+                    ui.mark_open();
                     return Ok(());
                 };
                 ui.dirty.set(false);
@@ -476,6 +479,10 @@ impl Ui {
             }
             .await;
             ui.busy.set(false);
+            if result.is_err() {
+                // A click on a row of the list marks it before its note is there.
+                ui.mark_open();
+            }
             ui.set_editable(ui.mode.get() != Mode::Read);
             if !ui.close.get() {
                 ui.return_to(place);

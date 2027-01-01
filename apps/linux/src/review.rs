@@ -1,5 +1,5 @@
 use super::*;
-use commands::{differences, message, viewer};
+use commands::{differences, viewer};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
@@ -23,6 +23,13 @@ struct Row {
 struct Preview {
     body: gtk::Box,
     request: Rc<Cell<u64>>,
+}
+
+// Words that can be marked with the mouse. Tab goes past them from button to button.
+fn message(text: &str) -> gtk::Label {
+    let label = commands::message(text);
+    label.set_focusable(false);
+    label
 }
 
 impl Preview {

@@ -45,10 +45,9 @@ impl Ui {
             {
                 if ui.send.is_sensitive() {
                     ui.send.emit_clicked();
-                } else if let Some(needs) = ui.assistant.needs() {
-                    ui.inform_with(needs, t("AI settings"), |ui| {
-                        ui.dispatch("ai-settings");
-                    });
+                } else {
+                    // The panel says above what is missing. The key goes on to its button.
+                    ui.assistant.show_way();
                 }
                 return glib::Propagation::Stop;
             }

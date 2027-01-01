@@ -3259,6 +3259,16 @@ final class BridgeTests: XCTestCase {
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "a.md")
         XCTAssertEqual(desk.tabs, ["c.md", "a.md", "b.md"])
+        // A tab with a fixed place has one again.
+        desk.closeTab("c.md")
+        XCTAssertEqual(desk.pinned, [])
+        desk.reopenTab()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "c.md")
+        XCTAssertEqual(desk.tabs, ["c.md", "a.md", "b.md"])
+        XCTAssertEqual(desk.pinned, ["c.md"])
+        desk.go("a.md")
+        try await waitForDesk(desk)
         // A note from a list or a link takes the tab of the open one, and the way back returns it.
         desk.closeTab("b.md")
         desk.visit("b.md", inNewTab: false)

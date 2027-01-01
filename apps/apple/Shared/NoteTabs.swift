@@ -86,7 +86,7 @@ extension Desk {
         guard let place = closed.lastIndex(where: { tree.contains($0.path) }) ?? closed.indices.last else { return }
         let last = closed[place]
         tabPositions[last.path] = last
-        go(last.path, atTab: last.tab)
+        go(last.path, atTab: last.tab, pinned: last.pinned == true)
     }
 }
 

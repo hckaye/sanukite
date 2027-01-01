@@ -61,8 +61,9 @@ struct Position: Codable {
     var length: Int? = nil
     /// The line that the page shows, which stays right where styles or another width change the height of lines.
     var spot: PageSpot? = nil
-    /// The place of its tab, once that is closed.
+    /// The place of its tab, once that is closed, and whether the tab had a fixed place.
     var tab: Int? = nil
+    var pinned: Bool? = nil
 }
 struct SearchPosition: Equatable {
     struct Page: Equatable {
@@ -1034,6 +1035,7 @@ extension EditorLink {
         guard let tab = tabs.firstIndex(of: path) else { return }
         var place = tabPositions[path] ?? Position(path: path, index: 0, scroll: 0)
         place.tab = tab
+        place.pinned = pinned.contains(path)
         closed.append(place)
         if closed.count > 20 { closed.removeFirst() }
         forget(path)
@@ -1111,7 +1113,7 @@ extension EditorLink {
         #endif
     }
     func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil,
-            replaceTab: Bool = false, matching: Hit? = nil, atTab tab: Int? = nil) {
+            replaceTab: Bool = false, matching: Hit? = nil, atTab tab: Int? = nil, pinned fixed: Bool = false) {
         let search = found
         let hit = fromSearch ? hits.first(where: { $0.path == path }) : matching
         let reopen = panel == .library
@@ -1132,8 +1134,9 @@ extension EditorLink {
             if !from.blank || fromSearch { self.leave(from) } else { self.ahead = [] }
             if replaceTab { self.handTab(of: from.position.path, to: destination.path) }
             else if let tab, !self.tabs.contains(destination.path) {
-                let fixed = self.tabs.filter { self.pinned.contains($0) }.count
-                self.tabs.insert(destination.path, at: min(max(tab, fixed), self.tabs.count))
+                let first = self.tabs.filter { self.pinned.contains($0) }.count
+                self.tabs.insert(destination.path, at: fixed ? min(tab, first) : min(max(tab, first), self.tabs.count))
+                if fixed { self.pinned.insert(destination.path) }
                 self.saveTabs()
             }
             self.show(destination, at: selected ?? self.tabPositions[destination.path], heading: heading, looks: looks)

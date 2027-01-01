@@ -649,18 +649,40 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** What takes the place of a tab: the one after it or the last one before it. A note without a name gives way to the
      *  one that was open before it. */
     private suspend fun neighbour(path: String): Pair<Note, Position?>? {
+        val unread = mutableListOf<Pair<String, String>>()
+        return neighbour(path, unread).also { tellPassed(unread) }
+    }
+    private suspend fun neighbour(path: String, unread: MutableList<Pair<String, String>>): Pair<Note, Position?>? {
         val at = tabs.indexOf(path)
         val others = if (at < 0) recentPaths.filter { it in tabs && it != path } else tabs.drop(at + 1) + tabs.take(at).asReversed()
         for (other in others) {
-            val found = existing(other)
+            var reason = ""
+            val found = readable(other) { reason = it }
             if (found != null) return prepare(found) to tabPositions[other]
-            if (io { it.vault.resolve(other).exists() }) continue
-            val moved = pursue(other)?.let { existing(it) }
+            if (io { it.vault.resolve(other).exists() }) { unread.add(other to reason); continue }
+            val moved = pursue(other)?.let { place -> readable(place) { unread.add(place to it) } }
             if (moved != null) return prepare(moved) to tabPositions[moved.path]
             lookForTabs()
         }
         return null
     }
+
+    /** The note, or null when it cannot be read. Then [why] gets the reason. */
+    private suspend fun readable(path: String, why: (String) -> Unit): Note? = try { read(path) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { why(error.forDisplay()); null }
+    /** The notes that were passed over because they cannot be read, and that were named. */
+    private val named = HashSet<String>()
+    /** Names one of the notes that another one opened in the place of, with the reason. Each is named once, and never over
+     *  something that waits for the person. Whoever chooses its tab is told every time. */
+    private fun tellPassed(notes: List<Pair<String, String>>) {
+        val (path, reason) = notes.firstOrNull { it.first !in named } ?: return
+        if (failure.action != null) return
+        named.add(path)
+        failure = Notice(notRead(path, reason))
+        unread = failure
+    }
+    private fun notRead(path: String, reason: String) = tr("“{0}” couldn’t be opened. {1}", Entry(path).title, reason)
 
     /** Follows a note whose file is gone to where another program put it. Null when it was not found, and its own path when
      *  it is there. */
@@ -760,6 +782,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         idle?.cancel()
         captureJob?.cancel()
         val other = value.path != note.path
+        named.remove(value.path)
         if (other) {
             if (note.path in tabs) known.keep(note.path, note.text.length, note)
             behind.clear()
@@ -1077,11 +1100,29 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         else SearchPosition(query, searchPage, 0, 0, sheet = false, anchor = null)
     /** The note that opened is there to be read, and the list shows where it is. */
     private fun leaveSearch() { if (query.isNotBlank()) search("") }
+    /** Goes past the tabs whose notes cannot be read. */
     fun nextTab(step: Int) {
-        if (tabs.isEmpty()) return
-        val at = tabs.indexOf(note.path)
-        val next = if (at < 0) tabs.last() else tabs[(at + step).mod(tabs.size)]
-        if (next != note.path) go(next)
+        val order = tabs.tabsFrom(note.path, step)
+        if (order.isNotEmpty()) transition(leaving = true) {
+            val from = current.copy(search = searchBeside())
+            val unread = mutableListOf<Pair<String, String>>()
+            var next: Note? = null
+            for (path in order) {
+                next = try { open(path) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) { unread.add(path to error.forDisplay()); null }
+                if (next != null) break
+            }
+            val found = next
+            if (found == null) {
+                unread.firstOrNull()?.let { (path, reason) -> error(notRead(path, reason)) }
+                return@transition
+            }
+            tellPassed(unread)
+            rememberVisit(from)
+            show(found, tabPositions[found.path])
+            leaveSearch()
+        }
     }
     /** Puts a tab in the place of another. Pinned tabs stay together at the start. */
     fun moveTab(path: String, to: Int) {
@@ -1129,10 +1170,13 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     fun reopenTab() = transition(leaving = true) {
         recentlyClosed.removeAll { it.path in tabs }
-        // One whose file is gone waits until it is back.
-        val tab = recentlyClosed.toList().asReversed().firstOrNull { closed -> io { it.vault.resolve(closed.path).isFile } }
-        if (tab == null) { problem = tr("The previous note was deleted."); return@transition }
-        val reopened = prepare(read(tab.path))
+        // One whose file is gone waits until it is back, and one that cannot be read until it can.
+        val closed = recentlyClosed.toList().asReversed().filter { tab -> io { it.vault.resolve(tab.path).isFile } }
+        val unread = mutableListOf<Pair<String, String>>()
+        val (tab, found) = closed.firstNotNullOfOrNull { tab -> readable(tab.path) { unread.add(tab.path to it) }?.let { tab to it } }
+            ?: error(unread.firstOrNull()?.let { (path, reason) -> notRead(path, reason) } ?: tr("The previous note was deleted."))
+        tellPassed(unread)
+        val reopened = prepare(found)
         rememberVisit(current.copy(search = searchBeside()))
         putTab(tab)
         show(reopened, tab)
@@ -1193,17 +1237,31 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (canGoForward) revisit(ahead, stack)
     }
     private fun revisit(from: MutableList<Position>, to: MutableList<Position>) = transition(leaving = true) {
-        // Another device may have deleted a note since.
-        while (from.isNotEmpty()) {
+        val unread = mutableListOf<Pair<String, String>>()
+        val passed = mutableListOf<Position>()
+        var found: Note? = null
+        while (found == null && from.isNotEmpty()) {
             val last = from.last()
-            // Where it was moved, this place goes along.
-            if (last.blank || pursue(last.path) != null) break
-            vanish(last.path)
+            if (last.blank) { found = Note(last.path, "", ""); break }
+            // Another device may have deleted a note since. Where it was moved, this place goes along.
+            val place = pursue(last.path)
+            if (place == null) vanish(last.path)
+            else {
+                found = readable(place) { unread.add(place to it) }
+                // One note that cannot be read does not end the way to the others.
+                if (found != null) break
+                passed.add(from.last())
+            }
             from.removeAt(from.lastIndex)
         }
-        check(from.isNotEmpty()) { tr("The previous note was deleted.") }
+        if (found == null) {
+            // With none that can be read, they may be back later.
+            from.addAll(passed.asReversed())
+            error(unread.firstOrNull()?.let { (path, reason) -> notRead(path, reason) } ?: tr("The previous note was deleted."))
+        }
+        tellPassed(unread)
         val position = from.last()
-        val destination = if (position.blank) Note(position.path, "", "") else prepare(read(position.path))
+        val destination = if (position.blank) found else prepare(found)
         from.removeAt(from.lastIndex)
         to.add(current.copy(search = searchBeside()))
         show(destination, position)
@@ -2617,6 +2675,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         agent.leave()
         news = null
         if (failure === unread) problem = ""
+        named.clear()
         forgetAway()
         syncing?.cancel()
         syncAgain = false

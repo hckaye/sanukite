@@ -1680,6 +1680,55 @@ class DeskTest {
         }
     }
 
+    @Test fun aNoteThatCannotBeReadIsPassedOverAndNamedOnce() {
+        val folder = "飛ばす-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + folder)
+            fun path(name: String) = "$folder/$name.md"
+            fun step(what: String, run: () -> Unit) {
+                onMain(run)
+                until(what) { onMain { !desk.busy } }
+            }
+            fun spoil(name: String) = File(files, "$name.md").writeBytes(byteArrayOf(0x82.toByte(), 0xA0.toByte()))
+            fun named(name: String) = onMain { desk.problem.contains("$name”") || desk.problem.contains("$name」") }
+            files.mkdirs()
+            for (name in listOf("一", "二", "三", "四")) {
+                File(files, "$name.md").writeText("# 記録\n")
+                step(name) { desk.go(path(name)) }
+            }
+            spoil("三")
+            step("the way back") { desk.back() }
+            assertEquals(path("二"), onMain { desk.note.path })
+            assertTrue("The note is named", named("三"))
+            onMain { desk.problem = "" }
+            step("the way forward") { desk.forward() }
+            assertEquals(path("四"), onMain { desk.note.path })
+            step("the tab before") { desk.nextTab(-1) }
+            assertEquals(path("二"), onMain { desk.note.path })
+            step("the tab after") { desk.nextTab(1) }
+            assertEquals(path("四"), onMain { desk.note.path })
+            spoil("二")
+            step("the closed tab") { desk.closeTab() }
+            assertEquals(path("一"), onMain { desk.note.path })
+            assertFalse("Each one is named once", named("三"))
+            assertTrue(named("二"))
+            assertTrue(onMain { path("二") in desk.tabs && path("三") in desk.tabs })
+            onMain { desk.problem = "" }
+            // Whoever chooses it is told again.
+            step("its tab") { desk.go(path("三")) }
+            assertTrue(onMain { desk.problem.isNotEmpty() && desk.note.path == path("一") })
+            onMain { desk.problem = "" }
+            File(files, "一.md").delete()
+            until("another page", 20) { onMain { desk.sync(); !desk.busy && desk.note.path != path("一") } }
+            assertEquals("", onMain { desk.problem })
+            for (name in listOf("二", "三")) {
+                File(files, "$name.md").delete()
+                step("the tab of a note that is gone") { desk.closeTab(path(name)) }
+            }
+            files.deleteRecursively()
+        }
+    }
+
     @Test fun aNoteThatCannotBeSavedDoesNotHoldThePerson() {
         val path = "足止め-" + UUID.randomUUID() + ".md"
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

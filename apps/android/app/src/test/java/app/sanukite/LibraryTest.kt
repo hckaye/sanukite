@@ -189,6 +189,16 @@ class LibraryTest {
         for (typed in listOf("", " ", "旅#宿", "図.png")) assertEquals(typed, null, newLink(typed))
     }
 
+    @Test fun theKeysGoThroughEveryOtherTabOnce() {
+        val tabs = listOf("a", "b", "c", "d")
+        assertEquals(listOf("c", "d", "a"), tabs.tabsFrom("b", 1))
+        assertEquals(listOf("a", "d", "c"), tabs.tabsFrom("b", -1))
+        assertEquals(listOf("d", "a", "b", "c"), tabs.tabsFrom("new", 1))
+        assertEquals(listOf("d", "c", "b", "a"), tabs.tabsFrom("new", -1))
+        assertEquals(emptyList<String>(), listOf("a").tabsFrom("a", 1))
+        assertEquals(emptyList<String>(), emptyList<String>().tabsFrom("a", -1))
+    }
+
     @Test fun nothingMovesToWhereItIsOrIntoItself() {
         val note = Entry("A/朝.md")
         assertEquals(listOf("", "B", "A/C"), listOf("", "A", "B", "A/C").filter { movable(note, it) })

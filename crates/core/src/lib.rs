@@ -156,10 +156,15 @@ fn dispatch(r: &Value) -> Result<Value> {
 }
 
 /// What the system says about a file, in words that tell what to do. Anything that an operation
-/// already explained keeps its own words.
-fn plain(error: anyhow::Error) -> anyhow::Error {
+/// already explained keeps its own words. `execute` does this by itself; a client that calls a
+/// `Vault` directly does it with the error that it shows.
+pub fn plain(error: anyhow::Error) -> anyhow::Error {
     use std::io::ErrorKind as Kind;
     let kind = match error.downcast_ref::<std::io::Error>() {
+        // A finished file could not take its place.
+        None if error.is::<tempfile::PersistError>() => error
+            .downcast_ref::<tempfile::PersistError>()
+            .map(|file| file.error.kind()),
         Some(system) if system.to_string() == error.to_string() => Some(system.kind()),
         _ => match error.downcast_ref::<rusqlite::Error>() {
             Some(rusqlite::Error::SqliteFailure(system, _)) => match system.code {
@@ -300,6 +305,10 @@ mod tests {
             locked,
             crate::t("You have no permission to change or open this file.")
         );
+        // A file that is written but cannot take the place of the old one.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let error = Error::from(ErrorKind::PermissionDenied);
+        assert_eq!(said(tempfile::PersistError { error, file }.into()), locked);
         let told = anyhow::Error::from(Error::from(ErrorKind::PermissionDenied)).context("x");
         assert_eq!(said(told), "x");
     }

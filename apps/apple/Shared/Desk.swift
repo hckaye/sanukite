@@ -1350,8 +1350,14 @@ extension EditorLink {
     /// Text of an earlier run that never reached its file. The core names new notes by itself.
     private func findDrafts() async {
         let current = core
-        guard let drafts = try? await current.get([Version].self, "drafts"), current.root == core.root, problem.isEmpty,
-              drafts.contains(where: { $0.version?.isEmpty == false && !(dirty && $0.path == note.path) }) else { return }
+        func waiting() async -> Bool {
+            guard let drafts = try? await current.get([Version].self, "drafts"), current.root == core.root, problem.isEmpty else { return false }
+            return drafts.contains { $0.version?.isEmpty == false && !(dirty && $0.path == note.path) }
+        }
+        guard await waiting() else { return }
+        // A save that is under way keeps its text as a draft until it knows the place of the note.
+        if let saving { try? await saving.value }
+        guard await waiting() else { return }
         problem = tr("There is text that was not saved.")
         draftsWait = true
     }

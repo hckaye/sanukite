@@ -3950,12 +3950,29 @@ final class BridgeTests: XCTestCase {
         desk.back()
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "b.md")
-        XCTAssertEqual(desk.problem, "")
+        func names(_ name: String) -> Bool {
+            ["“\(name)”", "「\(name)」"].contains { desk.problem.hasPrefix($0) } && desk.problem.contains("UTF-8")
+        }
+        XCTAssertTrue(names("c"), desk.problem)
+        desk.problem = ""
         XCTAssertEqual(desk.stack.map(\.position.path), ["a.md"])
         XCTAssertEqual(desk.ahead.map(\.position.path), ["d.md"])
         desk.forward()
         try await waitForDesk(desk)
         XCTAssertEqual(desk.note.path, "d.md")
+        // So does the way through the tabs, in both directions. The note was named already.
+        for (step, name) in [(-1, "b.md"), (1, "d.md")] {
+            desk.cycleTab(step)
+            try await waitForDesk(desk)
+            XCTAssertEqual(desk.note.path, name)
+            XCTAssertEqual(desk.problem, "")
+        }
+        // Who chooses it hears why it does not open.
+        desk.go("c.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "d.md")
+        XCTAssertTrue(desk.problem.contains("UTF-8"), desk.problem)
+        desk.problem = ""
         // The tab beside it takes the place of a closed one. The one that cannot be read stays.
         desk.closeTab("d.md")
         try await waitForDesk(desk)
@@ -3971,12 +3988,27 @@ final class BridgeTests: XCTestCase {
         try await waitForDesk(desk)
         XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
         XCTAssertEqual(desk.tabs, ["a.md", "c.md"])
-        XCTAssertEqual(desk.problem, "")
+        XCTAssertTrue(names("a"), desk.problem)
+        try spoil("d.md")
         desk.back()
         try await waitForDesk(desk)
         XCTAssertTrue(desk.note.version.isEmpty && desk.source.isEmpty)
-        XCTAssertTrue(["“b”", "「b」"].contains { desk.problem.hasPrefix($0) } && desk.problem.contains("UTF-8"), desk.problem)
+        XCTAssertTrue(names("b"), desk.problem)
         XCTAssertEqual(desk.stack.map(\.position.path), before)
+        // One that could be read again meanwhile is named anew.
+        desk.problem = ""
+        try Data("戻った".utf8).write(to: root.appendingPathComponent("c.md"))
+        try Data("本文".utf8).write(to: root.appendingPathComponent("b.md"))
+        desk.go("c.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.source, "戻った")
+        try spoil("c.md")
+        desk.go()
+        try await waitForDesk(desk)
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "b.md")
+        XCTAssertTrue(names("c"), desk.problem)
     }
 
     @MainActor

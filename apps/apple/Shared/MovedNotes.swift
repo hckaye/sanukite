@@ -97,16 +97,26 @@ extension Desk {
     }
     /// The vault is open, and only the note of the last time is not.
     func tellUnread(_ path: String, _ reason: String) {
-        problem = Self.unread(path, reason)
+        toldUnread.insert(path)
+        problem = UnreadNote(path: path, reason: reason).words
     }
-    static func unread(_ path: String, _ reason: String) -> String {
-        tr("“{0}” couldn’t be opened. {1}", VaultEntry(path: path, kind: .note).title, reason)
+    /// Notes that cannot be read hold nobody back. The first new one among them is named, where no other problem stands.
+    func tellPassed(_ notes: [UnreadNote]) {
+        guard problem.isEmpty, let first = notes.first(where: { !toldUnread.contains($0.path) }) else { return }
+        toldUnread.insert(first.path)
+        problem = first.words
     }
     func tellMove(from old: String, to next: String) {
         let old = VaultEntry(path: old, kind: .note), new = VaultEntry(path: next, kind: .note)
         let moved = old.title == new.title
         inform(tr("“{0}” is now “{1}”.", moved ? old.shown : old.title, moved ? new.shown : new.title), untilSeen: true)
     }
+}
+
+/// A note that is there and cannot be read.
+struct UnreadNote {
+    let path, reason: String
+    var words: String { tr("“{0}” couldn’t be opened. {1}", VaultEntry(path: path, kind: .note).title, reason) }
 }
 
 extension Core {

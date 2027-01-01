@@ -343,6 +343,8 @@ extension EditorLink {
     /// Other tabs whose files are gone, until it is known what became of them.
     var lostTabs: Set<String> = []
     var seeksTabs = false
+    /// The notes that cannot be read and were named when something went past them.
+    var toldUnread: Set<String> = []
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
     /// Where the brackets or the "#" of the typed name stand.
@@ -737,6 +739,7 @@ extension EditorLink {
         journal = TextJournal("")
         named = ("", "")
         lostTabs = []
+        toldUnread = []
         query = ""
         hits = []
         syncID = UUID()
@@ -849,7 +852,7 @@ extension EditorLink {
     /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile. A path that is in the
     /// list stands for the note that it names.
     private func settled(_ path: String) -> String { path == named.from && !tree.contains(path) ? named.to : path }
-    private func untitled() -> Note {
+    func untitled() -> Note {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd HHmmss-SSS"
@@ -942,6 +945,7 @@ extension EditorLink {
         textGeneration += 1
         turnJournal(to: value)
         note = value
+        toldUnread.remove(value.path)
         source = value.text
         dirty = false
         let count = value.text.utf16.count
@@ -1069,7 +1073,8 @@ extension EditorLink {
     func cycleTab(_ delta: Int) {
         let paths = visibleTabs
         guard paths.count > 1, panel == nil, let index = paths.firstIndex(of: note.path) else { return }
-        go(paths[(index + paths.count + delta) % paths.count])
+        let others = (1..<paths.count).map { paths[(index + paths.count + delta * $0) % paths.count] }
+        go(others[0], orOneOf: others)
     }
     func closeTab(_ path: String) {
         guard panel == nil, !busy else { return }
@@ -1087,15 +1092,22 @@ extension EditorLink {
             self.show(self.untitled())
         }
     }
-    /// The note of the tab that takes the place of this one. A tab whose note is gone goes too. One whose note cannot be
-    /// read stays, and says why when somebody chooses it.
+    /// The note of the tab that takes the place of this one.
     func nextTab(beside path: String) async -> Note? {
-        let current = core, index = tabs.firstIndex(of: path) ?? tabs.count
-        let candidates = Array(tabs.dropFirst(index + 1)) + Array(tabs.prefix(index).reversed())
-        for other in candidates {
-            guard let place = await whereabouts(of: other, in: current) else { close(other); continue }
-            if place != other { goOn(other, at: place) }
-            if let next = try? await current.get(Note.self, "read", ["path": place]) { return next }
+        let index = tabs.firstIndex(of: path) ?? tabs.count
+        return await firstTab(of: Array(tabs.dropFirst(index + 1)) + Array(tabs.prefix(index).reversed()))
+    }
+    /// The first of these tabs whose note can be read. A tab whose note is gone leaves. One whose note cannot be read
+    /// stays, is named once, and says why whenever somebody chooses it.
+    func firstTab(of paths: [String]) async -> Note? {
+        let current = core
+        var unread: [UnreadNote] = []
+        defer { if current.root == core.root { tellPassed(unread) } }
+        for path in paths {
+            guard let place = await whereabouts(of: path, in: current) else { close(path); continue }
+            if place != path { goOn(path, at: place) }
+            do { return try await current.get(Note.self, "read", ["path": place]) }
+            catch { unread.append(UnreadNote(path: place, reason: error.localizedDescription)) }
         }
         return nil
     }
@@ -1139,7 +1151,8 @@ extension EditorLink {
         return false
         #endif
     }
-    func go(_ path: String? = nil, fromSearch: Bool = false, heading: String? = nil,
+    /// With `others`, the first of these tabs that can be read comes to the screen.
+    func go(_ path: String? = nil, orOneOf others: [String] = [], fromSearch: Bool = false, heading: String? = nil,
             replaceTab: Bool = false, matching: Hit? = nil, atTab tab: Int? = nil, pinned fixed: Bool = false) {
         let search = found
         let hit = fromSearch ? hits.first(where: { $0.path == path }) : matching
@@ -1148,7 +1161,10 @@ extension EditorLink {
             let from = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: search, anchor: fromSearch ? path : nil, reopen: reopen)
             let destination: Note
-            if let path { destination = try await self.readChosen(path) }
+            if !others.isEmpty {
+                guard let next = await self.firstTab(of: others) else { throw CancellationError() }
+                destination = next
+            } else if let path { destination = try await self.readChosen(path) }
             else { destination = self.newNote() }
             var selected: Position?
             if let hit, hit.path == destination.path {
@@ -1195,7 +1211,7 @@ extension EditorLink {
             let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: nil, anchor: nil, reopen: false)
             @MainActor func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
-            var target: Note?, unread: [BackEntry] = [], trouble: Error?
+            var target: Note?, unread: [BackEntry] = [], passed: [UnreadNote] = []
             while let entry = forward ? self.ahead.last : self.stack.last {
                 let path = entry.position.path
                 if entry.blank {
@@ -1210,7 +1226,7 @@ extension EditorLink {
                         break
                     } catch {
                         // One note that cannot be read does not end the way to the others.
-                        if trouble == nil { trouble = Failure(Self.unread(place, error.localizedDescription)) }
+                        passed.append(UnreadNote(path: place, reason: error.localizedDescription))
                         unread.append(entry.moved { $0 == path ? place : $0 })
                     }
                 } else { self.close(path) }
@@ -1219,13 +1235,14 @@ extension EditorLink {
             guard let destination = target, let last = forward ? self.ahead.last : self.stack.last else {
                 // With none that can be read, the whole folder may be away for a while.
                 if forward { self.ahead = unread.reversed() } else { self.stack = unread.reversed() }
-                throw trouble ?? Failure(tr("The previous note was deleted."))
+                throw Failure(passed.first?.words ?? tr("The previous note was deleted."))
             }
             let looks = await self.looks(of: destination)
             drop()
             if !here.blank { if forward { self.stack.append(here) } else { self.ahead.append(here) } }
             if !last.blank { self.handTab(of: here.position.path, to: destination.path) }
             self.show(destination, at: last.position, looks: looks)
+            self.tellPassed(passed)
             if let search = last.search {
                 self.selectSearch(search, anchor: last.anchor)
                 if last.reopen { self.panel = .library }

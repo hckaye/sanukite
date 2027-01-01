@@ -358,6 +358,13 @@ internal fun shownLine(line: String) = withoutFiles(line).let { if (it.length > 
 internal fun <T : MarkRange> List<T>.beside(place: Int, back: Boolean): T? =
     if (back) filter { it.start < place }.maxByOrNull { it.start } else filter { it.start > place }.minByOrNull { it.start }
 
+/** A place in the text for something new: beside the link or the picture that it is in, at the nearer end. */
+internal fun besideLinks(at: Int, links: List<MarkRange>): Int {
+    // A picture can be the name of a link.
+    val link = links.filter { it.start < at && at < it.end }.maxByOrNull { it.end - it.start } ?: return at
+    return if (at - link.start < link.end - at) link.start else link.end
+}
+
 /** Interval tree over parser ranges. A long outer quote or code block can start
  * far above the viewport, so a binary search on start offsets alone is insufficient. */
 class MarkIndex<T : MarkRange>(ranges: List<T>) {

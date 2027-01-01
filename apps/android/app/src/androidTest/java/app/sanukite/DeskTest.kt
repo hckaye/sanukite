@@ -1644,6 +1644,42 @@ class DeskTest {
         }
     }
 
+    @Test fun aLinkThatIsLetGoOverTheTextNeverSplitsAnother() {
+        val name = "落とす-" + UUID.randomUUID()
+        val start = "# 本文\n\n前 [[行き先|名前]] 後\n終わり"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var desk: Desk
+            lateinit var root: ViewGroup
+            scenario.onActivity {
+                root = it.findViewById(android.R.id.content)
+                desk = ViewModelProvider(it)[Desk::class.java]
+            }
+            until("the first note") { onMain { desk.ready && !desk.busy } }
+            File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/$name.md").writeText(start)
+            onMain { desk.go("$name.md") }
+            val editor = onMain { root.descendants.filterIsInstance<NativeEditor>().first() }
+            /** Lets go over the letter at a place, or [below] the text. */
+            fun drop(at: Int, below: Boolean = false): String {
+                until("the looks") { onMain { !desk.busy && desk.annotationsReady && editor.text.toString() == desk.source && editor.layout != null } }
+                return onMain {
+                    val lines = editor.layout
+                    val line = lines.getLineForOffset(at)
+                    val y = if (below) lines.height + 9f else (lines.getLineTop(line) + lines.getLineBottom(line)) / 2f
+                    editor.drop("[[新]]", editor.totalPaddingLeft + lines.getPrimaryHorizontal(at) + 1, editor.totalPaddingTop - editor.scrollY + y)
+                    editor.text.toString()
+                }
+            }
+            until("the note") { onMain { desk.note.path == "$name.md" && editor.text.toString() == start } }
+            assertEquals("$start[[新]]", drop(0, below = true))
+            val blank = drop(start.indexOf("\n\n") + 1)
+            assertEquals(start.replaceFirst("\n\n", "\n[[新]]\n") + "[[新]]", blank)
+            val split = drop(blank.indexOf("名前") + 1)
+            assertTrue(split, "[[行き先|名前]]" in split && split.length == blank.length + 5)
+            onMain { editor.snapshot(); desk.trash() }
+            until("the deletion") { onMain { !desk.busy && desk.note.path != "$name.md" } }
+        }
+    }
+
     @Test fun aSuggestionForANoteThatIsGoneSaysSo() {
         val name = "提案-" + UUID.randomUUID()
         started { desk ->

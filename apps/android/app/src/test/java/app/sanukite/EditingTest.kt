@@ -862,6 +862,15 @@ class SharedNoteTest {
         assertEquals("a", nextToReview(ids, ids.toSet(), "a"))
     }
 
+    @Test fun aDroppedLinkStandsBesideTheOneUnderIt() {
+        val links = listOf(NoteLink("a", 2, 12), NoteLink("b", 20, 40), NoteLink("c", 21, 29))
+        for (at in listOf(0, 2, 12, 15, 20, 40)) assertEquals(at, besideLinks(at, links))
+        assertEquals(2, besideLinks(5, links))
+        assertEquals(12, besideLinks(7, links))
+        assertEquals("A picture that is the name of a link", 20, besideLinks(28, links))
+        assertEquals(40, besideLinks(35, links))
+    }
+
     @Test fun aSharedFileGetsANameThatEverySystemCanStore() {
         val stamp = "2026-12-31 101112-013"
         assertEquals("写真 $stamp.jpg", sharedFileName("写真.jpg", "jpg", stamp))

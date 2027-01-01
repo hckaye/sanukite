@@ -369,6 +369,14 @@ impl Card {
     }
 }
 
+/// The character of a source that is as wide as what is drawn in its place. It is neither raised
+/// nor lowered.
+fn wide_one(start: &gtk::TextIter) -> gtk::TextIter {
+    let mut at = *start;
+    at.forward_chars(if start.char() == '!' { 2 } else { 1 });
+    at
+}
+
 /// Raised characters make a line higher above. Pango 1.52 makes it higher below instead, so this
 /// asks once: 1, or -1 where it is the other way round.
 fn upwards(view: &gtk::TextView) -> f64 {
@@ -519,17 +527,33 @@ impl Ui {
             let rise = (above * raise) as i32;
             let sink = -(below * raise) as i32;
             // The line does not break inside of the source, so the room stays in one piece. Pango
-            // leaves out half of the spacing at the edge of a line, and the second character is
+            // leaves out half of the spacing at the edge of a line, and the character with it is
             // never there.
             let whole = self.live_tag("whole".into(), &[("allow-breaks", &false)]);
             buffer.apply_tag(&whole, &from, &to);
+            let mut at = wide_one(&from);
+            if from.char() == '!' {
+                // A line may end behind an exclamation mark and never begins with one, so the
+                // bracket belongs to it, and the start of a word lets a line begin there.
+                let (mut first, mut last) = (from, at);
+                let joined = at.char().is_alphanumeric();
+                if joined {
+                    // The word would end between the bracket and the letter as well.
+                    first.backward_char();
+                    last = from;
+                }
+                if !from.starts_line() && (!joined || !first.char().is_ascii_alphanumeric()) {
+                    let word = self.live_tag("word".into(), &[("word", &true)]);
+                    buffer.apply_tag(&word, &first, &last);
+                }
+            }
             let tags = [
                 self.live_tag(format!("rise-{rise}"), &[("rise", &rise)]),
                 self.live_tag(format!("wide-{wide}"), &[("letter-spacing", &wide)]),
                 self.live_tag(format!("rise-{sink}"), &[("rise", &sink)]),
             ];
-            let mut at = from;
-            for tag in &tags {
+            buffer.apply_tag(&tags[0], &from, &at);
+            for tag in &tags[1..] {
                 let mut next = at;
                 next.forward_char();
                 buffer.apply_tag(tag, &at, &next);
@@ -840,10 +864,8 @@ impl Ui {
                 found.push((*index, Rect::new(x.round(), top, width.min(room), height)));
                 continue;
             }
-            // The second character is neither raised nor lowered.
-            let mut second = buffer.iter_at_mark(&item.mark);
-            second.forward_char();
-            let line = view.iter_location(&second);
+            let level = wide_one(&buffer.iter_at_mark(&item.mark));
+            let line = view.iter_location(&level);
             let base = f64::from(line.y()) + f64::from(line.height()) / 2.;
             let top = (base - above).round() as f32;
             found.push((*index, Rect::new(at.x() as f32, top, width as f32, height)));

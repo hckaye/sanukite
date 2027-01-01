@@ -1439,6 +1439,49 @@ final class BridgeTests: XCTestCase {
     }
 
     @MainActor
+    func testTheNameOfACharacterShowsTheCharacter() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let core = Core(root: root, external: false)
+        let source = "🌙 &amp; 山 &copy;\n`&amp;` \\&amp; &#10;\n\n| &lt;b&gt; | `&amp;` |\n|--|--|\n| 海 | &#x1F30A; |\n"
+        let markdown = try core.parse(source, path: "a.md"), text = source as NSString
+        XCTAssertEqual(markdown.entities.map { text.substring(with: $0.range) + $0.text },
+                       ["&amp;&", "&copy;©", "&lt;<", "&gt;>", "&#x1F30A;🌊"])
+        let storage = NSTextStorage(string: source), all = NSRange(location: 0, length: storage.length)
+        func paint(reading: Bool, live: LiveReveal? = nil) {
+            _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: reading, live: live, width: 600)
+            XCTAssertEqual(storage.string, source)
+        }
+        func glyph(_ part: String) -> String? {
+            storage.attribute(.glyph, at: text.range(of: part).location, effectiveRange: nil) as? String
+        }
+        func points(_ part: String, _ inside: Int) -> CGFloat? {
+            (storage.attribute(.font, at: text.range(of: part).location + inside, effectiveRange: nil) as? UIFont)?.pointSize
+        }
+        for reading in [true, false] {
+            paint(reading: reading, live: reading ? nil : .nothing)
+            XCTAssertEqual(glyph("&amp; 山"), "&")
+            XCTAssertEqual(glyph("&copy;"), "©")
+            XCTAssertNil(glyph("&amp;`"))
+            XCTAssertNil(glyph("&#10;"))
+            XCTAssertGreaterThan(points("&copy;", 0) ?? 0, 9)
+            XCTAssertLessThan(points("&copy;", 1) ?? 9, 1)
+            XCTAssertEqual(ReadingLayout.words(of: text.range(of: "&lt;b&gt;"), in: storage).string, "<lt;b>gt;")
+            XCTAssertEqual(ReadingLayout.words(of: text.range(of: "&#x1F30A;"), in: storage).string, "🌊x1F30A;")
+        }
+        // The line with the caret is as it is written.
+        paint(reading: false, live: LiveReveal(NSRange(location: 0, length: 0), in: text, of: markdown))
+        XCTAssertNil(glyph("&copy;"))
+        XCTAssertEqual(glyph("&lt;"), "<")
+        XCTAssertEqual(markdown.opening(at: text.range(of: "copy;").location, in: text), text.range(of: "&copy;").location)
+
+        let link = "![[旅]]\n終", near = link as NSString, parsed = try core.parse(link, path: "a.md")
+        var trip = NoteEmbed(target: "旅", path: "旅.md", text: "一 &lt; 二", truncated: false)
+        trip.looks = try core.parse(trip.text, path: trip.path)
+        let page = try XCTUnwrap(EmbeddedReading(source: near, parsed: parsed, links: parsed.embedLinks(in: near), previews: [trip]))
+        XCTAssertEqual(page.markdown.entities.map { (page.text as NSString).substring(with: $0.range) + $0.text }, ["&lt;<"])
+    }
+
+    @MainActor
     func testACellBreaksItsLineWhereTheNoteSaysSo() async throws {
         let source = "| 名前 | b |\n|--|--|\n| x<br>y | `<br>` |\n"
         let markdown = try await parsed(source), storage = NSTextStorage(string: source), text = source as NSString

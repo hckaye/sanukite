@@ -53,6 +53,9 @@ extension Markdown {
                 place = place - sign.start < sign.end - place ? sign.start : sign.end
             }
         }
+        if let name = entities.first(where: { $0.start < place && place < $0.end }) {
+            place = place - name.start < name.end - place ? name.start : name.end
+        }
         return max(place, words)
     }
 }

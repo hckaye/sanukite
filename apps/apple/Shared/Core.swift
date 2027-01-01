@@ -268,6 +268,8 @@ struct Markdown: Decodable {
     var callouts: [FoldingCallout] = []
     /// What stands for each picture, file and note that cannot be shown, in the order of the note.
     var names: [EmbedName] = []
+    /// The names of characters, like `&amp;`, in the order of the note.
+    var entities: [CharacterName] = []
     /// Lines that are too long for looks, like a picture that is written into the note. They would hold up the page.
     var long: [NSRange] = []
     private static let longest = 20_000
@@ -291,7 +293,7 @@ struct Markdown: Decodable {
         let name: Piece
     }
     private enum CodingKeys: String, CodingKey {
-        case spans, headings, links, web, tables, math, hidden, comments, folds, embeds
+        case spans, headings, links, web, tables, math, hidden, comments, folds, embeds, entities
     }
     private var paintIndex: [Int: [Span]] = [:]
     private static let block = 2048
@@ -334,7 +336,8 @@ struct Markdown: Decodable {
     }
     // Decode byte offsets in one pass, even with nested spans and decomposed text.
     mutating func toUTF16(in source: String) {
-        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !web.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty else { return }
+        guard !spans.isEmpty || !headings.isEmpty || !links.isEmpty || !web.isEmpty || !hidden.isEmpty || !tables.isEmpty || !math.isEmpty
+                || !entities.isEmpty else { return }
         spans += hidden.map { Span(kind: "hidden", start: $0.start, end: $0.end) }
         spans += comments.map { Span(kind: "unread", start: $0.start, end: $0.end) }
         hidden = []
@@ -346,6 +349,7 @@ struct Markdown: Decodable {
             for cell in table.rows.joined() { mapping[cell.start] = -1; mapping[cell.end] = -1 }
         }
         for formula in math { mapping[formula.start] = -1; mapping[formula.end] = -1 }
+        for name in entities { mapping[name.start] = -1; mapping[name.end] = -1 }
         for span in spans { mapping[span.start] = -1; mapping[span.end] = -1 }
         for heading in headings { mapping[heading.start] = -1 }
         for link in links { mapping[link.start] = -1; mapping[link.end] = -1 }
@@ -390,11 +394,17 @@ struct Markdown: Decodable {
         }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
+        entities = entities.compactMap {
+            guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
+            let name = CharacterName(start: a, end: b, text: $0.text)
+            return name.isShown ? name : nil
+        }
         let lines = long, text = source as NSString
         if !lines.isEmpty {
             // A table with such a line, and a formula in one, stay as they are written.
             tables.removeAll { table in lines.contains { $0.location < table.end && table.start < NSMaxRange($0) } }
             math.removeAll { item in lines.contains { $0.location <= item.start && item.start < NSMaxRange($0) } }
+            entities.removeAll { name in lines.contains { $0.location <= name.start && name.start < NSMaxRange($0) } }
         }
         let targets = Dictionary(links.map { ($0.start, $0.target) }, uniquingKeysWith: { first, _ in first })
         names = embeds.compactMap { embed in
@@ -717,6 +727,11 @@ struct Core {
         let answer = try JSONDecoder().decode(Answer.self, from: Data(output.utf8))
         guard answer.ok, var parsed = answer.data else { throw Failure(answer.error ?? tr("Operation failed.")) }
         parsed.toUTF16(in: text)
+        let source = text as NSString, names = parsed.namesInTables(of: source)
+        if !names.isEmpty {
+            let list = Set(names.map { source.substring(with: $0) }).sorted().joined(separator: "\n")
+            if let known = try? parse(list, path: path) { parsed.addEntities(at: names, of: source, like: known, in: list as NSString) }
+        }
         return parsed
     }
     func get<T: Decodable>(_ type: T.Type, _ op: String, _ fields: [String: Any] = [:]) async throws -> T {

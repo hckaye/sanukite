@@ -335,10 +335,20 @@ extension ReadingLayout {
         return edges.map { $0 * zoom }
     }
 
+    /// A part of the text with the characters that are drawn in place of others. It is as long as its source.
+    static func letters(of range: NSRange, in storage: NSTextStorage) -> NSMutableAttributedString {
+        let words = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+        var changes: [(NSRange, String)] = []
+        words.enumerateAttribute(.glyph, in: NSRange(location: 0, length: words.length)) { value, place, _ in
+            if let value = value as? String, place.length == value.utf16.count { changes.append((place, value)) }
+        }
+        for (place, value) in changes { words.replaceCharacters(in: place, with: value) }
+        return words
+    }
     /// The text of a cell. Where the source has the sign for a line break, a new line begins. The length stays the
     /// same, so that a place in it still belongs to the source.
     static func words(of cell: NSRange, in storage: NSTextStorage) -> NSMutableAttributedString {
-        let words = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: cell))
+        let words = letters(of: cell, in: storage)
         var from = 0
         while words.length - from >= 4 {
             let tag = (words.string as NSString).range(of: "<br\\s*/?>", options: [.regularExpression, .caseInsensitive],

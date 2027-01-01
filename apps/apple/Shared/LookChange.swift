@@ -49,7 +49,8 @@ extension LookChange {
             for span in come { parts.append(NSRange(location: span.start, length: span.end - span.start)) }
             return true
         }
-        guard compare(old.shapes, new.shapes), compare(old.signs, new.signs), compare(old.drawings, new.drawings),
+        guard compare(old.shapes, new.shapes), compare(old.signs, new.signs), compare(old.letters, new.letters),
+              compare(old.drawings, new.drawings),
               compare(old.foldings, new.foldings) else { return nil }
         self.edit = edit
         self.delta = delta
@@ -62,6 +63,7 @@ private extension Markdown {
     var firstSign: Int { spans.firstIndex { $0.kind == "hidden" || $0.kind == "unread" } ?? spans.count }
     var shapes: [Span] { Array(spans[..<firstSign]) }
     var signs: [Span] { Array(spans[firstSign...]) }
+    var letters: [Span] { entities.map { Span(kind: $0.text, start: $0.start, end: $0.end) } }
     var drawings: [Span] {
         blocks.map { block in
             let kind: String

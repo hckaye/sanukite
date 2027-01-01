@@ -512,13 +512,13 @@ japanese_input() {
     await saved '日本語'
     test "$(cat notes/*.md | wc -l)" -le 2
     if grep -q '[a-z]' notes/*.md; then echo 'Keys reached the note without the input method'; exit 1; fi
-    echo 'Choosing a command by kana in the filter of the palette, then naming the note in kanji'
+    echo 'Choosing a command by kanji in the filter of the palette, then naming the note in kanji'
     with_ctrl p
     await shown '^コマンド$'
     sleep 1
-    # One command alone has this kana in its name. The Return that commits the kana leaves
-    # the palette open, and the next one runs the command.
-    compose ya Return
+    # One command alone has the word for a name in its own. The Return that commits the kanji
+    # leaves the palette open, and the next one runs the command.
+    compose namae space Return
     sleep 1
     shown '^コマンド$' > /dev/null
     press Return

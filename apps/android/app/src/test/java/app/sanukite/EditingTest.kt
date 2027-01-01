@@ -788,10 +788,19 @@ class ReadingTest {
         val text = "前\n```\na\nb\n```\n後\n"
         val block = at(text, "```\na\nb\n```")
         val marks = MarkIndex(listOf(Span("block", block.first, block.second)))
-        fun around(part: String) = at(text, part).let { marks.codeAround(it.first, it.second) }
+        fun around(part: String) = at(text, part).let { marks.codeAround(text, it.first, it.second) }
         assertEquals(List(2) { block.first..block.second }, listOf("a", "b").map(::around))
         assertEquals(listOf(0..1, text.indexOf("後").let { it..it + 1 }), listOf("前", "後").map(::around))
-        assertEquals("A selection that reaches into it", 0..block.second, marks.codeAround(0, block.first + 1))
+        assertEquals("A selection that reaches into it", 0..block.second, marks.codeAround(text, 0, block.first + 1))
+        val begun = "```\na\n\n"
+        val open = Span("block", 0, 5)
+        fun below(vararg spans: Span) = MarkIndex(spans.toList()).codeAround(begun, begun.length, begun.length)
+        assertEquals("One that goes on with an empty line", 0..begun.length, below(open))
+        assertEquals("Not below one that is closed", begun.length..begun.length, below(open, Span("fence-end", 4, 5)))
+    }
+
+    @Test fun wordsBehindAFormulaKeepTheirLine() {
+        assertEquals(listOf(true, true, true, false), listOf("b$" to 2, "b$ \n後" to 2, "b$\n" to 2, "b$ 後" to 2).map { endsLine(it.first, it.second) })
     }
 
     @Test fun aLineOfASourceGivesWayToWhatIsDrawn() {

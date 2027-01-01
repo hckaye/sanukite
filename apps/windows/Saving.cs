@@ -215,7 +215,7 @@ public sealed partial class Workspace
             catch (Exception) { }
             watcher?.Dispose();
             searchToken?.Cancel();
-            foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, syncTimer, agentTimer, leaving })
+            foreach (var timer in new[]{ autosave, naming, syntax, monitor, lookup, rewatch, syncTimer, agentTimer, leaving })
                 timer.Stop();
             closed = true;
             // All is written. The next start need not wait for the end of this process.

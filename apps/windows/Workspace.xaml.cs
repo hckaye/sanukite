@@ -39,7 +39,7 @@ public sealed partial class Workspace : UserControl
     private readonly Stack<Visit> back = [], forward = [];
     private readonly SemaphoreSlim saveGate = new(1, 1);
     private FileSystemWatcher? watcher;
-    private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new();
+    private readonly DispatcherTimer autosave = new(), naming = new(), syntax = new(), monitor = new(), lookup = new(), rewatch = new();
     private bool ready, navigating, dirty, composing, injecting, dialogOpen, closed, closing;
     private bool focused, showNarrowRail, showNarrowDetails;
     private long serial;
@@ -150,10 +150,16 @@ public sealed partial class Workspace : UserControl
         monitor.Tick += (_, _) =>
         {
             monitor.Stop();
-            if (unwatched) { WatchAgain(); return; }
-            Guard(CheckExternal);
-            Guard(CheckSheet);
+            // Without a watcher nothing tells of a change, so the folder is looked at from time to time.
+            if (unwatched)
+            {
+                rescan = true;
+                Schedule(monitor, 30_000);
+            }
+            Guard(() => TellOnce(CheckExternal));
+            Guard(() => TellOnce(CheckSheet));
         };
+        rewatch.Tick += (_, _) => { rewatch.Stop(); WatchAgain(); };
         lookup.Tick += (_, _) =>
         {
             // A tick queued before Enter/Back must not cancel their newer search.
@@ -446,8 +452,7 @@ public sealed partial class Workspace : UserControl
         settingsWindow?.Close();
         graphWindow?.Close();
         await EndAgent();
-        watcher?.Dispose();
-        unwatched = false;
+        StopWatching();
         ready = false;
         syncTimer.Stop();
         vault = next;
@@ -509,7 +514,8 @@ public sealed partial class Workspace : UserControl
             if (IsSmoke) return;
             Guard(async () =>
             {
-                BeginMonitor();
+                try { BeginMonitor(); }
+                catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { WatchFailed(); }
                 prefs.Persist();
                 await Refresh();
             });
@@ -889,6 +895,7 @@ public sealed partial class Workspace : UserControl
 
     private void BeginMonitor()
     {
+        watchedSince = Environment.TickCount64;
         watcher = new FileSystemWatcher(vault.Root)
         {
             IncludeSubdirectories = true,
@@ -906,11 +913,15 @@ public sealed partial class Workspace : UserControl
         watcher.Deleted += Change;
         watcher.Renamed += Change;
         // After an error it can stay silent, and what it missed is not told again.
-        watcher.Error += (sender, _) => DispatcherQueue.TryEnqueue(() => { if (sender == watcher && !closed) WatchAgain(); });
+        watcher.Error += (sender, _) => DispatcherQueue.TryEnqueue(() => { if (sender == watcher && !closed) WatchFailed(); });
         watcher.EnableRaisingEvents = true;
     }
-    // The folder can be away for a while, as on a drive that was pulled out.
+    // The folder can be away for a while, as on a drive that was pulled out, and some cannot report
+    // their changes at all.
     private bool unwatched;
+    private long watchedSince;
+    private int watchPause;
+    private const int FirstPause = 5000, LongestPause = 60_000;
     private void WatchAgain()
     {
         watcher?.Dispose();
@@ -919,14 +930,39 @@ public sealed partial class Workspace : UserControl
         {
             BeginMonitor();
             unwatched = false;
+            toldLooks.Clear();
             ScheduleCheck();
         }
-        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException)
-        {
-            watcher?.Dispose();
-            unwatched = true;
-            Schedule(monitor, 5000);
-        }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { WatchFailed(); }
+    }
+    // One error after a long time is followed by a new watcher at once. Where the last one did not last,
+    // the next waits, longer each time. The folder is looked at meanwhile.
+    private void WatchFailed()
+    {
+        watchPause = NextPause(watchPause, Environment.TickCount64 - watchedSince);
+        if (watchPause == 0) { WatchAgain(); return; }
+        watcher?.Dispose();
+        watcher = null;
+        unwatched = rescan = true;
+        Schedule(rewatch, watchPause);
+        ScheduleCheck();
+    }
+    private static int NextPause(int last, long lasted) => lasted > LongestPause ? 0 : Math.Clamp(last * 2, FirstPause, LongestPause);
+    private void StopWatching()
+    {
+        watcher?.Dispose();
+        watcher = null;
+        rewatch.Stop();
+        unwatched = false;
+        watchPause = 0;
+        toldLooks.Clear();
+    }
+    // A folder that is away says so once, and not each time that it is looked at.
+    private readonly HashSet<string> toldLooks = [];
+    private async Task TellOnce(Func<Task> look)
+    {
+        try { await look(); }
+        catch (Exception e) when (unwatched && !toldLooks.Add(e.Message)) { }
     }
     private bool rescan;
     private void ScheduleCheck() => Schedule(monitor, 600);
@@ -935,7 +971,7 @@ public sealed partial class Workspace : UserControl
     {
         if (!ready || current == null) return;
         if (navigating || composing || dialogOpen || closing) { ScheduleCheck(); return; }
-        if (rescan) { rescan = false; Guard(Refresh); }
+        if (rescan) { rescan = false; Guard(() => TellOnce(Refresh)); }
         if (current.Version == "") return;
         var note = current;
         var owner = vault;

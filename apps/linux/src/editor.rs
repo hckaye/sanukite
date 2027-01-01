@@ -19,6 +19,10 @@ pub(crate) struct Session {
     pub extensions: Vec<Value>,
     /// Taken off the list of vaults. The rest stays for the next time it is opened.
     pub hidden: bool,
+    /// It is open because the folder of the last vault is missing. The next start looks for that
+    /// one again.
+    #[serde(skip)]
+    pub standin: bool,
     pub pinned: std::collections::BTreeSet<String>,
     /// The order of the notes, as the core names it. Empty is by name.
     pub sort: String,
@@ -207,7 +211,9 @@ impl Session {
     fn store(&self, sidebar_widths: [i32; 2]) -> Result<()> {
         let mut saved = Self::sessions();
         saved.preferences.sidebar_widths = sidebar_widths;
-        saved.last = self.root.clone();
+        if !self.standin {
+            saved.last = self.root.clone();
+        }
         saved.by_path.insert(self.root.clone(), self.clone());
         saved.persist()
     }
@@ -238,15 +244,22 @@ impl Ui {
     }
     pub async fn startup(&self) -> Result<()> {
         let arg = std::env::args_os().nth(1).map(PathBuf::from);
-        let mut path = arg.unwrap_or_else(|| self.root());
-        if !path.is_dir() {
-            if !path.as_os_str().is_empty() {
-                self.report(t("Previous vault unavailable. Opened the local vault."))
-            }
-            path = glib::home_dir().join("Sanukite");
-            fs::create_dir_all(&path)?;
+        let path = arg.unwrap_or_else(|| self.root());
+        if path.is_dir() {
+            return self.open_root(path, false).await;
         }
-        self.open_root(path, false).await
+        let local = glib::home_dir().join("Sanukite");
+        if !path.as_os_str().is_empty() {
+            // Nothing is open meanwhile, and what is known of the missing vault stays as it is.
+            self.config.replace(Session::default());
+            if let Some(path) = self.find_vault(&path, &local).await {
+                return self.open_root(path, false).await;
+            }
+        }
+        fs::create_dir_all(&local)?;
+        self.open_root(local.clone(), false).await?;
+        self.config.borrow_mut().standin = !path.as_os_str().is_empty() && path != local;
+        Ok(())
     }
     pub async fn open_root(&self, path: PathBuf, os_folder: bool) -> Result<()> {
         ensure!(!self.syncing.get(), t("Sync in progress."));
@@ -387,6 +400,9 @@ impl Ui {
     pub fn remember(&self) -> Result<()> {
         let mut cfg = self.config.borrow_mut();
         let page = self.page.borrow();
+        if cfg.root.as_os_str().is_empty() {
+            return Ok(());
+        }
         // A vault in the usual view has none of its own, and follows when another one is chosen.
         let view = self.edit_mode.get();
         cfg.edit_mode = if view == self.preferences.borrow().view() {

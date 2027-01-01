@@ -221,6 +221,36 @@ xdotool key ctrl+End
 xdotool type --delay 50 reopened
 xdotool key ctrl+s
 wait_for grep -q savedmarkerreopened notes/target.md
+echo 'Saying that the folder of the vault is missing, and going on with it once it is back'
+missing() {
+    wait_for xdotool search --onlyvisible --name '^保管庫が見つかりません$'
+    xdotool windowfocus --sync "$(xdotool search --onlyvisible --name '^保管庫が見つかりません$')"
+}
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+mv notes away
+start_client
+missing
+test ! -e Sanukite
+# Without an answer the vault in the home folder opens, and the next start looks for the other.
+xdotool key Escape
+wait_for test -d Sanukite
+wait_for xdotool search --onlyvisible --name '^無題 .*Sanukite$'
+sleep 1
+xdotool windowfocus --sync "$window"
+xdotool type --delay 50 meanwhile
+xdotool key ctrl+s
+wait_for grep -qr meanwhile Sanukite
+wait_for grep -Fq "\"last\":\"$work/notes\"" data/sanukite/desktop.json
+kill "$client"
+wait "$client" 2>/dev/null || :
+client=
+start_client
+missing
+mv away notes
+wait_for xdotool search --onlyvisible --name 'target.md'
+rm -r Sanukite
 echo 'Reviewing the initial upload and approving it over TLS'
 approve_first_sync notes create 3 0
 grep -q '"path":"target.md"' queue.json

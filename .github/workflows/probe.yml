@@ -1,0 +1,38 @@
+name: iPhone probe
+on:
+  push:
+    branches: [claude/iphone-probe]
+permissions:
+  contents: read
+concurrency:
+  group: iphone-probe
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+jobs:
+  iphone:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          command -v xcodegen || brew install xcodegen
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios-sim
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          out="$PWD/apps/apple/generated"
+          mkdir -p "$out"/{iphoneos,iphonesimulator,macosx}
+          cargo build --locked --lib -p sanukite
+          cargo run --locked -p sanukite --features bindgen --bin uniffi-bindgen -- generate --library target/debug/libsanukite.dylib --language swift --out-dir "$out" --no-format
+          cp "$out/sanukiteFFI.modulemap" "$out/module.modulemap"
+          IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked --lib -p sanukite --target aarch64-apple-ios-sim
+          cp target/aarch64-apple-ios-sim/debug/libsanukite.a "$out/iphonesimulator/"
+          cd apps/apple && xcodegen generate
+      - name: Probe
+        timeout-minutes: 40
+        run: bash scripts/screens/probe.sh

@@ -8,7 +8,7 @@ final class ProbeTests: XCTestCase {
     }
     private func mark(_ what: String) {
         let folder = ProcessInfo.processInfo.environment["SANUKITE_SCREENS"] ?? ""
-        try? Data().write(to: URL(fileURLWithPath: folder + "/" + what + "-" + String(name.filter { $0.isLetter })))
+        try? Data().write(to: URL(fileURLWithPath: folder + "/" + what + "-" + "\(loop)"))
     }
     private func say(_ words: String) { print("Probe \(words) at \(Date())") }
     private func button(_ label: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch }
@@ -56,6 +56,25 @@ final class ProbeTests: XCTestCase {
         mark("answers")
         say("\(name): answers")
     }
+    func testLoop() {
+        open()
+        for round in 1...30 {
+            command("reading view")
+            tap("設定"); app.swipeUp(); close()
+            loop = round
+            mark("tapped")
+            tap("新規ノート")
+            let done = app.textViews.firstMatch.waitForExistence(timeout: 10)
+            app.textViews.firstMatch.tap()
+            mark("answers")
+            say("round \(round) \(done)")
+            app.textViews.firstMatch.typeText("a\n")
+            let old = app.buttons.matching(NSPredicate(format: "label == %@", "海辺のフィールドワーク")).firstMatch
+            if old.exists { old.tap() }
+            sleep(2)
+        }
+    }
+    private var loop = 0
     func testAATour() {
         open(); command("reading view")
         for words in ["find in note", "outline and links", "graph", "tags", "drafts and history", "suggested changes", "switch vault", "properties",

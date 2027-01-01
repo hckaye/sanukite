@@ -23,8 +23,7 @@ public sealed partial class Workspace
         bool Stale() => closed || closing || owner != vault || !ReferenceEquals(current, note);
         await Task.Delay(MomentAway);
         if (Stale()) return;
-        string? to = (await owner.Call<System.Text.Json.JsonElement>("moved", new()
-            { ["path"] = note.Path, ["version"] = note.Version, ["text"] = note.Text })).GetString();
+        string? to = await owner.Moved(note.Path, note);
         // It is there again. It may have another text now.
         if (to == note.Path)
         {
@@ -32,8 +31,6 @@ public sealed partial class Workspace
             ScheduleCheck();
             return;
         }
-        // A file that is no note any more is as good as gone.
-        if (to?.EndsWith(".md", StringComparison.OrdinalIgnoreCase) == false) to = null;
         // The note beside it takes the place of one that is gone.
         var beside = to == null && !dirty ? await Neighbour(note.Path) : null;
         if (Stale()) return;
@@ -64,7 +61,7 @@ public sealed partial class Workspace
         // What a try at the old place left as a draft goes once the text is saved.
         if (refused?.Path == note.Path) stray = refused;
         if (dirty) await SaveOrTell(finished: false);
-        await FollowFolder(owner, note.Path, to);
+        await FollowPages(owner, note.Path, to);
     }
     private void TellPlace(string from, string to)
     {
@@ -125,12 +122,14 @@ public sealed partial class Workspace
         {
             // It went along with its folder.
             if (found.ContainsKey(tab)) continue;
-            string? to = await owner.Lacks(tab) ? await owner.Moved(tab, seen.Find(note => note.Path == tab)) : tab;
+            string? to = tab;
+            try { if (await owner.Lacks(tab)) to = await owner.Moved(tab, seen.Find(note => note.Path == tab)); }
+            catch (IOException) { to = null; }
             if (!await Quiet(owner)) break;
             found[tab] = to;
             if (to == null || to == tab || !OtherTabs.Contains(tab)) continue;
             FollowTabs([(tab, to)]);
-            await FollowFolder(owner, tab, to, found);
+            await FollowPages(owner, tab, to, found);
         }
         return found;
     }
@@ -158,14 +157,16 @@ public sealed partial class Workspace
         Guard(Refresh);
     }
 
-    // A note that went from one folder to another was seldom alone. The tabs below the first go on
-    // below the second where their files are there.
-    private async Task FollowFolder(Vault owner, string from, string to, Dictionary<string, string?>? found = null)
+    // The core looks for notes only. An HTML page or a source file goes along with the note beside it
+    // once its own folder is gone as a whole.
+    private async Task FollowPages(Vault owner, string from, string to, Dictionary<string, string?>? found = null)
     {
         if (MovedFolder(from, to) is not var (old, now)) return;
-        var moves = OtherTabs.Where(tab => old == "" || tab.StartsWith(old + "/", StringComparison.Ordinal))
+        var moves = OtherTabs.Where(tab => IsSource(tab) && (old == "" || tab.StartsWith(old + "/", StringComparison.Ordinal)))
             .Select(tab => (From: tab, To: JoinPath(now, old == "" ? tab : tab[(old.Length + 1)..]))).ToArray();
+        if (moves.Length == 0) return;
         var gone = await owner.Lacking([.. moves.Select(move => move.From)]);
+        gone = await Task.Run(() => gone.Where(page => !Directory.Exists(Path.Combine(owner.Root, ParentPath(page)))).ToArray());
         var absent = await owner.Lacking([.. moves.Select(move => move.To)]);
         if (gone.Length == 0 || !await Quiet(owner)) return;
         moves = [.. moves.Where(move => gone.Contains(move.From) && !absent.Contains(move.To) && OtherTabs.Contains(move.From))];
@@ -202,7 +203,7 @@ public sealed partial class Workspace
         }
         UpdateTitle();
         if (!IsSmoke) prefs.Persist();
-        if (to != null) await FollowFolder(owner, gone, to);
+        if (to != null) await FollowPages(owner, gone, to);
     }
 
     // The note beside it opens, but what someone goes on writing belongs to the one that is gone, so

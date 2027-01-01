@@ -312,18 +312,39 @@ public sealed partial class Workspace
         await vault.Run("index");
         Directory.Move(At("棚"), At("蔵"));
         await CheckExternal();
+        await CheckTabs();
         check(current?.Path == "蔵/内/一.md" && new[] { "蔵/内/二.md", "蔵/内/三.md", "蔵/頁.css" }.All(session.Tabs.Contains) &&
             !session.Tabs.Any(tab => Within(tab, "棚")), "The other tabs go along with their folder");
         await Open("隣の紙.md");
         await vault.Run("index");
         Directory.Move(At("蔵"), At("棚"));
+        seen.Clear();
         await CheckTabs();
         check(new[] { "棚/内/一.md", "棚/内/二.md", "棚/内/三.md", "棚/頁.css" }.All(session.Tabs.Contains) && !session.Tabs.Any(tab => Within(tab, "蔵")),
-            "Tabs behind the open note are followed too");
+            "Tabs behind the open note are followed too, also when nobody has read them");
         await vault.Run("index");
         File.Move(At("棚/内/二.md"), At("二の行き先.md"));
         await Open("棚/内/二.md");
         check(current?.Path == "二の行き先.md" && !session.Tabs.Contains("棚/内/二.md"), "A tab opens its note where another program put it");
+
+        // One went to another folder and changed after it was read here. Of the others one stays gone, although
+        // a note and a page of the same names stand there.
+        foreach (string name in new[] { "行く", "消える" }) await Open((await vault.Save(new($"甲/{name}.md", $"甲の{name}", ""))).Path);
+        await File.WriteAllTextAsync(At("甲/頁.css"), "b {}");
+        session.Tabs.Add("甲/頁.css");
+        await Open("隣の紙.md");
+        Directory.CreateDirectory(At("乙"));
+        await File.WriteAllTextAsync(At("乙/消える.md"), "乙のもの");
+        await File.WriteAllTextAsync(At("乙/頁.css"), "i {}");
+        await File.WriteAllTextAsync(At("甲/行く.md"), "甲の行く先");
+        await vault.Run("index");
+        File.Move(At("甲/行く.md"), At("乙/行く.md"));
+        File.Delete(At("甲/消える.md"));
+        File.Delete(At("甲/頁.css"));
+        await CheckTabs();
+        check(session.Tabs.Contains("乙/行く.md") && new[] { "甲/消える.md", "甲/頁.css" }.All(session.Tabs.Contains) &&
+            !session.Tabs.Contains("乙/消える.md") && !session.Tabs.Contains("乙/頁.css"), "A note is followed by what it says, and a deleted one is no other of the same name");
+        foreach (string tab in new[] { "乙/行く.md", "甲/消える.md", "甲/頁.css" }) await CloseTab(tab);
 
         if (Notice != null) Notice.IsOpen = false;
         byte[] bytes = await File.ReadAllBytesAsync(At("棚/内/三.md"));

@@ -270,19 +270,16 @@ internal sealed class Vault(string root)
     public Task<string[]> Lacking(string[] paths) => Task.Run(() => Directory.Exists(Root) && Directory.EnumerateFileSystemEntries(Root).Any()
         ? paths.Where(path => !File.Exists(Path.Combine(Root, path))).ToArray() : []);
     /// <summary>Where another program put a note that is away, its own path when it is there again, or null. The
-    /// core looks for what the note said last, here or in its own copy.</summary>
+    /// core looks for what the note said last here, and then for what its index knows of it.</summary>
     public async Task<string?> Moved(string path, Note? last)
     {
         if (!path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) return null;
-        async Task<string?> Find(Note note) => (await Call<JsonElement>("moved", new()
-            { ["path"] = path, ["version"] = note.Version, ["text"] = note.Text })).GetString();
-        try
-        {
-            string? to = last == null ? null : await Find(last);
-            if (to == null && await Call<Note>("missingNote", new() { ["path"] = path }) is var copy && copy.Version != last?.Version) to = await Find(copy);
-            return to?.EndsWith(".md", StringComparison.OrdinalIgnoreCase) == true ? to : null;
-        }
-        catch (IOException) { return null; }
+        string? to = last == null ? null : (await Call<JsonElement>("moved", new()
+            { ["path"] = path, ["version"] = last.Version, ["text"] = last.Text })).GetString();
+        // It can have changed since it was read here, or nobody has read it.
+        to ??= (await Call<JsonElement>("moved", new() { ["path"] = path, ["version"] = "" })).GetString();
+        // A file that is no note any more is as good as gone.
+        return to?.EndsWith(".md", StringComparison.OrdinalIgnoreCase) == true ? to : null;
     }
     // The file a proposal changes: a note, or a source file that may not exist yet.
     public Task<Note> Target(string path) => Call<Note>("proposalTarget", new() { ["path"] = path });

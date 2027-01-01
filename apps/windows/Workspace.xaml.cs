@@ -384,6 +384,15 @@ public sealed partial class Workspace : UserControl
             // when the provider finishes after the first local keystroke.
             if (problem is TimeoutException)
                 _ = read.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            // Only the note cannot be read. Its vault opens with a new one.
+            if (problem is UnreadableException)
+            {
+                Editor.IsReadOnly = true;
+                var place = new Vault(root);
+                bool fine = await Answers(place);
+                if (closed || closing) return;
+                if (fine) { await ActivateVault(place, null, reason: problem.Message); return; }
+            }
             await Task.Run(() => Directory.CreateDirectory(fallback));
             if (closed || closing) return;
             await ActivateVault(new Vault(fallback), null, temporary: true);
@@ -396,6 +405,11 @@ public sealed partial class Workspace : UserControl
             return;
         }
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
+    }
+    private static async Task<bool> Answers(Vault place)
+    {
+        try { await place.Call<string[]>("list").WaitAsync(TimeSpan.FromSeconds(2)); return true; }
+        catch (Exception problem) when (problem is TimeoutException or IOException) { return false; }
     }
     // The way back to the vault that did not answer. It is offered again until it does.
     private void OfferVault(string root, string reason) => Message(reason + "\n" +
@@ -452,15 +466,17 @@ public sealed partial class Workspace : UserControl
         }
         if (!await LeaveSheet()) return;
         Note? initial = null;
+        string? reason = null;
         try { initial = await next.FirstNote(prev).WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (TimeoutException) { throw new IOException(Tr("The folder does not respond: {0}", next.Root)); }
         catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
         {
-            Message(e.Message, InfoBarSeverity.Warning);
+            reason = e.Message;
         }
-        if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder);
+        if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder, reason: reason);
     }
-    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false, bool osFolder = false)
+    // The reason says why the last note did not open.
+    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false, bool osFolder = false, string? reason = null)
     {
         settingsWindow?.Close();
         graphWindow?.Close();
@@ -516,6 +532,7 @@ public sealed partial class Workspace : UserControl
         // Another program took the last note away, and the one beside it opens.
         string? gone = initial != null && session.Active is { } last && last != initial.Path ? last : null;
         LoadNote(initial ?? Blank());
+        if (reason != null) Message(reason, InfoBarSeverity.Warning);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (closed || vault != next) return;
@@ -530,8 +547,8 @@ public sealed partial class Workspace : UserControl
                 prefs.Persist();
                 await Refresh();
             });
-            // The notice about the vault that is away stays. The button for drafts is there all the same.
-            Guard(() => CheckDrafts(tell: !temporary));
+            // The notice about a vault or a note that did not open stays. The button for drafts is there all the same.
+            Guard(() => CheckDrafts(tell: !temporary && reason == null));
             Guard(CountSuggestions);
             ScheduleSync();
         });

@@ -849,6 +849,22 @@ public sealed partial class Workspace
         ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
         await Until(async () => !navigating && (await vault.Read("提案 2.md")).Text == items[1].Before, "Undo takes an approved suggestion back");
 
+        Proposal[] more = [await Suggest("続き 1.md"), await Suggest("続き 2.md"), await Suggest("続き 3.md")];
+        deciding = Navigate(() => Review(more));
+        first = await Opened("変更を確認");
+        await Until(() => Task.FromResult(Inside(first).OfType<CheckBox>().Count() == 4), "Every new suggestion has its box");
+        Box(first, "続き 1").IsChecked = true;
+        Box(first, "続き 2").IsChecked = true;
+        ((IInvokeProvider)new ButtonAutomationPeer(Inside(first).OfType<Button>().Single(button => button.Content as string == first.PrimaryButtonText))).Invoke();
+        await Until(() => Task.FromResult(openDialog is { } shown && shown != first && Inside(shown).OfType<TextBlock>().Any(line => line.Text == "完了 2件   保留 1件")),
+            "The word about several says how many still wait");
+        openDialog!.Hide();
+        await deciding;
+        ((IInvokeProvider)new ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+        await Until(async () => !navigating && (await vault.Read("続き 1.md")).Text == more[0].Before && (await vault.Read("続き 2.md")).Text == more[1].Before,
+            "Undo takes both back");
+        await vault.Run("reject", new() { ["id"] = more[2].Id });
+
         File.Delete(Path.Combine(vault.Root, "提案 3.md"));
         Outcome[] decided = [];
         await Navigate(async () => { decided = await ProcessChanges([items[2]], ReviewAction.Approve); });
@@ -875,6 +891,41 @@ public sealed partial class Workspace
         await AttachAll([new("報告.pdf", Path.Combine(vault.Root, "添付", "報告.pdf")), new("版.md", Path.Combine(vault.Root, "版.md"))]);
         check(Snapshot().Contains("![[添付/報告.pdf]]\n[[./版]]"), "A file of the vault is linked where it is");
         await Save();
+
+        // Tables and code that the links meet stay whole.
+        const string one = "![[添付/報告.pdf]]", two = "![[添付/報告 2.pdf]]", grid = "| a | b |\n| --- | --- |\n| 甲 | 乙 |";
+        List<Incoming> both = [.. new[] { "報告.pdf", "報告 2.pdf" }.Select(name => new Incoming(name, Path.Combine(vault.Root, "添付", name)))];
+        var doc = Editor.TextDocument;
+        async Task Write(string marked)
+        {
+            doc.GetRange(0, Source().Length).SetText(Microsoft.UI.Text.TextSetOptions.None, marked.Replace("^", ""));
+            await Task.Yield();
+            doc.Selection.SetRange(marked.IndexOf('^'), marked.IndexOf('^'));
+        }
+        bool Stands(string marked) => Source() == marked.Replace("^", "") && doc.Selection.StartPosition == marked.IndexOf('^') && doc.Selection.EndPosition == marked.IndexOf('^');
+        foreach (var (before, after) in new[]
+        {
+            (grid.Replace("甲", "甲^") + "\n", grid.Replace("甲", $"甲{one} {two}^") + "\n"),
+            (grid + "^", $"{grid}\n\n{one}\n{two}^"),
+            (grid + "\n^", $"{grid}\n\n{one}\n{two}^"),
+            ("```\nx\n```^\n続き", $"```\nx\n```\n{one}\n{two}^\n続き")
+        })
+        {
+            await Write(before);
+            await AttachAll(both);
+            check(Stands(after), $"Several files at: {before}");
+            doc.Undo();
+            check(Source() == before.Replace("^", ""), "The links are one step of Undo");
+            await Task.Yield();
+        }
+        await Write(grid + "^\n終わり");
+        DropLink(new Row("版.md", ""), grid.Length);
+        check(Stands($"{grid}\n\n[[./版]]^\n終わり"), "A note of the list that is dropped on the end of a table stands below it");
+        await Task.Yield();
+        await Write(grid + "\n\n終わり^");
+        PutLinks(one, 0, 0);
+        check(Stands($"{grid.Replace("| a", $"| {one}a")}\n\n終わり^"), "A caret elsewhere stays at its words");
+        await Task.Yield();
 
         // The clipboard of a test belongs to whoever uses the computer, so the package is read directly.
         byte[] pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");

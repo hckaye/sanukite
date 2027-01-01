@@ -100,6 +100,15 @@ public sealed partial class Workspace
             var (end, words) = Completion(text, caret, name);
             return text[..LinkQueryStart(text, caret)] + words + text[end..];
         }
+        foreach (string marked in new[] { "```\nm = ^[[", "```sh\n^[[ -f x ]]\n```", "- a\n  ~~~\n  ``` ^[[", "> ```\n> ^[[", "a `^[[ -f x ]]` b", "`x` ``a ` ^[[``" })
+            check(CodeAt(marked.Replace("^", ""), marked.IndexOf('^')) && await Coded(marked), $"Code: {marked}");
+        foreach (string marked in new[] { "^[[", "```\na\n```\n^[[", "a `b` ^[[", "a ` ^[[", "`` a ` ^[[", "---\na: |\n  ```\nb: ^[[\n---\n", "```a``` ^[[" })
+            check(!CodeAt(marked.Replace("^", ""), marked.IndexOf('^')) && !await Coded(marked), $"No code: {marked}");
+        async Task<bool> Coded(string marked)
+        {
+            int at = marked.IndexOf('^');
+            return (await vault.Parse(marked.Replace("^", ""), "コード.md")).Spans.Any(span => span.Kind == "code" && span.Start <= at && at < span.End);
+        }
         check(Chosen("[[No^te]] b", "Note") == "[[Note]] b" && Chosen("[[No^ と [[x]]", "Note") == "[[Note]] と [[x]]" && Chosen("[[No^t|別]]", "Note") == "[[Note|別]]" &&
             Chosen("| [[No^t\\|別]] |", "Note") == "| [[Note\\|別]] |",
             "A chosen name takes the place of the whole target");

@@ -178,6 +178,7 @@ pub fn plain(error: anyhow::Error) -> anyhow::Error {
     let words = match kind {
         Some(Kind::PermissionDenied) => t("You have no permission to change or open this file."),
         Some(Kind::ReadOnlyFilesystem) => t("This place can only be read."),
+        Some(Kind::InvalidFilename) => t("This name is too long."),
         Some(Kind::StorageFull | Kind::QuotaExceeded) => t("There is no space left."),
         _ => return error,
     };

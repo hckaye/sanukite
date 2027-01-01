@@ -414,6 +414,18 @@ impl Vault {
     /// Where a new attachment goes. The same file is not stored twice, and another file of that
     /// name keeps it: the new one gets a number.
     fn attachment_name(&self, path: &str, bytes: &[u8]) -> Result<String> {
+        // These signs would end or split the link to the file.
+        let (folder, name) = path.split_at(path.rfind('/').map_or(0, |at| at + 1));
+        let words: Vec<_> = name
+            .split(['#', '^', '[', ']', '|'])
+            .flat_map(str::split_whitespace)
+            .collect();
+        let clean = folder.to_owned() + &words.join(" ").replace(" .", ".");
+        let path = if name.contains(['#', '^', '[', ']', '|']) {
+            &clean
+        } else {
+            path
+        };
         let (stem, ending) = path.rsplit_once('.').unwrap_or((path, ""));
         for number in 1..1000 {
             let name = match (number, ending) {

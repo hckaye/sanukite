@@ -1316,8 +1316,26 @@ fn a_note_that_cannot_be_written_leaves_no_drafts_behind() {
     // No system can store a name of this length.
     let path = format!("{}.md", "a".repeat(300));
     for _ in 0..3 {
-        assert!(call(json!({"op":"save","path":path,"version":"","text":"x"})).is_err());
+        let problem = call(json!({"op":"save","path":path,"version":"","text":"x"})).unwrap_err();
+        assert!(!problem.to_string().contains("os error"), "{problem}");
     }
     assert_eq!(call(json!({"op":"drafts"})).unwrap(), json!([]));
     assert_eq!(fs::read_dir(temp.path().join("vault")).unwrap().count(), 0);
+}
+
+#[test]
+fn an_attachment_gets_a_name_that_a_link_can_hold() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("vault")).unwrap();
+    for (given, kept) in [
+        ("添付/Screenshot #3.png", "添付/Screenshot 3.png"),
+        ("図 [下書き]|1.png", "図 下書き 1.png"),
+        ("二つ  の空白.png", "二つ  の空白.png"),
+    ] {
+        let saved = execute(
+            &json!({"op":"attach","path":given,"base64":"AA==","number":true,
+            "root":temp.path().join("vault"),"stateDir":temp.path().join("state")}),
+        );
+        assert_eq!(saved.unwrap()["path"], kept);
+    }
 }

@@ -355,7 +355,32 @@ public sealed partial class Workspace
         string[] usual = ["ノートを削除…", "太字"], rows = ["行を削除", "列を削除"];
         check(CommandsFor(usual, rows, "削除", false).SequenceEqual(["ノートを削除…", "行を削除", "列を削除"]) && CommandsFor(usual, rows, "", false).SequenceEqual(usual) &&
             CommandsFor(usual, rows, "", true).Length == 4, "The commands for a table stand behind the others");
-        check(InRow(text, At("1 |")) && InRow("  | a", 4) && !InRow(text, At("一")) && !InRow("|\na", 2), "A row of a table begins with a bar");
+        check(InRow(text, At("1 |")) && InRow("  | a", 4) && InRow("> | a", 4) && InRow("> > | a", 7) && !InRow("> a | b", 4) && !InRow(text, At("一")) && !InRow("|\na", 2),
+            "A row of a table begins with a bar, also in a quote");
+        string open = current!.Path;
+        const string bare = "a | b\n--|--\n甲 | 乙\n\nc | d\n\n> | e | f |\n> |--|--|\n> | 丙 | 丁 |";
+        int In(string words) => bare.IndexOf(words, StringComparison.Ordinal);
+        await Open((await vault.Save(new("線のない表.md", bare, ""))).Path);
+        bool lists = prefs.ContinueLists;
+        prefs.ContinueLists = false;
+        for (int turn = 0; turn < 2; ++turn)
+        {
+            // First before the parse, then after it.
+            if (turn == 1) await Until(async () => { await Render(); return parsedAt == serial; }, "Parse of the tables");
+            doc.Selection.SetRange(In("甲"), In("甲") + 1);
+            check(OnRow(bare, In("甲")), "A row without a bar at its start is one of its table");
+            check(ContinueList() && Snapshot() == bare.Replace("甲 | 乙", "甲 | 乙\n|  |  |"), "Enter on its cell keeps the words, also when lists do not go on");
+            doc.Undo();
+            doc.Selection.SetRange(In("c |"), In("c |") + 1);
+            check(!OnRow(bare, In("c |")) && !ContinueList() && Snapshot() == bare, "A bar between words makes no row");
+            doc.Selection.SetRange(In("丙"), In("丙") + 1);
+            check(ContinueList() && Snapshot() == bare + "\n> |  |  |", "Enter goes on in a table in a quote");
+            doc.Undo();
+        }
+        prefs.ContinueLists = lists;
+        await Task.Yield();
+        await Save();
+        await Open(open);
         var menu = (TextCommandBarFlyout)Editor.ContextFlyout;
         menu.ShowAt(Editor);
         await Until(() => Task.FromResult(menu.SecondaryCommands.OfType<AppBarButton>().Any(item => item is { Label: "表", Flyout: MenuFlyout { Items.Count: 11 } })),

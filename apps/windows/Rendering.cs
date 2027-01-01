@@ -1724,12 +1724,19 @@ public sealed partial class Workspace
         if (bracket < 0) return -1;
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
     }
-    // Whether the line of this place is a row of a table.
-    private static bool InRow(string text, int at) => text.AsSpan(LineStart(text, at)).TrimStart(" \t") is ['|', ..];
+    // Whether the line of this place begins as a row of a table, also in a quote.
+    private static bool InRow(string text, int at) => text.AsSpan(LineStart(text, at)).TrimStart(" \t>") is ['|', ..];
+    // A row can also begin without a bar. Then the table around it tells.
+    private bool OnRow(string text, int at)
+    {
+        int first = LineStart(text, at), last = LineEnd(text, at);
+        if (InRow(text, at) || !text.AsSpan(first, last - first).Contains('|')) return InRow(text, at);
+        return parsedAt == serial && parsed != null ? parsed.Tables.Any(t => t.Start < last && t.End > first) : InTable();
+    }
     // The core ranks notes, aliases and headings of any note identically on every OS.
     private async Task<Candidate[]> LinkCandidates(Vault owner, string text, int start, int caret)
     {
-        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8, ["table"] = InRow(text, caret) };
+        var request = new JsonObject { ["query"] = text[start..caret], ["limit"] = 8, ["table"] = OnRow(text, caret) };
         if (current is { } note)
         {
             request["path"] = note.Path;

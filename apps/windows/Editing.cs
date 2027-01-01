@@ -138,11 +138,11 @@ public sealed partial class Workspace
         if (cell && SelectedLines() is var (first, last))
         {
             string row = Words(first, last);
-            return !row.Contains('\n') && InRow(row, 0) && Format("enter");
+            return !row.Contains('\n') && row.Contains('|') && OnRow(Snapshot(), first) && Format("enter");
         }
         Editor.TextDocument.GetRange(SelectedLines().start, caret).GetText(TextGetOptions.None, out string line);
         return line.AsSpan().TrimStart(" \t") is [var mark, ..] &&
-            (mark is '-' or '*' or '+' or '>' or '|' || char.IsAsciiDigit(mark)) && Format("enter");
+            (mark is '-' or '*' or '+' or '>' or '|' || char.IsAsciiDigit(mark) || line.Contains('|') && OnRow(Snapshot(), caret)) && Format("enter");
     }
 
     // AltGr arrives as Ctrl+Alt and writes characters such as "@" on many keyboards.

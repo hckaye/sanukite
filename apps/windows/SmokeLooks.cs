@@ -55,6 +55,14 @@ public sealed partial class Workspace
         await Task.Yield();
         await Save();
 
+        await Open((await vault.Save(new("素の紙.md", "素", ""))).Path);
+        await Open("印.md");
+        check(parsedAt == serial && Box("最初の") != null, "A note comes to the page together with its looks");
+        SelectMode("read");
+        check(previewState.Serial == serial && string.Concat(Preview.Blocks.OfType<Paragraph>().SelectMany(p => p.Inlines).OfType<Run>().Select(run => run.Text)).Contains("最初の 印の "),
+            "The reading view comes as a whole too");
+        SelectMode("live");
+        check(Box("最初の") != null, "So does live preview");
         SelectMode("read");
         await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of marked words");
         Preview.UpdateLayout();

@@ -169,7 +169,7 @@ public sealed partial class Workspace
     }
     // The same for the note, which stands behind an HTML page too. Without any it is a new one.
     private async Task<Note> Neighbour(string path) =>
-        await Beside(path, notes: true) is { } tab ? await vault.Read(tab) : Blank();
+        await Beside(path, notes: true) is { } tab ? await WithLooks(await vault.Read(tab)) : Blank();
     private void RemoveTab(string path)
     {
         int index = session.Tabs.IndexOf(path);

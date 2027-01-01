@@ -94,7 +94,7 @@ public sealed partial class Workspace
         if (Finding) ReplaceToggle.IsEnabled = mode != "read";
         // Only live preview has to be told which pictures are missing.
         if (ready && mode == "live" && parsedAt == serial) Guard(CheckLinks);
-        if (ready) Schedule(syntax, 1);
+        if (ready) DrawNow();
         if (ready && focus) FocusEditor();
     }
     private void ApplyMode()
@@ -332,6 +332,49 @@ public sealed partial class Workspace
         finally { if (mentionToken == cancel) mentionToken = null; }
     }
 
+    // The looks of the texts that were on the page, and of the one that comes next.
+    private readonly List<(string Path, string Text, Parsed Looks)> knownLooks = [];
+    private (string Path, string Text, Task<Parsed> Reading)? ahead;
+    private const int MostLooks = 12, LongestLooks = 300_000, LooksWait = 150;
+    private void KeepLooks(string path, string text, Parsed looks)
+    {
+        knownLooks.RemoveAll(known => known.Path == path);
+        knownLooks.Add((path, text, looks));
+        while (knownLooks.Count > MostLooks || knownLooks.Count > 1 && knownLooks.Sum(known => (long)known.Text.Length) > LongestLooks) knownLooks.RemoveAt(0);
+    }
+    private Parsed? KnownLooks(string path, string text) =>
+        knownLooks.FindIndex(known => known.Path == path && known.Text == text) is >= 0 and var index ? knownLooks[index].Looks : null;
+    // The page before stays until a note can come with its looks, but not for long.
+    private async Task<Note> WithLooks(Note note)
+    {
+        if (!panelsReady || prefs.Mode == "source" || KnownLooks(note.Path, note.Text) != null) return note;
+        var (owner, reading) = (vault, vault.Parse(note.Text, note.Path));
+        ahead = (note.Path, note.Text, reading);
+        if (await Task.WhenAny(reading, Task.Delay(LooksWait)) == reading && reading.IsCompletedSuccessfully && owner == vault)
+        {
+            KeepLooks(note.Path, note.Text, await reading);
+            ahead = null;
+        }
+        return note;
+    }
+    // When the page got another text or another view.
+    private long turnedAt = -10_000;
+    private bool JustTurned => Environment.TickCount64 - turnedAt < 300;
+    // Draws the looks at once where they are known, so that nobody sees the signs of Markdown first.
+    private void DrawNow()
+    {
+        turnedAt = Environment.TickCount64;
+        if (panelsReady && !composing && !sheetVisible && current is { } note && prefs.Mode != "source" &&
+            (parsedAt == serial && parsed != null || KnownLooks(note.Path, Snapshot()) != null))
+        {
+            KeepHolds();
+            Panes.UpdateLayout();
+            Guard(Render);
+            if (prefs.Mode != "live") { Panes.UpdateLayout(); KeepHolds(); }
+        }
+        Schedule(syntax, 5);
+    }
+
     private async Task Render()
     {
         if (!ready || composing || current is null) return;
@@ -344,7 +387,7 @@ public sealed partial class Workspace
         Guard(() => UpdateCompletions(text, caret));
         if (parsedAt != tick || parsed == null)
         {
-            var result = await ParseNow(text, tick);
+            var result = KnownLooks(current.Path, text) ?? await ParseNow(text, tick);
             if (result == null || tick != serial || parsedAt == tick || composing || closed) return;
             parsed = result;
             parsedAt = tick;
@@ -386,7 +429,8 @@ public sealed partial class Workspace
             if (current is not { } note) return null;
             parsingAt = tick;
             parsingSince = Stopwatch.GetTimestamp();
-            parsing = vault.Parse(text, note.Path);
+            parsing = ahead is var (path, words, reading) && path == note.Path && words == text ? reading : vault.Parse(text, note.Path);
+            ahead = null;
         }
         var mine = parsing;
         try
@@ -422,7 +466,7 @@ public sealed partial class Workspace
         {
             if (prefs.Mode != "live") return;
             ClearLive();
-            if (render && ready && !composing && !injecting) Schedule(syntax, 70);
+            if (render && ready && !composing && !injecting) Schedule(syntax, JustTurned ? 1 : 70);
         }
         Editor.SizeChanged += (_, _) => Invalidate(true);
         if (Scroller(Editor) is { } view)
@@ -434,7 +478,7 @@ public sealed partial class Workspace
                 else if (prefs.Mode == "live")
                 {
                     FollowScroll();
-                    if (ready && !composing && !injecting) Schedule(syntax, 70);
+                    if (ready && !composing && !injecting) Schedule(syntax, JustTurned ? 1 : 70);
                 }
                 PlaceCompletions();
             };

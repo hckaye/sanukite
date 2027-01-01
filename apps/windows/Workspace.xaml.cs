@@ -472,6 +472,8 @@ public sealed partial class Workspace : UserControl
         recentlyClosed.Clear();
         pasts.Clear();
         seen.Clear();
+        knownLooks.Clear();
+        ahead = null;
         stray = null;
         searchToken?.Cancel();
         returningTo = null;
@@ -681,6 +683,7 @@ public sealed partial class Workspace : UserControl
         if (current is { Version.Length: 0 }) session.Tabs.Remove(current.Path);
         var settled = !dirty && !composing && blockedReason == null && current is { Version.Length: > 0 } ? current : null;
         var previous = settled?.Path == note.Path ? settled : null;
+        if (settled != null && previous == null && parsed != null && parsedAt == serial) KeepLooks(settled.Path, settled.Text, parsed);
         // The search goes on in a note that only got another text.
         if (previous == null)
         {
@@ -751,7 +754,7 @@ public sealed partial class Workspace : UserControl
         if (!panelsReady) return;
         if (landings.Count > 0) Guard(LandLinks);
         UpdateTitle();
-        Schedule(syntax, 5);
+        DrawNow();
         Guard(UpdateBacklinks);
     }
 

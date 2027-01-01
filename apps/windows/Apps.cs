@@ -220,7 +220,7 @@ public sealed partial class Workspace
         if (!panelsReady) return;
         ApplyMode();
         UpdateTitle();
-        if (ready) Schedule(syntax, 1);
+        if (ready) DrawNow();
     }
 
     // Unsaved source: save it, drop it, or stay.

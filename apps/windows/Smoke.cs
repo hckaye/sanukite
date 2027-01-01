@@ -280,6 +280,7 @@ public sealed partial class Workspace
             var media = await vault.Parse(embeds, current!.Path);
             SelectMode("read");
             syntax.Stop();
+            previewState = default;
             await DrawPreview(embeds, media);
             var slots = Preview.Blocks.OfType<Microsoft.UI.Xaml.Documents.Paragraph>()
                 .SelectMany(p => p.Inlines.OfType<Microsoft.UI.Xaml.Documents.InlineUIContainer>()).ToArray();

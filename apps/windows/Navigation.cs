@@ -487,7 +487,7 @@ public sealed partial class Workspace
         if (current?.Path != path || current.Version == "")
         {
             Note note;
-            try { note = await vault.Read(path); }
+            try { note = await WithLooks(await vault.Read(path)); }
             catch (IOException)
             {
                 if (!await vault.Lacks(path)) throw;
@@ -541,7 +541,7 @@ public sealed partial class Workspace
                 Message(Tr("The previous note was deleted."));
                 return;
             }
-            var note = await vault.Read(previous.Path);
+            var note = await WithLooks(await vault.Read(previous.Path));
             if (current is { Version.Length: >0 }) to.Push(CurrentVisit());
             from.Pop();
             returningTo = previous;
@@ -620,7 +620,7 @@ public sealed partial class Workspace
         bool page = next != null && IsSource(next);
         if (IsSource(path))
         {
-            var note = next != null && !page && next != current?.Path ? await vault.Read(next) : null;
+            var note = next != null && !page && next != current?.Path ? await WithLooks(await vault.Read(next)) : null;
             if (sheet?.Path == path && !await LeaveSheet()) return;
             RemoveTab(path);
             if (note != null) LoadNote(note);

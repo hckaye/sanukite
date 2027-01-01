@@ -1367,7 +1367,7 @@ impl Ui {
         self.saving.set(true);
         // Use the same core draft + version-checked commit, without cloning
         // the previous body and serializing the new one on GTK's main loop.
-        let result = gio::spawn_blocking(move || {
+        let save = move || {
             let vault = sanukite::Vault::open(&json!({"root":root}))?;
             let text = source.as_str();
             if version.is_empty() {
@@ -1381,8 +1381,8 @@ impl Ui {
                     .map_err(|_| error),
                 saved => saved.map(|saved| (saved, false)),
             }
-        })
-        .await;
+        };
+        let result = gio::spawn_blocking(move || save().map_err(sanukite::plain)).await;
         self.saving.set(false);
         match result.map_err(|_| anyhow::anyhow!(t("Saving stopped.")))? {
             Ok((data, joined)) => {

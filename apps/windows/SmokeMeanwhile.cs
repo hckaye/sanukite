@@ -109,6 +109,23 @@ public sealed partial class Workspace
             await vault.Run("index");
             return (await vault.Call<string[]>("backlinks", new() { ["path"] = $"{session.AttachmentFolder}/待った.pdf" })).Length == 2;
         }, "A new note that was left without words begins with its file");
+        LoadNote(Blank());
+        var late = new TaskCompletionSource<List<Incoming>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        found = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        attaching = AttachAll(() => found.Task);
+        var second = AttachAll(() => late.Task);
+        await Open("待つ.md");
+        string other = Path.Combine(folder, "別の場所", "もう一つ.pdf");
+        await File.WriteAllTextAsync(other, "%PDF-1.7\n%4\n");
+        int notes = (await vault.Call<string[]>("list")).Length;
+        found.SetResult([new("もう一つ.pdf", other)]);
+        late.SetResult([new("待った.pdf", outside)]);
+        await Task.WhenAll(attaching, second);
+        check(!Copying && landings.Count == 0, "Both links are written");
+        await vault.Run("index");
+        string[] holders = await vault.Call<string[]>("backlinks", new() { ["path"] = $"{session.AttachmentFolder}/もう一つ.pdf" });
+        check(holders.Length == 1 && (await vault.Call<string[]>("list")).Length == notes + 1 &&
+            (await vault.Read(holders[0])).Text is var both && both.Contains("もう一つ.pdf]]") && both.Contains("待った.pdf]]"), "Two lots of files for one new note stay in one note");
 
         // A new note gets its name while someone fills in a property.
         LoadNote(Blank());

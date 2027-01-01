@@ -56,6 +56,7 @@ impl Vault {
 
     fn set_note_options(&self, request: &Value) -> Result<Value> {
         let _lock = self.lock()?;
+        let saved = self.note_options()?;
         let tx = writing(&self.db)?;
         for name in [
             "dailyFolder",
@@ -64,6 +65,10 @@ impl Vault {
             "dateFormat",
         ] {
             let value = field(request, name)?;
+            // A saved folder that is gone does not hold back the others.
+            if saved[name] == value {
+                continue;
+            }
             match name {
                 "dateFormat" => ensure!(DATE_FORMATS.contains(&value), t("Invalid date format.")),
                 _ if value.is_empty() => {}

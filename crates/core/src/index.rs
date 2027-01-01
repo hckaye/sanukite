@@ -633,6 +633,9 @@ impl Vault {
         if op == "linkCandidates" {
             return self.link_candidates(&db, r);
         }
+        if op == "tagCandidates" {
+            return tags::candidates(&db, r);
+        }
         if op == "tags" {
             return tags::list(&db, r);
         }

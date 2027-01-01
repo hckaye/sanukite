@@ -18,7 +18,8 @@ public sealed partial class Workspace
         : error.Message, InfoBarSeverity.Error);
 
     private void Message(string text, InfoBarSeverity severity = InfoBarSeverity.Informational,
-        string? label = null, Func<Task>? action = null, bool stays = false, bool awaits = false)
+        string? label = null, Func<Task>? action = null, bool stays = false, bool awaits = false,
+        (string Label, Action Run)? other = null)
     {
         if (closed) return;
         var notice = Notice ?? MakeNotice();
@@ -33,6 +34,14 @@ public sealed partial class Workspace
             button.Click += (_, _) => { notice.IsOpen = false; Guard(action); };
         }
         notice.ActionButton = button;
+        // The bar has room for one button beside the words. Another way out stands below them.
+        Button? second = null;
+        if (other is var (name, run))
+        {
+            second = new Button { Content = name, Margin = new(0, 0, 0, 12) };
+            second.Click += (_, _) => run();
+        }
+        notice.Content = second;
         Grid.SetRow(NoticeBox, problem ? 1 : 2);
         NoticeBox.HorizontalAlignment = problem ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         NoticeBox.VerticalAlignment = problem ? VerticalAlignment.Stretch : VerticalAlignment.Bottom;

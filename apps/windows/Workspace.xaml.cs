@@ -384,23 +384,43 @@ public sealed partial class Workspace : UserControl
             // when the provider finishes after the first local keystroke.
             if (problem is TimeoutException)
                 _ = read.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            // Only the note cannot be read. Its vault opens with a new one.
+            if (problem is UnreadableException)
+            {
+                Editor.IsReadOnly = true;
+                var place = new Vault(root);
+                bool fine = await Answers(place);
+                if (closed || closing) return;
+                if (fine) { await ActivateVault(place, null, reason: problem.Message); return; }
+            }
             await Task.Run(() => Directory.CreateDirectory(fallback));
             if (closed || closing) return;
             await ActivateVault(new Vault(fallback), null, temporary: true);
-            OfferVault(root, Tr("Cannot open the last note. Using offline notes."));
+            OfferVault(root, problem switch
+            {
+                TimeoutException => Tr("The folder does not respond: {0}", root),
+                DirectoryNotFoundException => problem.Message,
+                _ => $"{root}: {problem.Message}"
+            });
             return;
         }
         if (!closed && !closing) await ActivateVault(new Vault(root), first);
     }
+    private static async Task<bool> Answers(Vault place, int seconds = 2)
+    {
+        try { await place.Call<string[]>("list").WaitAsync(TimeSpan.FromSeconds(seconds)); return true; }
+        catch (Exception problem) when (problem is TimeoutException or IOException) { return false; }
+    }
     // The way back to the vault that did not answer. It is offered again until it does.
-    private void OfferVault(string root, string reason) => Message(reason, InfoBarSeverity.Warning, Tr("Retry"), async () =>
+    private void OfferVault(string root, string reason) => Message(reason + "\n" +
+        Tr("The notes in it are not lost. Until it opens, you can write in “{0}”.", Tr("Offline notes")), InfoBarSeverity.Warning, Tr("Retry"), async () =>
     {
         var offline = vault;
         string? problem = null;
         try { await Navigate(() => Switch(root)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { problem = error.Message; }
         if (!closed && vault == offline) OfferVault(root, problem ?? reason);
-    });
+    }, other: (Tr("Switch vault…"), ChooseVault));
 
     // Do not allow content switches or an approval to race with native IME or a pending write.
     private async Task Navigate(Func<Task> operation, bool focusEditor = true)
@@ -446,15 +466,19 @@ public sealed partial class Workspace : UserControl
         }
         if (!await LeaveSheet()) return;
         Note? initial = null;
+        string? reason = null;
         try { initial = await next.FirstNote(prev).WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (TimeoutException) { throw new IOException(Tr("The storage location did not respond.")); }
-        catch (IOException e) when (e is not DirectoryNotFoundException && prev?.Active != null)
+        catch (TimeoutException) { throw new IOException(Tr("The folder does not respond: {0}", next.Root)); }
+        catch (UnreadableException problem)
         {
-            Message(e.Message, InfoBarSeverity.Warning);
+            // Only the note cannot be read, or nothing in the vault can.
+            if (!await Answers(next, 5)) throw new IOException($"{next.Root}: {problem.Message}");
+            reason = problem.Message;
         }
-        if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder);
+        if (!closed && !closing) await ActivateVault(next, initial, osFolder: osFolder, reason: reason);
     }
-    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false, bool osFolder = false)
+    // The reason says why the last note did not open.
+    private async Task ActivateVault(Vault next, Note? initial, bool temporary = false, bool osFolder = false, string? reason = null)
     {
         settingsWindow?.Close();
         graphWindow?.Close();
@@ -473,6 +497,7 @@ public sealed partial class Workspace : UserControl
         pasts.Clear();
         seen.Clear();
         knownLooks.Clear();
+        toldUnread.Clear();
         ahead = null;
         stray = null;
         searchToken?.Cancel();
@@ -499,7 +524,7 @@ public sealed partial class Workspace : UserControl
         }
         syncLabel = session.Peer == null ? Tr("Saved") : Tr("Checking sync…");
         awaitingReview = false;
-        lastSyncError = null;
+        lastSyncError = syncNotice = toldSync = null;
         syncNeedsHelp = false;
         // Paths and even file contents can match across Vaults. Never reuse
         // the previous Vault's editor history or remove tabs from the new one.
@@ -510,6 +535,7 @@ public sealed partial class Workspace : UserControl
         // Another program took the last note away, and the one beside it opens.
         string? gone = initial != null && session.Active is { } last && last != initial.Path ? last : null;
         LoadNote(initial ?? Blank());
+        if (reason != null) Message(reason, InfoBarSeverity.Warning);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (closed || vault != next) return;
@@ -524,7 +550,8 @@ public sealed partial class Workspace : UserControl
                 prefs.Persist();
                 await Refresh();
             });
-            Guard(() => CheckDrafts(tell: true));
+            // The notice about a vault or a note that did not open stays. The button for drafts is there all the same.
+            Guard(() => CheckDrafts(tell: !temporary && reason == null));
             Guard(CountSuggestions);
             ScheduleSync();
         });
@@ -556,7 +583,7 @@ public sealed partial class Workspace : UserControl
         ConfigureContrast();
         ConfigureFocus();
         ConfigureShortcuts();
-        if (prefs.KeyBindings.Count != 0) Bindings.Update();
+        if (UiText.Hints.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;
         ApplyMode();
         UpdateTitle();
@@ -604,6 +631,7 @@ public sealed partial class Workspace : UserControl
 
     private void SetDocument(string text)
     {
+        text = LineBreaks(text);
         var doc = Editor.TextDocument;
         // RichEdit spends a long time switching scripts in mixed kana/kanji text.
         // This bounded transport accepts only a fixed header, decimal UTF-16 units
@@ -657,6 +685,7 @@ public sealed partial class Workspace : UserControl
     {
         const int most = 65_536;
         if (parts.Count > 400 || parts.Sum(part => (long)part.End - part.Start + part.To - part.From) > most) return false;
+        after = LineBreaks(after);
         var doc = Editor.TextDocument;
         try
         {
@@ -796,8 +825,11 @@ public sealed partial class Workspace : UserControl
     private string Source()
     {
         Editor.TextDocument.GetText(TextGetOptions.UseLf, out string text);
-        return text.Replace("\r\n","\n").Replace('\r','\n');
+        return LineBreaks(text.Replace("\r\n","\n").Replace('\r','\n'));
     }
+    // Word and RichEdit write a vertical tab where a line goes on in the same paragraph. In a note it
+    // is a line break like any other.
+    private static string LineBreaks(string text) => text.Replace('\v', '\n');
     // TextChanging invalidates this on each native change including Undo.
     // Save and delayed Markdown rendering can share a single immutable read.
     private string Snapshot() => dirty ? editSnapshot ??= Source() : current!.Text;
@@ -879,7 +911,6 @@ public sealed partial class Workspace : UserControl
                     if (isNew && tab >= 0) session.Tabs[tab] = current.Path;
                     if (isNew)
                     {
-                        if (vault.IsOfflineFolder) prefs.Select(vault.Root);
                         AddEntry(current.Path);
                         UpdateTitle();
                         RefreshTree();
@@ -923,7 +954,8 @@ public sealed partial class Workspace : UserControl
         void Change(object sender, FileSystemEventArgs args) => DispatcherQueue.TryEnqueue(() =>
         {
             if (sender != watcher || closed) return;
-            if (args.ChangeType != WatcherChangeTypes.Changed) rescan = true;
+            if (args.ChangeType == WatcherChangeTypes.Changed) touched = true;
+            else rescan = true;
             ScheduleCheck();
         });
         watcher.Changed += Change;
@@ -982,7 +1014,8 @@ public sealed partial class Workspace : UserControl
         try { await look(); }
         catch (Exception e) when (unwatched && !toldLooks.Add(e.Message)) { }
     }
-    private bool rescan;
+    // The list of files is another one. Otherwise only what stands in a file is.
+    private bool rescan, touched;
     private void ScheduleCheck() => Schedule(monitor, 600);
 
     private async Task CheckExternal()
@@ -995,6 +1028,8 @@ public sealed partial class Workspace : UserControl
             Guard(() => TellOnce(Refresh));
             Guard(() => TellOnce(CheckTabs));
         }
+        else if (touched) LookAgain();
+        touched = false;
         if (current.Version == "") return;
         var note = current;
         var owner = vault;
@@ -1059,6 +1094,7 @@ public sealed partial class Workspace : UserControl
         await owner.Run("index");
         if (ticket != scanTicket || owner != vault) return;
         Guard(CheckLinks);
+        LookAgain();
         if (Query.Text.Trim().Length > 0) await Search();
         await UpdateBacklinks();
     }

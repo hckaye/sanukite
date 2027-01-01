@@ -381,8 +381,20 @@ public sealed partial class Workspace
     }
 
     private double GroundStep => Editor.FontSize * 0.8;
-    // The colours behind a line, from the page to the innermost callout or block of code, each with
-    // the colour of its bar. They cover the source, so they are the colours of the reading view on
+    // How strong the colour of the bar beside a quote is.
+    private const double QuoteBar = 0.45;
+    // The quotes on the page that have a bar. A callout has one of its own, and it is the innermost of
+    // the quotes that begin on its first line.
+    private HashSet<Span> liveQuotes = [];
+    private static HashSet<Span> QuotesOf(string text, Span[] layout)
+    {
+        var titles = layout.Where(IsCallout).Select(s => LineStart(text, s.Start)).ToHashSet();
+        return [.. layout.Where(s => s.Kind == "quote").GroupBy(s => LineStart(text, s.Start))
+            .SelectMany(line => titles.Contains(line.Key) ? line.OrderBy(s => s.Start).SkipLast(1) : line)];
+    }
+    private bool HasBar(Span span) => IsCallout(span) || liveQuotes.Contains(span);
+    // The colours behind a line, from the page to the innermost quote, callout or block of code, each
+    // with the colour of its bar. They cover the source, so they are the colours of the reading view on
     // the page and not clear.
     private List<(Brush Ground, Brush? Bar)> Grounds(IEnumerable<Span> spans)
     {
@@ -391,6 +403,7 @@ public sealed partial class Workspace
         foreach (var span in spans)
         {
             code |= span.Kind == "block";
+            if (liveQuotes.Contains(span)) all.Add((all[^1].Item1, Mixed(all[^1].Item1, Themed("JadeBrush"), QuoteBar)));
             if (!IsCallout(span) || ToneBrush(span.Kind) is not { } key) continue;
             var tone = Themed(key);
             all.Add((Mixed(all[^1].Item1, tone, 0.1), tone));
@@ -411,14 +424,14 @@ public sealed partial class Workspace
         {
             var (ground, bar) = grounds[i];
             var area = new Border { Background = ground, IsHitTestVisible = false, Margin = new(Math.Max(0, i - 1) * GroundStep, 0, 0, 0) };
-            // The bar of the outermost callout stands beside the text.
+            // The outermost bar stands beside the text.
             if (i > 1 && bar != null) (area.BorderBrush, area.BorderThickness) = (bar, new(3, 0, 0, 0));
             box.Children.Add(area);
         }
     }
 
-    // The ground of a callout or of code. It stands behind the text control, so the line with the
-    // caret has it too.
+    // The ground of a callout or of code, and the bar of a quote. They stand behind the text control, so
+    // the line with the caret has them too.
     private sealed class LiveFrame(string kind, int start, int end, Grid view)
     {
         public readonly string Kind = kind;
@@ -432,7 +445,7 @@ public sealed partial class Workspace
     private void DrawFrames(string text, Parsed near, LiveSheet page)
     {
         // Of a closed callout only its title has the ground.
-        var found = near.Layout.Where(s => (IsCallout(s) || s.Kind == "block") && ClosedAt(s.Start) == null).Take(100)
+        var found = near.Layout.Where(s => (HasBar(s) || s.Kind == "block") && ClosedAt(s.Start) == null).Take(100)
             .Select(s => IsCallout(s) && liveClosed.FirstOrDefault(fold => fold.Title == LineStart(text, s.Start)) is { } fold ? s with { End = fold.Start - 1 } : s)
             .ToArray();
         if (LiveAreas != null && framesLook == pageLook && found.Length == liveFrames.Count && found.Zip(liveFrames).All(pair =>
@@ -453,11 +466,13 @@ public sealed partial class Workspace
         LiveAreas!.Clip = new() { Rect = InlineStyles.Clip.Rect };
         foreach (var span in found)
         {
-            Span[] around = [.. found.Where(s => s != span && IsCallout(s) && s.Start <= span.Start && s.End >= span.End)];
+            Span[] around = [.. found.Where(s => s != span && HasBar(s) && s.Start <= span.Start && s.End >= span.End)];
             var (ground, bar) = Grounds([.. around, span])[^1];
             double inset = around.Length > 0 ? around.Length * GroundStep : -6;
-            var view = new Grid { Tag = inset, Width = Math.Max(20, page.Width - inset + (inset < 0 ? 6 : 0)), CornerRadius = new(6), Background = ground };
-            if (bar != null) view.Children.Add(new Border { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Background = bar });
+            bool quote = span.Kind == "quote";
+            var view = new Grid { Tag = inset, Width = Math.Max(20, page.Width - inset + (inset < 0 ? 6 : 0)) };
+            if (!quote) (view.CornerRadius, view.Background) = (new(6), ground);
+            if (bar != null) view.Children.Add(new Border { Width = 3, CornerRadius = new(quote ? 1.5 : 0), HorizontalAlignment = HorizontalAlignment.Left, Background = bar });
             Canvas.SetLeft(view, page.Origin.X + inset);
             var frame = new LiveFrame(span.Kind, LineStart(text, span.Start), span.End, view);
             PlaceFrame(frame, page);

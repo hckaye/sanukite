@@ -276,6 +276,13 @@ fn per_vault_daily_templates_follow_moves_and_apply_once() {
     let tomorrow = json!({"op":"dailyNote","date":"2028-03-01","time":"08:00"});
     assert!(execute(&d.req(tomorrow)).is_err());
     assert!(!d.root.join("記録/2028/03/2028-03-01.md").exists());
+    // The template is gone. That does not hold back the other choices.
+    let mut next = options;
+    next["op"] = json!("setNoteOptions");
+    next["dateFormat"] = json!("YYYY-MM-DD");
+    assert_eq!(d.call(next.clone())["dateFormat"], "YYYY-MM-DD");
+    next["dailyFolder"] = json!("ない");
+    assert!(execute(&d.req(next)).is_err());
 }
 
 #[test]
@@ -1316,8 +1323,100 @@ fn a_note_that_cannot_be_written_leaves_no_drafts_behind() {
     // No system can store a name of this length.
     let path = format!("{}.md", "a".repeat(300));
     for _ in 0..3 {
-        assert!(call(json!({"op":"save","path":path,"version":"","text":"x"})).is_err());
+        let problem = call(json!({"op":"save","path":path,"version":"","text":"x"})).unwrap_err();
+        assert!(!problem.to_string().contains("os error"), "{problem}");
     }
     assert_eq!(call(json!({"op":"drafts"})).unwrap(), json!([]));
     assert_eq!(fs::read_dir(temp.path().join("vault")).unwrap().count(), 0);
+}
+
+#[test]
+fn an_attachment_gets_a_name_that_a_link_can_hold() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("vault")).unwrap();
+    for (given, kept) in [
+        ("添付/Screenshot #3.png", "添付/Screenshot 3.png"),
+        ("図 [下書き]|1.png", "図 下書き 1.png"),
+        ("二つ  の空白.png", "二つ  の空白.png"),
+    ] {
+        let saved = execute(
+            &json!({"op":"attach","path":given,"base64":"AA==","number":true,
+            "root":temp.path().join("vault"),"stateDir":temp.path().join("state")}),
+        );
+        assert_eq!(saved.unwrap()["path"], kept);
+    }
+}
+
+#[test]
+fn a_tag_that_is_typed_offers_those_that_it_can_become() {
+    let d = Device::new();
+    fs::write(
+        d.root.join("家.md"),
+        "#home/garden #home/kitchen #homework #買い物",
+    )
+    .unwrap();
+    fs::write(d.root.join("庭.md"), "#home/garden #work #home").unwrap();
+    fs::write(d.root.join("今.md"), "買う #ho と #買").unwrap();
+    d.call(json!({"op":"index"}));
+    let ask = |line: &str| {
+        let found = d.call(json!({"op":"tagCandidates","line":line,"path":"今.md"}));
+        let tags = found["tags"].as_array().unwrap().iter();
+        let tags: Vec<_> = tags
+            .map(|tag| tag["tag"].as_str().unwrap().to_owned())
+            .collect();
+        (found["typed"].as_str().unwrap().to_owned(), tags.join(" "))
+    };
+    let found = |typed: &str, tags: &str| (typed.to_owned(), tags.to_owned());
+    assert_eq!(
+        ask("買う #ho"),
+        found("ho", "home home/garden homework home/kitchen")
+    );
+    assert_eq!(ask("- #HOMEW"), found("HOMEW", "homework"));
+    assert_eq!(ask("（#買"), found("買", "買い物"));
+    assert_eq!(ask("#home/"), found("home/", "home/garden home/kitchen"));
+    assert_eq!(ask("#gar"), found("gar", "home/garden"));
+    // The saved copy can hold letters that are gone from the text again.
+    d.save("#projectt", &json!(""));
+    let own = |line: &str, text: &str| {
+        let request = json!({"op":"tagCandidates","line":line,"path":"記録.md","text":text});
+        d.call(request)["tags"].clone()
+    };
+    assert_eq!(own("#project", "#project"), json!([]));
+    let text = "#projectt\n\n#project";
+    assert_eq!(own("#project", text), json!([{"tag":"projectt","count":1}]));
+    assert_eq!(own("#project", "#projectt #project\n#project"), json!([]));
+    for line in [
+        "#home", "#", "## ho", "x#ho", "[a](#ho", "a #ho ", "#1", "ho",
+    ] {
+        assert_eq!(ask(line), found("", ""), "{line}");
+    }
+}
+
+#[test]
+fn what_someone_asks_for_waits_for_a_sync_that_runs() {
+    let d = Device::new();
+    fs::create_dir(d.root.join("古い")).unwrap();
+    d.save("本文", &json!(""));
+    fn find(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+        fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                return find(&path);
+            }
+            (path.extension()? == "sqlite").then(|| path.with_file_name("sync.lock"))
+        })
+    }
+    let held = fs::File::create(find(&d.state).unwrap()).unwrap();
+    held.lock().unwrap();
+    let failed: Value =
+        serde_json::from_str(&sanukite::call(d.req(json!({"op":"sync"})).to_string())).unwrap();
+    assert_eq!(failed["code"], "temporary", "{failed}");
+    let wait = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    let start = std::time::Instant::now();
+    d.call(json!({"op":"moveFolder","path":"古い","to":"新しい"}));
+    assert!(start.elapsed().as_millis() >= 250);
+    wait.join().unwrap();
 }

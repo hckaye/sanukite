@@ -62,7 +62,12 @@ extension Desk {
             while busy && waits() { try? await Task.sleep(for: .milliseconds(50)) }
             guard waits() else { return }
             if let place {
-                guard let found = try? await current.get(Note.self, "read", ["path": place]) else { return }
+                let found: Note
+                do { found = try await current.get(Note.self, "read", ["path": place]) }
+                catch {
+                    if waits() { tellUnread(place, error.localizedDescription) }
+                    return
+                }
                 let looks = await self.looks(of: found)
                 guard waits() else { return }
                 if place != last.path {
@@ -77,7 +82,7 @@ extension Desk {
             }
             let kept = try? await current.get(Note.self, "missingNote", ["path": last.path])
             let tab = tabs.firstIndex(of: last.path), fixed = pinned.contains(last.path)
-            let next = try? await nextTab(beside: last.path), looks = await self.looks(ofAny: next)
+            let next = await nextTab(beside: last.path), looks = await self.looks(ofAny: next)
             guard waits() else { return }
             tabPositions[last.path] = last
             close(last.path)
@@ -90,11 +95,28 @@ extension Desk {
             }
         }
     }
+    /// The vault is open, and only the note of the last time is not.
+    func tellUnread(_ path: String, _ reason: String) {
+        toldUnread.insert(path)
+        problem = UnreadNote(path: path, reason: reason).words
+    }
+    /// Notes that cannot be read hold nobody back. The first new one among them is named, where no other problem stands.
+    func tellPassed(_ notes: [UnreadNote]) {
+        guard problem.isEmpty, let first = notes.first(where: { !toldUnread.contains($0.path) }) else { return }
+        toldUnread.insert(first.path)
+        problem = first.words
+    }
     func tellMove(from old: String, to next: String) {
         let old = VaultEntry(path: old, kind: .note), new = VaultEntry(path: next, kind: .note)
         let moved = old.title == new.title
         inform(tr("“{0}” is now “{1}”.", moved ? old.shown : old.title, moved ? new.shown : new.title), untilSeen: true)
     }
+}
+
+/// A note that is there and cannot be read.
+struct UnreadNote {
+    let path, reason: String
+    var words: String { tr("“{0}” couldn’t be opened. {1}", VaultEntry(path: path, kind: .note).title, reason) }
 }
 
 extension Core {

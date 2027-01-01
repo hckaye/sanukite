@@ -98,18 +98,26 @@ internal fun ColumnScope.AgentPanel(d: Desk, docked: Boolean, close: () -> Unit)
     val keys = LocalConfiguration.current.keyboard == Configuration.KEYBOARD_QWERTY
     // Without keys of its own, the device would cover the conversation with its keyboard.
     LaunchedEffect(Unit) { if (keys) field.requestFocus() }
-    fun send() { if (chat.ready) chat.send() else d.panel = Panel.AI }
+    // What to do first stands above the field once somebody wanted to send.
+    var tried by remember(chat.connection) { mutableStateOf(false) }
+    fun send() { if (chat.ready) chat.send() else tried = true }
+    val needs = chat.connection.needs
+    if (tried && needs != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(needs, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+        TextButton({ d.panel = Panel.AI }) { Text(tr("AI settings")) }
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(chat.prompt, { chat.prompt = it }, Modifier.weight(1f).focusRequester(field).onFocusChanged { chat.typing = it.isFocused }
             .onPreviewKeyEvent {
                 val event = it.nativeKeyEvent
-                if (event.keyCode != KeyEvent.KEYCODE_ENTER || !event.isCtrlPressed) return@onPreviewKeyEvent false
+                val enter = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+                if (!enter || !event.isCtrlPressed) return@onPreviewKeyEvent false
                 if (event.action == KeyEvent.ACTION_DOWN) send()
                 true
             }, label = { Text(tr("Message")) }, maxLines = 5)
         if (chat.running) Button({ chat.stop() }) { Text(tr("Stop")) }
-        else Button({ send() }, enabled = !chat.busy && chat.prompt.isNotBlank()) { Text(tr("Send")) }
+        else Button({ send() }, enabled = !chat.busy && (!chat.ready || chat.prompt.isNotBlank())) { Text(tr("Send")) }
     }
     DisposableEffect(chat) { onDispose { chat.typing = false } }
     Chip(chat.wantsApp, { chat.wantsApp = !chat.wantsApp }, tr("Create app"),

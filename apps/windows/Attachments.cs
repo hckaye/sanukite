@@ -14,8 +14,9 @@ namespace Sanukite.Desktop;
 public sealed partial class Workspace
 {
     private const long LargestAttachment = 50L * 1024 * 1024;
-    // Place is the path of a file on a disk. A picture of the clipboard brings its bytes.
-    private sealed record Incoming(string Name, string? Place, byte[]? Bytes = null);
+    // Place is the path of a file on a disk. A picture of the clipboard brings its bytes. One that
+    // could not be read says why, and the others go on.
+    private sealed record Incoming(string Name, string? Place, byte[]? Bytes = null, string? Problem = null);
 
     private void Attach(object? sender = null, RoutedEventArgs? e = null) => Guard(async () =>
     {
@@ -47,12 +48,19 @@ public sealed partial class Workspace
                 if (item.Path.Length > 0) { found.Add(new(item.Name, item.Path)); continue; }
                 // A program can hand over a file that is on no disk, such as one of an archive or of a mail.
                 if (item is not IRandomAccessStreamReference reference) continue;
-                using var stream = await reference.OpenReadAsync();
-                if (stream.Size > LargestAttachment) throw new IOException(Tr("Attachments cannot exceed 50 MiB."));
-                using var input = stream.AsStreamForRead();
-                using var bytes = new MemoryStream();
-                await input.CopyToAsync(bytes);
-                found.Add(new(item.Name, null, bytes.ToArray()));
+                try
+                {
+                    using var stream = await reference.OpenReadAsync();
+                    if (stream.Size > LargestAttachment) throw new IOException(Tr("Attachments cannot exceed 50 MiB."));
+                    using var input = stream.AsStreamForRead();
+                    using var bytes = new MemoryStream();
+                    await input.CopyToAsync(bytes);
+                    found.Add(new(item.Name, null, bytes.ToArray()));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+                {
+                    found.Add(new(item.Name, null, Problem: error.Message));
+                }
             }
         }
         else if (data.Contains(StandardDataFormats.Bitmap))
@@ -94,7 +102,11 @@ public sealed partial class Workspace
         public string? Links;
         // They could not be written. They wait until their note is opened.
         public bool Stuck;
-        public string Filled => string.Concat(text.AsSpan(0, Start), Links, text.AsSpan(End));
+        public string Filled()
+        {
+            var placed = WithLinks(text, Start, End, Links!);
+            return placed.Before + placed.After;
+        }
 
         public void Follow(string now)
         {
@@ -129,16 +141,8 @@ public sealed partial class Workspace
             if (!ready || navigating || !open && writingLinks > 0 || open && (composing || dialogOpen || Editor.IsReadOnly)) { await Task.Delay(50); continue; }
             landings.Remove(place);
             if (!open) { await WriteLinks(place); continue; }
-            if (prefs.Mode == "read" && !sheetVisible) ToggleReading();
             place.Follow(Snapshot());
-            var (doc, links, tick) = (Editor.TextDocument, place.Links!, serial);
-            var (from, to) = (doc.Selection.StartPosition, doc.Selection.EndPosition);
-            int Shift(int at) => at < place.Start ? at : at < place.End ? place.Start + links.Length : at + links.Length - (place.End - place.Start);
-            doc.GetRange(place.Start, place.End).SetText(TextSetOptions.None, links);
-            doc.Selection.SetRange(Shift(from), Shift(to));
-            // The reading view hides the text control, which may then not tell that it changed.
-            if (tick == serial) Edited();
-            if (from <= place.End && to >= place.Start) Keep(false, new(0, Aim.Caret));
+            PutLinks(place.Links!, place.Start, place.End);
         }
     }
     private async Task WriteLinks(Landing place)
@@ -149,7 +153,7 @@ public sealed partial class Workspace
             // A new note that was left without words begins with its files.
             if (place.Unnamed)
             {
-                var (provisional, filled) = (place.Note, place.Filled);
+                var (provisional, filled) = (place.Note, place.Filled());
                 var saved = await place.Owner.SaveNew(new(provisional, filled, ""));
                 // Other files that were on their way to it follow it to its name.
                 foreach (var other in landings.Where(other => other.Unnamed && other.Note == provisional && other.Owner.Root == place.Owner.Root))
@@ -162,7 +166,7 @@ public sealed partial class Workspace
             {
                 var note = await place.Owner.Read(place.Note);
                 place.Follow(note.Text);
-                await SaveOrJoin(place.Owner, note, note with { Text = place.Filled });
+                await SaveOrJoin(place.Owner, note, note with { Text = place.Filled() });
             }
             if (closed || !OfVault(place)) return;
             // It can have been opened meanwhile.
@@ -198,22 +202,24 @@ public sealed partial class Workspace
         var owner = place.Owner;
         var types = await owner.Call<string[]>("attachmentTypes");
         var links = new List<string>();
-        string? problem = null;
+        var problems = new List<string>();
         foreach (var source in sources)
         {
             if (OfVault(place)) State.Text = Tr("Attaching {0}…", source.Name);
             try { links.Add(await AttachOne(owner, source, types, place)); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { problem = $"{source.Name}: {error.Message}"; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { problems.Add($"{source.Name}: {error.Message}"); }
         }
         if (closed) return;
         if (OfVault(place)) State.Text = blockedReason != null ? Tr("Cannot save") : dirty ? Tr("Editing") : syncLabel;
         if (links.Count > 0) place.Links = string.Join("\n", links);
-        if (problem != null) Message(problem, InfoBarSeverity.Error);
+        // Nothing is left to do about them, so this goes by itself. A long list would hide the page.
+        if (problems.Count > 0) Message(string.Join("\n", problems.Count > 4 ? [.. problems.Take(3), "…"] : problems));
         if (links.Count > 0 && OfVault(place)) Guard(Refresh);
     }
 
     private async Task<string> AttachOne(Vault owner, Incoming source, string[] types, Landing landing)
     {
+        if (source.Problem is { } problem) throw new IOException(problem);
         if (source.Place is { } place)
         {
             // A file of the vault is only linked.
@@ -250,7 +256,7 @@ public sealed partial class Workspace
         string text = await content.GetTextAsync();
         if (closed || composing || navigating || !ready || Editor.IsReadOnly) return;
         var selection = Editor.TextDocument.Selection;
-        selection.SetText(TextSetOptions.None, text);
+        selection.SetText(TextSetOptions.None, LineBreaks(text));
         selection.StartPosition = selection.EndPosition;
         Keep(false, new(0, Aim.Caret));
     }
@@ -258,7 +264,7 @@ public sealed partial class Workspace
     private void DropFiles(DragEventArgs e)
     {
         e.AcceptedOperation = DataPackageOperation.Copy;
-        int at = CharacterAt(e.GetPosition(Editor));
+        int at = TakeMark(e);
         var data = e.DataView;
         var deferral = e.GetDeferral();
         Guard(async () =>

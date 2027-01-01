@@ -85,6 +85,8 @@ fun HtmlApp(d: Desk) {
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(message, Modifier.weight(1f), maxLines = 4, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall)
+                        if (!failure && d.sourceClash && d.sourceDirty)
+                            TextButton({ d.copySource(typed()) }) { Text(tr("Save as a copy")) }
                         IconButton({ if (failure) d.problem = "" else d.sourceNotice = "" }) {
                             Icon(Icons.Default.Close, tr("Close"))
                         }
@@ -97,7 +99,7 @@ fun HtmlApp(d: Desk) {
                     source -> key(file.path, d.sourceLoad) {
                         AndroidView(modifier = Modifier.fillMaxSize(),
                             factory = { context ->
-                                sourceEditor(context, d, file.text).also { editor = it }
+                                sourceEditor(context, d, file.text).also { editor = it; d.sourceField = it }
                             },
                             update = {
                                 if (it.typeface != code) it.typeface = code
@@ -108,6 +110,7 @@ fun HtmlApp(d: Desk) {
                                 // The view is rebuilt on rotation and on every switch to the page.
                                 if (d.sourceFile === file && d.sourceDirty) d.sourceState = it.onSaveInstanceState()
                                 if (editor === it) editor = null
+                                if (d.sourceField === it) d.sourceField = null
                             })
                     }
                     page != null -> key(page.session) { PageView(d, page) }
@@ -127,8 +130,13 @@ fun HtmlApp(d: Desk) {
     if (d.sourceLeaving != null) {
         AlertDialog(onDismissRequest = { d.settleSource(null, "") },
             title = { Text(tr("Unsaved changes")) },
-            text = { Text(tr("Save changes to “{0}”?", file.path)) },
-            confirmButton = { TextButton({ d.settleSource(true, typed()) }) { Text(tr("Save")) } },
+            text = {
+                Text(if (d.sourceClash) tr("This file changed outside the app. Your text can be saved as a copy beside it.")
+                    else tr("Save changes to “{0}”?", file.path))
+            },
+            confirmButton = { TextButton({ d.settleSource(true, typed()) }) {
+                Text(tr(if (d.sourceClash) "Save as a copy" else "Save"))
+            } },
             dismissButton = {
                 Row {
                     TextButton({ d.settleSource(null, "") }) { Text(tr("Cancel")) }
@@ -232,7 +240,8 @@ private fun sourceEditor(context: Context, d: Desk, text: String) = EditText(con
     val pad = (16 * resources.displayMetrics.density).toInt()
     setPadding(pad, pad, pad, pad * 4)
     speakAs("Source")
-    setText(text)
+    setText(d.sourceDraft ?: text)
+    d.sourceDraft = null
     // Unsaved text, selection and undo history of the view this one replaces.
     d.sourceState?.let { runCatching { onRestoreInstanceState(it) } }
     d.sourceState = null

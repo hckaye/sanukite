@@ -424,11 +424,7 @@ fn parse(text: &str, origin: Option<&str>, mut layout: Option<layout::Layout<'_>
                 // the opening hash in prose, then read the whole tag from the source.
                 for (offset, _) in raw.match_indices('#') {
                     let at = start + offset;
-                    if text[..at]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| !c.is_whitespace() && !"(（「『【、，>*~".contains(c))
-                    {
+                    if !begins_tag(&text[..at]) {
                         continue;
                     }
                     let Some(tag) = tag_prefix(&text[at + 1..]) else {
@@ -495,14 +491,23 @@ fn property_links(raw: &str, start: usize, doc: &mut Document) {
     }
 }
 
+/// Whether a hash behind this text can begin a tag.
+pub(crate) fn begins_tag(before: &str) -> bool {
+    before
+        .chars()
+        .next_back()
+        .is_none_or(|c| c.is_whitespace() || "(（「『【、，>*~".contains(c))
+}
+
+fn picture_size(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|b| b.is_ascii_digit() || b == b'x')
+}
+
 /// What stands for a picture, a file or a note that cannot be shown.
 fn embed_name(raw: &str) -> Range<usize> {
     // The size of a picture is no name of it.
-    let size = |text: &str| {
-        !text.is_empty()
-            && text.bytes().all(|b| b.is_ascii_digit() || b == b'x')
-            && text.as_bytes()[0] != b'x'
-    };
+    let size = picture_size;
     let file = |from: usize, to: usize| {
         let path = &raw[from..to];
         let path = path[..path

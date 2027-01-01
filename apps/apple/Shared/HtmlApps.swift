@@ -59,7 +59,75 @@ enum Source {
     }
 }
 
+/// Source that was not saved when the app went out of sight, where the system can end it without a word.
+struct KeptSource: Codable {
+    let vault, path: String
+    /// The file that the changes were made in.
+    let version, base: String
+    let text: String
+
+    static let file = Core.base.appendingPathComponent("Unsaved Source.json")
+    static func all() -> [KeptSource] {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([KeptSource].self, from: $0) } ?? []
+    }
+    private static func write(_ items: [KeptSource]) {
+        guard !items.isEmpty else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        try? FileManager.default.createDirectory(at: Core.base, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(items).write(to: file, options: .atomic)
+    }
+    func keep() {
+        // A vault that never opens again leaves no more than a few behind.
+        let others = Self.all().filter { $0.vault != vault || $0.path != path }
+        Self.write(Array(others.suffix(19)) + [self])
+    }
+    static func forget(_ path: String, in vault: String) {
+        write(all().filter { $0.vault != vault || $0.path != path })
+    }
+}
+
+extension Core {
+    /// Names the vault in what the app keeps for itself. iOS can move the folder of the app.
+    var key: String { selectedFolder ? root.path : root.lastPathComponent }
+}
+
 extension Desk {
+    /// Keeps unsaved source until it is saved or discarded.
+    func keepSource() {
+        guard panel == .app, sourceDirty, let file = sourceFile, let vault = sourceVault else { return }
+        KeptSource(vault: vault.key, path: file.path, version: file.version, base: file.text, text: sourceText).keep()
+        sourceKept = true
+    }
+    private func forgetSource() {
+        guard sourceKept, let file = sourceFile, let vault = sourceVault else { return }
+        sourceKept = false
+        KeptSource.forget(file.path, in: vault.key)
+    }
+    /// Shows a file that was just read, with the changes of an earlier run that were not saved.
+    private func beginSource(_ file: Note) {
+        load(file)
+        guard let vault = sourceVault else { return }
+        // The window that wrote them can still be open.
+        let elsewhere = Desk.windows.allObjects.contains { other in
+            other !== self && other.sourceDirty && other.sourceFile?.path == file.path && other.sourceVault?.key == vault.key
+        }
+        guard !elsewhere, let kept = KeptSource.all().first(where: { $0.vault == vault.key && $0.path == file.path }) else { return }
+        sourceKept = true
+        guard kept.text != file.text else {
+            forgetSource()
+            return
+        }
+        // With the version that they were made in, a save never writes over what came into the file since.
+        sourceFile = Note(path: file.path, text: kept.base, version: kept.version)
+        sourceText = kept.text
+        sourceDirty = true
+        sourceShown = true
+        sourceNotice = tr("Your unsaved changes from last time are here.")
+            + (kept.version == file.version ? "" : "\n" + tr("The file was also edited elsewhere."))
+    }
+
     var showsSource: Bool { sourceShown || pageEntry == nil }
 
     func listSources() {
@@ -95,14 +163,15 @@ extension Desk {
         page = opened
         pageHost = Source.host()
         pageError = failure
-        load(file)
         sourceShown = entry == nil
+        beginSource(file)
         panel = .app
     }
     private func load(_ file: Note) {
         sourceFile = file
         sourceText = file.text
         sourceDirty = false
+        sourceKept = false
         sourceLoad += 1
     }
     // Forgets the page and the source of a closed panel. The core drops its copy of the files.
@@ -116,6 +185,7 @@ extension Desk {
         sourceFile = nil
         sourceText = ""
         sourceDirty = false
+        sourceKept = false
         sourceShown = false
         sourceNotice = ""
         sourceLeaving = false
@@ -134,6 +204,7 @@ extension Desk {
         sourceNext = nil
         if save { saveSource(then: next) }
         else if let file = sourceFile {
+            forgetSource()
             load(file)
             next()
         }
@@ -153,7 +224,7 @@ extension Desk {
                 let file = try await vault.get(Note.self, "sourceRead", ["path": path])
                 guard self.panel == .app, self.sourceVault?.root == vault.root else { return }
                 self.sourceNotice = ""
-                self.load(file)
+                self.beginSource(file)
             }
         }
     }
@@ -175,6 +246,7 @@ extension Desk {
             self.sourceFile = saved
             self.sourceDirty = self.sourceText != text
             self.sourceNotice = ""
+            if !self.sourceDirty { self.forgetSource() } else if self.sourceKept { self.keepSource() }
             if let entry { await self.reopen(entry, in: vault) }
             next?()
         }

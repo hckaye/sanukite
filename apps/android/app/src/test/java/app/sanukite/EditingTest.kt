@@ -122,6 +122,35 @@ class EditingTest {
         assertNull(texts.take("e.md"))
     }
 
+    @Test fun thePicturesOfAPageStayWithinItsMemory() {
+        val sizes = mapOf("a" to 4, "b" to 4, "c" to 1, "d" to 9)
+        assertEquals(listOf("a", "b", "c"), fitting(listOf("a", "b", "c"), 9, sizes::get).toList())
+        assertEquals("The nearest first, and a small one in the rest", listOf("b", "c"), fitting(listOf("b", "a", "c"), 5, sizes::get).toList())
+        assertEquals("One of unknown size is tried", setOf("a", "new"), fitting(listOf("a", "new", "b"), 5, sizes::get))
+        assertEquals(emptySet<String>(), surplus(mapOf("a" to 4, "b" to 4), emptySet(), "b", 8))
+        assertEquals(setOf("a"), surplus(mapOf("a" to 4, "b" to 4), setOf("b"), "b", 5))
+        assertEquals("Those nearby stay and the new one waits", setOf("b"), surplus(mapOf("a" to 4, "b" to 4), setOf("a", "b"), "b", 5))
+        assertEquals(emptySet<String>(), surplus(mapOf("a" to 4), setOf("a"), null, Long.MAX_VALUE))
+        // However many are near, looking and loading come to an end.
+        val held = LinkedHashMap<String, Int>()
+        val known = HashMap<String, Int>()
+        val near = List(20) { "$it" }
+        var rounds = 0
+        while (true) {
+            val chosen = fitting(near, 10, known::get)
+            val missing = chosen.filter { it !in held }
+            if (missing.isEmpty()) break
+            assertTrue(++rounds < 5)
+            for (target in missing) {
+                held[target] = 1 + target.toInt() % 4
+                known[target] = 1 + target.toInt() % 4
+                held.keys.removeAll(surplus(held, chosen, target, 10))
+                assertTrue(held.values.sum() <= 10)
+            }
+        }
+        assertEquals(setOf("0", "1", "2", "3"), held.keys)
+    }
+
     @Test fun aPlaceStaysAtItsWordsWhenAnotherProgramChangesTheText() {
         /** The bar is the place. */
         fun check(before: String, after: String) {
@@ -195,6 +224,29 @@ class EditingTest {
         assertNull(linkQuery("リンクなし", 3))
         assertNull(linkQuery("[[" + "あ".repeat(100), 102))
         assertNull(linkQuery("[[a", 9))
+    }
+
+    @Test fun aTagIsCompletedBehindItsSignAndALinkComesFirst() {
+        fun typed(text: String) = typedName(text, text.length)
+        assertEquals(Typed("計画/夏", tag = true), typed("今日 #計画/夏"))
+        assertEquals(Typed("会議#議", tag = false), typed("[[会議#議"))
+        for (text in listOf("今日", "#", "# 題", "#計画 続き", "#計画\n", "[[会議]] #")) assertNull(text, typed(text))
+        fun taken(before: String, tag: String) = completed(before, before.length, tag)
+            ?.let { before.replaceRange(it.start, it.end, it.value) }
+        assertEquals("今日 #計画/夏休み", taken("今日 #計", "計画/夏休み"))
+        assertEquals("[[会議]]", taken("[[会", "会議"))
+        assertNull(taken("計", "計画"))
+    }
+    @Test fun aListThatWasClosedStaysClosedUntilTheNextLinkOrTag() {
+        val refusal = Refusal()
+        assertFalse(refusal.holds(3, "計"))
+        refusal.close(3)
+        assertTrue(refusal.holds(3, "計") && refusal.holds(3, "計画"))
+        assertFalse(refusal.holds(20, "計"))
+        assertFalse("It was forgotten meanwhile", refusal.holds(3, "計画"))
+        refusal.close(3, "計画")
+        assertTrue(refusal.holds(3, "計画"))
+        assertFalse("A tag can go on below the one that was taken", refusal.holds(3, "計画/"))
     }
 
     @Test fun onlySupportedAttachmentTargetsLeaveTheNoteResolver() {
@@ -526,6 +578,27 @@ class ReadingTest {
             reading = hidden + Span("inset", quote, text.indexOf("\n$$ e"))))
         assertEquals("前 x^2 と\na_b\nc\nd\n e  \$5", shown.text)
         assertEquals(listOf("x^2", "a_b", "c\nd", " e "), shown.marks.filter { it.kind == "code" }.map { shown.text.substring(it.start, it.end) })
+        assertEquals("Each has a place for its picture", listOf("x^2", "a_b", "c\nd", " e "), shown.math.map { shown.text.substring(it.start, it.end) })
+        assertEquals("A quote is narrower", listOf(300, 268), listOf(0, 2).map { shown.roomAt(shown.math[it].start, 300, 2f) })
+    }
+
+    @Test fun aLongVersionStartsWithItsFirstLines() {
+        assertEquals(null, beginning("一\n二\n", lines = 2))
+        assertEquals(null, beginning("", lines = 2))
+        assertEquals("一\n二", beginning("一\n二\n三", lines = 2))
+        assertEquals("abc", beginning("abcdef", letters = 3))
+        assertEquals("No half of a letter", "a", beginning("a🌸b", letters = 2))
+    }
+
+    @Test fun onlyTheFormulasThatAnEmbeddedNoteShowsAreDrawn() {
+        fun math(text: String) = Regex("\\$\\w+\\$").findAll(text).mapIndexed { level, it ->
+            Formula(it.range.first, it.range.last + 1, level % 2 == 0, true, level % 7, it.value.trim('$')) }.toList()
+        fun shown(text: String) = excerpt(text, Structure(emptyList(), emptyList(), emptyList(), math = math(text)))
+        val lines = shown((1..40).joinToString("\n") { "\$a$it\$" }).math
+        assertEquals((1..16).map { "a$it" }, lines.map { it.tex })
+        assertEquals(math("\$x\$ \$y\$").map { listOf(it.display, it.alone, it.heading, it.tex) },
+            shown("\$x\$ \$y\$").math.map { listOf(it.display, it.alone, it.heading, it.tex) })
+        assertEquals(MOST_CELL_FORMULAS, shown("\$z\$ ".repeat(300)).math.size)
     }
 
     @Test fun aTableStaysWholeInAnEmbeddedNote() {
@@ -691,6 +764,22 @@ class ReadingTest {
     private fun drawn(text: String, tables: List<NoteTable> = emptyList(), math: List<Formula> = emptyList(), vararg links: Pair<String, String>) =
         liveBlocks(text, tables, math, links.map { (source, target) -> at(text, source).let { NoteLink(target, it.first, it.second) } })
 
+    @Test fun theReadingViewShowsEveryPictureAndNoteOutsideOfTables() {
+        val names = (1..70).map { if (it % 2 == 0) "図$it.png" else "旅$it" }
+        val cells = "| ![[表.png]] |\n|--|\n"
+        val text = cells + names.joinToString("\n") { if (it == "図2.png") "文 ![[$it|40]] と" else "![[$it]]" } + "\n[[図2.png]] ![[題.html]]"
+        fun link(source: String, target: String) = at(text, source).let { NoteLink(target, it.first, it.second) }
+        val links = listOf(link("![[表.png]]", "表.png")) +
+            names.map { link(if (it == "図2.png") "![[$it|40]]" else "![[$it]]", it) } +
+            link("[[図2.png]]", "図2.png") + link("![[題.html]]", "題.html")
+        val shown = readingBlocks(text, links, listOf(NoteTable(0, cells.length - 1, listOf("left"), emptyList())))
+        assertEquals("None of them stops after some", names, shown.map { (it.item as NoteLink).target })
+        assertEquals(names.map { !it.endsWith(".png") }, shown.map { it.note })
+        assertEquals(listOf(40), shown.mapNotNull { it.width })
+        // Beside words, only the link itself gives way.
+        assertEquals("![[図2.png|40]]", shown.first { !it.note }.let { text.substring(it.start, it.end) })
+    }
+
     @Test fun aBlockIsDrawnUntilTheSelectionReachesItsLines() {
         val text = "前\n![[浜.png]]\n文 ![[浜.png|40]] と \$x\$\n> ![[旅]]\n末"
         val formula = at(text, "\$x\$").let { Formula(it.first, it.second, false, false, 0, "x") }
@@ -838,6 +927,38 @@ class SharedNoteTest {
         assertEquals("題名と本文", sharedNote("題名", "題名と本文"))
         assertEquals("題名", sharedNote("題名", null))
         assertEquals("", sharedNote(null, "  "))
+        assertEquals(listOf("題名\n\n# 朝", "# 昼"), sharedTexts("題名", listOf("# 朝", "", "# 昼")))
+        assertEquals(listOf("# 朝", "# 昼"), sharedTexts("", listOf("# 朝", "# 昼")))
+        assertEquals(listOf("題名"), sharedTexts("題名", emptyList()))
+        assertEquals(emptyList<String>(), sharedTexts("", listOf(" ")))
+    }
+
+    @Test fun theNextSuggestionFollowsTheOnesThatWereDecided() {
+        val ids = listOf("a", "b", "c")
+        assertEquals("c", nextToReview(ids, setOf("a", "b"), "b"))
+        assertEquals("a", nextToReview(ids, setOf("b", "c"), "b"))
+        assertEquals("One that waits stays open", "c", nextToReview(ids, setOf("a"), "c"))
+        assertEquals("b", nextToReview(ids, setOf("a"), null))
+        assertEquals("a", nextToReview(ids, ids.toSet(), "a"))
+    }
+
+    @Test fun aDroppedLinkStandsBesideTheOneUnderIt() {
+        val links = listOf(NoteLink("a", 2, 12), NoteLink("b", 20, 40), NoteLink("c", 21, 29))
+        for (at in listOf(0, 2, 12, 15, 20, 40)) assertEquals(at, besideLinks(at, links))
+        assertEquals(2, besideLinks(5, links))
+        assertEquals(12, besideLinks(7, links))
+        assertEquals("A picture that is the name of a link", 20, besideLinks(28, links))
+        assertEquals(40, besideLinks(35, links))
+    }
+
+    @Test fun theWordsOfASharedFileBecomeTheNote() {
+        assertTrue(holdsWords("メモ.txt", "text/plain") && holdsWords(null, "text/markdown"))
+        assertTrue("A type that the other app does not know", holdsWords("メモ.MD", "application/octet-stream"))
+        assertFalse(holdsWords("写真.png", "text/plain") || holdsWords("資料.pdf", null) || holdsWords("箱.zip", "application/zip"))
+        assertEquals("一行目\n\n  二行目\n三行目", sharedWords("\uFEFF一行目\r\n\r\n  二行目\r三行目\r\n".toByteArray()))
+        assertEquals("", sharedWords(ByteArray(0)))
+        val refusal = runCatching { sharedWords("日本".toByteArray(charset("Shift_JIS"))) }.exceptionOrNull()
+        assertEquals("This file is not UTF-8 text.", refusal?.message)
     }
 
     @Test fun aSharedFileGetsANameThatEverySystemCanStore() {
@@ -853,6 +974,7 @@ class SharedNoteTest {
     @Test fun aPickedFileKeepsItsNameAndANumberedPictureGetsItsTime() {
         val stamp = "2026-12-31 101112"
         assertEquals("資料.pdf", attachmentName("資料.PDF", "pdf", stamp))
+        assertEquals("A link can hold it", "a-b-c-d-e-f.pdf", attachmentName("a#b^c[d]e|f.pdf", "pdf", stamp))
         assertEquals("2026.pdf", attachmentName("2026.pdf", "pdf", stamp))
         assertEquals("Picture $stamp.jpg", attachmentName("1000000033.jpg", "jpg", stamp))
         assertEquals("Picture $stamp.png", attachmentName(null, "png", stamp))

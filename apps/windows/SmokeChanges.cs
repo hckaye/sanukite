@@ -16,7 +16,7 @@ public sealed partial class Workspace
             while (line-- > 0) start = LineEnd(text, start) + 1;
             return string.Join('|', LivePieces(text, doc, start, LineEnd(text, start), null, gone).Select(p => (p.Look.Muted ? "~" : p.Look.Underline ? "_" : "") + p.Text));
         }
-        check(Words("🌸 a \\* b") == "🌸 a |* b" && Words("- \\- a") == "•| |- a" && Words("> \\# a") == "~# a" && Words("普通") == "",
+        check(Words("🌸 a \\* b") == "🌸 a |* b" && Words("- \\- a") == "•| |- a" && Words("> \\# a") == "# a" && Words("普通") == "",
             "The backslash of an escape is hidden, and a plain line stays as it is");
         check(Words("a %%c%% b") == "a |~%%c%%| b" && Words("<u>下線</u> と") == "_下線| と" && Words("> [!tip]\n> a") == "Tip",
             "Comments are muted, tags become looks, and a kind that stands as a title begins with a capital");
@@ -100,6 +100,15 @@ public sealed partial class Workspace
             var (end, words) = Completion(text, caret, name);
             return text[..LinkQueryStart(text, caret)] + words + text[end..];
         }
+        foreach (string marked in new[] { "```\nm = ^[[", "```sh\n^[[ -f x ]]\n```", "- a\n  ~~~\n  ``` ^[[", "> ```\n> ^[[", "a `^[[ -f x ]]` b", "`x` ``a ` ^[[``" })
+            check(CodeAt(marked.Replace("^", ""), marked.IndexOf('^')) && await Coded(marked), $"Code: {marked}");
+        foreach (string marked in new[] { "^[[", "```\na\n```\n^[[", "a `b` ^[[", "a ` ^[[", "`` a ` ^[[", "---\na: |\n  ```\nb: ^[[\n---\n", "```a``` ^[[" })
+            check(!CodeAt(marked.Replace("^", ""), marked.IndexOf('^')) && !await Coded(marked), $"No code: {marked}");
+        async Task<bool> Coded(string marked)
+        {
+            int at = marked.IndexOf('^');
+            return (await vault.Parse(marked.Replace("^", ""), "コード.md")).Spans.Any(span => span.Kind == "code" && span.Start <= at && at < span.End);
+        }
         check(Chosen("[[No^te]] b", "Note") == "[[Note]] b" && Chosen("[[No^ と [[x]]", "Note") == "[[Note]] と [[x]]" && Chosen("[[No^t|別]]", "Note") == "[[Note|別]]" &&
             Chosen("| [[No^t\\|別]] |", "Note") == "| [[Note\\|別]] |",
             "A chosen name takes the place of the whole target");
@@ -151,6 +160,21 @@ public sealed partial class Workspace
         check(current?.Path == "右.md" && !session.Tabs.Contains("中.md") && Notice is { IsOpen: true, Message: "「中」は削除されました。" },
             "A note that another program deletes gives way to its neighbour");
         Notice.IsOpen = false;
+        TogglePin("右.md");
+        int pin = session.Tabs.IndexOf("右.md");
+        await CloseTab("右.md");
+        check(!session.Pinned.Contains("右.md"), "A closed tab has no fixed place");
+        await ReopenTab();
+        check(session.Pinned.Contains("右.md") && session.Tabs.IndexOf("右.md") == pin, "A pinned tab that comes back is pinned again");
+        TogglePin("右.md");
+
+        const string linked = "前 [[山/道|名前]] 後 ![[絵.png]] [語](https://example.org)\n\n終わり";
+        var looks = await vault.Parse(linked, "右.md");
+        int Beside(string words, int into) => BesideLinks(linked.IndexOf(words, StringComparison.Ordinal) + into, looks);
+        int Place(string words) => linked.IndexOf(words, StringComparison.Ordinal);
+        check(Beside("名前", 0) == Place("[[山") && Beside("名前", 2) == Place(" 後") && Beside("![[", 4) == Place("![[") && Beside(".png", 4) == Place(" [語") &&
+            Beside("語", 1) == Place("\n\n") && Beside("[[山", 0) == Place("[[山") && Beside("\n\n", 1) == Place("\n\n") + 1,
+            "What is dropped on a link or a picture stands beside it, and elsewhere where it was dropped");
 
         await Open((await vault.Save(new("性質.md", "---\na: 1\n---\n本文", ""))).Path);
         check(doc.Selection.StartPosition == 13, "A note opens below its properties");

@@ -19,6 +19,7 @@ public sealed partial class Workspace
     // The steps of the shown text, or null when there are none. The control is left on another text.
     private Past? TakePast(string path, string version, string text)
     {
+        text = LineBreaks(text);
         var doc = Editor.TextDocument;
         bool waiting = doc.CanRedo();
         if (!waiting && !doc.CanUndo()) return null;
@@ -57,7 +58,7 @@ public sealed partial class Workspace
     // Makes the steps again, each as one step of the control. False when the text is then another one.
     private bool BringPast(Past past, string text)
     {
-        string oldest = text;
+        string oldest = text = LineBreaks(text);
         foreach (var step in past.Steps.Take(past.Done).Reverse())
             oldest = string.Concat(oldest.AsSpan(0, step.Start), step.Removed, oldest.AsSpan(step.Start + step.Added.Length));
         SetDocument(oldest);

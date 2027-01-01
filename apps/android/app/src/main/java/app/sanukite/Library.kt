@@ -15,12 +15,25 @@ internal fun filePath(typed: String, from: String) = when {
 internal fun folderName(path: String) = path.split('/').all { part ->
     part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
 }
-/** The place of a copy: beside the note, with a number when the name is taken. [taken] are the names there in lower case. */
+/** Why the last note did not open, and what is there instead: [other], or a new one. */
+internal fun unreadable(path: String, reason: String, other: String?) =
+    tr("“{0}” couldn’t be opened: {1}", Entry(path).title, reason) + "\n" +
+        if (other == null) tr("A new note is open instead.") else tr("“{0}” is open instead.", Entry(other).title)
+/** The tabs that the keys go through from the [open] one, [step] by step. Without an open one they begin with the last. */
+internal fun List<String>.tabsFrom(open: String, step: Int): List<String> {
+    val at = indexOf(open)
+    val start = if (at < 0) lastIndex else at + step
+    return indices.map { this[(start + it * step).mod(size)] }.filter { it != open }
+}
+/** The place of a copy: beside the note or the source file, with a number when the name is taken. [taken] are the names there
+ *  in lower case. */
 internal fun copyPath(path: String, taken: Set<String>): String {
-    val note = Entry(path)
-    val name = tr("{0} copy", note.title)
-    val free = generateSequence(1) { it + 1 }.map { "$name $it.md" }
-    return childPath(note.parent, (sequenceOf("$name.md") + free).first { it.lowercase() !in taken })
+    val file = Entry(path)
+    val note = noteName(path) != path
+    val ending = if (note) ".md" else "." + file.name.substringAfterLast('.')
+    val name = tr("{0} copy", if (note) file.title else file.name.substringBeforeLast('.'))
+    val free = generateSequence(1) { it + 1 }.map { "$name $it$ending" }
+    return childPath(file.parent, (sequenceOf("$name$ending") + free).first { it.lowercase() !in taken })
 }
 internal fun movedPath(path: String, from: String, to: String, folder: Boolean) = when {
     path == from -> to

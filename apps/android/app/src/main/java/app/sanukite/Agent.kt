@@ -28,6 +28,13 @@ internal data class Connection(val endpoint: String = "", val protocol: String =
     }
 }
 
+/** What is still missing before anybody can answer, in words. */
+internal val Connection.needs: String? get() = when {
+    endpoint.isEmpty() -> tr("Enter the endpoint URL.")
+    model.isEmpty() -> tr("Enter a model ID.")
+    else -> null
+}
+
 private fun address(endpoint: String) = try { URI(endpoint.trim()) } catch (_: URISyntaxException) { null }
 
 /** The core refuses the same addresses. Here the person learns it while typing. */
@@ -159,7 +166,7 @@ internal class AgentChat(app: Application, private val prefs: SharedPreferences,
     private fun fields(to: Connection, secret: String) = listOfNotNull<Pair<String, Any>>("endpoint" to to.endpoint,
         "protocol" to to.protocol, if (secret.isEmpty()) null else "apiKey" to secret).toTypedArray()
 
-    val ready get() = connection.endpoint.isNotEmpty() && connection.model.isNotEmpty()
+    val ready get() = connection.needs == null
     /** Sends the message, after a question when it is the first one of a chat. */
     fun send(confirmed: Boolean = false) {
         if (prompt.isBlank() || busy || !ready) return

@@ -10,8 +10,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Graphics.Imaging;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -114,9 +112,7 @@ public sealed partial class Workspace
         }
         if (Preview != null)
         {
-            Preview.Blocks.Clear();
-            PreviewAreas.Children.Clear();
-            previewMarks.Clear();
+            ClearPage();
             previewState = default;
         }
         Layout();
@@ -129,6 +125,7 @@ public sealed partial class Workspace
         var text = Snapshot();
         var (from, to, name) = Bracketed(text, Math.Min(selection.StartPosition, text.Length), Math.Min(selection.EndPosition, text.Length));
         undoing = false;
+        quiet = (-1, null);
         if (from == to)
         {
             // In a link that is there already its name can be chosen again.
@@ -391,6 +388,10 @@ public sealed partial class Workspace
             if (result == null || tick != serial || parsedAt == tick || composing || closed) return;
             parsed = result;
             parsedAt = tick;
+            // The looks know better than the text alone whether a name is written in code.
+            caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
+            if (TypedStart(text, caret) is > 0 and var name && CodeAt(text, name - 1) != InCode(text, name - 1, tick))
+                Guard(() => UpdateCompletions(text, caret));
             folds = FoldsOf(text, parsed);
             if (unfolding is { } hidden)
             {
@@ -443,6 +444,8 @@ public sealed partial class Workspace
     }
     // What the last parse took, and the same with the drawing of the lines.
     private double parseTook, lookTook;
+    // What the last page of the reading view took until its words were there.
+    private double pageTook;
     private long parsingSince;
 
     // How long the looks wait after a key. In a note of usual size, up to about 100 KB, they follow at
@@ -451,7 +454,11 @@ public sealed partial class Workspace
     private void LookSoon()
     {
         // The page of the split view is drawn as a whole, once the writing rests.
-        if (prefs.Mode != "live" || sheetVisible) { Schedule(syntax, 180); return; }
+        if (prefs.Mode != "live" || sheetVisible)
+        {
+            Schedule(syntax, prefs.Mode == "split" ? (int)Math.Clamp(pageTook * 3, 180, 1000) : 180);
+            return;
+        }
         // Steady writing does not put them off.
         int wait = LookDelay(lookTook);
         if (!syntax.IsEnabled || syntax.Interval.TotalMilliseconds > wait) Schedule(syntax, wait);
@@ -482,7 +489,15 @@ public sealed partial class Workspace
                 }
                 PlaceCompletions();
             };
-        Editor.TextCompositionEnded += (_, _) => { if (prefs.Mode == "live" && ready) LookSoon(); };
+        // What an input method writes has its own looks in the text control, so nothing covers it.
+        Editor.TextCompositionStarted += (_, args) => { composed = (args.StartIndex, args.StartIndex + args.Length); FollowSoon(); };
+        Editor.TextCompositionChanged += (_, args) => { composed = (args.StartIndex, args.StartIndex + args.Length); FollowSoon(); };
+        Editor.TextCompositionEnded += (_, _) =>
+        {
+            composed = null;
+            FollowSoon();
+            if (prefs.Mode == "live" && ready) LookSoon();
+        };
         Editor.TextChanging += (_, args) =>
         {
             if (!args.IsContentChanging || prefs.Mode != "live") return;
@@ -603,6 +618,7 @@ public sealed partial class Workspace
             Entities = parsed.Entities.Where(e => e.Start < last && e.End > first).ToArray()
         };
         liveClosed = [.. folds.Where(fold => IsClosed(fold, reading: false))];
+        liveQuotes = QuotesOf(text, near.Layout);
         DrawFrames(text, near, page);
         int refused = -1, drawn = 0;
         for (int start = first, end; start < last && drawn < 120; start = end + 1)
@@ -633,7 +649,7 @@ public sealed partial class Workspace
         if (pieces.Any(p => p.Math != null)) return "";
         var look = new StringBuilder(words, words.Length * 2 + 200).Append('\n').Append(pageLook);
         foreach (double place in places) look.Append('\n').Append(Math.Round(place, 1));
-        foreach (var span in spans) if (IsCallout(span) || span.Kind == "block") look.Append('\n').Append(span.Kind);
+        foreach (var span in spans) if (HasBar(span) || span.Kind == "block") look.Append('\n').Append(span.Kind);
         foreach (var piece in pieces)
         {
             look.Append('\n').Append(piece.Start - start).Append(' ').Append(piece.Look.Signs).Append(piece.Look.Tone);
@@ -651,10 +667,11 @@ public sealed partial class Workspace
         if (pieces.Count == 0 || pieces.Any(piece => LongLines.Data(text, piece.Start + piece.Skip, Math.Min(end, piece.Start + piece.Skip + piece.Text.Length)) != null)) return false;
         doc.GetRange(start, start + 1).GetRect(OnPage, out var top, out _);
         doc.GetRange(end - 1, end).GetRect(OnPage, out var bottom, out _);
-        doc.GetRange(pieces[0].Start, pieces[0].Start + 1).GetRect(OnPage, out var head, out _);
+        var spans = near.Layout.Where(s => s.Start < end && s.End > start).ToList();
+        int first = WordsStart(text, start, end, spans.Any(s => s.Kind == "block"), spans.Any(s => s.Kind == "quote"));
+        doc.GetRange(first, first + 1).GetRect(OnPage, out var head, out _);
         double tall = bottom.Bottom - top.Y;
         if (top.Height <= 0 || tall < top.Height - 1 || Math.Abs(head.Y - top.Y) > top.Height / 2) return false;
-        var spans = near.Layout.Where(s => s.Start < end && s.End > start).ToList();
         string looks = LineLook(text[start..end], start, pieces, spans, near.Links, tall, head.X, prefs.WrapLines ? 0 : bottom.Right);
         if (keptLines.TryGetValue(looks, out var alike) && alike.TryDequeue(out var kept))
         {
@@ -679,15 +696,14 @@ public sealed partial class Workspace
             TextIndent = Math.Max(0, head.X), LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
             LineHeight = tall / Math.Max(1, Math.Round(tall / top.Height))
         };
-        var marks = new List<(Inline First, Inline Last)>();
-        bool marked = false;
+        var marks = new List<(Inline First, Inline Last, string Pen)>();
+        string? pen = null;
         foreach (var piece in pieces)
         {
             var item = LiveItem(piece, near.Links, page);
             line.Parts.Add((item, piece.Start - start + piece.Skip, piece.Added ? 0 : piece.Source > 0 ? piece.Source : piece.Text.Length > 0 ? piece.Text.Length : end - start));
             rich.Inlines.Add(item);
-            if (piece.Look.Mark) AddMark(marks, item, marked);
-            marked = piece.Look.Mark;
+            AddMark(marks, item, Pen(piece.Look), ref pen);
         }
         view.Blocks.Add(rich);
         // Bold and code can be wider than their source. Close up the letters a little before
@@ -698,6 +714,16 @@ public sealed partial class Workspace
             view.Measure(new(prefs.WrapLines ? width : double.PositiveInfinity, double.PositiveInfinity));
             return view.DesiredSize.Height <= tall + 1;
         }
+        // A heading is as large as the row of its source allows, and smaller where it needs more rows.
+        int heading = pieces.Max(piece => piece.Look.Heading);
+        double scale = heading == 0 ? 1 : RowHeading(heading, rich.LineHeight / Editor.FontSize);
+        void Size()
+        {
+            foreach (var (part, piece) in line.Parts.Zip(pieces))
+                if (piece.Look.Heading > 0 && part.Item is Run run) run.FontSize = Editor.FontSize * scale;
+        }
+        if (heading > 0) Size();
+        for (; scale > 1 && !Fits(0); Size()) scale = Math.Max(1, scale - 0.1);
         if (!Fits(0) && !Fits(-15) && !Fits(-30))
         {
             if (!spans.Any(s => s.Kind == "block")) return false;
@@ -707,11 +733,12 @@ public sealed partial class Workspace
         }
         // A line that does not wrap is as wide as its text, and its source stays hidden behind it.
         double across = prefs.WrapLines ? width : Math.Max(width, Math.Max(bottom.Right, view.DesiredSize.Width));
-        line.Shift = Settle(view, start, top.Y);
+        line.Shift = heading == 0 ? Settle(view, start, top.Y)
+            : Lower(view, rich.LineHeight / 2 + Editor.FontSize * scale * 0.36);
         AutomationProperties.SetAccessibilityView(view, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         var box = new Grid { Width = across, Height = tall };
         AddGround(box, spans);
-        if (marks.Count > 0) box.Children.Add(MarkArea(view, marks));
+        if (marks.Count > 0) box.Children.Add(MarkArea(view, marks).Area);
         box.Children.Add(new Border { Child = view, IsHitTestVisible = false });
         if (pieces.FirstOrDefault(p => p.Task) is { } task)
         {
@@ -750,6 +777,19 @@ public sealed partial class Workspace
     private static bool Shown(Span span) => Parsed.Inline(span) || span.Kind is "block" or "bullet" or "footnote" or "callout-title" or "properties" or "property" ||
         span.Kind.StartsWith("code-");
 
+    // Where the words of a line begin, behind its indentation and the marks of its quotes. The signs that
+    // are hidden there leave no room.
+    private static int WordsStart(string text, int start, int end, bool block, bool quote)
+    {
+        int at = start;
+        // The spaces of code have the width of its letters.
+        while (at < end && (block ? quote && " >".Contains(text[at]) : " \t>".Contains(text[at]))) ++at;
+        if (!quote) return at;
+        // The space that the marks took stays free and sets the quote off.
+        int marks = text.AsSpan(start, at - start).LastIndexOf('>') + 1;
+        return marks > 0 ? Math.Min(at, start + marks + 1) : at;
+    }
+
     // What live preview draws for one line. Empty when the line looks the same as its source.
     // The delimiters of a table stay visible. `fits` tells whether a formula between words can be
     // drawn. The others stay as they are written.
@@ -766,15 +806,7 @@ public sealed partial class Workspace
         bool Escapes(Part part, int from) => part.End - Math.Max(from, part.Start) == 1 && text[part.End - 1] == '\\';
         Entity[] signs = table ? [] : [.. parsed.Entities.Where(e => e.Start >= start && e.End <= end)];
         if (styles.Count == 0 && math.Length == 0 && signs.Length == 0 && (table || !parsed.Hidden.Any(h => h.Start >= start && h.End <= end && Escapes(h, start)))) return pieces;
-        int at = start;
-        // The spaces of code have the width of its letters.
-        while (at < end && (block ? quote && " >".Contains(text[at]) : " \t>".Contains(text[at]))) ++at;
-        if (quote)
-        {
-            // The space that the marks took stays free and sets the quote off.
-            int marks = text.AsSpan(start, at - start).LastIndexOf('>') + 1;
-            if (marks > 0) at = Math.Min(at, start + marks + 1);
-        }
+        int at = WordsStart(text, start, end, block, quote);
         // Delimiters that touch are one part, also with the marks of a quote in front of them.
         bool Inside(int place) => styles.Any(s => s.Kind is not ("quote" or "task" or "bullet") && !IsCallout(s) && s.Start <= place && place < s.End);
         var hidden = table ? [] : parsed.Hidden.Where(h => h.Start < end && h.End > at &&
@@ -867,12 +899,6 @@ public sealed partial class Workspace
     private Run LiveRun(Piece piece, Link[] links)
     {
         var run = Styled(piece.Text, piece.Look);
-        // A heading has to fit the height of its source line.
-        if (piece.Look.Heading > 0)
-        {
-            run.FontSize = Editor.FontSize * (piece.Look.Heading == 1 ? 1.13 : 1.04);
-            run.FontWeight = FontWeights.Bold;
-        }
         return piece.Link ? AsLink(run, links.FirstOrDefault(l => l.Start <= piece.Start && piece.Start < l.End)?.Target) : run;
     }
     private Run LinkRun(string text, Look look, string? target) => AsLink(Styled(text, look), target);
@@ -929,11 +955,11 @@ public sealed partial class Workspace
     private static bool IsCallout(Span span) => span.Kind.StartsWith("callout-") && span.Kind != "callout-title";
 
     // How a piece of text looks when every span around it is taken together.
-    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone, bool Mark, bool Underline)
+    private readonly record struct Look(int Heading, bool Bold, bool Italic, bool Strike, bool Code, bool Accent, bool Muted, bool Small, string? Tone, bool Mark, bool Underline, bool Ground)
     {
         // All of it but the tone, as one number.
         public int Signs => Heading | (Bold ? 8 : 0) | (Italic ? 16 : 0) | (Strike ? 32 : 0) | (Code ? 64 : 0) |
-            (Accent ? 128 : 0) | (Muted ? 256 : 0) | (Small ? 512 : 0) | (Mark ? 1024 : 0) | (Underline ? 2048 : 0);
+            (Accent ? 128 : 0) | (Muted ? 256 : 0) | (Small ? 512 : 0) | (Mark ? 1024 : 0) | (Underline ? 2048 : 0) | (Ground ? 4096 : 0);
 
         public static Look Of(List<Span> open)
         {
@@ -947,7 +973,7 @@ public sealed partial class Workspace
                     "italic" => look with { Italic = true },
                     "strike" => look with { Strike = true },
                     "code" => look with { Code = true },
-                    "quote" or "property" or "comment" => look with { Muted = true },
+                    "property" or "comment" => look with { Muted = true },
                     "mark" => look with { Mark = true },
                     "underline" => look with { Underline = true },
                     "footnote" => look with { Small = true, Accent = true },
@@ -965,16 +991,23 @@ public sealed partial class Workspace
             // The words of a callout are no quotation. Its title has the colour of its kind.
             bool comment = open.Any(span => span.Kind == "comment");
             if (callout != null) look = look with { Muted = comment, Tone = title && !comment ? callout : look.Tone };
-            return look with { Accent = look.Accent || look.Code && !block };
+            return look with { Ground = look.Code && !block };
         }
     }
+    // How large a heading is beside the text.
+    private static double HeadingSize(int level) => level switch { 1 => 1.7, 2 => 1.4, 3 => 1.2, _ => 1 };
+    // The same in live preview, where a row is as high as the text control makes it. `row` is its height
+    // beside the size of the text, and letters are a little lower than their size. All levels give way
+    // together, so that they can be told apart.
+    private static double RowHeading(int level, double row) =>
+        1 + (HeadingSize(level) - 1) * Math.Clamp((row * 1.05 - 1) / (HeadingSize(1) - 1), 0, 1);
     private Run Styled(string text, Look look)
     {
         var run = new Run { Text = text };
         if (look.Heading > 0)
         {
-            run.FontSize = Editor.FontSize * look.Heading switch { 1 => 1.7, 2 => 1.4, _ => 1.15 };
-            run.FontWeight = FontWeights.SemiBold;
+            run.FontSize = Editor.FontSize * HeadingSize(look.Heading);
+            run.FontWeight = FontWeights.Bold;
         }
         if (look.Small) run.FontSize = Editor.FontSize * 0.75;
         if (look.Bold) run.FontWeight = FontWeights.Bold;
@@ -1008,7 +1041,15 @@ public sealed partial class Workspace
     // Least: the room for the formulas of each column, in a table that has any.
     private readonly List<(ScrollViewer Area, Grid Grid, double[] Wanted, double[]? Least, double Left)> previewTables = [];
     private bool previewSized;
-    private double PreviewWidth => Preview.ActualWidth > 0 ? Math.Max(80, Preview.ActualWidth - 8) : 480;
+    // The room for the page. The text control itself can be as narrow as what stands on it now.
+    private double PreviewWidth
+    {
+        get
+        {
+            double room = Math.Min(((ScrollViewer)PreviewBox.Child).ViewportWidth, Preview.MaxWidth);
+            return room > 0 ? Math.Max(80, room - 8) : 480;
+        }
+    }
     private void FitPreview()
     {
         double width = PreviewWidth;
@@ -1100,7 +1141,7 @@ public sealed partial class Workspace
             {
                 var cell = table.Rows[y][x];
                 var (label, line) = CellText(HasFormula(cell), y == 0, live is null, table.Align[x], live?.Line ?? 0);
-                var marks = new List<(Inline First, Inline Last)>();
+                var marks = new List<(Inline First, Inline Last, string Pen)>();
                 FillCell(line, cell, live is not null, marks, pictures);
                 if (live is null && label is RichTextBlock { Blocks: [Paragraph rich] })
                     for (int i = 0; i < cell.Pieces!.Length; ++i)
@@ -1109,7 +1150,9 @@ public sealed partial class Workspace
                 if (marks.Count > 0)
                 {
                     var pair = new Grid();
-                    pair.Children.Add(MarkArea(label, marks));
+                    var (area, draw) = MarkArea(label, marks);
+                    if (live is null && HasFormula(cell)) markedCells.Add(draw);
+                    pair.Children.Add(area);
                     pair.Children.Add(label);
                     words = pair;
                 }
@@ -1134,29 +1177,30 @@ public sealed partial class Workspace
     }
 
     // The words of a cell, one item for each piece. Only what is linked is a link, and bold words stay bold.
-    private void FillCell(InlineCollection line, Cell cell, bool live, List<(Inline First, Inline Last)>? marks = null, CellPictures? pictures = null)
+    private void FillCell(InlineCollection line, Cell cell, bool live, List<(Inline First, Inline Last, string Pen)>? marks = null, CellPictures? pictures = null)
     {
         if (cell.Pieces is not { Length: > 0 } pieces) { line.Add(new Run { Text = cell.Text.Trim() }); return; }
-        bool marked = false;
+        string? pen = null;
         foreach (var piece in pieces)
         {
             bool Has(string look) => piece.Look.Contains(look);
-            var look = new Look() with { Bold = Has("strong"), Italic = Has("italic"), Strike = Has("strike"), Code = Has("code"), Mark = Has("mark"), Underline = Has("underline") };
+            var look = new Look() with { Bold = Has("strong"), Italic = Has("italic"), Strike = Has("strike"), Code = Has("code"), Mark = Has("mark"), Underline = Has("underline"),
+                Ground = Has("code") && !IsFormula(piece) };
             if (IsFormula(piece) && pictures?.TryGetValue(piece.Text, out var known) == true) line.Add(LivePicture(known.Picture, known.Scale));
-            else if (piece.Target == null && piece.Web == null) line.Add(Styled(piece.Text, look with { Accent = look.Code }));
+            else if (piece.Target == null && piece.Web == null) line.Add(Styled(piece.Text, look));
             // The text control below live preview takes the clicks.
             else if (live) line.Add(LinkRun(piece.Text, look with { Accent = true }, piece.Target));
             else if (piece.Target is { } target) line.Add(LinkTo(piece.Text, () => Follow(target), look, target: target));
             else line.Add(LinkTo(piece.Text, () => OpenWeb(piece.Web!), look, piece.Web));
-            if (look.Mark && marks != null) AddMark(marks, line[^1], marked);
-            marked = look.Mark;
+            if (marks != null) AddMark(marks, line[^1], Pen(look), ref pen);
         }
     }
     // Neighbouring words that are marked stand on one ground.
-    private static void AddMark(List<(Inline First, Inline Last)> marks, Inline item, bool goesOn)
+    private static void AddMark(List<(Inline First, Inline Last, string Pen)> marks, Inline item, string? pen, ref string? before)
     {
-        if (goesOn && marks.Count > 0) marks[^1] = marks[^1] with { Last = item };
-        else marks.Add((item, item));
+        if (pen != null && pen == before) marks[^1] = marks[^1] with { Last = item };
+        else if (pen != null) marks.Add((item, item, pen));
+        before = pen;
     }
 
     private (long Serial, ElementTheme Theme, double Size) previewState, previewDone;
@@ -1165,35 +1209,40 @@ public sealed partial class Workspace
         var state = (serial, Shell.ActualTheme, Editor.FontSize);
         if (previewState == state) return;
         previewState = state;
+        long started = Stopwatch.GetTimestamp();
         if (!previewSized)
         {
             previewSized = true;
             Preview.SizeChanged += (_, args) =>
             {
-                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitFormulas(); }
+                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitPictures(); FitFormulas(); }
                 DrawAreas();
+                LoadNearSoon();
+            };
+            ((ScrollViewer)PreviewBox.Child).SizeChanged += (_, args) =>
+            {
+                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitPictures(); FitFormulas(); }
             };
         }
         // The line that is being read stays although the page is drawn again.
         if (holds[1] == null && previewNote == current?.Path && PlaceNow(true) is { } before)
             Keep(true, new(Moved(previewText, text, before.At), Aim.Below, before.Below));
         (previewNote, previewText) = (current?.Path, text);
-        Preview.Blocks.Clear();
-        previewMarks.Clear();
+        ClearPage();
+        int page = previewPage;
         previewLinks.Clear();
         previewRules.Clear();
         previewTables.Clear();
+        markedCells.Clear();
         previewCells.Clear();
         previewFormulas.Clear();
         previewAreas.Clear();
         previewMarked.Clear();
-        PreviewAreas.Children.Clear();
         Preview.FontSize = Editor.FontSize;
         Preview.FontFamily = Editor.FontFamily;
         Preview.MaxWidth = Editor.MaxWidth;
-        var images = new List<(string Path, string Name, InlineUIContainer Slot)>();
-        var embeds = new List<(string Target, Paragraph Line)>();
-        foreach (var paragraph in WritePage(text, doc, images, embeds)) Preview.Blocks.Add(paragraph);
+        foreach (var paragraph in WritePage(text, doc)) Preview.Blocks.Add(paragraph);
+        PutKnownEmbeds();
         FitPreview();
         ShowReadSelection();
         void DrawAgain()
@@ -1203,101 +1252,31 @@ public sealed partial class Workspace
             DrawAreas();
         }
         DrawAgain();
-        var first = Preview.Blocks[0];
-        // Decode sequentially and stop when the rendered document is no longer visible.
-        bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != first;
-        if (previewFormulas.Count > 0)
+        pageTook = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        bool Stale() => closed || page != previewPage;
+        try
         {
-            await DrawFormulas(Stale);
-            if (Stale()) return;
-            DrawAgain();
-        }
-        if (embeds.Count > 0 && current != null)
-        {
-            var targets = new JsonArray(embeds.Select(e => (JsonNode?)e.Target).ToArray());
-            var notes = await vault.Call<NoteEmbed[]>("noteEmbeds", new() { ["path"] = current.Path, ["targets"] = targets });
-            if (Stale()) return;
-            // Notes that stand on the same line follow each other.
-            var ends = new Dictionary<Paragraph, Paragraph>();
-            foreach (var (target, line) in embeds)
+            if (previewFormulas.Count > 0)
             {
-                if (notes.FirstOrDefault(n => n.Target == target) is not { Text.Length: > 0 } note) continue;
-                string words = note.Text.Trim('\n') + (note.Truncated ? "\n\n…" : "");
-                var parts = await vault.Parse(words, note.Path);
+                await DrawFormulas(Stale);
                 if (Stale()) return;
-                var page = WritePage(words, parts, images, null, line.Margin.Left + 14);
-                int at = Preview.Blocks.IndexOf(ends.GetValueOrDefault(line, line));
-                foreach (var paragraph in page) Preview.Blocks.Insert(++at, paragraph);
-                ends[line] = page[^1];
-                previewAreas.Add(new("embed", page[0], page[^1], line.Margin.Left));
+                DrawAgain();
             }
-            FitPreview();
-            await DrawFormulas(Stale);
+            await LoadNear(page);
             if (Stale()) return;
-            DrawAgain();
-            Guard(CheckLinks);
+            if (previewEmbeds.Count > 0) Guard(CheckLinks);
         }
-        foreach (var (path, name, slot) in images)
-        {
-            if (Stale()) break;
-            try
-            {
-                var result = await vault.Call<JsonElement>("image", new() { ["path"] = path });
-                if (Stale()) break;
-                double limit = Preview.ActualWidth > 0 ? Math.Clamp(Preview.ActualWidth - 8, 32, 480) : 280;
-                ImageSource source;
-                if (result.GetProperty("type").GetString() == "svg")
-                {
-                    // Direct2D draws static SVG only: no script, no external reference.
-                    using var data = new MemoryStream(result.GetProperty("base64").GetBytesFromBase64(), writable: false);
-                    using var input = data.AsRandomAccessStream();
-                    var vector = new SvgImageSource { RasterizePixelWidth = limit * 2 };
-                    if (await vector.SetSourceAsync(input) != SvgImageSourceLoadStatus.Success)
-                        throw new InvalidDataException();
-                    source = vector;
-                }
-                else
-                {
-                    using var bitmap = await Task.Run(() => DecodeThumbnail(result));
-                    if (Stale()) break;
-                    var raster = new SoftwareBitmapSource();
-                    await raster.SetBitmapAsync(bitmap);
-                    if (Stale()) { raster.Dispose(); break; }
-                    source = raster;
-                }
-                if (Stale()) break;
-                var picture = new Image { Source = source, Stretch = Stretch.Uniform, MaxHeight = 320, MaxWidth = limit };
-                AutomationProperties.SetName(picture, path);
-                slot.Child = picture;
-            }
-            catch (Exception e) when (e is not OutOfMemoryException)
-            {
-                if (Stale()) break;
-                // Without a matching Windows codec, or above the inline size limit, the file
-                // still opens in the OS viewer. A missing one is named, and the words after it say so.
-                try { await LocateAttachment(path); }
-                catch (IOException)
-                {
-                    if (Stale()) break;
-                    slot.Child = Unshown(name, lost: true);
-                    continue;
-                }
-                if (Stale()) break;
-                var link = new HyperlinkButton { Content = name, Foreground = Themed("JadeBrush"), Padding = new(2, 0, 2, 0) };
-                link.Click += (_, _) => Guard(() => OpenAttachment(path));
-                ToolTipService.SetToolTip(link, Tr("Open in default app"));
-                slot.Child = link;
-            }
-        }
-        if (Stale()) return;
-        previewDone = state;
+        finally { if (!Stale()) previewDone = state; }
         MarkHeading();
     }
 
-    // Writes a text in the looks of the reading view. Without `embeds` it is a note inside the open
-    // one: a note inside of that stays a link, and its boxes tick nothing.
-    private List<Paragraph> WritePage(string text, Parsed doc, List<(string Path, string Name, InlineUIContainer Slot)> images,
-        List<(string Target, Paragraph Line)>? embeds, double inset = 0)
+    // After so many pieces the page takes too long to draw. A note of 3,000 lines with a bold word and
+    // some links in each of them has about 50,000.
+    private int mostPieces = 60_000;
+
+    // Writes a text in the looks of the reading view. What is inside is a note in the open one: a note
+    // inside of that stays a link, and its boxes tick nothing.
+    private List<Paragraph> WritePage(string text, Parsed doc, bool inside = false, double inset = 0)
     {
         var page = new List<Paragraph>();
         var accent = Themed("JadeBrush");
@@ -1305,8 +1284,8 @@ public sealed partial class Workspace
         var web = doc.Web.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Address);
         var names = doc.Embeds.DistinctBy(e => e.Start).ToDictionary(e => e.Start, e => EmbedName(text, e, doc));
         // Comments and the lines of closed callouts are left out. Every callout of an embedded note is open.
-        var titles = embeds == null ? [] : FoldsOf(text, doc);
-        if (embeds != null) previewFolds = titles;
+        var titles = inside ? [] : FoldsOf(text, doc);
+        if (!inside) previewFolds = titles;
         var shut = titles.Where(fold => IsClosed(fold, reading: true)).ToArray();
         Part[] gone = [.. doc.Comments.Concat(shut.Select(fold => new Part(fold.Start, fold.End))).OrderBy(part => part.Start)];
         var rich = new Paragraph();
@@ -1318,14 +1297,14 @@ public sealed partial class Workspace
             page.Add(rich);
         }
         // Marked pieces that touch stand on one ground.
-        bool marking = false;
-        void Marked(bool mark)
+        string? marking = null;
+        void Marked(string? pen)
         {
-            if (!mark) return;
+            if (pen == null) return;
             int index = rich.Inlines.Count - 1;
-            if (previewMarked.Count > 0 && previewMarked[^1] is var (line, first, last) && line == rich && last == index - 1)
-                previewMarked[^1] = (line, first, index);
-            else previewMarked.Add((rich, index, index));
+            if (previewMarked.Count > 0 && previewMarked[^1] is var (line, first, last, same) && line == rich && last == index - 1 && same == pen)
+                previewMarked[^1] = (line, first, index, pen);
+            else previewMarked.Add((rich, index, index, pen));
         }
         // Neighbouring pieces with the same look become one run.
         var waiting = new System.Text.StringBuilder();
@@ -1335,14 +1314,14 @@ public sealed partial class Workspace
             if (waiting.Length > 0)
             {
                 rich.Inlines.Add(Styled(waiting.ToString(), style));
-                Marked(style.Mark);
+                Marked(Pen(style));
             }
             waiting.Clear();
         }
         // Remembers where the next character of the page comes from.
         void Trace(int source, int length, int character)
         {
-            if (embeds != null) previewMarks.Add(new(source, length, rich, rich.Inlines.Count, character));
+            if (!inside) previewMarks.Add(new(source, length, rich, rich.Inlines.Count, character));
         }
         void Write(int source, ReadOnlySpan<char> value, Look look)
         {
@@ -1363,6 +1342,7 @@ public sealed partial class Workspace
         var open = new List<Span>();
         int at = 0, next = 0, hidden = 0, table = 0, math = 0, pieces = 0, cells = 0, skipped = 0, sign = 0;
         var callouts = new Dictionary<Span, int>();
+        var quotes = QuotesOf(text, layout);
         string Shown(int from, int to)
         {
             var result = new System.Text.StringBuilder();
@@ -1388,8 +1368,10 @@ public sealed partial class Workspace
         }
 
         bool fresh = true, divided = false;
-        while (at < text.Length && pieces++ < 20_000)
+        // The last of many lines is still written to its end.
+        while (at < text.Length && (pieces < mostPieces || !fresh))
         {
+            ++pieces;
             while (next < layout.Length && layout[next].Start <= at) open.Add(layout[next++]);
             open.RemoveAll(s => s.End <= at);
             while (hidden < doc.Hidden.Length && doc.Hidden[hidden].End <= at) ++hidden;
@@ -1405,18 +1387,22 @@ public sealed partial class Workspace
             bool begins = fresh;
             if (fresh)
             {
-                // Code begins behind the indentation and the marks of a quote, and its first line is one of it.
+                // Code and a quote inside a quote begin behind the indentation and the marks of the quote around
+                // them, and their first line is one of them.
                 int words = at;
                 while (words < text.Length && " \t>".Contains(text[words])) ++words;
-                List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind == "block")];
+                List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind is "block" or "quote")];
                 double left = inset + LineMargin(here);
-                if (left != margin || divided) { Flush(); Begin(left); }
+                // The layout of a paragraph with very many pieces is slow.
+                if (left != margin || divided || rich.Inlines.Count > 400) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 Trace(at, 0, waiting.Length);
                 fresh = divided = false;
-                foreach (var span in here.Where(s => IsCallout(s) || s.Kind == "block"))
+                foreach (var span in here.Where(s => IsCallout(s) || s.Kind == "block" || quotes.Contains(s)))
                 {
-                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - (span.Kind == "block" ? 10 : 14))));
+                    // The bar of a quote stands left of those inside it.
+                    int inner = span.Kind != "quote" ? 0 : here.Count(s => s != span && (IsCallout(s) || quotes.Contains(s)) && s.Start >= span.Start && s.End <= span.End);
+                    if (callouts.TryAdd(span, previewAreas.Count)) previewAreas.Add(new(span.Kind, rich, rich, Math.Max(0, left - (span.Kind == "block" ? 10 : 14) - inner * 16)));
                     else previewAreas[callouts[span]] = previewAreas[callouts[span]] with { Last = rich };
                 }
             }
@@ -1427,13 +1413,13 @@ public sealed partial class Workspace
                 continue;
             }
             var look = Look.Of(open);
-            marking = look.Mark;
+            marking = Pen(look);
             if (table < doc.Tables.Length && doc.Tables[table] is var found && found.Start <= at &&
                 !found.Rows.Any(row => row.Any(cell => cell.Text.Length > LongLines.Most)) &&
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
                 Place(at, new InlineUIContainer { Child = TableView(found, margin) });
-                if (embeds != null) previewCells.Add((found, previewTables[^1].Grid));
+                if (!inside) previewCells.Add((found, previewTables[^1].Grid));
                 at = found.End;
                 continue;
             }
@@ -1453,7 +1439,7 @@ public sealed partial class Workspace
                 at = atom.End;
                 var raw = text[atom.Start..atom.End];
                 if (atom.Kind == "bullet") Write(position, "•", look);
-                else if (atom.Kind == "task") Place(position, embeds == null ? TaskMark(raw) : TaskBox(raw, text.IndexOf('[', atom.Start)));
+                else if (atom.Kind == "task") Place(position, inside ? TaskMark(raw) : TaskBox(raw, text.IndexOf('[', atom.Start)));
                 else if (atom.Kind == "rule")
                 {
                     var rule = new Border { Height = 1, Background = Themed("RuleBrush"), Margin = new(0, 8, 0, 8), Tag = margin };
@@ -1483,12 +1469,8 @@ public sealed partial class Workspace
                 {
                     // Never construct a URI from Markdown. Only the Vault bridge may read bytes.
                     string kind = TargetType(target), name = names.GetValueOrDefault(atom.Start, TargetName(target));
-                    if (images.Count < 8 && InlineImages.Contains(kind))
-                    {
-                        var slot = new InlineUIContainer { Child = Unshown(name) };
-                        images.Add((target, name, slot));
-                        Place(position, slot);
-                    }
+                    if (previewPictures.Count < MostPictures && InlineImages.Contains(kind))
+                        Place(position, AddPicture(target, name, raw, margin).Item);
                     else if (kind is not ("" or "md"))
                     {
                         // PDF, audio, video and images beyond the inline budget open in the OS viewer.
@@ -1499,9 +1481,9 @@ public sealed partial class Workspace
                     {
                         Place(position, LinkTo(name, () => Follow(target), look, target: target));
                         // Its text follows the line, so the next line begins a paragraph of its own.
-                        if (embeds is { Count: < 8 })
+                        if (!inside && previewEmbeds.Count < MostEmbeds)
                         {
-                            embeds.Add((target, rich));
+                            previewEmbeds.Add(new(target, rich, rich.Inlines[^1]));
                             divided = true;
                         }
                     }
@@ -1548,7 +1530,14 @@ public sealed partial class Workspace
             at = end;
         }
         if (margin < 0) Begin(inset);
-        if (at < text.Length) { Flush(); style = default; Plain(at, text.Length, default); }
+        if (at < text.Length)
+        {
+            Flush();
+            Begin(inset);
+            rich.Inlines.Add(new Run { Text = Tr("From here on this note is shown as Markdown.") + "\n", Foreground = Themed("MutedBrush") });
+            style = default;
+            Plain(at, text.Length, default);
+        }
         Flush();
         return page;
     }
@@ -1692,29 +1681,6 @@ public sealed partial class Workspace
             Message(Tr("No app can open “{0}”.", found.Path), InfoBarSeverity.Warning);
     }
 
-    private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result)
-    {
-        byte[] bytes = result.GetProperty("base64").GetBytesFromBase64();
-        using var stream = new MemoryStream(bytes, writable: false);
-        using var random = stream.AsRandomAccessStream();
-        // The core matched the leading bytes with the extension. Windows picks the codec.
-        var decoder = await BitmapDecoder.CreateAsync(random);
-        uint width = decoder.PixelWidth, height = decoder.PixelHeight;
-        // The photos of phones have up to 200 million pixels. The JPEG decoder reads a small
-        // version of them. Other decoders hold every pixel at once.
-        long most = decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId ? 200_000_000 : 50_000_000;
-        if (width == 0 || height == 0 || (long)width * height > most)
-            throw new InvalidDataException();
-        double factor = Math.Min(1, 960d / Math.Max(width, height));
-        var scale = new BitmapTransform
-        {
-            ScaledWidth = Math.Max(1, (uint)(width * factor)),
-            ScaledHeight = Math.Max(1, (uint)(height * factor))
-        };
-        return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, scale,
-            ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
-    }
-
     private async Task Follow(string target)
     {
         var split = target.Split('|')[0].Split('#', 2);
@@ -1808,7 +1774,7 @@ public sealed partial class Workspace
             Foreground = Themed("MutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
         Grid.SetColumn(place, 1);
         row.Children.Add(place);
-        AutomationProperties.SetName(row, candidate.Kind == "new" ? candidate.Label : candidate.Insert);
+        AutomationProperties.SetName(row, candidate.Kind is "new" or "tag" ? candidate.Label : candidate.Insert);
         return row;
     }
     // Start of the text typed after an open "[[", or -1 outside a link.
@@ -1818,6 +1784,56 @@ public sealed partial class Workspace
         int bracket = text.LastIndexOf("[[", caret - 1, Math.Min(caret, 180), StringComparison.Ordinal);
         if (bracket < 0) return -1;
         return text.AsSpan(bracket + 2, caret - bracket - 2).IndexOfAny(['\n', ']', '[', '|']) >= 0 ? -1 : bracket + 2;
+    }
+    // Start of the tag that is typed, behind its "#", or -1. The core says whether it is one.
+    private static int TagStart(string text, int caret)
+    {
+        if (caret < 2 || caret > text.Length) return -1;
+        int hash = text.LastIndexOf('#', caret - 1, Math.Min(caret, 180));
+        return hash < 0 || hash == caret - 1 || text.AsSpan(hash + 1, caret - hash - 1).IndexOfAny(" \t\n\u3000") >= 0 ? -1 : hash + 1;
+    }
+    // Start of the name or the tag that gets a list. Behind "[[note#" stand the headings of the note.
+    private static int TypedStart(string text, int caret) => LinkQueryStart(text, caret) is >= 0 and var name ? name : TagStart(text, caret);
+    private static bool IsTag(string text, int start) => text[start - 1] == '#';
+    // Brackets in code begin no link, and "#" no tag. Right after a letter was typed its looks are not
+    // known yet, and the text tells it.
+    private bool InCode(string text, int at, long tick) => parsedAt == tick && parsed != null
+        ? parsed.Spans.Any(span => span.Kind == "code" && span.Start <= at && at < span.End) : CodeAt(text, at);
+    // Whether this place is behind an open fence or between backticks in its line.
+    private static bool CodeAt(string text, int at)
+    {
+        int first = LineStart(text, at), open = 0;
+        char fence = ' ';
+        for (int start = TextChange.BodyStart(text); start < first; start = LineEnd(text, start) + 1)
+        {
+            var line = text.AsSpan(start, LineEnd(text, start) - start).TrimStart(" \t>");
+            // A fence can also begin in the first line of an item.
+            if (open == 0) line = line.TrimStart(" \t>-+*0123456789.)");
+            if (line.IsEmpty || line[0] is not ('`' or '~') || open > 0 && line[0] != fence) continue;
+            var rest = line.TrimStart(line[0]);
+            int run = line.Length - rest.Length;
+            if (open > 0) { if (run >= open && rest.IsWhiteSpace()) open = 0; }
+            else if (run >= 3 && (line[0] == '~' || !rest.Contains('`'))) (fence, open) = (line[0], run);
+        }
+        if (open > 0) return true;
+        int end = LineEnd(text, at);
+        int Ticks(int from)
+        {
+            int to = from;
+            while (to < end && text[to] == '`') ++to;
+            return to - from;
+        }
+        for (int i = first; i < at; ++i)
+        {
+            int run = Ticks(i);
+            if (run == 0) continue;
+            int close = i + run;
+            while (close < end && Ticks(close) is var other && other != run) close += Math.Max(1, other);
+            if (close < end && at < close) return true;
+            // Without another end these are only signs.
+            i = (close < end ? close + run : i + run) - 1;
+        }
+        return false;
     }
     // Whether the line of this place begins as a row of a table, also in a quote.
     private static bool InRow(string text, int at) => text.AsSpan(LineStart(text, at)).TrimStart(" \t>") is ['|', ..];
@@ -1840,11 +1856,19 @@ public sealed partial class Workspace
         }
         return await owner.Call<Candidate[]>("linkCandidates", request);
     }
+    private async Task<Candidate[]> TagCandidates(Vault owner, string text, int caret)
+    {
+        var request = new JsonObject { ["line"] = text[LineStart(text, caret)..caret], ["limit"] = 8 };
+        if (current is { } note) request["path"] = note.Path;
+        if (text.Length <= 200_000) request["text"] = text;
+        return [.. (await owner.Call<TagOffer>("tagCandidates", request)).Tags.Select(tag => new Candidate(tag.Tag, "#" + tag.Tag, $"{tag.Count:N0}", "tag"))];
+    }
     private async Task<Candidate[]> NamesFor(Vault owner, string text, int start, int caret)
     {
         string typed = text[start..caret].Trim();
         try
         {
+            if (IsTag(text, start)) return await TagCandidates(owner, text, caret);
             var found = await LinkCandidates(owner, text, start, caret);
             // A link can come before its note. A click on it makes the note.
             return found.Length > 0 || typed.Length == 0 || typed.Contains('#') ? found
@@ -1855,11 +1879,12 @@ public sealed partial class Workspace
     // Whether the names in the list are those for the letters before the caret.
     private bool NamesFit => Editor.TextDocument.Selection is var caret && candidatesAt == (caret.StartPosition, serial) &&
         caret.EndPosition == caret.StartPosition;
-    // Whether the caret still stands behind the brackets that the list belongs to.
+    // Whether the caret still stands in the name or the tag that the list belongs to.
     private bool InName()
     {
         int caret = Editor.TextDocument.Selection.StartPosition;
-        return linkStart >= 0 && caret >= linkStart && caret - linkStart < 180 && Words(linkStart, caret).IndexOfAny(['\n', ']', '[', '|']) < 0;
+        string ends = candidates is [{ Kind: "tag" }, ..] ? " \t\n\u3000#" : "\n][|";
+        return linkStart >= 0 && caret >= linkStart && caret - linkStart < 180 && Words(linkStart, caret).AsSpan().IndexOfAny(ends) < 0;
     }
     // The letters came faster than their names. The key takes the first of those that belong to them,
     // or does what it does without a list. What is written before the answer stays behind it.
@@ -1870,7 +1895,8 @@ public sealed partial class Workspace
         if (finishing is { } first && first.Serial == serial && first.Caret == caret) { first.Keys.Add(key); return; }
         var mine = finishing = new(serial, caret, [key]);
         var (owner, note, text) = (vault, current!, Snapshot());
-        int start = LinkQueryStart(text, caret);
+        int start = TypedStart(text, caret);
+        if (start >= 0 && InCode(text, start - 1, serial)) start = -1;
         Candidate[] found;
         try { found = start < 0 ? [] : await NamesFor(owner, text, start, caret); }
         finally { if (finishing == mine) finishing = null; }
@@ -1890,6 +1916,7 @@ public sealed partial class Workspace
             FocusEditor();
             Keep(false, new(0, Aim.Caret));
             suggests = false;
+            quiet = (from, behind);
             (place, caret, mine.Keys[0]) = (next, behind, VirtualKey.None);
         }
         else
@@ -1916,8 +1943,10 @@ public sealed partial class Workspace
     {
         var parts = TextChange.Parts(text, now);
         int end = TextChange.Moved(parts, caret, first: true), from = end - (caret - start), behind = TextChange.Moved(parts, caret);
-        if (from < 2 || now[(from - 2)..end] != text[(start - 2)..caret]) return null;
-        var (stop, words) = Completion(text, caret, chosen);
+        // The brackets or the "#" belong to it.
+        int signs = IsTag(text, start) ? 1 : 2;
+        if (from < signs || now[(from - signs)..end] != text[(start - signs)..caret]) return null;
+        var (stop, words) = Completion(text, caret, chosen, signs == 1);
         // What stood behind the caret goes with the name, if it is still there.
         int to = Math.Min(behind + stop - caret, now.Length);
         if (now[behind..to] != text[caret..stop]) return null;
@@ -1927,21 +1956,27 @@ public sealed partial class Workspace
     }
     // Names are offered to someone who writes one. A caret that only passes a link, or Undo, asks for none.
     private bool suggests, undoing;
+    // The name whose list was closed with Escape gets no other one while it is typed on, and a tag that
+    // was chosen gets none before its next letter.
+    private (int Start, int? Caret) quiet = (-1, null);
     private async Task UpdateCompletions(string text, int caret)
     {
-        int start = !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
-            Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : LinkQueryStart(text, caret);
-        if (start < 0) { CloseCompletions(); return; }
-        int ticket = ++completionTicket;
+        int typed = TypedStart(text, caret);
+        if (typed != quiet.Start || quiet.Caret is { } settled && settled != caret) quiet = (-1, null);
+        int start = quiet.Start >= 0 || !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
+            Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : typed;
         long tick = serial;
+        if (start < 0 || InCode(text, start - 1, tick)) { CloseCompletions(); return; }
+        int ticket = ++completionTicket;
         var owner = vault;
         var found = await NamesFor(owner, text, start, caret);
         if (ticket != completionTicket || owner != vault || composing || closed) return;
-        if (found.Length == 0) { CloseCompletions(); return; }
+        if (found.Length == 0 || InCode(text, start - 1, tick)) { CloseCompletions(); return; }
         linkStart = start;
         candidatesAt = (caret, tick);
         candidates = found;
         var box = CompletionBox ?? (Microsoft.UI.Xaml.Controls.Primitives.Popup)FindName(nameof(CompletionBox));
+        AutomationProperties.SetName(Completions, IsTag(text, start) ? Tr("Tags") : Tr("Link suggestions"));
         Completions.Items.Clear();
         foreach (var candidate in found) Completions.Items.Add(CandidateRow(candidate));
         Completions.SelectedIndex = 0;
@@ -1953,22 +1988,30 @@ public sealed partial class Workspace
         int start = linkStart, end = Editor.TextDocument.Selection.StartPosition;
         CloseCompletions();
         var text = Source();
-        if (start < 2 || LinkQueryStart(text, end) != start) return;
-        var (stop, words) = Completion(text, end, chosen);
+        if (start < 1 || TypedStart(text, end) != start) return;
+        var (stop, words) = Completion(text, end, chosen, IsTag(text, start));
         Editor.TextDocument.Selection.SetRange(start, stop);
         Insert(words);
         suggests = false;
+        quiet = (start, start + words.Length);
     }
     // A chosen name takes the place of the whole target, also of what stands behind the caret. Another
-    // name for the link stays, unless the chosen one brings its own.
-    private static (int End, string Words) Completion(string text, int caret, string chosen)
+    // name for the link stays, unless the chosen one brings its own. A tag takes the place of its letters.
+    private static (int End, string Words) Completion(string text, int caret, string chosen, bool tag = false)
     {
+        if (tag) return (caret, chosen);
         int close = text.IndexOf("]]", caret, StringComparison.Ordinal);
         if (close < 0 || text.AsSpan(caret, close - caret).IndexOfAny('\n', '[') >= 0) return (caret, chosen + "]]");
         int bar = text.IndexOf('|', caret, close - caret);
         // In a row of a table a backslash belongs to the bar.
         if (bar > caret && text[bar - 1] == '\\') --bar;
         return (close + 2, chosen + (bar < 0 || chosen.Contains('|') ? "" : text[bar..close]) + "]]");
+    }
+    private void Dismiss()
+    {
+        quiet = (linkStart, null);
+        suggests = false;
+        CloseCompletions();
     }
     private void CompleteLink(object sender, ItemClickEventArgs e) => Complete((string)((FrameworkElement)e.ClickedItem).Tag);
     private int CharacterAt(Windows.Foundation.Point point)
@@ -2020,15 +2063,17 @@ public sealed partial class Workspace
             candidates.Length == 0 && e.Key is VirtualKey.Up or VirtualKey.Down) suggests = false;
         undoing = e.Key is VirtualKey.Z or VirtualKey.Y && IsKeyDown(VirtualKey.Control);
         if (candidates.Length > 0 && !NamesFit && !InName()) CloseCompletions();
-        // Ctrl+Enter follows the link, whatever is offered for it.
+        // Ctrl+Enter follows the link, whatever is offered for it. On a line with nothing to open or to
+        // tick it does nothing: the text control would put in a break of its own.
         if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control))
         {
             CloseCompletions();
-            e.Handled = ActivateLine();
+            e.Handled = true;
+            ActivateLine();
         }
         else if (candidates.Length > 0)
         {
-            if (e.Key == VirtualKey.Escape) { suggests = false; CloseCompletions(); e.Handled = true; }
+            if (e.Key == VirtualKey.Escape) { Dismiss(); e.Handled = true; }
             if (e.Key is VirtualKey.Down or VirtualKey.Up)
             {
                 Completions.SelectedIndex = (Completions.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1) + candidates.Length) % candidates.Length;
@@ -2043,6 +2088,7 @@ public sealed partial class Workspace
                 if (NamesFit && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected) Complete(selected.Insert);
                 else Guard(() => CompleteNewest(e.Key));
             }
+            if (!e.Handled) e.Handled = EditKey(e.Key);
         }
         else if (e.Key == VirtualKey.Escape) e.Handled = StepBack();
         else if (EditKey(e.Key)) e.Handled = true;

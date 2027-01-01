@@ -71,18 +71,32 @@ fun liveBlocks(text: String, tables: List<NoteTable>, math: List<Formula>, links
     return result
 }
 
+/** The links in whose place the reading view shows a picture or a note. The cells of [tables] have names instead. */
+internal fun readingBlocks(text: String, links: List<NoteLink>, tables: List<NoteTable>): List<LiveBlock> {
+    val covered = MarkIndex(tables)
+    return links.mapNotNull { link ->
+        val picture = linkExtension(link.target) in PREVIEW_IMAGES
+        if (!text.startsWith("!", link.start) || covered.at(link.start) != null || !picture && !embedsNote(text, link)) null
+        else LiveBlock(link, link.start, link.end, link.start, link.end, false, note = !picture,
+            width = if (picture) pictureWidth(text.substring(link.start, link.end)) else null)
+    }
+}
+
 /** The part of a note that another one shows. The [excerpt] follows from the text. */
 internal data class NoteText(val path: String, val text: String, val truncated: Boolean) {
     var excerpt: Excerpt? = null
 }
 
-/** What was read from the vault for the live preview, or null in [item] where the source has to stay. It is read
+/** What was read from the vault for a page, or null in [item] where the source has to stay. It is read
  *  again once the vault has another [age]. */
 internal class Loaded<T>(val item: T?, val age: Int)
 
-/** What the live preview needs for the part that can be seen and does not have yet. For drawings out of sight nothing
- *  [loads]. */
-internal class Wanted(val loads: Boolean = true) {
+/** The size of a picture and the [bytes] that it takes in memory. */
+internal data class PictureSize(val across: Int, val down: Int, val bytes: Int)
+
+/** What a page needs for the part that can be seen and does not have yet. For drawings out of sight nothing
+ *  [loads]. All pictures together take no more than [memory]. */
+internal class Wanted(val loads: Boolean = true, val memory: Long = Long.MAX_VALUE) {
     val formulas = LinkedHashSet<Pair<FormulaLook, Int>>()
     val pictures = LinkedHashSet<String>()
     val notes = LinkedHashSet<String>()
@@ -91,5 +105,34 @@ internal class Wanted(val loads: Boolean = true) {
     val empty get() = formulas.isEmpty() && pictures.isEmpty() && notes.isEmpty()
 }
 
-/** Pictures need a lot of memory. The live preview keeps no more of them at a time. */
+/** Pictures need a lot of memory. Beside those near the part that can be seen, a page keeps no more of them at a time. */
 internal const val MOST_PICTURES = 24
+/** The reading view shows no more pictures near the part that can be seen, and has the names of the others. */
+internal const val NEAR_PICTURES = 60
+/** The memory that its pictures may take together. */
+internal val PICTURE_MEMORY = minOf(64L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 8)
+
+/** Those of the [targets] that fit into the [memory], the first ones first. One whose [size] is not known yet is tried. */
+internal fun fitting(targets: List<String>, memory: Long, size: (String) -> Int?): Set<String> {
+    val chosen = LinkedHashSet<String>()
+    var left = memory
+    for (target in targets) {
+        val bytes = size(target) ?: 0
+        if (bytes > left || !chosen.add(target)) continue
+        left -= bytes
+    }
+    return chosen
+}
+
+/** The pictures to let go of, so that the others fit into the [memory]. Those that are not [near] go first. If that is not
+ *  enough, the [last] one that was read has to wait. */
+internal fun surplus(held: Map<String, Int>, near: Set<String>, last: String?, memory: Long): Set<String> {
+    val gone = HashSet<String>()
+    var over = held.values.sumOf { it.toLong() } - memory
+    for (target in held.keys.filter { it !in near && it != last } + listOfNotNull(last)) {
+        if (over <= 0) break
+        over -= held[target] ?: continue
+        gone.add(target)
+    }
+    return gone
+}

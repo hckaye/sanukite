@@ -1,5 +1,8 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -24,6 +27,8 @@ public sealed partial class Workspace
         }
         try
         {
+            Check(Preferences.Home.StartsWith(Path.Combine(Path.GetTempPath(), "sanukite-settings-"), StringComparison.Ordinal) && WebData.StartsWith(Preferences.Home, StringComparison.Ordinal),
+                "The test has settings of its own");
             // The window is hidden during the test. Its size follows the same limits as on the screen.
             Check(AppWindow.Size.Width == opened.Width && AppWindow.Size.Height == opened.Height,
                 "The window opens with the size made for the screen");
@@ -52,6 +57,64 @@ public sealed partial class Workspace
                 prefs.Vaults[0].Active == "元のノート.md", "Late provider cannot replace local input");
             await Save();
             Check((await vault.Read(current!.Path)).Text == "端末に残すメモ", "Offline fallback saved");
+            Check(Notice.Message.Contains(slow), "The notice names the vault that did not answer");
+
+            // The folder of the last vault is gone at the start, and comes back.
+            string away = Path.Combine(folder, "away");
+            prefs.Select(away);
+            resume = new(prefs, away, new Vault(away).FirstNote(prefs.Vaults[0]));
+            await RestoreFirst(Vault.OfflineFolder);
+            Check(vault.IsOfflineFolder && Notice is { IsOpen: true, Severity: InfoBarSeverity.Warning, ActionButton: Button { Content: "再試行" }, Content: Button { Content: "保管庫を切り替え…" } } &&
+                Notice.Message == $"フォルダーが見つかりません：{away}\n中のノートは失われていません。開けるまでは「オフラインメモ」に書けます。",
+                "The start says which folder is missing and offers two ways on");
+            Insert("留守のメモ\n");
+            await Until(() => Task.FromResult(dirty), "The text control tells that it changed");
+            await Save();
+            Check(current!.Path == "留守のメモ.md", $"Writing goes on while the vault is away: {current.Path}");
+            Check(prefs.Vaults[0].Root == away && prefs.Vaults[^1].Root == vault.Root,
+                $"The vault that is away is the one to open next time: {string.Join(", ", prefs.Vaults.Select(known => Path.GetFileName(known.Root)))}");
+            void Retry() => ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+            Notice.Message = "";
+            Retry();
+            await Until(() => Task.FromResult(!navigating && Notice.IsOpen && Notice.Message.Contains(away)), "A vault that is still away is offered again");
+            Directory.CreateDirectory(away);
+            Retry();
+            await Until(() => Task.FromResult(!navigating && vault.Root == away), "The vault opens once its folder is back");
+            // The last note cannot be read, and its vault is fine.
+            await File.WriteAllBytesAsync(Path.Combine(away, "読めない.md"), [0x82, 0xa0]);
+            prefs.Select(away).Active = "読めない.md";
+            var unread = new Vault(away).FirstNote(prefs.Vaults[0]);
+            await Task.WhenAny(unread);
+            resume = new(prefs, away, unread);
+            bool Told() => vault.Root == away && current is { Version: "", Text: "" } && !Editor.IsReadOnly && Notice is { IsOpen: true, Severity: InfoBarSeverity.Warning,
+                Message: "読めない: このファイルは UTF-8 の文章ではありません。", ActionButton: null };
+            await RestoreFirst(Vault.OfflineFolder);
+            Check(Told(), "A vault whose last note cannot be read opens with a new one and the reason");
+            await Switch(fallback);
+            Check(!Notice.IsOpen, "The reason belongs to its vault");
+            prefs.Vaults.Single(known => known.Root == away).Active = "読めない.md";
+            // Nothing else in the vault can be read either, so the open one stays.
+            var (shut, kept) = (new DirectoryInfo(away), current);
+            var rights = shut.GetAccessControl();
+            var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+            rights.AddAccessRule(rule);
+            shut.SetAccessControl(rights);
+            string failure = "";
+            try { await Switch(away); }
+            catch (IOException e) { failure = e.Message; }
+            finally
+            {
+                rights.RemoveAccessRule(rule);
+                shut.SetAccessControl(rights);
+            }
+            Check(failure.StartsWith($"{away}: 読めない: ") && vault.Root == fallback && ReferenceEquals(current, kept),
+                $"A vault that does not show its notes does not open: {failure}");
+            await Switch(away);
+            await Task.Yield();
+            Check(Told(), "The reason stays when the vault is chosen from the list");
+            await Switch(fallback);
+            prefs.Vaults.RemoveAll(known => known.Root == away || known.Root == Vault.OfflineFolder);
             Notice.IsOpen = false;
             folder = Directory.CreateDirectory(Path.Combine(folder, "active")).FullName;
             var linked = prefs.Select(folder);
@@ -235,7 +298,7 @@ public sealed partial class Workspace
             Check(!document.CanUndo() && !document.CanRedo() && !dirty, "Pristine native document");
             SelectMode("live");
             await Render();
-            Check(InlineStyles.Children.Count == 0 && !document.CanUndo() && !dirty && serial == beforeStyle,
+            Check(!InlineStyles.Children.OfType<Microsoft.UI.Xaml.Controls.Grid>().Any() && !document.CanUndo() && !dirty && serial == beforeStyle,
                 "Live cursor reveals source without history or dirty state");
             const string flowing = "# 次回\n潮位は[[観察日誌|日誌]]と**足元**を確認\n- [x] 済み";
             var flow = await vault.Parse(flowing, "");
@@ -335,8 +398,8 @@ public sealed partial class Workspace
             previewState = default;
             await DrawPreview(inside, await vault.Parse(inside, current!.Path));
             string Code(PreviewArea area) => string.Concat(area.First.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().Select(r => r.Text)).Trim();
-            Check(previewAreas.Select(area => (area.Kind, Code(area).Replace(" ", ""), area.First == area.Last)).SequenceEqual([("block", "b\nc", true), ("block", "d", true), ("block", "e\nf", true)]),
-                "Code in a list, in a quote and behind spaces has one ground for all of its lines");
+            Check(previewAreas.Select(area => (area.Kind, Code(area).Replace(" ", ""), area.First == area.Last)).SequenceEqual([("block", "b\nc", true), ("quote", "d", true), ("block", "d", true), ("block", "e\nf", true)]),
+                "Code in a list, in a quote and behind spaces has one ground for all of its lines, and the quote its bar");
             const string fenced = "```\na\n\nb\n```\n";
             var fence = new Span("block", 0, fenced.Length - 1);
             Check(Enumerable.Range(0, fenced.Length).Where(at => fenced[at] == '\n' && Fences(fenced, fence, at)).SequenceEqual([3, 8]), "The lines of its fences are left out");
@@ -393,6 +456,14 @@ public sealed partial class Workspace
                     "A name without a note can be linked");
                 CloseCompletions();
                 while (document.CanUndo() && Source() != beforeLink) document.Undo();
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n\n```\nm = [[次");
+                await Render();
+                for (int n = 0; n < 50 && parsedAt != serial; ++n) await Task.Delay(40);
+                await UpdateCompletions(Snapshot(), document.Selection.StartPosition);
+                Check(parsedAt == serial && suggests && candidates.Length == 0 && CompletionBox is not { IsOpen: true } && !EditKey(Windows.System.VirtualKey.Enter),
+                    "Brackets in code offer no names, and Enter breaks the line");
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
             }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");
@@ -435,6 +506,15 @@ public sealed partial class Workspace
             await CheckAgents();
             Check((AgentSetup.Visibility == Visibility.Visible) == (availability is { Codex: false, Claude: false, Gemini: false }) &&
                 AgentInput.Visibility != AgentSetup.Visibility, "Without any AI the panel says what it needs");
+            if (providerMissing)
+            {
+                Prompt.Text = "問い";
+                await SendPrompt();
+                Check(AgentSetup.Visibility == Visibility.Visible && ThreadScroll.Visibility == Visibility.Collapsed && Prompt.Text == "問い" && !dialogOpen,
+                    "Sending to an AI that is not there says what it needs and keeps the message");
+                Prompt.Text = "";
+                await CheckAgents();
+            }
             var delayedApproval = new TaskCompletionSource<Token>(TaskCreationOptions.RunContinuationsAsynchronously);
             CancellationToken request = default;
             var login = await WaitForLogin("QR ログイン", Label("確認中"), (dialog, cancel) =>
@@ -454,6 +534,8 @@ public sealed partial class Workspace
             await CheckEditorCommands(folder, Check);
             if (Environment.GetEnvironmentVariable("SANUKITE_SMOKE_PREVIEW") == "1")
                 await RenderFixture(folder);
+            // The look at the folder that a new name asks for would come in the middle of what follows.
+            monitor.Stop();
             await vault.Save(current! with { Text = "外部" });
             await CheckExternal();
             Check(Source() == "外部", "External update");

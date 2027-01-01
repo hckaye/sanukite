@@ -374,6 +374,7 @@ struct Workspace: View {
                 if desk.core.selectedFolder { desk.refreshLibrary() }
             } else {
                 desk.editor?.capture()
+                desk.keepSource()
                 // Another app in front does not end the first line of a new note.
                 desk.checkpoint(finished: mode == .background)
             }
@@ -400,7 +401,10 @@ struct Workspace: View {
         .task(id: phase == .active && desk.canWatch ? desk.syncID : nil) {
             if phase == .active && desk.canWatch { await desk.watch() }
         }
+        .task(id: syncs ? desk.syncID : nil) { if syncs { await desk.keepSyncing() } }
     }
+
+    private var syncs: Bool { phase == .active && desk.syncPhase == .active }
 
     /// Whether other programs are listened to. A Mac shows windows that are not in front.
     private var listens: Bool {
@@ -854,7 +858,7 @@ struct Connection: View {
             if desk.core.isScratch {
                 if desk.canReconnect { Button(tr("Reconnect Folder")) { desk.reconnect() } }
             } else if desk.core.external {
-                Button(tr("Reload from Folder")) { desk.sync(); desk.refreshLibrary() }
+                Button(tr("Reload from Folder")) { desk.sync(asked: true); desk.refreshLibrary() }
                 if desk.dirty {
                     Button(tr("Save Changes to Scratchpad")) { desk.saveLocally() }
                 }

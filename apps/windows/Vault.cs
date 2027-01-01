@@ -25,6 +25,7 @@ internal record Match(string Path, string Snippet, int? MatchStart = null, int? 
     }
 }
 internal record TagCount(string Tag, int Count);
+internal record TagOffer(string Typed, TagCount[] Tags);
 internal record NoteAlias(string Path, string Title);
 internal record NoteProperty(string Name, string Kind, string Value, bool Editable);
 internal record NoteOptions(string DailyFolder, string DailyTemplate, string TemplateFolder, string DateFormat);
@@ -210,16 +211,21 @@ internal sealed class Vault(string root)
         return Task.Run(async () =>
         {
             if (create) Directory.CreateDirectory(Root);
-            else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Check the vault folder."));
+            else if (!Directory.Exists(Root)) throw new DirectoryNotFoundException(Tr("Folder not found: {0}", Root));
             if (active == null) return null;
             bool There(string path) => File.Exists(Path.Combine(Root, path));
-            try { return await Read(active); }
+            async Task<Note?> Opened(string path)
+            {
+                try { return await Read(path); }
+                catch (IOException problem) when (There(path)) { throw new UnreadableException(path, problem); }
+            }
+            try { return await Opened(active); }
             catch (IOException) when (!There(active)) { }
             int index = Array.IndexOf(tabs, active);
             var beside = tabs.Skip(index + 1).Concat(tabs.Take(Math.Max(0, index)).Reverse())
                 .FirstOrDefault(tab => tab.EndsWith(".md", StringComparison.OrdinalIgnoreCase) && There(tab));
             beside ??= (await Call<string[]>("list")).FirstOrDefault();
-            return beside == null ? null : await Read(beside);
+            return beside == null ? null : await Opened(beside);
         });
     }
 
@@ -303,6 +309,9 @@ internal sealed class Vault(string root)
 }
 
 internal sealed class TemporaryException(string? message) : IOException(message);
+// The last note is there, and its folder answers, but it cannot be read.
+internal sealed class UnreadableException(string path, Exception reason)
+    : IOException($"{Path.GetFileNameWithoutExtension(path)}: {reason.Message}", reason);
 
 internal static class LocalSecret
 {
@@ -326,7 +335,9 @@ internal enum FileOrder { Name, Descending, Modified }
 
 internal sealed class Preferences
 {
-    public static readonly string Home = Workspace.IsSmoke
+    // This asks the command line itself. The fields of Workspace need this folder while they get their
+    // first values, before IsSmoke has its own.
+    public static readonly string Home = Environment.GetCommandLineArgs().Contains("--smoke")
         ? Path.Combine(Path.GetTempPath(), "sanukite-settings-" + Path.GetRandomFileName())
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sanukite", "Desktop");
     internal static readonly string SettingsFile = Path.Combine(Home, "session.json");
@@ -476,7 +487,7 @@ internal sealed class VaultSession
     public Dictionary<string, Plugin> Plugins { get; set; } = [];
     public HashSet<string> Pinned { get; set; } = [];
     public HashSet<string> Collapsed { get; set; } = [];
-    // Texts that were merged by hand, by the conflict that they are for, until it is solved.
+    // Texts that were merged by hand, by the note that they are for, until its conflict is solved.
     public Dictionary<string, string> Merges { get; set; } = [];
     public bool NewNoteInFolder { get; set; }
     public FileOrder? Order { get; set; }

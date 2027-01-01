@@ -101,9 +101,77 @@ public sealed partial class Workspace
         check(previewAreas.Select(area => area.Kind).Order().SequenceEqual(["block", "callout-blue", "embed"]) && PreviewAreas.Children.Count == 3 &&
             PreviewAreas.Children.OfType<Grid>().Count(area => area.Children.OfType<Border>().Any(bar => bar.Width == 3)) == 2, "Its code has a ground, and its callout has one bar for all of its lines");
         await CheckCellFormulas(check);
+        await CheckHeadings(check);
         while (prefs.FontSize < size) ResizeText(1);
         Notice.IsOpen = false;
         SelectMode(mode);
+    }
+
+    // Headings, quotes and code between words in live preview, also in the line with the caret.
+    private async Task CheckHeadings(Action<bool, string> check)
+    {
+        const string text = "# 大きい見出し\n\n## **中**くらい\n\n> 引用の文\n> > 内側\n\n> [!note] 題\n> 文\n\n**太い** と `code` の行\n\n終わり";
+        int At(string words) => text.IndexOf(words, StringComparison.Ordinal);
+        var doc = Editor.TextDocument;
+        SelectMode("live");
+        await Open((await vault.Save(new("見出しの形.md", text, ""))).Path);
+        doc.Selection.SetRange(text.Length, text.Length);
+        (Grid Box, DrawnWords Line)? Drawn(string words) => InlineStyles.Children.OfType<Grid>().Where(box => box.Tag is DrawnWords line && line.Text.Contains(words))
+            .Select(box => ((Grid, DrawnWords)?)(box, (DrawnWords)box.Tag)).FirstOrDefault();
+        await Until(async () => { await Render(); return parsedAt == serial && Drawn("大きい") != null && Drawn("太い") != null; }, "Live preview of headings");
+        InlineStyles.UpdateLayout();
+        (double Size, double Indent, int Weight, bool High) Look(string words)
+        {
+            var (box, line) = Drawn(words)!.Value;
+            var rich = (Paragraph)line.View.Blocks[0];
+            var run = (Run)rich.Inlines[^1];
+            return (run.FontSize / Editor.FontSize, rich.TextIndent, run.FontWeight.Weight, Math.Abs(box.Height - Letter(line.Start).Height) < 1);
+        }
+        var (first, second) = (Look("大きい"), Look("くらい"));
+        check(first is { Size: > 1.3, Indent: 0, Weight: 700, High: true } && second is { Size: > 1.1, Indent: 0, Weight: 700, High: true } && second.Size < first.Size - 0.1,
+            $"Headings are larger than the text, from the edge of the page and in the height of their source ({first}, {second})");
+        check(Look("太い").Indent == 0 && RowHeading(1, 1.2) is > 1.1 and < 1.3 && RowHeading(1, 0.9) == 1 && RowHeading(1, 2.2) == HeadingSize(1), "A line begins where its first sign stood, and a low row has a smaller heading");
+        check(liveFrames.Select(frame => frame.Kind).SequenceEqual(["quote", "quote", "callout-blue"]) && liveFrames[0].View is { Background: null, Children: [Border { Width: 3 }] } &&
+            !LivePieces(text, parsed!, At("> 引用"), At("\n> >")).Any(piece => piece.Look.Muted), "A quote has a bar and the colour of the text, and a callout only its own bar");
+        var (row, code) = Drawn("太い")!.Value;
+        check(row.Children.OfType<Canvas>().Single().Children is [Border { ActualWidth: > 10, ActualHeight: > 5 } ground] && ground.Background == Themed(CodePen) &&
+            LivePieces(text, parsed!, code.Start, code.End).Single(piece => piece.Text == "code").Look is { Ground: true, Accent: false }, "Code between words has a ground and the colour of the text");
+
+        // The letters of the line with the caret are covered once, except where the caret or a selection is.
+        Border[] Covers() => [.. activeViews.Select(view => view.View).OfType<Border>().Where(view => view.Child != null)];
+        string Covered() => string.Concat(Covers().Select(cover => ((Run)((Paragraph)((RichTextBlock)cover.Child).Blocks[0]).Inlines[0]).Text));
+        async Task Show(int from, int to)
+        {
+            doc.Selection.SetRange(from, to);
+            await Until(async () => { await Render(); return parsedAt == serial && liveActive.Start == 0; }, "The line with the caret");
+            DrawActive();
+        }
+        await Show(4, 4);
+        var halves = Covers();
+        check(Covered() == "# 大きい見出し" && ActiveStyles is not { Children.Count: > 0 } && halves is [{ Clip: not null }, { Clip: not null }] &&
+            Math.Abs(Canvas.GetLeft(halves[0]) + halves[0].Width - Canvas.GetLeft(halves[1])) < 1 && Math.Abs(halves[0].Width + halves[1].Width - Letter(At("し\n")).Right) < 1,
+            $"The heading with the caret is drawn once, in the width of its source ({Covered()}, {halves.Length})");
+        await Show(2, 5);
+        check(Covered() == "# 見出し", $"What is selected stays as the text control shows it ({Covered()})");
+        await Show(4, 4);
+        (composing, composed) = (true, (3, 5));
+        DrawActive();
+        string written = Covered();
+        composed = null;
+        DrawActive();
+        check(written == "# 大見出し" && Covers().Length == 0, $"Nothing covers what an input method writes ({written})");
+        composing = false;
+        check(!doc.CanUndo() && !dirty && Source() == text, "Looks change neither the note nor its history");
+
+        SelectMode("read");
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of quotes and code");
+        Preview.UpdateLayout();
+        DrawAreas();
+        string found = string.Join(", ", previewAreas.Select(area => $"{area.Kind} {area.Left}").Concat(previewMarked.Select(mark => mark.Pen))
+            .Concat(PreviewAreas.Children.OfType<Border>().Select(ground => $"{ground.Width:F0}x{ground.Height:F0}")));
+        check(previewAreas.Select(area => area.Kind).SequenceEqual(["quote", "quote", "callout-blue"]) && previewAreas[0].Left < previewAreas[1].Left &&
+            previewMarked is [{ Pen: CodePen }] && PreviewAreas.Children.OfType<Border>().Any(ground => ground.Background == Themed(CodePen) && ground.Width > 10),
+            $"The reading view has the bars of quotes and the ground of code ({found})");
     }
 
     // Formulas in the cells of a table, in both views and in a note inside another one.
@@ -145,6 +213,14 @@ public sealed partial class Workspace
         await Open("表の式の外.md");
         await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of formulas in a table of another note");
         check(previewTables is [var inner] && AllDrawn(inner.Grid), "A note inside another one draws them too");
+        // The heading sets the width of this column, so the cell keeps its size when the picture comes.
+        string marked = $"| {new string('長', 30)} |\n|--|\n| ==$\\displaystyle\\displaystyle\\displaystyle x$== |";
+        await Open((await vault.Save(new("印の式.md", marked, ""))).Path);
+        await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of a marked formula in a table");
+        var pair = (Grid)previewTables[0].Grid.Children.OfType<Border>().Last().Child;
+        double[] grounds = [.. ((Canvas)pair.Children[0]).Children.OfType<Border>().Select(ground => ground.Width)];
+        check(Line(pair)?.Inlines is [var sign] && Drawn(sign) && grounds.All(width => width < 60),
+            $"The ground behind a marked formula in a cell is as wide as its picture ({string.Join(", ", grounds)})");
 
         SelectMode("live");
         await Open("表の式.md");

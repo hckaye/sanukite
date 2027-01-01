@@ -78,13 +78,33 @@ struct PdfFile: Identifiable {
         return PdfFile(name: reply.name, url: url, pages: reply.pages, missing: reply.missing, unknown: reply.unknown)
     }
 
+    /// A picture as PNG, upright and as large as a page needs it.
     static func png(_ data: Data) -> Data? {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 2400
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let image = upright(source, side: 2400) else { return nil }
+        return png(image)
+    }
+    /// The same in its own size. It becomes smaller only where the file would have more bytes than the limit.
+    static func png(_ data: Data, within limit: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        var side: Int?
+        while true {
+            guard let image = upright(source, side: side), let result = png(image) else { return nil }
+            let longest = max(image.width, image.height)
+            if result.count <= limit || longest < 2 { return result }
+            // The bytes go with the number of the points.
+            let share = (Double(limit) / Double(result.count)).squareRoot() * 0.95
+            side = max(1, min(longest - 1, Int(Double(longest) * share)))
+        }
+    }
+    /// The first picture of a file. Without a side it keeps its size.
+    private static func upright(_ source: CGImageSource, side: Int?) -> CGImage? {
+        var options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true
         ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        if let side { options[kCGImageSourceThumbnailMaxPixelSize] = side }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+    private static func png(_ image: CGImage) -> Data? {
         let result = NSMutableData()
         guard let target = CGImageDestinationCreateWithData(result, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(target, image, nil)

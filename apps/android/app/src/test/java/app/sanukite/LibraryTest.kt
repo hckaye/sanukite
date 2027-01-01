@@ -72,7 +72,12 @@ class LibraryTest {
 
     @Test fun aCopyLiesBesideTheNoteUnderAFreeName() {
         assertEquals("A/朝 copy.md", copyPath("A/朝.md", setOf("朝.md")))
+        assertEquals("site/style.min copy 1.css", copyPath("site/style.min.css", setOf("style.min.css", "style.min copy.css")))
         assertEquals("Plan copy 2.md", copyPath("Plan.md", setOf("plan copy.md", "plan copy 1.md", "plan copy 3.md")))
+    }
+    @Test fun aLastNoteThatCannotBeReadIsNamedWithTheReasonAndWhatOpened() {
+        assertEquals("“朝” couldn’t be opened: Not UTF-8.\nA new note is open instead.", unreadable("日記/朝.md", "Not UTF-8.", null))
+        assertEquals("“朝” couldn’t be opened: Not UTF-8.\n“昼” is open instead.", unreadable("朝.md", "Not UTF-8.", "日記/昼.md"))
     }
 
     @Test fun notesOpenByTheirNameAndTheLastOnesComeFirst() {
@@ -182,6 +187,16 @@ class LibraryTest {
     @Test fun aLinkCanComeBeforeItsNote() {
         assertEquals(Candidate("旅の予定", "Link to a new note: 旅の予定", ""), newLink(" 旅の予定 "))
         for (typed in listOf("", " ", "旅#宿", "図.png")) assertEquals(typed, null, newLink(typed))
+    }
+
+    @Test fun theKeysGoThroughEveryOtherTabOnce() {
+        val tabs = listOf("a", "b", "c", "d")
+        assertEquals(listOf("c", "d", "a"), tabs.tabsFrom("b", 1))
+        assertEquals(listOf("a", "d", "c"), tabs.tabsFrom("b", -1))
+        assertEquals(listOf("d", "a", "b", "c"), tabs.tabsFrom("new", 1))
+        assertEquals(listOf("d", "c", "b", "a"), tabs.tabsFrom("new", -1))
+        assertEquals(emptyList<String>(), listOf("a").tabsFrom("a", 1))
+        assertEquals(emptyList<String>(), emptyList<String>().tabsFrom("a", -1))
     }
 
     @Test fun nothingMovesToWhereItIsOrIntoItself() {

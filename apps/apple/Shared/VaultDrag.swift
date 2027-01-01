@@ -32,14 +32,14 @@ struct VaultDrag: Codable, Transferable {
 
 extension Markdown {
     /// Where something goes that was let go at a place of live preview: not between signs that the page hides, nor
-    /// before those that begin a line, and not into a link or the properties.
+    /// before those that begin a line, and not into a link or the properties. The core gives it a line of its own there.
     func opening(at place: Int, in text: NSString) -> Int {
-        if let properties, NSMaxRange(properties) < text.length, NSLocationInRange(place, properties) || place == NSMaxRange(properties) {
-            return NSMaxRange(properties) + 1
-        }
-        let line = text.lineRange(for: NSRange(location: place, length: 0)), near = spans(around: place)
+        if let properties, NSLocationInRange(place, properties) { return NSMaxRange(properties) }
+        let line = text.lineRange(for: NSRange(location: place, length: 0)), near = spans(around: place), edge = besideLink(place)
+        // A link can begin or end on another line.
+        guard edge >= line.location, edge <= NSMaxRange(line) else { return edge }
         let signs = near.filter { ["hidden", "bullet", "number", "task", "link"].contains($0.kind) && $0.end <= NSMaxRange(line) && $0.start >= line.location }
-        var place = place, words = line.location
+        var place = edge, words = line.location
         // A link comes before its own signs.
         for sign in signs.sorted(by: { ($0.start, -$0.end) < ($1.start, -$1.end) }) {
             let source = text.substring(with: NSRange(location: sign.start, length: sign.end - sign.start))
@@ -57,6 +57,23 @@ extension Markdown {
             place = place - name.start < name.end - place ? name.start : name.end
         }
         return max(place, words)
+    }
+    /// The nearer edge of the link or picture around a place, or the place itself outside of one.
+    func besideLink(_ place: Int) -> Int {
+        let around = spans(around: place).filter { $0.kind == "link" && $0.start < place && place < $0.end }
+        // A picture can be the words of a link.
+        guard let link = around.min(by: { $0.start < $1.start }) else { return place }
+        return place - link.start < link.end - place ? link.start : link.end
+    }
+    private static let written = try? NSRegularExpression(pattern: #"!?\[\[[^\[\]\n]++\]\]|"#
+        + #"!?\[(?:[^\[\]\n]++|!?\[[^\[\]\n]*+\](?:\([^()\n]*+\))?)*+\]\((?:[^()\n]++|\([^()\n]*+\))*+\)|https?://[^\s<>]++"#)
+    /// The same by the letters alone, for a text that is too new for its looks.
+    static func besideLink(_ place: Int, in text: NSString) -> Int {
+        let line = text.lineRange(for: NSRange(location: place, length: 0)), start = max(line.location, place - 2000)
+        let near = NSRange(location: start, length: min(NSMaxRange(line), place + 2000) - start)
+        guard let link = written?.matches(in: text as String, range: near).map(\.range)
+            .first(where: { $0.location < place && place < NSMaxRange($0) }) else { return place }
+        return place - link.location < NSMaxRange(link) - place ? link.location : NSMaxRange(link)
     }
 }
 
@@ -85,10 +102,8 @@ struct LinkDrop: ViewModifier {
                     let location = CGPoint(x: point.x + view.bounds.minX, y: point.y + view.bounds.minY)
                     #endif
                     guard let offset = editor.opening(at: location), offset >= 0, offset <= desk.source.utf16.count else { return false }
-                    let edit = NoteEdit(range: NSRange(location: offset, length: 0), replacement: link,
-                                        selection: NSRange(location: offset + link.utf16.count, length: 0))
                     editor.focus()
-                    return editor.replace(edit)
+                    return desk.insertLinks(link, at: NSRange(location: offset, length: 0))
                 } isTargeted: { targeted = $0 }
         } else {
             content

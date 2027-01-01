@@ -7,6 +7,8 @@ struct Assistant: View {
     /// A sheet has a button of its own that closes it.
     var onSheet = false
     @State private var confirming = false
+    /// The keyboard is in the message. Elsewhere, the key of Send ticks the task in the note.
+    @FocusState private var writes: Bool
     @Environment(\.dynamicTypeSize) private var textSize
     /// One below the other, where a line has no room for all.
     private var stacked: Bool { onSheet || textSize.isAccessibilitySize }
@@ -27,6 +29,7 @@ struct Assistant: View {
                 if !panel.error.isEmpty {
                     Text(verbatim: panel.error).foregroundStyle(.danger).lineLimit(3).help(panel.error).textSelection(.enabled)
                 }
+                if panel.explains, let needs = panel.needs { explanation(needs) }
                 composer
             }
         }
@@ -51,18 +54,21 @@ struct Assistant: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(purpose).foregroundStyle(.muted).multilineTextAlignment(.center).frame(maxWidth: 460)
+            Text(AssistantPanel.purpose).foregroundStyle(.muted).multilineTextAlignment(.center).frame(maxWidth: 460)
             MainButton(tr("AI Settings")) { panel.editingAPI = true }
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    private var purpose: String {
-        #if os(macOS)
-        tr("The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.")
-        #else
-        tr("The AI panel uses an OpenAI-compatible API. Enter its address in the settings.")
-        #endif
+    /// The same beside the message that could not go.
+    private func explanation(_ needs: String) -> some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Text(needs).foregroundStyle(.muted).fixedSize(horizontal: false, vertical: true)
+            if panel.needsSettings {
+                Button { panel.editingAPI = true } label: { Text(tr("AI Settings")).frame(minHeight: Look.target) }
+            }
+        }
     }
 
     private var header: some View {
@@ -208,7 +214,7 @@ struct Assistant: View {
     private var message: some View {
         TextField("", text: $panel.draft, prompt: Text(tr("Message")), axis: .vertical)
             .accessibilityLabel(tr("Message"))
-            .lineLimit(1...5).textFieldStyle(.roundedBorder)
+            .lineLimit(1...5).textFieldStyle(.roundedBorder).focused($writes)
     }
     private var create: some View {
         Toggle(tr("Create App"), isOn: $panel.appRequest).toggleStyle(.button).disabled(panel.working)
@@ -220,10 +226,10 @@ struct Assistant: View {
             Button { panel.stop() } label: { Text(tr("Stop")).frame(minWidth: Look.target, minHeight: Look.target) }
         } else {
             Button {
-                if panel.confirmed { panel.send() } else { confirming = true }
+                if panel.needs != nil { panel.explain() } else if panel.confirmed { panel.send() } else { confirming = true }
             } label: { Text(tr("Send")).frame(minWidth: Look.target, minHeight: Look.target) }
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!panel.canSend)
+            .keyboardShortcut(writes ? KeyboardShortcut(.return, modifiers: .command) : nil)
+            .disabled(panel.needs == nil && !panel.canSend)
         }
     }
 }

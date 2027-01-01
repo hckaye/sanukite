@@ -41,6 +41,8 @@ struct AgentReply: Decodable {
     @Published private(set) var offered = 0
     @Published private(set) var fetching = false
     @Published private(set) var working = false
+    /// Somebody wanted to send while nobody can answer. The panel then says what to do first.
+    @Published private(set) var explains = false
     private(set) var apiKey = ""
     private var core: Core?
     private var session = ""
@@ -56,6 +58,28 @@ struct AgentReply: Decodable {
         #else
         return true
         #endif
+    }
+    /// What the panel needs before anything.
+    static var purpose: String {
+        #if os(macOS)
+        tr("The AI panel uses Codex, Claude Code or Gemini CLI on this computer, or an OpenAI-compatible API. Install one of them or enter an address.")
+        #else
+        tr("The AI panel uses an OpenAI-compatible API. Enter its address in the settings.")
+        #endif
+    }
+    /// Whether the chosen service is not there, or has no address.
+    var needsSettings: Bool {
+        usesAPI ? preferences.endpoint.components == nil : available[preferences.service.rawValue] == false
+    }
+    /// What to do before the first message, or nil where one can go.
+    var needs: String? {
+        if needsSettings { return Self.purpose }
+        return usesAPI && preferences.modelID.isEmpty ? tr("Enter a model ID.") : nil
+    }
+    func explain() {
+        guard let needs else { return }
+        explains = true
+        announce(needs)
     }
     var canSend: Bool {
         guard !editingAPI, !working, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -176,6 +200,7 @@ struct AgentReply: Decodable {
         turns = []
         session = ""
         confirmed = false
+        explains = false
         error = ""
     }
     private func forget(_ previous: String) {

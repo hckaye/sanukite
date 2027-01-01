@@ -107,6 +107,10 @@ fn dispatch(r: &Value) -> Result<Value> {
         // to the client.
         let lines = serde_json::from_value(r["lines"].clone())?;
         let tab = r["tab"].as_u64().unwrap_or(4) as usize;
+        if r["action"] == "insert" {
+            let links = field(r, "text")?;
+            return Ok(serde_json::to_value(editing::insert(&lines, links))?);
+        }
         return Ok(serde_json::to_value(editing::edit(
             field(r, "action")?,
             &lines,
@@ -147,7 +151,9 @@ fn dispatch(r: &Value) -> Result<Value> {
         | "officialHistoryCleanup" => v.sync_ops(op, r),
         "index" | "backlinks" | "linkedMentions" | "mentions" | "noteEmbeds" | "resolve"
         | "newLinkPath" | "missingLinks" | "search" | "searchPage" | "aliases"
-        | "renamePreview" | "linkCandidates" | "tags" | "graph" => v.index_ops(op, r),
+        | "renamePreview" | "linkCandidates" | "tagCandidates" | "tags" | "graph" => {
+            v.index_ops(op, r)
+        }
         "exportPdf" => v.export_pdf(r),
         "sourceList" | "sourceRead" | "sourceSave" | "proposalTarget" | "appOpen" | "appStatus"
         | "appGrant" | "appRevoke" | "appPick" | "appMessage" => v.app_ops(op, r),
@@ -178,6 +184,7 @@ pub fn plain(error: anyhow::Error) -> anyhow::Error {
     let words = match kind {
         Some(Kind::PermissionDenied) => t("You have no permission to change or open this file."),
         Some(Kind::ReadOnlyFilesystem) => t("This place can only be read."),
+        Some(Kind::InvalidFilename) => t("This name is too long."),
         Some(Kind::StorageFull | Kind::QuotaExceeded) => t("There is no space left."),
         _ => return error,
     };
@@ -187,6 +194,9 @@ pub fn plain(error: anyhow::Error) -> anyhow::Error {
 fn failure(error: &anyhow::Error) -> Option<&'static str> {
     use sanukite_providers::Error as Provider;
     use sanukite_transport::Error as Server;
+    if error.is::<sync::Busy>() {
+        return Some("temporary");
+    }
     let (unauthorized, temporary) = if let Some(error) = error.downcast_ref::<Server>() {
         (matches!(error, Server::Unauthorized), error.temporary())
     } else if let Some(error) = error.downcast_ref::<Provider>() {
@@ -327,6 +337,7 @@ mod tests {
         for error in [Provider::Network, Provider::Retry(5), Provider::Http(500)] {
             assert_eq!(code(error.into()), Some("temporary"));
         }
+        assert_eq!(code(sync::Busy.into()), Some("temporary"));
         assert_eq!(code(Server::Unauthorized.into()), Some("unauthorized"));
         assert_eq!(code(Provider::Unauthorized.into()), Some("unauthorized"));
         for error in [

@@ -58,6 +58,32 @@ public sealed partial class Workspace
         return next == null ? null : (first, text[first..last], next);
     }
 
+    // Links to files or notes in the place of this part of a text, one to a line. A table, a fence or the
+    // properties that they meet stay whole, so they can come to stand a little beside it.
+    private static Lines WithLinks(string text, int start, int end, string links) => Vault.Request<Lines>(new()
+    {
+        ["op"] = "edit", ["action"] = "insert", ["text"] = links, ["language"] = UiText.Language,
+        ["lines"] = new JsonObject { ["before"] = text[..start], ["selected"] = text[start..end], ["after"] = text[end..] }
+    });
+    private void PutLinks(string links, int start, int end)
+    {
+        if (prefs.Mode == "read" && !sheetVisible) ToggleReading();
+        var (doc, text, tick) = (Editor.TextDocument, Snapshot(), serial);
+        var (from, to) = (doc.Selection.StartPosition, doc.Selection.EndPosition);
+        var placed = WithLinks(text, start, end, links);
+        string after = placed.Before + placed.After;
+        // Behind this place everything moves on. A caret where the links were put goes behind them.
+        int rest = text.Length;
+        for (int i = placed.After.Length; rest > 0 && i > 0 && text[rest - 1] == placed.After[i - 1]; --i) --rest;
+        int Shift(int at) => at >= start && at <= end ? placed.Before.Length : at > rest ? at + after.Length - text.Length : at;
+        var (first, last, next) = ChangedRange(text, after);
+        doc.GetRange(first, last).SetText(TextSetOptions.None, after[first..next]);
+        doc.Selection.SetRange(Shift(from), Shift(to));
+        // The reading view hides the text control, which may then not tell that it changed.
+        if (tick == serial) Edited();
+        if (from <= end && to >= start) Keep(false, new(0, Aim.Caret));
+    }
+
     // The commands for the rows and the columns of a table, three by three in its menu.
     private static readonly (string Title, string Action)[] TableActions =
     [
@@ -149,16 +175,30 @@ public sealed partial class Workspace
     private static bool WritesCharacter(VirtualKeyModifiers held) =>
         held.HasFlag(VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu) && IsKeyDown(VirtualKey.RightMenu);
 
-    private bool EditKey(VirtualKey key)
+    // The keys by which RichEdit gives the text looks that Markdown does not have: bold, italic and
+    // underline, the sides of a paragraph, the distance of its lines, letters below and above the
+    // line, capitals, bullets and sizes. Here they do what the app has for them, or nothing.
+    private static bool StylesText(KeyChord pressed) => pressed.Modifiers switch
+    {
+        VirtualKeyModifiers.Control => pressed.Key is VirtualKey.B or VirtualKey.I or VirtualKey.U or
+            VirtualKey.E or VirtualKey.J or VirtualKey.L or VirtualKey.R or
+            VirtualKey.Number1 or VirtualKey.Number2 or VirtualKey.Number5 or (VirtualKey)187,
+        CtrlShift => pressed.Key is VirtualKey.A or VirtualKey.L or (VirtualKey)187 or (VirtualKey)188 or (VirtualKey)190,
+        _ => false
+    };
+
+    private bool EditKey(VirtualKey key) => EditKey(PressedKey(key));
+    private bool EditKey(KeyChord pressed)
     {
         if (!CanEdit) return false;
-        var pressed = PressedKey(key);
+        var key = pressed.Key;
         if (key == VirtualKey.Enter && pressed.Modifiers == VirtualKeyModifiers.None) return ContinueList();
+        // A line break without the mark of a list. RichEdit would go on in the same paragraph.
+        if (key == VirtualKey.Enter && pressed.Modifiers == VirtualKeyModifiers.Shift) { Insert("\n"); return true; }
         if (key == VirtualKey.Tab && pressed.Modifiers is VirtualKeyModifiers.None or VirtualKeyModifiers.Shift)
             return Format(pressed.Modifiers == VirtualKeyModifiers.None ? "indent" : "outdent");
         if (WritesCharacter(pressed.Modifiers)) return false;
-        // RichEdit would otherwise create a rich-text style outside Markdown.
-        bool style = pressed.Modifiers == VirtualKeyModifiers.Control && key is VirtualKey.B or VirtualKey.I or VirtualKey.U;
+        bool style = StylesText(pressed);
         if (!shortcuts.TryGetValue(pressed, out var command) || !style && !command.Early) return style;
         command.Run();
         return true;

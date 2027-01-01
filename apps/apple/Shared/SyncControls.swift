@@ -35,7 +35,6 @@ struct SyncControls: View {
         guard desk.provider == "official", desk.destination.hasPrefix("Vault ") else { return desk.destination }
         return tr("Vault {0}", String(desk.destination.dropFirst("Vault ".count)))
     }
-    private var blocked: Bool { desk.busy || desk.syncing }
     var body: some View {
         Section(tr("Sync Destination")) {
             Text(service).font(.headline)
@@ -64,18 +63,18 @@ struct SyncControls: View {
             }
             #endif
             if desk.syncPhase == .active {
-                Button(tr("Sync Now")) { desk.sync() }.disabled(blocked)
+                Button(tr("Sync Now")) { desk.sync(asked: true) }.disabled(desk.busy)
                 if desk.provider == "official" { HistoryCleanupButton(desk: desk, id: id) }
             }
-            if loading { ProgressView(tr("Checking status…")) }
-            else if let details {
+            // The last state stays while a sync has it read again, with the lists and questions that are open.
+            if let details {
                 LabeledContent(tr("Waiting to Send"), value: tr("{0}", details.pending))
                 if details.conflicts > 0 {
-                    Button(tr("Review Conflicts ({0})", details.conflicts)) { desk.conflicts() }.disabled(blocked)
+                    Button(tr("Review Conflicts ({0})", details.conflicts)) { desk.conflicts() }.disabled(desk.busy)
                 }
                 if let missing = details.missing, missing > 0 {
                     Button(tr("Delete missing files ({0})…", missing), role: .destructive) { deletion = true }
-                        .disabled(blocked)
+                        .disabled(desk.busy)
                         .alert(tr("Delete missing files ({0})…", missing), isPresented: $deletion) {
                             Button(tr("Delete"), role: .destructive) { desk.deleteMissing(missing, id: id) }
                             Button(tr("Cancel"), role: .cancel) {}
@@ -111,10 +110,12 @@ struct SyncControls: View {
                         }
                     }
                 }
+            } else if loading {
+                ProgressView(tr("Checking status…"))
             } else {
                 Text(tr("Cannot get sync status."))
             }
-            Button(tr("Refresh Status")) { refresh += 1 }.disabled(loading || blocked)
+            Button(tr("Refresh Status")) { refresh += 1 }.disabled(loading || desk.busy)
         }
         .task(id: refresh) {
             loading = true
@@ -128,10 +129,10 @@ struct SyncControls: View {
         }
         Section(tr("Connection")) {
             if !desk.provider.isEmpty && desk.provider != "official" && desk.syncPhase != .missingKey {
-                Button(tr("Update Credentials")) { desk.refreshCredential() }.disabled(blocked)
+                Button(tr("Update Credentials")) { desk.refreshCredential() }.disabled(desk.busy)
             }
             Button(tr("Disconnect"), role: .destructive) { confirm = true }
-                .disabled(blocked || loading || details == nil)
+                .disabled(desk.busy || details == nil)
                 .alert(tr("Disconnect this device?"), isPresented: $confirm, presenting: details) { status in
                     Button(tr("Disconnect Device"), role: .destructive) {
                         if desk.syncID == id { desk.unlink(pending: status.pending) }
@@ -155,7 +156,7 @@ private struct HistoryCleanupButton: View {
 
     var body: some View {
         Button(tr("Delete Old Versions…"), role: .destructive) { run() }
-            .disabled(desk.busy || desk.syncing)
+            .disabled(desk.busy)
             .alert(tr("Delete old versions from “{0}”?", desk.core.name),
                    isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } }),
                    presenting: preview) { approved in

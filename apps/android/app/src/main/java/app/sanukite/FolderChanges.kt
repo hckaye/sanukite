@@ -2,6 +2,8 @@ package app.sanukite
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -25,6 +27,22 @@ internal fun worthReading(known: Boolean, before: String?, now: String?) = !know
 const val MAX_FOLDER_FILE = 50L * 1024 * 1024
 const val MAX_PICKED_ATTACHMENT = 20L * 1024 * 1024
 class FolderSizeException(limit: Long) : Exception(tr("File size limit: {0} MiB", limit / (1024 * 1024)))
+
+/** The mark that the opened folder of a vault could not be reached. What is written meanwhile stays in this app and no later
+ *  look finds it, so the mark stays as well until all of the folder was compared, also after a restart. */
+internal class FolderAway(private val read: () -> Boolean, private val write: (Boolean) -> Unit) {
+    val noted get() = read()
+    fun note() = write(true)
+    fun forget() = write(false)
+    /** Compares all of the folder. Only a comparison that comes to its end takes the mark away. Each file that could not be
+     *  read is one of its results, so the folder must be there at the end too: the [fault] says why it is not. */
+    suspend fun <T> compared(comparison: suspend () -> T, fault: suspend () -> Exception?): Pair<T, Exception?> {
+        val found = comparison()
+        val gone = fault()
+        if (gone == null) forget()
+        return found to gone
+    }
+}
 
 fun managedPath(path: String, attachmentTypes: Set<String>): Boolean {
     val ext = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()
@@ -68,6 +86,39 @@ internal fun importVault(target: File, copy: (File) -> Unit) {
     } finally {
         if (staged.exists()) staged.deleteRecursively()
     }
+}
+
+/** Calls [look] before every part that is read, which can end a long copy by throwing. */
+internal fun InputStream.watched(look: () -> Unit): InputStream = object : FilterInputStream(this) {
+    override fun read(bytes: ByteArray, from: Int, length: Int): Int {
+        look()
+        return super.read(bytes, from, length)
+    }
+}
+
+/** Hands out every file below [root] once, after the folders it is in, and also one that comes or gets another name while the
+ *  others are copied. One that is gone by its turn is no fault. [step] hears how many are done, and of how many. */
+internal fun eachFile(root: File, step: (Int, Int) -> Unit, folder: (String) -> Unit, copy: (File, String) -> Unit) {
+    fun own(file: File): Boolean {
+        if (file.name.startsWith('.')) return false
+        check(file.canonicalFile == file.absoluteFile)
+        return true
+    }
+    val seen = HashSet<String>()
+    var done = 0
+    do {
+        val next = root.walkTopDown().onEnter { it == root || own(it) }.filter { it != root && own(it) }
+            .map { it to it.relativeTo(root).invariantSeparatorsPath }.filter { it.second !in seen }.toList()
+        val all = done + next.count { !it.first.isDirectory }
+        for ((file, path) in next) {
+            step(done, all)
+            seen += path
+            if (file.isDirectory) { folder(path); continue }
+            try { copy(file, path) }
+            catch (gone: FileNotFoundException) { if (file.exists()) throw gone else seen -= path }
+            done++
+        }
+    } while (next.isNotEmpty())
 }
 
 internal fun verifiedCopy(length: Long, read: () -> InputStream, write: () -> OutputStream,

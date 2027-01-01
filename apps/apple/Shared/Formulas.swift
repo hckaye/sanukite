@@ -66,6 +66,8 @@ final class FormulaPicture: NSObject {
         self.whole = whole
         self.room = room
     }
+    /// Whether it needed more than one line.
+    var breaks: Bool { whole > room }
     /// Where a formula breaks depends on the room, unless it needs only one line.
     func fits(_ room: CGFloat) -> Bool { self.room == room || whole <= min(room, self.room) }
     /// Stands on the baseline. A formula that is still wider than the page becomes smaller as a whole.
@@ -83,12 +85,17 @@ final class FormulaPicture: NSObject {
 @MainActor final class FormulaBook {
     private enum Entry { case drawn(FormulaPicture), unreadable }
     private struct Wish: Hashable { let look: FormulaLook, room: CGFloat }
+    /// One that breaks has a picture for each room, since a note and another one in it can have the same formula.
+    private struct Place: Hashable {
+        let look: FormulaLook
+        var room: CGFloat?
+    }
     private struct Drawn: Decodable { let png: Data, width, height, depth, whole: CGFloat }
     var dark = false
     var changed: () -> Void = {}
-    private var known: [FormulaLook: Entry] = [:]
+    private var known: [Place: Entry] = [:]
     /// Those that the page has asked for since it was told of new ones.
-    private var used: Set<FormulaLook> = []
+    private var used: Set<Place> = []
     private var wishes: Set<Wish> = []
     private var task: Task<Void, Never>?
     #if os(iOS)
@@ -99,11 +106,13 @@ final class FormulaPicture: NSObject {
 
     func picture(_ formula: NoteFormula, size: CGFloat, room: CGFloat, core: Core) -> FormulaPicture? {
         let look = FormulaLook(tex: formula.tex, display: formula.display, size: size, dark: dark)
-        used.insert(look)
-        switch known[look] {
-        case .unreadable: return nil
-        case .drawn(let picture) where picture.fits(room): return picture
-        default: break
+        for place in [Place(look: look), Place(look: look, room: room)] {
+            used.insert(place)
+            switch known[place] {
+            case .unreadable: return nil
+            case .drawn(let picture) where picture.fits(room): return picture
+            default: break
+            }
         }
         wishes.insert(Wish(look: look, room: room))
         if task == nil { task = Task { [weak self] in await self?.draw(core) } }
@@ -143,7 +152,10 @@ final class FormulaPicture: NSObject {
                 }
             }.value
             // Without an answer the source stays, or the page would ask again and again.
-            for (wish, picture) in zip(part, drawn ?? part.map { _ in nil }) { known[wish.look] = picture.map { .drawn($0) } ?? .unreadable }
+            for (wish, picture) in zip(part, drawn ?? part.map { _ in nil }) {
+                let place = Place(look: wish.look, room: picture?.breaks == true ? wish.room : nil)
+                known[place] = picture.map { .drawn($0) } ?? .unreadable
+            }
         }
         wishes = []
         task = nil

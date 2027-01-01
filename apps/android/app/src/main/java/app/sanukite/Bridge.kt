@@ -70,6 +70,12 @@ class Proposal(data: JSONObject) {
     val before: String = data.getString("before")
     val after: String = data.getString("after")
 }
+/** The suggestion to show after some were decided: the one that is [open] while it waits, or the next one that does. */
+internal fun nextToReview(ids: List<String>, done: Set<String>, open: String?): String? {
+    if (open != null && open !in done) return open
+    val at = ids.indexOf(open)
+    return (ids.drop(at + 1) + ids.take(at + 1)).firstOrNull { it !in done } ?: open
+}
 data class Span(val kind: String, override val start: Int, override val end: Int) : MarkRange
 /** A picture, a file or a note that stands in the text. From [name] to [nameEnd] is what a person reads where it cannot be
  *  shown. */
@@ -99,7 +105,9 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
                      val web: List<NoteLink> = emptyList(), val drawn: List<Span> = emptyList(),
-                     val drawable: List<LiveBlock> = emptyList(), val folds: List<Fold> = emptyList()) {
+                     val drawable: List<LiveBlock> = emptyList(), val folds: List<Fold> = emptyList(),
+                     /** The pictures and the notes of the reading view. */
+                     val shown: List<LiveBlock> = emptyList()) {
     val styles = MarkIndex(spans)
     val live = MarkIndex(drawn)
     val blocks = MarkIndex(drawable)
@@ -132,6 +140,8 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
     }
     /** Whether a place is in a table, or behind its last letter. */
     fun inTable(place: Int) = tables.any { place in it.start..it.end }
+    /** Whether a place is in a block or a piece of code. The properties look like one, and links are links there. */
+    fun inCode(text: CharSequence, place: Int) = styles.at(place) { it.kind == "code" && (it.start > 0 || text[0] != '-') } != null
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {
@@ -233,13 +243,6 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         response.getJSONArray("items").objects().map(::hit),
         if (response.isNull("next")) null else response.getString("next"))
 
-    internal fun noteEmbeds(path: String, text: String, parsed: Structure): List<NoteEmbed> {
-        // Use parsed ranges so an example inside code or escaped markup never becomes an embed.
-        val links = parsed.targets.asSequence().filter { embedsNote(text, it) }.take(8).toList()
-        if (links.isEmpty()) return emptyList()
-        val found = noteTexts(path, links.map { it.target }.distinct())
-        return links.mapNotNull { link -> found[link.target]?.let { NoteEmbed(link, it) } }
-    }
     /** The texts of at most eight embedded notes, by their target. */
     internal fun noteTexts(path: String, targets: List<String>): Map<String, NoteText> =
         list("noteEmbeds", "path" to path, "targets" to JSONArray(targets)).objects().associate {
@@ -249,6 +252,13 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             it.getString("target") to note
         }
 
+    /** The tags that the one at the end of [line] can become, which is what stands before the caret. Unsaved [text] tells
+     *  which tags the note itself has. */
+    fun tagCandidates(line: String, path: String, text: String = ""): List<Candidate> =
+        obj("tagCandidates", "line" to line, "path" to path, "text" to text).getJSONArray("tags").objects().map {
+            val tag = it.getString("tag")
+            Candidate(tag, "#$tag", it.getLong("count").toString())
+        }
     /** Notes, aliases and headings for the text typed after "[[", as a row of a [table] can hold them. Unsaved [text]
      *  supplies own headings. */
     fun linkCandidates(query: String, path: String, text: String?, table: Boolean = false): List<Candidate> {
@@ -390,7 +400,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
             (readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments) + letters).outside(long), drawnTables, drawnMath, web,
             (liveMarks(text, spans, hidden, links + web, embeds) + letters).outside(long),
-            liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds)
+            liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds, readingBlocks(text, links, drawnTables))
     }
 }
 

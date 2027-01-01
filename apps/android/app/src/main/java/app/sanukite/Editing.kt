@@ -155,11 +155,13 @@ internal fun afterProperties(text: String): Int {
     return 0
 }
 
-/** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. */
-internal fun editLines(action: String, lines: EditLines, tab: Int = 4): EditLines? {
+/** What a key or a command makes of them, the same on every client. Null leaves the key its own meaning. [links] are what
+ *  "insert" puts there, one to a line, and need the whole note. */
+internal fun editLines(action: String, lines: EditLines, tab: Int = 4, links: String? = null): EditLines? {
     val parts = JSONObject().put("before", lines.before).put("selected", lines.selected).put("after", lines.after)
-    val answer = JSONObject(call(JSONObject().put("op", "edit").put("action", action)
-        .put("lines", parts).put("tab", tab).toString()))
+    val request = JSONObject().put("op", "edit").put("action", action).put("lines", parts).put("tab", tab)
+    if (links != null) request.put("text", links)
+    val answer = JSONObject(call(request.toString()))
     val next = answer.optJSONObject("data") ?: return null
     return EditLines(next.getString("before"), next.getString("selected"), next.getString("after"))
 }
@@ -358,6 +360,13 @@ internal fun shownLine(line: String) = withoutFiles(line).let { if (it.length > 
 internal fun <T : MarkRange> List<T>.beside(place: Int, back: Boolean): T? =
     if (back) filter { it.start < place }.maxByOrNull { it.start } else filter { it.start > place }.minByOrNull { it.start }
 
+/** A place in the text for something new: beside the link or the picture that it is in, at the nearer end. */
+internal fun besideLinks(at: Int, links: List<MarkRange>): Int {
+    // A picture can be the name of a link.
+    val link = links.filter { it.start < at && at < it.end }.maxByOrNull { it.end - it.start } ?: return at
+    return if (at - link.start < link.end - at) link.start else link.end
+}
+
 /** Interval tree over parser ranges. A long outer quote or code block can start
  * far above the viewport, so a binary search on start offsets alone is insufficient. */
 class MarkIndex<T : MarkRange>(ranges: List<T>) {
@@ -401,6 +410,41 @@ fun linkQuery(text: CharSequence, caret: Int): String? {
     if (marker < 0) return null
     val typed = recent.substring(marker + 2)
     return typed.takeIf { query -> query.none { it == ']' || it == '[' || it == '|' || it == '\n' || it == '\r' } }
+}
+
+/** The tag that is typed before the caret, without its sign, or null. Whether it is one, the core decides. */
+private fun tagQuery(text: CharSequence, caret: Int): String? {
+    if (caret < 0 || caret > text.length) return null
+    val recent = text.subSequence((caret - 96).coerceAtLeast(0), caret).toString()
+    val sign = recent.lastIndexOf('#')
+    if (sign < 0) return null
+    return recent.substring(sign + 1).takeIf { tag -> tag.isNotEmpty() && tag.none { it.isWhitespace() } }
+}
+
+/** What is typed before the caret and can be completed: the name in a link, or else a [tag]. */
+internal data class Typed(val text: String, val tag: Boolean)
+internal fun typedName(text: CharSequence, caret: Int): Typed? = linkQuery(text, caret)?.let { Typed(it, tag = false) }
+    ?: tagQuery(text, caret)?.let { Typed(it, tag = true) }
+
+/** Where Esc closed the list of candidates, or where one was taken. For the same link or tag it stays closed. After a
+ *  candidate that holds only while the name is what was taken, so that a longer one can follow. */
+internal class Refusal {
+    private var start = -1
+    private var taken: String? = null
+    fun close(at: Int, name: String? = null) { start = at; taken = name }
+    fun clear() { start = -1 }
+    /** Whether the list stays closed for what begins [at] a place. Another place opens it again. */
+    fun holds(at: Int, name: String): Boolean {
+        if (at == start && (taken == null || taken == name)) return true
+        clear()
+        return false
+    }
+}
+
+/** What a chosen candidate makes of what is typed: a tag takes the place of the letters behind the sign. */
+internal fun completed(text: CharSequence, caret: Int, insert: String, row: Boolean = inRow(text, caret)): PropertyEdit? {
+    val typed = typedName(text, caret) ?: return null
+    return if (typed.tag) PropertyEdit(caret - typed.text.length, caret, insert) else completedLink(text, caret, insert, row)
 }
 
 /** What a chosen candidate makes of the link that is typed before the caret: the part of the text and what takes its place.

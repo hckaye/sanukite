@@ -207,26 +207,33 @@ private fun DeleteDialog(d: Desk, entry: Entry, close: () -> Unit) {
     }, dismissButton = { TextButton(onClick = close) { Text(tr("Cancel")) } })
 }
 
-/** While the files of a folder are compared before it moves. It can be stopped, as nothing was changed by then. */
+/** What the page waits for, how many files are done and of how many, and what comes after them. Nobody knows how many there
+ *  are until all folders were read. */
+internal data class FolderWork(val title: String, val then: String, val done: Int, val all: Int)
+
+/** While the files of a folder are compared before it moves, or copied before they open. */
 @Composable
 internal fun FolderProgress(d: Desk) {
-    val running = d.settling != null
+    val running = d.working != null
     var long by remember { mutableStateOf(false) }
     LaunchedEffect(running) {
         // Most folders are done before anyone could read this.
         if (running) delay(500)
         long = running
     }
-    val (done, all) = d.settling ?: return
-    if (long) AlertDialog(onDismissRequest = d::stopSettling, properties = DialogProperties(dismissOnClickOutside = false),
-        title = { Text(tr("Comparing files")) }, text = {
+    val (title, then, done, all) = d.working ?: return
+    if (long) AlertDialog(onDismissRequest = d::stopWork, properties = DialogProperties(dismissOnClickOutside = false),
+        title = { Text(title) }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(tr("{0} of {1} files", done, all))
-                LinearProgressIndicator(progress = { if (all == 0) 0f else done.toFloat() / all }, modifier = Modifier.fillMaxWidth())
-                Text(tr("The folder gets its new name or place afterwards."), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (all == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else {
+                    Text(tr("{0} of {1} files", done, all))
+                    LinearProgressIndicator(progress = { done.toFloat() / all }, modifier = Modifier.fillMaxWidth())
+                }
+                Text(then, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
             }
-        }, confirmButton = { TextButton(d::stopSettling) { Text(tr("Stop")) } })
+        }, confirmButton = { TextButton(d::stopWork) { Text(tr("Stop")) } })
 }
 
 /** The button of a question that Enter presses on a keyboard. */

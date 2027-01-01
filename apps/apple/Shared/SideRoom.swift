@@ -69,7 +69,11 @@ struct SidebarHold: NSViewRepresentable {
             if wanted == nil {
                 if width < SideRoom.narrowestSidebar { wanted = 265 } else { wanted = width }
                 // Of the two, the text gives and takes the room of the window.
-                split.setHoldingPriority(.defaultLow + 10, forSubviewAt: 0)
+                DispatchQueue.main.async { [weak split] in
+                    guard let items = (split?.delegate as? NSSplitViewController)?.splitViewItems, items.count > 1,
+                          items[0].holdingPriority <= items[1].holdingPriority else { return }
+                    items[0].holdingPriority = items[1].holdingPriority + 10
+                }
             }
             // Only the pointer makes it wider or narrower.
             if NSEvent.pressedMouseButtons & 1 != 0, !sized { wanted = max(width, SideRoom.narrowestSidebar) }

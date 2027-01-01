@@ -47,7 +47,6 @@ public sealed partial class Workspace
     {
         if (closed || dialogOpen) return;
         if (sheetVisible) { if (SourceEditor.Visibility == Visibility.Visible) SourceEditor.Focus(FocusState.Programmatic); }
-        else if (prefs.Mode == "read") Preview?.Focus(FocusState.Programmatic);
         else FocusEditor();
     }
 

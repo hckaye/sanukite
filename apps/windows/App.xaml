@@ -7,6 +7,14 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- What is chosen or switched on has the green of the other clients. High contrast keeps its own colours. -->
+            <Color x:Key="SystemAccentColor">#057253</Color>
+            <Color x:Key="SystemAccentColorDark1">#057253</Color>
+            <Color x:Key="SystemAccentColorDark2">#04593F</Color>
+            <Color x:Key="SystemAccentColorDark3">#03402E</Color>
+            <Color x:Key="SystemAccentColorLight1">#2E9E78</Color>
+            <Color x:Key="SystemAccentColorLight2">#7AE0BA</Color>
+            <Color x:Key="SystemAccentColorLight3">#A1F3CD</Color>
             <!-- The edges of fields and buttons stand out from the page by 3:1. Those of Windows do not. -->
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">

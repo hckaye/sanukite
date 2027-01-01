@@ -139,7 +139,7 @@ public sealed partial class Workspace
 
         // The letters of the line with the caret are covered once, except where the caret or a selection is.
         Border[] Covers() => [.. activeViews.Select(view => view.View).OfType<Border>().Where(view => view.Child != null)];
-        string Covered() => string.Concat(Covers().Select(cover => ((Run)((Paragraph)((RichTextBlock)cover.Child).Blocks[0]).Inlines[0]).Text));
+        string Covered() => string.Concat(Covers().Select(cover => ((Run)((Paragraph)((RichTextBlock)cover.Child).Blocks[0]).Inlines[0]).Text)).Replace('\u00A0', ' ');
         async Task Show(int from, int to)
         {
             doc.Selection.SetRange(from, to);
@@ -163,8 +163,11 @@ public sealed partial class Workspace
         composing = false;
         check(!doc.CanUndo() && !dirty && Source() == text, "Looks change neither the note nor its history");
 
+        Editor.Focus(FocusState.Programmatic);
+        bool typed = Editor.FocusState != FocusState.Unfocused;
         SelectMode("read");
         await Until(async () => { await Render(); return previewDone.Serial == serial && previewDone == previewState; }, "Reading view of quotes and code");
+        check(!typed || Reader.FocusState != FocusState.Unfocused, "The page that is read has the keyboard, and no button beside it");
         Preview.UpdateLayout();
         DrawAreas();
         string found = string.Join(", ", previewAreas.Select(area => $"{area.Kind} {area.Left}").Concat(previewMarked.Select(mark => mark.Pen))

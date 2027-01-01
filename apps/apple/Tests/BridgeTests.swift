@@ -4122,11 +4122,11 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "")
         XCTAssertEqual(desk.syncFailure, "遠い")
         XCTAssertEqual(desk.connection, "Waiting to Send")
-        XCTAssertTrue(desk.syncTrouble.passes)
+        XCTAssertEqual(desk.syncTrouble.pause, .seconds(30))
         fail(Failure("満杯"))
         XCTAssertEqual(desk.problem, "満杯")
         XCTAssertEqual(desk.connection, "Needs Attention")
-        XCTAssertFalse(desk.syncTrouble.passes)
+        XCTAssertEqual(desk.syncTrouble.pause, .seconds(90))
         // Closed once, it does not come back with the next save, also when the connection was lost in between.
         desk.problem = ""
         fail(TemporaryFailure("遠い"))
@@ -4144,6 +4144,25 @@ final class BridgeTests: XCTestCase {
         desk.problem = "ほかのこと"
         desk.syncWorked()
         XCTAssertEqual(desk.problem, "ほかのこと")
+    }
+
+    @MainActor
+    func testASyncThatNobodyAskedForWaitsForTheWriting() async {
+        let desk = Desk()
+        XCTAssertTrue(desk.canSyncAlone)
+        desk.changed()
+        XCTAssertFalse(desk.canSyncAlone)
+        desk.snapshot("か", marked: true)
+        desk.dirty = false
+        XCTAssertFalse(desk.canSyncAlone)
+        desk.snapshot("蚊", marked: false)
+        XCTAssertTrue(desk.canSyncAlone)
+        desk.busy = true
+        XCTAssertFalse(desk.canSyncAlone)
+        // Without a service there is nothing to keep up.
+        desk.busy = false
+        await desk.keepSyncing()
+        XCTAssertFalse(desk.syncing)
     }
 
     @MainActor

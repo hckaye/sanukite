@@ -459,6 +459,8 @@ extension EditorLink {
     private var startup: AsyncThrowingStream<VaultSnapshot, Error>.Continuation?
     @Published private(set) var syncing = false
     private var syncAgain = false
+    /// When the last sync ended, whether it worked or not.
+    private var syncedAt = ContinuousClock.now
     /// Somebody asked for the next sync and waits for an answer.
     private var syncAsked = false
     let defaults: UserDefaults
@@ -2987,6 +2989,7 @@ extension EditorLink {
         perform {
             defer {
                 self.syncing = false
+                self.syncedAt = .now
                 if self.syncAgain { self.syncAgain = false; self.sync() }
             }
             do {
@@ -3004,6 +3007,22 @@ extension EditorLink {
                 throw error
             }
             try await self.reloadCurrent()
+        }
+    }
+    /// Whether a sync that nobody asked for disturbs nothing. What is being written begins one itself once it is saved.
+    var canSyncAlone: Bool {
+        !syncing && !busy && !composing && !needsSnapshot && saving == nil && (!dirty || saveFailed)
+    }
+    /// Most services do not tell when another device wrote something, and what could not be sent waits for the next
+    /// attempt. So the vault syncs again from time to time while its window is in front.
+    func keepSyncing() async {
+        let id = syncID, system = SystemWishes.shared
+        while !Task.isCancelled, syncPhase == .active, syncID == id {
+            let left = syncTrouble.pause - syncedAt.duration(to: .now)
+            if left <= .zero, canSyncAlone, !system.spare { sync() }
+            // Another sync can end meanwhile, and fail.
+            let rest: Duration = max(.seconds(3), min(left, .seconds(30)))
+            try? await Task.sleep(for: rest)
         }
     }
     func conflicts() {

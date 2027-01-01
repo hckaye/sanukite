@@ -676,6 +676,7 @@
   "Your storage provider may also sync settings and other files in this folder.": "同期先のサービスが、このフォルダーの設定ファイルなども同期することがあります。",
   "Your subscription continues. Cancel auto-renewal with the store. Cloud data is deleted 30 days after expiry.": "契約は継続します。自動更新は購入元で別途停止してください。契約満了の30日後にクラウドのデータを削除します。",
   "Your text is kept as a draft on this device. It is under “Drafts and history”.": "書いた文章は、この端末に下書きとして残っています。「下書きと履歴」から戻せます。",
+  "Your unsaved changes from last time are here.": "前回保存しなかった変更を表示しています。",
   "Zoom in": "拡大",
   "Zoom out": "縮小",
   "{0} attachments": "添付ファイル {0}件",

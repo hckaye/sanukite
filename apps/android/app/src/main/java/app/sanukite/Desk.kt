@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Parcelable
+import android.widget.EditText
 import androidx.compose.runtime.*
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -431,7 +432,14 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         private set
     /** Text, selection and undo history of the source editor while its view is rebuilt. Memory only. */
     var sourceState: Parcelable? = null
+    /** Unsaved text from before the app ended, which the editor begins with in place of that of [sourceFile]. */
+    var sourceDraft: String? = null
+    /** The view that the source is edited in. */
+    var sourceField: EditText? = null
     private var sourceEdits = 0
+    internal val keptSources = KeptSources(File(app.noBackupFilesDir, "unsaved-source.json"))
+    /** The unsaved source is in [keptSources] too. */
+    private var sourceKept = false
     var matching by mutableStateOf<List<Candidate>>(emptyList())
     /** The typed link text [matching] was computed for. */
     var matchingQuery = ""
@@ -1629,31 +1637,52 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     private suspend fun showSource(path: String) {
         val previous = page
         val entry = path.takeIf(::pageFile)
-        val (file, opened) = io { db ->
+        val (file, kept, opened) = io { db ->
             previous?.let { runCatching { db.closePage(it) } }
             // A page that cannot be displayed still opens as source, where it can be repaired.
-            db.source(path) to entry?.let { runCatching { db.openPage(it) } }
+            Triple(db.source(path), keptSources.find(db.name, path), entry?.let { runCatching { db.openPage(it) } })
         }
         sourceEntry = entry
         page = opened?.getOrNull()
         pageError = opened?.exceptionOrNull()?.forDisplay("Couldn’t display this page.").orEmpty()
-        sourceFile = file
-        sourceState = null
-        sourceDirty = false
         sourceLeaving = null
-        sourceNotice = ""
         sourceShown = entry == null
-        sourceLoad++
+        beginSource(file, kept)
         panel = Panel.APP
+    }
+    /** Shows a file that was just read, with the changes that were not saved before the app ended. */
+    private fun beginSource(file: Note, kept: KeptSource?) {
+        sourceKept = kept != null
+        val draft = kept?.takeIf { it.text != file.text }
+        // With the version that they were made in, a save never writes over what came into the file since.
+        sourceFile = if (draft == null) file else Note(file.path, draft.base, draft.version)
+        if (draft == null) forgetSource() else sourceShown = true
+        sourceState = null
+        sourceDraft = draft?.text
+        sourceDirty = draft != null
+        sourceNotice = if (draft == null) "" else tr("Your unsaved changes from last time are here.") +
+            if (draft.version == file.version) "" else "\n" + tr("This file changed outside the app. Review both versions when you save.")
+        sourceLoad++
+    }
+    /** Keeps unsaved source until it is saved or discarded. Not on a worker: Android may end the app right after this. */
+    fun keepSource() {
+        val file = sourceFile ?: return
+        val text = sourceField?.text?.toString() ?: return
+        if (sourceDirty) runCatching {
+            keptSources.keep(KeptSource(vault.name, file.path, file.version, file.text, text))
+            sourceKept = true
+        }
+    }
+    private fun forgetSource() {
+        val file = sourceFile ?: return
+        if (!sourceKept) return
+        sourceKept = false
+        runCatching { keptSources.forget(vault.name, file.path) }
     }
     fun editSource(path: String) = leaveSource {
         task {
-            val file = io { it.source(path) }
-            sourceFile = file
-            sourceState = null
-            sourceDirty = false
-            sourceNotice = ""
-            sourceLoad++
+            val (file, kept) = io { it.source(path) to keptSources.find(it.name, path) }
+            beginSource(file, kept)
         }
     }
     fun sourceEdited() {
@@ -1673,6 +1702,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         when (save) {
             true -> saveSource(text, next)
             false -> {
+                forgetSource()
                 sourceState = null
                 sourceDirty = false
                 sourceLoad++
@@ -1705,6 +1735,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         sourceFile = saved
         sourceDirty = edits != sourceEdits
+        if (!sourceDirty) forgetSource() else if (sourceKept) keepSource()
         sourceNotice = ""
         if (opened != null) {
             page = opened.getOrNull()
@@ -1756,6 +1787,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         sourceEntry = null
         sourceFile = null
         sourceState = null
+        sourceDraft = null
+        sourceKept = false
         sourceDirty = false
         sourceLeaving = null
         sourceNotice = ""

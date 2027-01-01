@@ -1832,6 +1832,57 @@ class DeskTest {
         }
     }
 
+    @Test fun unsavedSourceIsOfferedAgainAfterTheAppEnded() {
+        val path = "色-" + UUID.randomUUID() + ".css"
+        val saved = "p { color: teal }\n"
+        val edited = "p { color: navy }\n"
+        val newer = "p { color: red }\n"
+        val again = tr("Your unsaved changes from last time are here.")
+        lateinit var file: File
+        started { desk -> file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path) }
+        file.writeText(saved)
+        /** Starts the app, opens the source and ends the app again. */
+        fun opened(work: (Desk, () -> String) -> Unit) = started { desk ->
+            onMain { desk.openSource(path) }
+            until("the source") { onMain { desk.panel == Panel.APP && desk.sourceField != null } }
+            work(desk) { onMain { desk.sourceField!!.text.toString() } }
+        }
+        fun kept(desk: Desk) = onMain { desk.keptSources.find(desk.vaultName, path)?.text }
+        try {
+            opened { desk, text ->
+                onMain { desk.keepSource() }
+                assertEquals(null, kept(desk))
+                onMain { desk.sourceField!!.setText(edited) }
+                assertEquals(edited, text())
+            }
+            opened { desk, text ->
+                assertEquals(edited to again, text() to onMain { desk.sourceNotice })
+                assertTrue(onMain { desk.sourceDirty && desk.sourceShown })
+                assertEquals(saved, file.readText())
+                onMain { desk.saveSource(edited) }
+                until("the save") { onMain { !desk.sourceDirty } }
+                assertEquals(edited to null, file.readText() to kept(desk))
+                onMain { desk.sourceField!!.setText(saved) }
+            }
+            // What came into the file since is not written over, and who discards the changes is not asked again.
+            file.writeText(newer)
+            opened { desk, text ->
+                assertEquals(saved, text())
+                assertTrue(onMain { desk.sourceNotice.startsWith(again + "\n") })
+                onMain { desk.saveSource(saved) }
+                until("the refusal") { onMain { desk.problem.isNotEmpty() } }
+                assertEquals(newer to saved, file.readText() to kept(desk))
+                onMain { desk.problem = ""; desk.closePanel(); desk.settleSource(false, "") }
+                assertEquals(Panel.CLOSED to null, onMain { desk.panel } to kept(desk))
+            }
+            opened { desk, text ->
+                assertEquals(newer to "", text() to onMain { desk.sourceNotice })
+                assertFalse(onMain { desk.sourceDirty })
+                onMain { desk.closePanel() }
+            }
+        } finally { file.delete() }
+    }
+
     @Test fun aNameIsCheckedBeforeItIsUsedAndANoteWithoutOneCanBeClosed() {
         val name = "名前-" + UUID.randomUUID()
         started { desk ->

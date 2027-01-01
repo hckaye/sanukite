@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
         foreground = false
         editor.snapshot()
         desk.checkpoint(editor.composing)
+        desk.keepSource()
         super.onPause()
     }
     override fun onDestroy() {

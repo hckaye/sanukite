@@ -143,6 +143,8 @@ fn moving_a_note_proposes_relative_links_and_keeps_ambiguous_titles_precise() {
             json!(["日記.md"])
         );
     }
+    let offered = call(json!({"op":"linkCandidates","query":"香川","table":true}));
+    assert_eq!(offered[0]["insert"], "./日記\\|香川");
 }
 
 #[test]

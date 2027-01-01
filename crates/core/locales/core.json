@@ -261,6 +261,7 @@
   "This file cannot be overwritten or merged. Choose Keep both.": "上書きや統合はできません。「両方を保持」を選択してください。",
   "This file is not UTF-8 text.": "このファイルは UTF-8 の文章ではありません。",
   "This file is not part of the app.": "アプリの一覧にないファイルです。",
+  "This file type can’t be attached.": "この種類のファイルは添付できません。",
   "This note": "このノート",
   "This note is in the folder. Delete it first.": "このノートはフォルダーにあります。先に削除してください。",
   "This place can only be read.": "この場所には書き込めません。",

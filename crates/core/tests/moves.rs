@@ -147,3 +147,17 @@ fn a_file_that_is_no_text_keeps_no_other_note_from_its_new_name() {
     assert_eq!(moved["proposals"][0]["after"], "[[c]]\n");
     assert!(d.root.join("c.md").exists());
 }
+
+#[test]
+fn a_note_that_another_program_moved_is_found() {
+    let d = Device::new();
+    let note = d.call(json!({"op":"save","path":"波.md","version":"","text":"海\n岸\n"}));
+    let ask = json!({"op":"moved","path":"波.md","version":note["version"],"text":note["text"]});
+    assert_eq!(d.call(ask.clone()), "波.md");
+    fs::create_dir(d.root.join("浜")).unwrap();
+    fs::rename(d.root.join("波.md"), d.root.join("浜/潮.md")).unwrap();
+    fs::write(d.root.join("他.md"), "海\n崖\n").unwrap();
+    assert_eq!(d.call(ask.clone()), "浜/潮.md");
+    fs::copy(d.root.join("浜/潮.md"), d.root.join("写し.md")).unwrap();
+    assert_eq!(d.call(ask), Value::Null);
+}

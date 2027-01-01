@@ -186,6 +186,13 @@ public sealed partial class Workspace
             Finish("[[合", "[[", 2, 3, 2, "合わせる") == null, "A late name takes its own letters and no others");
         while (doc.CanUndo()) doc.Undo();
         await Task.Yield();
+        doc.Selection.SetRange(0, 0);
+        Insert("```\n[[合");
+        await Task.Yield();
+        await CompleteNewest(VirtualKey.Enter);
+        check(Source().StartsWith("```\n[[合\n"), "In code the key breaks the line");
+        while (doc.CanUndo()) doc.Undo();
+        await Task.Yield();
         await Save();
     }
 

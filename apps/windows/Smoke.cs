@@ -419,6 +419,14 @@ public sealed partial class Workspace
                     "A name without a note can be linked");
                 CloseCompletions();
                 while (document.CanUndo() && Source() != beforeLink) document.Undo();
+                document.Selection.SetRange(beforeLink.Length, beforeLink.Length);
+                Insert("\n\n```\nm = [[次");
+                await Render();
+                for (int n = 0; n < 50 && parsedAt != serial; ++n) await Task.Delay(40);
+                await UpdateCompletions(Snapshot(), document.Selection.StartPosition);
+                Check(parsedAt == serial && suggests && candidates.Length == 0 && CompletionBox is not { IsOpen: true } && !EditKey(Windows.System.VirtualKey.Enter),
+                    "Brackets in code offer no names, and Enter breaks the line");
+                while (document.CanUndo() && Source() != beforeLink) document.Undo();
             }
             var backlinks = await vault.Call<string[]>("backlinks", new() { ["path"] = "次回.md" });
             Check(backlinks.Contains(note.Path), "Backlinks");

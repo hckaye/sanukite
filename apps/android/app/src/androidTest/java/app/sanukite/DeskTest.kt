@@ -963,6 +963,24 @@ class DeskTest {
         }
     }
 
+    @Test fun aKeyBetweenTwoNotesStaysOutOfTheOneThatOpens() {
+        withNote("開いたノート\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            onMain { desk.go() }
+            until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() && editor.isEnabled && editor.length() == 0 } }
+            val usual = onMain { desk.hand }
+            try {
+                // The key comes when the other note is open and its text is not on the screen yet.
+                onMain { desk.hand = { editor.append("前のノートの文字") }; desk.go(path) }
+                until("the note") { onMain { !desk.busy && editor.isEnabled && desk.annotationsReady && desk.note.path == path } }
+            } finally { onMain { desk.hand = usual } }
+            assertEquals("開いたノート\n", onMain { editor.text.toString() })
+            assertEquals("開いたノート\n", onMain { desk.source })
+            assertFalse(onMain { desk.dirty })
+            assertEquals("開いたノート\n", file.readText())
+        }
+    }
+
     @Test fun aChangeFromOutsideKeepsTheCaretAtItsWordsAndTheStepsToUndo() {
         withNote("一\n二番\n") { desk, editor, file ->
             onMain { editor.setSelection(editor.length()); editor.append("三"); editor.snapshot() }

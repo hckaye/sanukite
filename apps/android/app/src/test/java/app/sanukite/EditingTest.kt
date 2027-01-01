@@ -42,6 +42,22 @@ class EditingTest {
         assertEquals("別の版", buffer.text)
     }
 
+    @Test fun aKeyThatStillGoesIntoTheNoteBeforeSaysNothingAboutTheOpenOne() {
+        val buffer = EditBuffer().apply { load("前のノート") }
+        val held = buffer.revision
+        assertTrue(buffer.changed(held, 5, 0, 1, 6))
+        assertFalse("The view has to follow every change", buffer.changed(held, 6, 0, 1, 7))
+        assertTrue(buffer.accept(buffer.revision, "前のノート。", false))
+        val before = buffer.revision
+        buffer.load("開いたノート")
+        val open = buffer.revision
+        assertFalse(buffer.changed(before, 6, 0, 1, 7))
+        assertTrue("Nothing waits to be read from the view", buffer.captured(open))
+        assertEquals("開いたノート", buffer.text)
+        assertTrue(buffer.changed(open, 6, 0, 1, 7))
+        assertEquals("開いたノート！", buffer.capture(7, "開いたノート！"::substring).join())
+    }
+
     @Test fun theTextsOfTabsFollowTheirNamesAndTheOldestLeaveFirst() {
         val texts = TabTexts(limit = 10)
         texts.shown = "a.md"

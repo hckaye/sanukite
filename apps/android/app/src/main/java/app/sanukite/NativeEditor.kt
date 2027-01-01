@@ -483,11 +483,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         doOnTextChanged { value, start, before, count ->
             if (!loading && writer == null && value != null) {
                 clearMatch()
-                desk.changed(start, before, count, value.length)
-                bufferRevision = desk.revision
-                typed = SystemClock.uptimeMillis()
-                captureSoon(value.length)
-                inserted = start until start + count
+                if (desk.changed(bufferRevision, start, before, count, value.length)) {
+                    bufferRevision = desk.revision
+                    typed = SystemClock.uptimeMillis()
+                    captureSoon(value.length)
+                    inserted = start until start + count
+                }
             }
         }
         doAfterTextChanged { value ->
@@ -676,6 +677,59 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             post(restyle)
         }
     }
+    /** Takes the text and the place of the note that was opened. Until then, a key would still go into the one before. */
+    internal fun take() {
+        if (writer != null || shown == desk.display) return
+        val index = desk.cursor
+        val end = desk.cursorEnd
+        val y = desk.scroll
+        val target = desk.place
+        leaveStop()
+        loading = true
+        forgetCapture()
+        removeCallbacks(restyleAll)
+        removeCallbacks(restyle)
+        restyleQueued = false
+        // Moving to a heading changes display, but keeps the same native undo buffer.
+        if (bufferRevision != desk.revision) {
+            val texts = desk.texts
+            // A new name of the note does not touch its text either.
+            if (texts.shown == desk.note.path && !text.contentEquals(desk.source)) takeOver()
+            else if (texts.shown != desk.note.path) {
+                keepText()
+                if (!bringBack(desk.note.path)) {
+                    setText(desk.source)
+                    owned.clear()
+                }
+                embedded = emptyList()
+                cards.clear()
+                pictured = emptyList()
+                pictures.clear()
+                rows.clear()
+                formulas.clear()
+                placed = emptyList()
+            }
+            texts.shown = desk.note.path
+            bufferRevision = desk.revision
+            structure = null
+        }
+        setSelection(index.coerceIn(0, length()), end.coerceIn(0, length()))
+        shown = desk.display
+        val generation = shown
+        loading = false
+        // Where the person was, or a jump: near the top, so that what follows can be read.
+        hold(if (target != null) Hold(target) else Hold(index, Aim.At(JUMP)))
+        post {
+            if (shown != generation || desk.display != generation) return@post
+            // An earlier version of the app kept only the distance from the start of the note.
+            if (target == null && y != 0) {
+                scrollTo(0, y)
+                spot()?.let { hold(Hold(it)) }
+            }
+            scheduleRestyle()
+            lookAgain()
+        }
+    }
     internal fun update(foreground: Int, primary: Int, face: Typeface, code: Typeface, embeds: Drawn<NoteEmbed>,
                         images: Drawn<NotePicture>, faded: Int = foreground) {
         val preferences = desk.preferences
@@ -713,58 +767,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             measured.clear()
             leaveSource()
         }
-        if (writer != null) mirror()
-        else if (shown != desk.display) {
-            val index = desk.cursor
-            val end = desk.cursorEnd
-            val y = desk.scroll
-            val target = desk.place
-            leaveStop()
-            loading = true
-            forgetCapture()
-            removeCallbacks(restyleAll)
-            removeCallbacks(restyle)
-            restyleQueued = false
-            // Moving to a heading changes display, but keeps the same native undo buffer.
-            if (bufferRevision != desk.revision) {
-                val texts = desk.texts
-                // A new name of the note does not touch its text either.
-                if (texts.shown == desk.note.path && !text.contentEquals(desk.source)) takeOver()
-                else if (texts.shown != desk.note.path) {
-                    keepText()
-                    if (!bringBack(desk.note.path)) {
-                        setText(desk.source)
-                        owned.clear()
-                    }
-                    embedded = emptyList()
-                    cards.clear()
-                    pictured = emptyList()
-                    pictures.clear()
-                    rows.clear()
-                    formulas.clear()
-                    placed = emptyList()
-                }
-                texts.shown = desk.note.path
-                bufferRevision = desk.revision
-                structure = null
-            }
-            setSelection(index.coerceIn(0, length()), end.coerceIn(0, length()))
-            shown = desk.display
-            val generation = shown
-            loading = false
-            // Where the person was, or a jump: near the top, so that what follows can be read.
-            hold(if (target != null) Hold(target) else Hold(index, Aim.At(JUMP)))
-            post {
-                if (shown != generation || desk.display != generation) return@post
-                // An earlier version of the app kept only the distance from the start of the note.
-                if (target == null && y != 0) {
-                    scrollTo(0, y)
-                    spot()?.let { hold(Hold(it)) }
-                }
-                scheduleRestyle()
-                lookAgain()
-            }
-        }
+        if (writer != null) mirror() else take()
         // While someone searches, live preview has no folded callouts, so that every match can be seen.
         val turned = desk.turned to desk.findOpen
         val foldsChange = turned != paintedTurned

@@ -565,6 +565,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         choices = emptyList()
         missingLink = null
         structure = Structure(emptyList(), emptyList(), emptyList())
+        hand()
         persist()
         analyze(heading)
         refresh()
@@ -610,13 +611,17 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         prefs.edit().putString("$vaultName.tabs", entries.toString()).apply()
     }
-    fun changed(start: Int, removed: Int, inserted: Int, length: Int) {
-        edit.changed(start, removed, inserted, length)
+    /** Gives the editor the text of the note that was opened, before another key can come. The editor puts this here. */
+    var hand: () -> Unit = {}
+    /** A change in an editor with the text of revision [held]. False when it is not the text of the open note. */
+    fun changed(held: Long, start: Int, removed: Int, inserted: Int, length: Int): Boolean {
+        if (!edit.changed(held, start, removed, inserted, length)) return false
         dirty = true
         status = "Editing"
         idle?.cancel()
         captureJob?.cancel()
         analysis?.cancel()
+        return true
     }
     fun snapshot(size: Int, composing: Boolean, immediate: Boolean, read: (Int, Int) -> String) {
         if (!dirty || (!edit.pending && edit.composing == composing)) return

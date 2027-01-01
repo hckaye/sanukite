@@ -183,6 +183,13 @@ class EditBuffer {
         revision++
         accept(revision, value, false)
     }
+    /** The same for a view that holds the text of revision [held]. False when another text was loaded since: the key went
+     *  into the text before it and says nothing about this one. */
+    fun changed(held: Long, start: Int, removed: Int, inserted: Int, size: Int): Boolean {
+        if (held != revision) return false
+        changed(start, removed, inserted, size)
+        return true
+    }
     fun changed(start: Int, removed: Int, inserted: Int, size: Int) {
         revision++
         pending = true

@@ -90,9 +90,6 @@ struct GraphView: View {
             }
         }
         .padding()
-        #if os(macOS)
-        .frame(minWidth: 640, minHeight: 500)
-        #endif
         .task(id: request) {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
@@ -173,6 +170,14 @@ private struct GraphCanvas: View {
         }
     }
 
+    /// What is behind the graph. The panel of a Mac is not as light as a page.
+    private static var ground: Color {
+        #if os(macOS)
+        Color(nsColor: .windowBackgroundColor)
+        #else
+        Color(uiColor: .systemBackground)
+        #endif
+    }
     private func clipped(_ value: CGFloat) -> CGFloat { max(0.6, min(6, value)) }
 
     private func setZoom(_ value: CGFloat) {
@@ -198,7 +203,7 @@ private struct GraphCanvas: View {
                     if active || CGFloat(graph.nodes.count) <= 25 * scale {
                         Text(verbatim: node.label).font(.caption).lineLimit(1).truncationMode(.middle)
                             .frame(maxWidth: 100).fixedSize()
-                            .background(.background.opacity(0.85)).offset(y: 16).allowsHitTesting(false)
+                            .background(Self.ground.opacity(0.85)).offset(y: 16).allowsHitTesting(false)
                     }
                 }
                 .frame(width: 30, height: 30).contentShape(Circle())

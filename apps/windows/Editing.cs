@@ -187,6 +187,15 @@ public sealed partial class Workspace
         _ => false
     };
 
+    // The keys by which RichEdit puts an accent on the next letter. Where the app has a command for
+    // one of them, the command goes first. The others keep that use.
+    private static bool AccentsText(KeyChord pressed) => pressed.Modifiers switch
+    {
+        VirtualKeyModifiers.Control => (int)pressed.Key is 186 or 188 or 191 or 192 or 222,
+        CtrlShift => (int)pressed.Key is 186 or 191 or 192 or 222 || pressed.Key is VirtualKey.Number2 or VirtualKey.Number6 or VirtualKey.Number7,
+        _ => false
+    };
+
     private bool EditKey(VirtualKey key) => EditKey(PressedKey(key));
     private bool EditKey(KeyChord pressed)
     {
@@ -199,7 +208,7 @@ public sealed partial class Workspace
             return Format(pressed.Modifiers == VirtualKeyModifiers.None ? "indent" : "outdent");
         if (WritesCharacter(pressed.Modifiers)) return false;
         bool style = StylesText(pressed);
-        if (!shortcuts.TryGetValue(pressed, out var command) || !style && !command.Early) return style;
+        if (!shortcuts.TryGetValue(pressed, out var command) || !style && !command.Early && !AccentsText(pressed)) return style;
         command.Run();
         return true;
     }

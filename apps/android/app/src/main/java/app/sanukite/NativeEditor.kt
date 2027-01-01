@@ -83,11 +83,9 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var paintedSpacing = 0
     internal var linkSpot by mutableStateOf<LinkSpot?>(null)
         private set
-    /** Null after a change from outside: the cards are still there, and have to be looked at again. */
-    private var embedded: List<NoteEmbed>? = emptyList()
-    private val cards = mutableListOf<NoteEmbedSpan>()
-    private var pictured: List<NotePicture>? = emptyList()
-    private val pictures = mutableListOf<PictureSpan>()
+    /** What the reading view shows in the place of a link. [look] is what the drawing depends on. */
+    private class Shown(val look: Any, val span: ReplacementSpan)
+    private var embedded = emptyList<Shown>()
     private val rows = mutableListOf<TableRowSpan>()
     /** Tables that were measured already. Text beside them changes more often than they do. */
     private var measured = HashMap<TableLook, TableLayout>()
@@ -151,7 +149,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var typed = 0L
     private val restyleAll = Runnable { steadily { decorate() } }
     private var restyleQueued = false
-    private val restyle = Runnable { restyleQueued = false; steadily { decorate() } }
+    private val restyle = Runnable {
+        restyleQueued = false
+        steadily {
+            if (paintMode != Mode.READ || length() > LONG_NOTE) decorate()
+            if (paintMode == Mode.READ && misses()) lookForLinks()
+        }
+    }
     private fun scheduleRestyle() {
         if (!restyleQueued && (length() > LONG_NOTE || misses())) {
             restyleQueued = true
@@ -235,13 +239,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             val offset = getOffsetForPosition(event.x, event.y)
             if (mode != Mode.READ)
                 return event.metaState and KeyEvent.META_CTRL_ON != 0 && follow(parsed, offset)
-            val card = cards.firstOrNull { it.note.link.start in start until end }
-            val picture = pictures.firstOrNull { it.picture.link.start in start until end }
+            val drawn = embedded.firstOrNull { text.getSpanStart(it.span) in start until end }?.span
             val row = rows.firstOrNull { text.getSpanStart(it) in start until end }
-            if (card != null) {
-                val heading = card.note.link.target.substringAfter('#', "").ifBlank { null }
-                desk.go(card.note.path, heading = heading)
-            } else if (picture != null) desk.resolve(picture.picture.link.target)
+            if (drawn is NoteEmbedSpan) {
+                val heading = drawn.note.link.target.substringAfter('#', "").ifBlank { null }
+                desk.go(drawn.note.path, heading = heading)
+            } else if (drawn is PictureSpan) desk.resolve(drawn.link.target)
             else if (row != null) {
                 openPiece(row.linkAt((x - lines.getLineLeft(line)).toInt(), vertical - lines.getLineTop(line)) ?: return false)
             } else return follow(parsed, offset)
@@ -569,12 +572,12 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             }
             if (r - l != oldR - oldL) {
                 widths.clear()
-                embedded?.let { if (it.isNotEmpty()) applyEmbeds(it) }
-                pictured?.let { if (it.isNotEmpty()) applyPictures(it) }
                 applyTables()
+                placeLinks()
                 applyFormulas()
             }
             if (paintMode == Mode.LIVE && (r - l != oldR - oldL || unplaced)) steadily { decorate() }
+            else if (paintMode == Mode.READ && unplaced) steadily { lookForLinks() }
             if (r - l != oldR - oldL || b - t != oldB - oldT) {
                 if (writer != null) post(::follow)
                 scheduleRestyle()
@@ -595,7 +598,6 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         density = now
         pad()
         setTextSize(TypedValue.COMPLEX_UNIT_SP, desk.preferences.size.toFloat())
-        val (notes, images) = embedded to pictured
         steadily {
             measured.clear()
             leaveSource()
@@ -603,8 +605,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             owned.clear()
             decorate()
             applyTables()
-            applyEmbeds(notes.orEmpty())
-            applyPictures(images.orEmpty())
+            placeLinks()
             applyFormulas()
         }
     }
@@ -780,9 +781,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                     owned.clear()
                 }
                 embedded = emptyList()
-                cards.clear()
-                pictured = emptyList()
-                pictures.clear()
+                cardsWait = emptySet()
                 rows.clear()
                 formulas.clear()
                 placed = emptyList()
@@ -808,8 +807,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             lookAgain()
         }
     }
-    internal fun update(foreground: Int, primary: Int, face: Typeface, code: Typeface, embeds: Drawn<NoteEmbed>,
-                        images: Drawn<NotePicture>, faded: Int = foreground) {
+    internal fun update(foreground: Int, primary: Int, face: Typeface, code: Typeface, faded: Int = foreground) {
         val preferences = desk.preferences
         val along = scrollY == followed
         // Another view, size or look keeps the place on the page.
@@ -879,16 +877,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (changed || repaint && paintMode == Mode.LIVE) decorate(near)
         if (changed) removeCallbacks(restyleAll)
         if (near) postDelayed(restyleAll, 400)
-        if (changed || repaint) applyTables()
-        // What belongs to an earlier text stays where it is until the new one is ready.
-        val cardsChange = embeds.revision == desk.revision && (embedded != embeds.items || (repaint || foldsChange) && embeds.items.isNotEmpty())
-        val picturesChange = images.revision == desk.revision && (pictured !== images.items || (repaint || foldsChange) && images.items.isNotEmpty())
-        if (cardsChange) applyEmbeds(embeds.items)
-        if (picturesChange) applyPictures(images.items)
-        if (changed || repaint || cardsChange) applyFormulas()
-        // The name of what is embedded stands there until the thing itself does.
-        if ((cardsChange || picturesChange) && paintMode == Mode.READ) decorate()
-        if (changed || repaint || cardsChange || picturesChange) {
+        if (changed || repaint) {
+            applyTables()
+            placeLinks(anew = repaint)
+            applyFormulas()
             if (writer == null) settleOn(place)
             else if (along) post(::follow)
         }
@@ -1074,8 +1066,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         if (path !in desk.tabs) return
         clearMatch()
         val state = runCatching { onSaveInstanceState() }.getOrNull() ?: return
+        // They are drawn anew when the tab comes back.
+        for (shown in embedded) (shown.span as? PictureSpan)?.bitmap = null
         desk.texts.keep(path, length(), Kept(text.toString().hashCode(), state, owned, paintedAccent, paintedMuted, paintedCode,
-            cards + pictures + rows + formulas.values.flatten() + placed.flatMap { it.spans }))
+            embedded.map { it.span } + rows + formulas.values.flatten() + placed.flatMap { it.spans }))
     }
     /** Shows the text of a tab with its undo history. False when the note says something else by now. */
     private fun bringBack(path: String): Boolean {
@@ -1096,8 +1090,6 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         clearMatch()
         val composed = composing
         clearComposingText()
-        embedded = null
-        pictured = null
         val change = propertyEdit(text.toString(), desk.source)
         text.replace(change.start, change.end, change.value)
         // A keyboard would go on with the word as it was.
@@ -1105,54 +1097,105 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     /** Takes every drawing out of the text, so that its source shows. */
     private fun leaveSource() {
-        val drawn = cards + pictures + rows + formulas.values.flatten() + placed.flatMap { it.spans }
+        val drawn = embedded.map { it.span } + rows + formulas.values.flatten() + placed.flatMap { it.spans }
         if (drawn.isNotEmpty()) {
             beginBatchEdit()
             drawn.forEach { text.removeSpan(it) }
             endBatchEdit()
         }
-        cards.clear()
-        pictures.clear()
         rows.clear()
         formulas.clear()
         embedded = emptyList()
-        pictured = emptyList()
         cardsWait = emptySet()
         placed = emptyList()
         widths.clear()
     }
     /** The paint of a drawing. The one of the view gets the colour of the text only when it draws. */
     private fun ink() = TextPaint().apply { set(paint); color = currentTextColor }
-    private fun applyEmbeds(notes: List<NoteEmbed>) {
-        cards.forEach { text.removeSpan(it) }
-        cards.clear()
-        embedded = notes
-        cardsWait = emptySet()
+    /** Shows pictures and notes in the place of their links, and asks for those near the part that can be seen. What was shown
+     *  once keeps its place, so that nothing jumps on the way back. Until something is there, its name stands in the text. */
+    private fun placeLinks(anew: Boolean = false) {
+        val parsed = structure ?: return
         val available = room
-        if (available <= 0 || paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
+        // What belongs to an earlier text stays where it is until the new one is ready.
+        if (available <= 0 || paintMode != Mode.READ || !desk.annotationsReady || parsed !== desk.structure ||
+            bufferRevision != desk.revision || parsed.shown.isEmpty() && embedded.isEmpty()) return
+        val wanted = linksNearby(parsed)
+        val before = embedded.groupByTo(HashMap()) { it.look }
+        val next = ArrayList<Shown>()
         val waiting = LinkedHashSet<Pair<FormulaLook, Int>>()
-        for (note in notes) {
-            val link = note.link
-            if (link.start < 0 || link.end > length() || link.start >= link.end || folded(link.start)) continue
-            val look = cardLook(note.excerpt, available) { waiting.add(it) }
-            val card = NoteEmbedSpan(note, look, ink(), accent, muted, codeFace, lineSpacingMultiplier)
-            text.setSpan(card, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            cards.add(card)
+        var changed = false
+        var away = unplaced
+        fun touch(at: Int) {
+            changed = true
+            if (at !in searched) away = true
         }
+        beginBatchEdit()
+        for (block in parsed.shown) {
+            if (block.end > length() || folded(block.start)) continue
+            val link = block.item as NoteLink
+            val note = if (block.note) desk.liveNotes[link.target]?.item ?: continue else null
+            val size = if (block.note) null else desk.pictureSizes[link.target] ?: continue
+            val about = if (note == null) available else cardLook(note.excerpt, available) { waiting.add(it) }
+            val look = listOf(link.target, note ?: size, about, block.width)
+            val known = if (anew) null else before[look]?.removeFirstOrNull()
+            val shown = known ?: Shown(look, when {
+                note != null -> NoteEmbedSpan(NoteEmbed(link, note), about as CardLook, ink(), accent, muted, codeFace, lineSpacingMultiplier)
+                size != null -> PictureSpan(link, size.first, size.second, block.width, available,
+                    resources.displayMetrics.density, lineSpacingMultiplier)
+                else -> continue
+            })
+            next.add(shown)
+            val span = shown.span
+            val bitmap = if (note == null) desk.livePictures[link.target]?.item else null
+            val drawn = span is PictureSpan && span.bitmap !== bitmap
+            if (span is PictureSpan) span.bitmap = bitmap
+            if (known == null) touch(block.start)
+            // Android draws a span again that is set once more.
+            if (drawn || known == null || text.getSpanStart(span) != block.start || text.getSpanEnd(span) != block.end)
+                text.setSpan(span, block.start, block.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        for (gone in before.values.flatten()) {
+            touch(text.getSpanStart(gone.span))
+            text.removeSpan(gone.span)
+        }
+        endBatchEdit()
+        embedded = next
         cardsWait = waiting
+        desk.loadBlocks(wanted) { if (isAttachedToWindow) steadily { lookForLinks() } }
+        if (!changed) return
+        // The names have looks that nothing may show above what took their place.
+        decorate(near = !away)
+        if (misses()) scheduleRestyle()
     }
-    private fun applyPictures(images: List<NotePicture>) {
-        pictures.forEach { text.removeSpan(it) }
-        pictures.clear()
-        pictured = images
-        if (room <= 0 || paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
-        for (image in images) {
-            val link = image.link
-            if (link.start < 0 || link.end > length() || link.start >= link.end || folded(link.start)) continue
-            val picture = PictureSpan(image, room, resources.displayMetrics.density, lineSpacingMultiplier)
-            text.setSpan(picture, link.start, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            pictures.add(picture)
+    /** What the links in the part that can be seen lack, and then those a page above it and one below. */
+    private fun linksNearby(parsed: Structure): Wanted {
+        val wanted = Wanted()
+        val lines = layout
+        unplaced = lines == null || height <= 0
+        if (lines == null || unplaced) return wanted
+        val seen = lines.getLineForVertical(scrollY)..lines.getLineForVertical(scrollY + height)
+        val first = lines.getLineStart(lines.getLineForVertical((scrollY - height).coerceAtLeast(0)))
+        val last = lines.getLineEnd(lines.getLineForVertical(scrollY + 2 * height))
+        searched = first..last
+        val page = lines.getLineStart(seen.first)..lines.getLineEnd(seen.last)
+        val near = parsed.shown.filter { it.end > first && it.start <= last && !folded(it.start) }
+        for (block in near.sortedBy { if (it.start in page) 0 else 1 }) {
+            val target = (block.item as NoteLink).target
+            if (block.note) {
+                if (desk.liveNotes[target]?.age != desk.vaultAge) wanted.notes.add(target)
+            } else if (target in wanted.seen || wanted.seen.size < NEAR_PICTURES) {
+                wanted.seen.add(target)
+                if (desk.livePictures[target]?.age != desk.vaultAge) wanted.pictures.add(target)
+            }
         }
+        return wanted
+    }
+    /** Something is there by now, or another part can be seen. */
+    private fun lookForLinks() {
+        val before = cardsWait
+        placeLinks()
+        if (cardsWait != before && cardsWait.isNotEmpty()) askFormulas()
     }
     private fun applyTables() {
         // The rows of the text before stay until this one was read.
@@ -1225,14 +1268,14 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         // The source beside a reading view must not stop the pictures of that view.
         if (paintMode != Mode.READ && !drawsFormulas) return
         drawsFormulas = paintMode == Mode.READ
-        val waiting = if (drawsFormulas) placeFormulas() + tablesWait + cardsWait else emptyList()
-        desk.drawFormulas(waiting) { steadily { placeFormulas(); placeCells() } }
+        if (drawsFormulas) askFormulas() else desk.drawFormulas(emptyList()) {}
     }
+    private fun askFormulas() = desk.drawFormulas(placeFormulas() + tablesWait + cardsWait) { steadily { placeFormulas(); placeCells() } }
     /** Draws the tables and the cards again that waited for a picture that is there now. */
     private fun placeCells() {
         if (paintMode != Mode.READ || !desk.annotationsReady || bufferRevision != desk.revision) return
         if (tablesWait.any { it.first in desk.formulas }) applyTables()
-        if (cardsWait.any { it.first in desk.formulas }) embedded?.let(::applyEmbeds)
+        if (cardsWait.any { it.first in desk.formulas }) placeLinks()
     }
     /** Shows the pictures that are ready and returns the others, each with the width it has. */
     private fun placeFormulas(): List<Pair<FormulaLook, Int>> {
@@ -1291,10 +1334,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         "lead" -> mark.end != marker
         else -> lettersOf(mark.kind) == null || mark.end <= start || mark.start >= end
     }
-    /** Live preview looks for blocks in the part that can be seen, a page above it and one below. */
+    /** Live preview and the reading view look for blocks in the part that can be seen, a page above it and one below. */
     private fun misses(): Boolean {
         val lines = layout ?: return false
-        if (paintMode != Mode.LIVE || structure?.drawable.isNullOrEmpty() || height <= 0) return false
+        val blocks = when (paintMode) { Mode.LIVE -> structure?.drawable; Mode.READ -> structure?.shown; else -> null }
+        if (blocks.isNullOrEmpty() || height <= 0) return false
         return lines.getLineStart(lines.getLineForVertical(scrollY)) < searched.first ||
             lines.getLineEnd(lines.getLineForVertical(scrollY + height)) > searched.last
     }
@@ -1357,8 +1401,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 }
             }
             is FormulaPicture -> FormulaSpan(what, (item as Formula).tex, about as Int, item.alone, lineSpacingMultiplier)
-            is Bitmap -> PictureSpan(NotePicture(item as NoteLink, what, block.width), about as Int,
-                resources.displayMetrics.density, lineSpacingMultiplier)
+            is Bitmap -> PictureSpan(item as NoteLink, what.width, what.height, block.width, about as Int,
+                resources.displayMetrics.density, lineSpacingMultiplier, what)
             is NoteText -> NoteEmbedSpan(NoteEmbed(item as NoteLink, what), about as CardLook, ink(), accent, muted, codeFace, lineSpacingMultiplier)
             else -> return emptyList()
         }
@@ -1461,7 +1505,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
             paintedShut = shut
             if (paintMode == Mode.LIVE) placeBlocks(now)
             val instead = placed.map { Span("", it.block.start, it.block.end) } +
-                (cards + pictures).map { Span("", buffer.getSpanStart(it), buffer.getSpanEnd(it)) }.filter { it.start < it.end }
+                embedded.map { Span("", buffer.getSpanStart(it.span), buffer.getSpanEnd(it.span)) }.filter { it.start < it.end }
             val drawn = if (instead.isEmpty()) null else MarkIndex(instead)
             fun gone(start: Int, end: Int) = shut.any { it.start <= start && end <= it.end }
             // Android draws a block once for every style that begins inside it. The ground around it stays.

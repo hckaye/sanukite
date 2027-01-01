@@ -10,8 +10,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Graphics.Imaging;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -114,9 +112,7 @@ public sealed partial class Workspace
         }
         if (Preview != null)
         {
-            Preview.Blocks.Clear();
-            PreviewAreas.Children.Clear();
-            previewMarks.Clear();
+            ClearPage();
             previewState = default;
         }
         Layout();
@@ -448,6 +444,8 @@ public sealed partial class Workspace
     }
     // What the last parse took, and the same with the drawing of the lines.
     private double parseTook, lookTook;
+    // What the last page of the reading view took until its words were there.
+    private double pageTook;
     private long parsingSince;
 
     // How long the looks wait after a key. In a note of usual size, up to about 100 KB, they follow at
@@ -456,7 +454,11 @@ public sealed partial class Workspace
     private void LookSoon()
     {
         // The page of the split view is drawn as a whole, once the writing rests.
-        if (prefs.Mode != "live" || sheetVisible) { Schedule(syntax, 180); return; }
+        if (prefs.Mode != "live" || sheetVisible)
+        {
+            Schedule(syntax, prefs.Mode == "split" ? (int)Math.Clamp(pageTook * 3, 180, 1000) : 180);
+            return;
+        }
         // Steady writing does not put them off.
         int wait = LookDelay(lookTook);
         if (!syntax.IsEnabled || syntax.Interval.TotalMilliseconds > wait) Schedule(syntax, wait);
@@ -1172,21 +1174,23 @@ public sealed partial class Workspace
         var state = (serial, Shell.ActualTheme, Editor.FontSize);
         if (previewState == state) return;
         previewState = state;
+        long started = Stopwatch.GetTimestamp();
         if (!previewSized)
         {
             previewSized = true;
             Preview.SizeChanged += (_, args) =>
             {
-                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitFormulas(); }
+                if (args.NewSize.Width != args.PreviousSize.Width) { FitPreview(); FitPictures(); FitFormulas(); }
                 DrawAreas();
+                LoadNearSoon();
             };
         }
         // The line that is being read stays although the page is drawn again.
         if (holds[1] == null && previewNote == current?.Path && PlaceNow(true) is { } before)
             Keep(true, new(Moved(previewText, text, before.At), Aim.Below, before.Below));
         (previewNote, previewText) = (current?.Path, text);
-        Preview.Blocks.Clear();
-        previewMarks.Clear();
+        ClearPage();
+        int page = previewPage;
         previewLinks.Clear();
         previewRules.Clear();
         previewTables.Clear();
@@ -1195,13 +1199,11 @@ public sealed partial class Workspace
         previewFormulas.Clear();
         previewAreas.Clear();
         previewMarked.Clear();
-        PreviewAreas.Children.Clear();
         Preview.FontSize = Editor.FontSize;
         Preview.FontFamily = Editor.FontFamily;
         Preview.MaxWidth = Editor.MaxWidth;
-        var images = new List<(string Path, string Name, InlineUIContainer Slot)>();
-        var embeds = new List<(string Target, Paragraph Line)>();
-        foreach (var paragraph in WritePage(text, doc, images, embeds)) Preview.Blocks.Add(paragraph);
+        foreach (var paragraph in WritePage(text, doc)) Preview.Blocks.Add(paragraph);
+        PutKnownEmbeds();
         FitPreview();
         ShowReadSelection();
         void DrawAgain()
@@ -1211,101 +1213,31 @@ public sealed partial class Workspace
             DrawAreas();
         }
         DrawAgain();
-        var first = Preview.Blocks[0];
-        // Decode sequentially and stop when the rendered document is no longer visible.
-        bool Stale() => closed || serial != state.serial || previewState != state || Preview.Blocks.FirstOrDefault() != first;
-        if (previewFormulas.Count > 0)
+        pageTook = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        bool Stale() => closed || page != previewPage;
+        try
         {
-            await DrawFormulas(Stale);
-            if (Stale()) return;
-            DrawAgain();
-        }
-        if (embeds.Count > 0 && current != null)
-        {
-            var targets = new JsonArray(embeds.Select(e => (JsonNode?)e.Target).ToArray());
-            var notes = await vault.Call<NoteEmbed[]>("noteEmbeds", new() { ["path"] = current.Path, ["targets"] = targets });
-            if (Stale()) return;
-            // Notes that stand on the same line follow each other.
-            var ends = new Dictionary<Paragraph, Paragraph>();
-            foreach (var (target, line) in embeds)
+            if (previewFormulas.Count > 0)
             {
-                if (notes.FirstOrDefault(n => n.Target == target) is not { Text.Length: > 0 } note) continue;
-                string words = note.Text.Trim('\n') + (note.Truncated ? "\n\n…" : "");
-                var parts = await vault.Parse(words, note.Path);
+                await DrawFormulas(Stale);
                 if (Stale()) return;
-                var page = WritePage(words, parts, images, null, line.Margin.Left + 14);
-                int at = Preview.Blocks.IndexOf(ends.GetValueOrDefault(line, line));
-                foreach (var paragraph in page) Preview.Blocks.Insert(++at, paragraph);
-                ends[line] = page[^1];
-                previewAreas.Add(new("embed", page[0], page[^1], line.Margin.Left));
+                DrawAgain();
             }
-            FitPreview();
-            await DrawFormulas(Stale);
+            await LoadNear(page);
             if (Stale()) return;
-            DrawAgain();
-            Guard(CheckLinks);
+            if (previewEmbeds.Count > 0) Guard(CheckLinks);
         }
-        foreach (var (path, name, slot) in images)
-        {
-            if (Stale()) break;
-            try
-            {
-                var result = await vault.Call<JsonElement>("image", new() { ["path"] = path });
-                if (Stale()) break;
-                double limit = Preview.ActualWidth > 0 ? Math.Clamp(Preview.ActualWidth - 8, 32, 480) : 280;
-                ImageSource source;
-                if (result.GetProperty("type").GetString() == "svg")
-                {
-                    // Direct2D draws static SVG only: no script, no external reference.
-                    using var data = new MemoryStream(result.GetProperty("base64").GetBytesFromBase64(), writable: false);
-                    using var input = data.AsRandomAccessStream();
-                    var vector = new SvgImageSource { RasterizePixelWidth = limit * 2 };
-                    if (await vector.SetSourceAsync(input) != SvgImageSourceLoadStatus.Success)
-                        throw new InvalidDataException();
-                    source = vector;
-                }
-                else
-                {
-                    using var bitmap = await Task.Run(() => DecodeThumbnail(result));
-                    if (Stale()) break;
-                    var raster = new SoftwareBitmapSource();
-                    await raster.SetBitmapAsync(bitmap);
-                    if (Stale()) { raster.Dispose(); break; }
-                    source = raster;
-                }
-                if (Stale()) break;
-                var picture = new Image { Source = source, Stretch = Stretch.Uniform, MaxHeight = 320, MaxWidth = limit };
-                AutomationProperties.SetName(picture, path);
-                slot.Child = picture;
-            }
-            catch (Exception e) when (e is not OutOfMemoryException)
-            {
-                if (Stale()) break;
-                // Without a matching Windows codec, or above the inline size limit, the file
-                // still opens in the OS viewer. A missing one is named, and the words after it say so.
-                try { await LocateAttachment(path); }
-                catch (IOException)
-                {
-                    if (Stale()) break;
-                    slot.Child = Unshown(name, lost: true);
-                    continue;
-                }
-                if (Stale()) break;
-                var link = new HyperlinkButton { Content = name, Foreground = Themed("JadeBrush"), Padding = new(2, 0, 2, 0) };
-                link.Click += (_, _) => Guard(() => OpenAttachment(path));
-                ToolTipService.SetToolTip(link, Tr("Open in default app"));
-                slot.Child = link;
-            }
-        }
-        if (Stale()) return;
-        previewDone = state;
+        finally { if (!Stale()) previewDone = state; }
         MarkHeading();
     }
 
-    // Writes a text in the looks of the reading view. Without `embeds` it is a note inside the open
-    // one: a note inside of that stays a link, and its boxes tick nothing.
-    private List<Paragraph> WritePage(string text, Parsed doc, List<(string Path, string Name, InlineUIContainer Slot)> images,
-        List<(string Target, Paragraph Line)>? embeds, double inset = 0)
+    // After so many pieces the page takes too long to draw. A note of 3,000 lines with a bold word and
+    // some links in each of them has about 50,000.
+    private int mostPieces = 60_000;
+
+    // Writes a text in the looks of the reading view. What is inside is a note in the open one: a note
+    // inside of that stays a link, and its boxes tick nothing.
+    private List<Paragraph> WritePage(string text, Parsed doc, bool inside = false, double inset = 0)
     {
         var page = new List<Paragraph>();
         var accent = Themed("JadeBrush");
@@ -1313,8 +1245,8 @@ public sealed partial class Workspace
         var web = doc.Web.DistinctBy(l => l.Start).ToDictionary(l => l.Start, l => l.Address);
         var names = doc.Embeds.DistinctBy(e => e.Start).ToDictionary(e => e.Start, e => EmbedName(text, e, doc));
         // Comments and the lines of closed callouts are left out. Every callout of an embedded note is open.
-        var titles = embeds == null ? [] : FoldsOf(text, doc);
-        if (embeds != null) previewFolds = titles;
+        var titles = inside ? [] : FoldsOf(text, doc);
+        if (!inside) previewFolds = titles;
         var shut = titles.Where(fold => IsClosed(fold, reading: true)).ToArray();
         Part[] gone = [.. doc.Comments.Concat(shut.Select(fold => new Part(fold.Start, fold.End))).OrderBy(part => part.Start)];
         var rich = new Paragraph();
@@ -1350,7 +1282,7 @@ public sealed partial class Workspace
         // Remembers where the next character of the page comes from.
         void Trace(int source, int length, int character)
         {
-            if (embeds != null) previewMarks.Add(new(source, length, rich, rich.Inlines.Count, character));
+            if (!inside) previewMarks.Add(new(source, length, rich, rich.Inlines.Count, character));
         }
         void Write(int source, ReadOnlySpan<char> value, Look look)
         {
@@ -1396,8 +1328,10 @@ public sealed partial class Workspace
         }
 
         bool fresh = true, divided = false;
-        while (at < text.Length && pieces++ < 20_000)
+        // The last of many lines is still written to its end.
+        while (at < text.Length && (pieces < mostPieces || !fresh))
         {
+            ++pieces;
             while (next < layout.Length && layout[next].Start <= at) open.Add(layout[next++]);
             open.RemoveAll(s => s.End <= at);
             while (hidden < doc.Hidden.Length && doc.Hidden[hidden].End <= at) ++hidden;
@@ -1418,7 +1352,8 @@ public sealed partial class Workspace
                 while (words < text.Length && " \t>".Contains(text[words])) ++words;
                 List<Span> here = words == at ? open : [.. open, .. layout.Skip(next).TakeWhile(s => s.Start <= words).Where(s => s.Kind == "block")];
                 double left = inset + LineMargin(here);
-                if (left != margin || divided) { Flush(); Begin(left); }
+                // The layout of a paragraph with very many pieces is slow.
+                if (left != margin || divided || rich.Inlines.Count > 400) { Flush(); Begin(left); }
                 else waiting.Append('\n');
                 Trace(at, 0, waiting.Length);
                 fresh = divided = false;
@@ -1441,7 +1376,7 @@ public sealed partial class Workspace
                 (cells += found.Rows.Length * found.Align.Length) <= 3000)
             {
                 Place(at, new InlineUIContainer { Child = TableView(found, margin) });
-                if (embeds != null) previewCells.Add((found, previewTables[^1].Grid));
+                if (!inside) previewCells.Add((found, previewTables[^1].Grid));
                 at = found.End;
                 continue;
             }
@@ -1461,7 +1396,7 @@ public sealed partial class Workspace
                 at = atom.End;
                 var raw = text[atom.Start..atom.End];
                 if (atom.Kind == "bullet") Write(position, "•", look);
-                else if (atom.Kind == "task") Place(position, embeds == null ? TaskMark(raw) : TaskBox(raw, text.IndexOf('[', atom.Start)));
+                else if (atom.Kind == "task") Place(position, inside ? TaskMark(raw) : TaskBox(raw, text.IndexOf('[', atom.Start)));
                 else if (atom.Kind == "rule")
                 {
                     var rule = new Border { Height = 1, Background = Themed("RuleBrush"), Margin = new(0, 8, 0, 8), Tag = margin };
@@ -1491,12 +1426,8 @@ public sealed partial class Workspace
                 {
                     // Never construct a URI from Markdown. Only the Vault bridge may read bytes.
                     string kind = TargetType(target), name = names.GetValueOrDefault(atom.Start, TargetName(target));
-                    if (images.Count < 8 && InlineImages.Contains(kind))
-                    {
-                        var slot = new InlineUIContainer { Child = Unshown(name) };
-                        images.Add((target, name, slot));
-                        Place(position, slot);
-                    }
+                    if (previewPictures.Count < MostPictures && InlineImages.Contains(kind))
+                        Place(position, AddPicture(target, name, raw, margin).Item);
                     else if (kind is not ("" or "md"))
                     {
                         // PDF, audio, video and images beyond the inline budget open in the OS viewer.
@@ -1507,9 +1438,9 @@ public sealed partial class Workspace
                     {
                         Place(position, LinkTo(name, () => Follow(target), look, target: target));
                         // Its text follows the line, so the next line begins a paragraph of its own.
-                        if (embeds is { Count: < 8 })
+                        if (!inside && previewEmbeds.Count < MostEmbeds)
                         {
-                            embeds.Add((target, rich));
+                            previewEmbeds.Add(new(target, rich, rich.Inlines[^1]));
                             divided = true;
                         }
                     }
@@ -1556,7 +1487,14 @@ public sealed partial class Workspace
             at = end;
         }
         if (margin < 0) Begin(inset);
-        if (at < text.Length) { Flush(); style = default; Plain(at, text.Length, default); }
+        if (at < text.Length)
+        {
+            Flush();
+            Begin(inset);
+            rich.Inlines.Add(new Run { Text = Tr("From here on this note is shown as Markdown.") + "\n", Foreground = Themed("MutedBrush") });
+            style = default;
+            Plain(at, text.Length, default);
+        }
         Flush();
         return page;
     }
@@ -1698,29 +1636,6 @@ public sealed partial class Workspace
         var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(found.File);
         if (!await Launcher.LaunchFileAsync(file))
             Message(Tr("No app can open “{0}”.", found.Path), InfoBarSeverity.Warning);
-    }
-
-    private static async Task<SoftwareBitmap> DecodeThumbnail(JsonElement result)
-    {
-        byte[] bytes = result.GetProperty("base64").GetBytesFromBase64();
-        using var stream = new MemoryStream(bytes, writable: false);
-        using var random = stream.AsRandomAccessStream();
-        // The core matched the leading bytes with the extension. Windows picks the codec.
-        var decoder = await BitmapDecoder.CreateAsync(random);
-        uint width = decoder.PixelWidth, height = decoder.PixelHeight;
-        // The photos of phones have up to 200 million pixels. The JPEG decoder reads a small
-        // version of them. Other decoders hold every pixel at once.
-        long most = decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId ? 200_000_000 : 50_000_000;
-        if (width == 0 || height == 0 || (long)width * height > most)
-            throw new InvalidDataException();
-        double factor = Math.Min(1, 960d / Math.Max(width, height));
-        var scale = new BitmapTransform
-        {
-            ScaledWidth = Math.Max(1, (uint)(width * factor)),
-            ScaledHeight = Math.Max(1, (uint)(height * factor))
-        };
-        return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, scale,
-            ExifOrientationMode.RespectExifOrientation, ColorManagementMode.DoNotColorManage);
     }
 
     private async Task Follow(string target)
@@ -2105,11 +2020,13 @@ public sealed partial class Workspace
             candidates.Length == 0 && e.Key is VirtualKey.Up or VirtualKey.Down) suggests = false;
         undoing = e.Key is VirtualKey.Z or VirtualKey.Y && IsKeyDown(VirtualKey.Control);
         if (candidates.Length > 0 && !NamesFit && !InName()) CloseCompletions();
-        // Ctrl+Enter follows the link, whatever is offered for it.
+        // Ctrl+Enter follows the link, whatever is offered for it. On a line with nothing to open or to
+        // tick it does nothing: the text control would put in a break of its own.
         if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control))
         {
             CloseCompletions();
-            e.Handled = ActivateLine();
+            e.Handled = true;
+            ActivateLine();
         }
         else if (candidates.Length > 0)
         {

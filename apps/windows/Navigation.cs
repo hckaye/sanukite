@@ -537,14 +537,34 @@ public sealed partial class Workspace
         await Navigate(async () =>
         {
             if (from.Count == 0) return;
-            while (from.TryPeek(out var gone) && await vault.Lacks(gone.Path)) from.Pop();
-            if (!from.TryPeek(out var previous))
+            Note? note = null;
+            string? trouble = null;
+            var unread = new Stack<Visit>();
+            Visit? previous;
+            while (from.TryPeek(out previous))
             {
+                if (!await vault.Lacks(previous.Path))
+                {
+                    try { note = await vault.Read(previous.Path); break; }
+                    catch (IOException problem)
+                    {
+                        // One note that cannot be read does not end the way to the others.
+                        trouble ??= Unread(previous.Path, problem.Message);
+                        unread.Push(previous);
+                    }
+                }
+                from.Pop();
+            }
+            if (note == null || previous == null)
+            {
+                // With none that can be read, the whole folder may be away for a while.
+                foreach (var visit in unread) from.Push(visit);
                 UpdateTitle();
-                Message(Tr("The previous note was deleted."));
+                if (trouble != null) Message(trouble, InfoBarSeverity.Error);
+                else Message(Tr("The previous note was deleted."));
                 return;
             }
-            var note = await WithLooks(await vault.Read(previous.Path));
+            note = await WithLooks(note);
             if (current is { Version.Length: >0 }) to.Push(CurrentVisit());
             from.Pop();
             returningTo = previous;
@@ -619,11 +639,11 @@ public sealed partial class Workspace
         path = Settled(path);
         // Only the tab in front gives its place to another one. A page gives it to the note behind it.
         bool front = path == ActiveTab && (!IsSource(path) || Unwritten);
-        string? next = front ? await Beside(path) : null;
-        bool page = next != null && IsSource(next);
+        var next = front ? await Beside(path) : null;
+        string? page = next is { Note: null } ? next.Value.Path : null;
         if (IsSource(path))
         {
-            var note = next != null && !page && next != current?.Path ? await WithLooks(await vault.Read(next)) : null;
+            var note = next?.Note is { } beside && beside.Path != current?.Path ? await WithLooks(beside) : null;
             if (sheet?.Path == path && !await LeaveSheet()) return;
             RemoveTab(path);
             if (note != null) LoadNote(note);
@@ -631,16 +651,16 @@ public sealed partial class Workspace
         }
         else if (current?.Path == path)
         {
-            var note = await Neighbour(path);
+            var note = next?.Note is { } beside ? await WithLooks(beside) : await Neighbour(path);
             RemoveTab(path);
-            LoadNote(note, reveal: front && !page);
+            LoadNote(note, reveal: front && page == null);
         }
         else
         {
             RemoveTab(path);
             UpdateTitle();
         }
-        if (page && !await OpenPage(next!)) DropLost(next!);
+        if (page != null && !await OpenPage(page)) DropLost(page);
     });
 
     private static void Item(MenuFlyout menu, string title, Action action)

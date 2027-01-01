@@ -571,8 +571,12 @@ public sealed partial class Workspace
         await CheckTags(check);
         await CheckRows(check);
         await CheckLongLines(check);
+        await CheckPictures(check);
+        await CheckLongPage(check);
         await CheckUnnamed(check);
         await CheckVanished(check);
+        await CheckUnreadable(check);
+        CheckSyncNotices(check);
         await CheckListed(check);
         await CheckSorting(check);
         await Open(note.Path);
@@ -945,7 +949,7 @@ public sealed partial class Workspace
         bool Stands(string marked) => Source() == marked.Replace("^", "") && doc.Selection.StartPosition == marked.IndexOf('^') && doc.Selection.EndPosition == marked.IndexOf('^');
         foreach (var (before, after) in new[]
         {
-            (grid.Replace("甲", "甲^") + "\n", grid.Replace("甲", $"甲{one} {two}^") + "\n"),
+            (grid.Replace("甲", "甲^") + "\n", grid.Replace("甲", $"甲 {one} {two}^") + "\n"),
             (grid + "^", $"{grid}\n\n{one}\n{two}^"),
             (grid + "\n^", $"{grid}\n\n{one}\n{two}^"),
             ("```\nx\n```^\n続き", $"```\nx\n```\n{one}\n{two}^\n続き")
@@ -1026,6 +1030,9 @@ public sealed partial class Workspace
         Editor.TextDocument.Selection.SetRange(text.IndexOf("org", StringComparison.Ordinal), text.IndexOf("org", StringComparison.Ordinal));
         check(ActivateLine() && launched == "https://example.org/b", "Ctrl+Enter opens an address without Markdown");
         launched = null;
+        int plain = text.IndexOf("\n\n", StringComparison.Ordinal) + 1;
+        Editor.TextDocument.Selection.SetRange(plain, plain);
+        check(!ActivateLine() && launched == null && Source() == text, "On a line without a link or a task it does nothing");
         await OpenWeb("file:///C:/Windows");
         check(launched == null, "No other kind of address leaves the note");
 

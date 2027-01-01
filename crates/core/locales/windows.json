@@ -241,6 +241,7 @@
   "Forward": "進む",
   "Forward    Alt+→": "進む    Alt+→",
   "Forward  Alt+→": "進む  Alt+→",
+  "From here on this note is shown as Markdown.": "ここから先は Markdown のまま表示しています。",
   "Full text": "全文",
   "Git keeps a history of changes and deletions.": "変更と削除の履歴は Git に残ります。",
   "Grant access to a note": "読み取りを許可するノートを追加",
@@ -747,6 +748,7 @@
   "{0}, open now": "{0}、開いています",
   "{0}, pinned": "{0}、固定",
   "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
+  "“{0}” couldn’t be opened. {1}": "「{0}」を開けませんでした。{1}",
   "“{0}” is now “{1}”.": "「{0}」は「{1}」になりました。",
   "“{0}” was deleted.": "「{0}」は削除されました。"
 }

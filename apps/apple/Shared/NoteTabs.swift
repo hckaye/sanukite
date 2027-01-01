@@ -48,11 +48,13 @@ extension Desk {
             return
         }
         transition(leaving: true) {
-            let next = try await self.core.get(Note.self, "read", ["path": path])
-            let looks = await self.looks(of: next)
+            // Who chose a note that cannot be read hears it again.
+            self.toldUnread.remove(path)
+            let next = await self.firstTab(of: [path] + self.tabs.filter { $0 != path && self.pinned.contains($0) })
+            let looks = await self.looks(ofAny: next)
             self.remember()
             for other in others { self.close(other) }
-            self.show(next, at: self.tabPositions[path], looks: looks)
+            self.show(next ?? self.untitled(), at: next.flatMap { self.tabPositions[$0.path] }, looks: looks)
         }
     }
     /// The notes that were on the screen last, without the open one.

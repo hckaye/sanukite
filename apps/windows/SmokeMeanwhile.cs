@@ -700,4 +700,77 @@ public sealed partial class Workspace
         Notice.IsOpen = false;
         SelectMode(mode);
     }
+
+    // One note that cannot be read holds neither its tab nor the way back.
+    private async Task CheckUnreadable(Action<bool, string> check)
+    {
+        string[] names = ["読甲.md", "読乙.md", "読丙.md", "読丁.md"];
+        void Spoil(string name) => File.WriteAllBytes(Path.Combine(vault.Root, name), [0x82, 0xa0]);
+        bool Told(string name) => Notice is { IsOpen: true } notice && notice.Message.StartsWith($"「{name}」を開けませんでした。");
+        foreach (string name in names) await vault.Save(new(name, name, ""));
+        await Refresh();
+        back.Clear();
+        forward.Clear();
+        foreach (string name in names) await Open(name);
+        Notice.IsOpen = false;
+        Spoil(names[2]);
+        await ReturnToPrevious();
+        check(current?.Path == names[1] && !Notice.IsOpen && back.Peek().Path == names[0] && forward.Count == 1, "The way back leads past a note that cannot be read");
+        await Revisit(forward, back);
+        check(current?.Path == names[3] && back.Peek().Path == names[1], "The way forward goes on from there");
+        await CycleTab(-1);
+        check(current?.Path == names[1] && Told("読丙"), "The keys for tabs go past it and name it");
+        Notice.IsOpen = false;
+        await Open(names[3]);
+        await CycleTab(-1);
+        check(current?.Path == names[1] && !Notice.IsOpen, "They name it once");
+        await Open(names[3]);
+        await CloseTab(names[3]);
+        check(current?.Path == names[1] && !Notice.IsOpen && !session.Tabs.Contains(names[3]) && session.Tabs.Contains(names[2]),
+            "A closed tab gives way to the nearest one that can be read");
+        back.Clear();
+        await Open(names[0]);
+        Spoil(names[1]);
+        await ReturnToPrevious();
+        check(current?.Path == names[0] && Told("読乙") && back.Count == 1, "With nothing else to go back to the note stays, and the reason is told");
+        Notice.IsOpen = false;
+        foreach (string name in names)
+        {
+            File.Delete(Path.Combine(vault.Root, name));
+            if (name != current?.Path) RemoveTab(name);
+        }
+        await CloseTab(names[0]);
+        check(current?.Path != names[0] && !session.Tabs.Intersect(names).Any(), "Their tabs can be closed");
+        back.Clear();
+        forward.Clear();
+        UpdateTitle();
+        await Refresh();
+    }
+
+    private void CheckSyncNotices(Action<bool, string> check)
+    {
+        Notice.IsOpen = false;
+        SyncFailed(new TemporaryException("回線がありません"));
+        check(!Notice.IsOpen, "A lost connection makes no notice");
+        OfferUndo("削除しました。", () => Task.CompletedTask);
+        SyncFailed(new IOException("容量がありません"));
+        check(Notice is { IsOpen: true, Message: "削除しました。" }, "A failure of the sync takes no way back from the person");
+        Notice.IsOpen = false;
+        SyncFailed(new IOException("容量がありません"));
+        check(Notice is { IsOpen: true, Message: "同期: 容量がありません", ActionButton: not null }, "It is told by the next try");
+        Notice.IsOpen = false;
+        SyncFailed(new IOException("容量がありません"));
+        SyncFailed(new TemporaryException("回線がありません"));
+        check(!Notice.IsOpen, "The same failure is told once");
+        SyncFailed(new UnauthorizedAccessException("鍵が違います"));
+        check(Notice is { IsOpen: true, Message: "同期: 鍵が違います" }, "Another one is told");
+        SyncWorked();
+        check(!Notice.IsOpen, "The notice goes once the sync works");
+        SyncFailed(new UnauthorizedAccessException("鍵が違います"));
+        check(Notice.IsOpen, "After that it is news again");
+        Message("移動しました。");
+        SyncWorked();
+        check(Notice is { IsOpen: true, Message: "移動しました。" }, "Another notice stays");
+        Notice.IsOpen = false;
+    }
 }

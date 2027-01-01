@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SwiftUI
 #if os(iOS)
@@ -154,7 +153,11 @@ extension EditorLink {
     enum SyncPhase { case checking, unavailable, unlinked, missingKey, review, active }
     let cloud = Official()
     let assistant = AssistantPanel()
-    @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false)
+    /// The desks of all windows. They tell each other what they do in the same vault.
+    static let windows = NSHashTable<Desk>.weakObjects()
+    @Published var core = Core(root: Core.local.appendingPathComponent(tr("Notes")), external: false) {
+        didSet { if core.owner != ObjectIdentifier(self) { core.owner = ObjectIdentifier(self) } }
+    }
     @Published var localVaults: [String] = []
     @Published var knownFolders: [KnownFolder] = []
     @Published var note = Note(path: "", text: "", version: "")
@@ -269,6 +272,8 @@ extension EditorLink {
     /// The text that they belong to.
     private var parsedText = ""
     @Published var reading: EmbeddedReading?
+    /// The change of the text that the reading view has already, although the looks of it are still on their way.
+    private var readRevision = -1
     @Published private(set) var searchPosition = SearchPosition(query: "")
     @Published private(set) var searching = false
     @Published private var nextCursor: String?
@@ -297,7 +302,7 @@ extension EditorLink {
     /// The note whose text had the keyboard when something came over it.
     private var focused: Int?
     /// A sheet is still on the screen, although its panel may be closed already.
-    private var sheetStands = false
+    private(set) var sheetStands = false
     private var choiceHeading: String?
     private var choiceTab = false
     /// What other programs did in the folder since the last look at it.
@@ -331,6 +336,8 @@ extension EditorLink {
     var sourceVault: Core?
     private var quickLookScope: URL?
     @Published var records: [Version] = []
+    /// The note that the versions in the list are from. Another one can come to the screen while they are read.
+    private(set) var historyOf = ""
     @Published private(set) var olderThan: String?
     @Published var proposal: Proposal?
     @Published private(set) var commandList: CommandList?
@@ -393,6 +400,8 @@ extension EditorLink {
     @Published private(set) var treeRows: [VaultEntry] = []
     /// Remembered for each vault.
     @Published private(set) var sort = VaultSort.name
+    /// The list has the attachments among the notes. Remembered for each vault too.
+    @Published private(set) var showsAttachments = false
     @Published private(set) var bookmarks: [String] = []
     /// The suggested changes that nobody has decided about.
     @Published private(set) var waiting = 0
@@ -409,6 +418,8 @@ extension EditorLink {
          restore: @escaping @Sendable (Data, Bool) throws -> Core = { try Core.restore($0, osSync: $1) }) {
         self.defaults = defaults
         self.restore = restore
+        core.owner = ObjectIdentifier(self)
+        Self.windows.add(self)
     }
     private var position: Position {
         if let now = editor?.spot { spot = now }
@@ -472,7 +483,7 @@ extension EditorLink {
         // A menu command can arrive over the source of an HTML app: unsaved text is settled first.
         leaveSource { self.panel = item }
     }
-    private func keepFocus() {
+    func keepFocus() {
         #if os(iOS)
         if editorFocused { focused = document }
         #endif
@@ -665,6 +676,7 @@ extension EditorLink {
         closeQuickLook()
         core = next
         sort = VaultSort(rawValue: defaults.string(forKey: "sort." + next.root.path) ?? "") ?? .name
+        showsAttachments = defaults.bool(forKey: "showAttachments." + next.root.path)
         defaults.set(bookmark, forKey: "folder")
         if let bookmark {
             defaults.set(bookmark, forKey: "lastFolder")
@@ -878,6 +890,10 @@ extension EditorLink {
         saveWorked()
         counts = nil
         document += 1
+        #if os(iOS)
+        // With real keys, the text takes them as soon as the sheet over it is gone.
+        if byHand, RealKeys.ready, sheetStands || fileAction != nil { focused = document }
+        #endif
         status = value.version.isEmpty ? "New Note" : "Saved"
         reveal(value.path)
         remember()
@@ -1122,6 +1138,14 @@ extension EditorLink {
         if !dirty { dirty = true }
         if status != "Editing" { status = "Editing" }
     }
+    /// A task was ticked. The reading view keeps its place, and shows it at once.
+    func keepReading(_ page: EmbeddedReading?) {
+        guard let page else { return }
+        reading = page
+        readRevision = revision
+    }
+    /// The reading view waits for the looks of the text that it shows.
+    var keepsReading: Bool { readRevision == revision && !looksReady && (mode == .read || isSplit) }
     func snapshot(_ text: String, marked: Bool) {
         composing = marked
         source = text
@@ -1241,9 +1265,16 @@ extension EditorLink {
             : ["path": path, "text": text, "version": note.version]
         status = "Saving"
         do {
-            let result = try await current.get(Note.self, created ? "saveNew" : "save", fields)
+            let base = note.text
+            let answer = try await created ? (note: current.get(Note.self, "saveNew", fields), joined: false)
+                : Self.write(fields, over: base, in: current)
+            let result = answer.note
             try Task.checkCancellation()
             guard current.root == core.root && path == note.path else { throw CancellationError() }
+            if answer.joined {
+                takeJoined(result, saved: text, at: rev)
+                return
+            }
             if result.version.isEmpty {
                 saveWorked()
                 if revision == rev {
@@ -1263,18 +1294,44 @@ extension EditorLink {
             if created {
                 inventoryRevision += 1
                 tree.addNote(result.path, sort: sort)
-                treeRows = tree.rows(collapsed: collapsed)
+                drawRows()
                 search()
             }
             refresh()
             if linked { sync() }
         } catch {
-            guard !Task.isCancelled, current.root == core.root else { throw CancellationError() }
+            // Another window can have given the note a new path meanwhile.
+            guard !Task.isCancelled, current.root == core.root, path == note.path else { throw CancellationError() }
             status = "Cannot Save"
             saveFailed = true
             saveTroubles = [error.localizedDescription, tr("Could not save: {0}", error.localizedDescription)]
             throw error
         }
+    }
+    /// Writes a text over the one that it came from. Where another program, device or window wrote other lines
+    /// meanwhile, the file and the answer have both changes. Otherwise the person is asked.
+    private static func write(_ fields: [String: Any], over base: String, in core: Core) async throws -> (note: Note, joined: Bool) {
+        do { return (try await core.get(Note.self, "save", fields), false) }
+        catch {
+            var both = fields
+            both["base"] = base
+            guard !(error is CancellationError), let note = try? await core.get(Note.self, "saveMerged", both) else { throw error }
+            return (note, true)
+        }
+    }
+    /// The file has the saved text and what others wrote. The page gets their part as a change from outside.
+    private func takeJoined(_ latest: Note, saved text: String, at rev: Int) {
+        saveWorked()
+        if revision == rev, !composing {
+            dirty = false
+            renew(latest, keepPanel: true)
+        } else {
+            // What was typed since belongs to the text that was saved. With its old version, the next save joins it
+            // with the file in the same way.
+            note = Note(path: note.path, text: text, version: note.version)
+        }
+        refresh()
+        if linked { sync() }
     }
     private struct Reading {
         let parsed: Markdown
@@ -1432,11 +1489,11 @@ extension EditorLink {
     }
     func toggleFolder(_ path: String) {
         if !collapsed.insert(path).inserted { collapsed.remove(path) }
-        treeRows = tree.rows(collapsed: collapsed)
+        drawRows()
     }
     func setFoldersCollapsed(_ value: Bool) {
         collapsed = value ? Set(tree.folders) : []
-        treeRows = tree.rows(collapsed: collapsed)
+        drawRows()
     }
     func refreshBookmarks() async throws {
         let id = UUID()
@@ -1466,7 +1523,14 @@ extension EditorLink {
         guard !collapsed.isEmpty else { return }
         let before = collapsed.count
         collapsed = collapsed.filter { !path.hasPrefix($0 + "/") }
-        if collapsed.count != before { treeRows = tree.rows(collapsed: collapsed) }
+        if collapsed.count != before { drawRows() }
+    }
+    private func drawRows() { treeRows = tree.rows(collapsed: collapsed, attachments: showsAttachments) }
+    func showAttachments(_ shown: Bool) {
+        guard shown != showsAttachments else { return }
+        showsAttachments = shown
+        defaults.set(shown, forKey: "showAttachments." + core.root.path)
+        drawRows()
     }
     func sortList(by order: VaultSort) {
         guard order != sort else { return }
@@ -1487,7 +1551,7 @@ extension EditorLink {
                 try await Task.sleep(for: .milliseconds(120))
                 var build = index
                 while true {
-                    let generation = inventoryRevision, order = sort, before = treeRows, closed = collapsed
+                    let generation = inventoryRevision, order = sort, before = treeRows, closed = collapsed, all = showsAttachments
                     let (inventory, rows) = try await Task.detached(priority: .utility) { () throws -> (VaultTree, [VaultEntry]?) in
                         let folders = try current.decoded([String].self, "folders", ["sort": order.folders.rawValue])
                         try Task.checkCancellation()
@@ -1495,7 +1559,7 @@ extension EditorLink {
                         try Task.checkCancellation()
                         let sources = try current.decoded([String].self, "sourceList", [:])
                         let tree = VaultTree(folders: folders, files: files, sources: sources)
-                        let rows = tree.rows(collapsed: closed.intersection(folders))
+                        let rows = tree.rows(collapsed: closed.intersection(folders), attachments: all)
                         // Nothing is drawn again for a list that stays the same.
                         return (tree, rows == before ? nil : rows)
                     }.value
@@ -1506,7 +1570,7 @@ extension EditorLink {
                         for path in tabs where path != note.path && !inventory.contains(path) { forget(path) }
                         let folded = collapsed.intersection(inventory.folders)
                         if folded != collapsed { collapsed = folded }
-                        if collapsed != closed.intersection(inventory.folders) || treeRows != before { treeRows = tree.rows(collapsed: collapsed) }
+                        if collapsed != closed.intersection(inventory.folders) || showsAttachments != all || treeRows != before { drawRows() }
                         else if let rows { treeRows = rows }
                         search()
                         if !note.version.isEmpty, !inventory.contains(note.path) { try? await reloadCurrent() }
@@ -1702,10 +1766,11 @@ extension EditorLink {
         case .folder: toggleFolder(entry.path)
         case .note: visit(entry.path, fromSearch: fromSearch, inNewTab: inNewTab)
         case .source: openSource(entry.path)
+        case .hidden: showAttachments(true)
         case .attachment:
             let current = core
             perform {
-                let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": entry.path])
+                let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": "./" + entry.path])
                 guard current.root == self.core.root else { return }
                 self.showQuickLook(URL(fileURLWithPath: file.file), in: current)
             }
@@ -1780,10 +1845,14 @@ extension EditorLink {
         if entry.kind == .folder {
             let moved = try await core.get(FolderMove.self, "moveFolder", ["path": entry.path, "to": name])
             relocate(entry.path, to: name)
-            if note.path.hasPrefix(entry.path + "/") {
-                let path = name + String(note.path.dropFirst(entry.path.count))
-                show(Note(path: path, text: note.text, version: note.version), at: position)
-            }
+            reviewLinks(moved.proposals, skipped: moved.skipped)
+            return moved.proposals
+        }
+        if entry.kind == .attachment {
+            let version = try await self.version(ofFile: entry.path)
+            let moved = try await core.get(Renamed.self, "rename",
+                ["path": entry.path, "version": version, "to": name, "suggestLinks": true])
+            lookForPictures()
             reviewLinks(moved.proposals, skipped: moved.skipped)
             return moved.proposals
         }
@@ -1796,38 +1865,35 @@ extension EditorLink {
         let moved = try await core.get(Renamed.self, "rename",
             ["path": old.path, "version": old.version, "to": name, "suggestLinks": true])
         relocate(old.path, to: moved.path)
-        if old.path == note.path {
-            show(Note(path: moved.path, text: moved.text, version: moved.version), at: position)
-        }
         reviewLinks(moved.proposals, skipped: moved.skipped)
         return moved.proposals
     }
-    /// The content of an attachment with the version that the core gives to it.
-    private func attachment(_ path: String) async throws -> (bytes: Data, version: String) {
-        let current = core
-        let file = try await current.get(AttachmentFile.self, "attachmentFile", ["path": path])
+    /// The version of an attachment, which its deletion and its new name ask for.
+    private func version(ofFile path: String) async throws -> String {
+        let file = try await core.get(AttachmentFile.self, "attachmentFile", ["path": "./" + path, "version": true])
         guard file.path == path else { throw Failure(tr("File not found.")) }
-        return try await Task.detached(priority: .userInitiated) {
-            let access = current.root.startAccessingSecurityScopedResource()
-            defer { if access { current.root.stopAccessingSecurityScopedResource() } }
-            let bytes = try Data(contentsOf: URL(fileURLWithPath: file.file))
-            return (bytes, SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
-        }.value
+        guard let version = file.version else { throw Failure(tr("Files over 50 MiB cannot be renamed, moved or deleted here.")) }
+        return version
+    }
+    /// A file came, went or has another name, so the page asks for its pictures once more.
+    private func lookForPictures() {
+        pictures.forget()
+        if structure.hasPictures { paint += 1 }
     }
     func requestDeletion(_ target: VaultEntry? = nil) {
         let entry = target ?? VaultEntry(path: note.path, kind: .note)
-        guard ready, deletion == nil, entry.kind != .source else { return }
+        guard ready, deletion == nil, entry.kind != .source, entry.kind != .hidden else { return }
         let vault = syncID, session = panelSession, generation = document
         transition {
             let entry = entry.kind == .note ? VaultEntry(path: self.settled(entry.path), kind: .note) : entry
             let version: String
             switch entry.kind {
-            case .folder, .source: version = ""
-            case .attachment: version = try await self.attachment(entry.path).version
+            case .folder, .source, .hidden: version = ""
+            case .attachment: version = try await self.version(ofFile: entry.path)
             case .note: version = try await self.read(entry.path).version
             }
             var links = 0
-            if entry.kind == .note, !version.isEmpty {
+            if !version.isEmpty {
                 // Without the count, the question is asked all the same.
                 links = (try? await self.core.get([String].self, "backlinks", ["path": entry.path]))?.count ?? 0
             }
@@ -1851,13 +1917,11 @@ extension EditorLink {
                     self.relist(entry.path)
                 }
             } else if entry.kind == .attachment {
-                let file = try await self.attachment(entry.path)
-                guard file.version == request.version else { throw Failure(tr("The file changed. Try again.")) }
-                try await self.core.run("delete", ["path": entry.path, "version": file.version])
+                try await self.core.run("delete", ["path": entry.path, "version": request.version])
+                self.lookForPictures()
                 self.offerUndo(tr("Deleted {0}.", entry.name)) {
-                    let bytes = file.bytes
-                    let content = await Task.detached { bytes.base64EncodedString() }.value
-                    try await self.core.run("attach", ["path": entry.path, "base64": content])
+                    try await self.core.run("restoreMissing", ["path": entry.path, "version": request.version])
+                    self.lookForPictures()
                     self.relist(entry.path)
                 }
             } else {
@@ -1894,7 +1958,8 @@ extension EditorLink {
         ahead.removeAll { $0.position.path == path }
         show(next ?? untitled(), at: next.flatMap { tabPositions[$0.path] }, keepPanel: keepPanel, byHand: byHand)
     }
-    private func relocate(_ old: String, to next: String) {
+    /// Something in the vault has another path. The open note, its tab and the ways back follow it.
+    func relocate(_ old: String, to next: String) {
         func move(_ path: String) -> String {
             if path == old { return next }
             return path.hasPrefix(old + "/") ? next + String(path.dropFirst(old.count)) : path
@@ -1913,6 +1978,14 @@ extension EditorLink {
         }
         tabPositions = positions
         saveTabs()
+        historyOf = move(historyOf)
+        let place = move(note.path)
+        guard place != note.path else { return }
+        // The same text goes on, with its caret and the way back of its changes.
+        note = Note(path: place, text: note.text, version: note.version)
+        remember()
+        reveal(place)
+        refresh()
     }
     #if os(iOS)
     /// A blank note that is ready to type in, whatever the last note was shown in.
@@ -2041,14 +2114,18 @@ extension EditorLink {
         }
     }
     func history() {
-        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
+        let current = core, vault = syncID, session = panelSession, generation = document
         perform {
             // The list then has the text as it is. One that cannot be saved is among the drafts.
             try? await self.flush()
+            // A new note got its name just now.
+            guard self.syncID == vault, self.document == generation else { return }
+            let file = self.note.path
             let drafts = try await current.get([Version].self, "drafts")
             let history = try await current.get([Version].self, "history", ["path": file])
             guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
             self.records = drafts + history
+            self.historyOf = file
             self.olderThan = history.count == 100 ? history.last?.id : nil
             self.panel = .history
         }
@@ -2057,15 +2134,26 @@ extension EditorLink {
     func olderHistory() {
         guard let before = olderThan else { return }
         olderThan = nil
-        let current = core, vault = syncID, session = panelSession, file = note.path, generation = document
+        let current = core, vault = syncID, session = panelSession, file = historyOf
         perform {
             let page = try await current.get([Version].self, "history", ["path": file, "before": before])
-            guard self.syncID == vault, self.panelSession == session, self.document == generation else { return }
+            guard self.syncID == vault, self.panelSession == session, self.historyOf == file else { return }
             self.records += page
             self.olderThan = page.count == 100 ? page.last?.id : nil
         }
     }
-    func restoreMissing(_ preview: Note) {
+    func restoreMissing(_ preview: MissingFile) {
+        guard preview.text != nil else {
+            transition {
+                try await self.core.run("restoreMissing", ["path": preview.path, "version": preview.version])
+                // The word that it was deleted is no longer true.
+                self.news = nil
+                self.panel = nil
+                self.lookForPictures()
+                self.relist(preview.path)
+            }
+            return
+        }
         transition(leaving: true) {
             let saved = try await self.core.get(Note.self, "restoreMissing",
                 ["path": preview.path, "version": preview.version])

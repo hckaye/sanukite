@@ -7,12 +7,16 @@ private final class NoteTextView: NSTextView {
     var resize: ((Int) -> Void)?
     /// Takes files and pictures, at a place of the text or at the caret.
     var receive: (([AttachmentSource], Int?) -> Void)?
+    /// Where something is put in that is let go over a place.
+    var opening: ((NSPoint) -> Int?)?
     /// A click on the title of a callout that folds, or on a link in a drawn row of the reading view.
     var touch: ((NSPoint) -> Bool)?
     /// The keys of the reading view: to the next title that folds, to the one before, and 0 to fold it. Whether it was taken.
     var fold: ((Int) -> Bool)?
     /// A click on a drawn block, with or without Command. Whether it was taken.
     var press: ((NSPoint, Bool) -> Bool)?
+    /// Ticks the task at the caret. False where the key for it belongs to another command.
+    var tick: (() -> Bool)?
     /// The keyboard came to the text or left it.
     var focusMoved: (() -> Void)?
     /// Brings a match of the search to its place on the page.
@@ -110,8 +114,7 @@ private final class NoteTextView: NSTextView {
         let sources = takes(sender) ? AttachmentSource.from(sender.draggingPasteboard) : []
         guard let receive, !sources.isEmpty else { return super.performDragOperation(sender) }
         let point = convert(sender.draggingLocation, from: nil)
-        // Never into the source of something that is drawn.
-        receive(sources, block(at: point)?.place ?? characterIndexForInsertion(at: point))
+        receive(sources, opening?(point) ?? characterIndexForInsertion(at: point))
         return true
     }
     private func step(_ distance: CGFloat, by size: CGFloat) {
@@ -129,6 +132,12 @@ private final class NoteTextView: NSTextView {
         else { super.scrollRangeToVisible(range) }
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, window?.firstResponder === self,
+           event.characters(byApplyingModifiers: .command)?.lowercased() == KeyChord.tick.key, !hasMarkedText(),
+           tick?() == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
     override func keyDown(with event: NSEvent) {
         let keys = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let step = event.keyCode == 48 ? (keys == .shift ? -1 : 1) : 0
@@ -194,9 +203,15 @@ struct Editor: NSViewRepresentable {
         editor.fold = { [weak coordinator = context.coordinator] step in
             (step == 0 ? coordinator?.turnChosenFold() : coordinator?.stepFold(step)) ?? false
         }
+        editor.tick = { [weak preferences = self.preferences, weak desk = self.desk] in
+            guard let preferences, let desk, preferences.isFree(.tick) else { return false }
+            desk.tickTask()
+            return true
+        }
         if !preview && reading == nil {
             editor.press = { [weak coordinator = context.coordinator] in coordinator?.press(at: $0, command: $1) ?? false }
             editor.focusMoved = { [weak coordinator = context.coordinator] in coordinator?.turnMarks() }
+            editor.opening = { [weak coordinator = context.coordinator] in coordinator?.opening(at: $0) }
             editor.receive = { [weak desk = self.desk] sources, place in desk?.attach(sources, at: place) }
         }
         editor.resize = { [weak preferences = self.preferences, weak desk = self.desk] in preferences?.resizeText($0, telling: desk) }
@@ -270,7 +285,7 @@ struct Editor: NSViewRepresentable {
                 c.typography = preferences.typography
                 c.mode = .read
                 let content = reading?.text ?? desk.source
-                if switched || updated || view.string != content { view.string = content }
+                if switched { view.string = content } else { view.textStorage?.become(content) }
                 if moved || switched { c.hold.land(desk, reading: reading, newText: switched) }
                 else if let place { c.hold.stay(place, reading: reading, enough: 8) }
                 c.decorate()
@@ -290,9 +305,10 @@ struct Editor: NSViewRepresentable {
         if fresh {
             let newText = c.loaded != desk.textGeneration
             c.document = desk.document
-            if c.loaded != desk.textGeneration || updated {
+            if newText || updated {
                 c.loaded = desk.textGeneration
-                view.string = reading?.text ?? desk.source
+                // The same note with other notes in it, or with another tick.
+                if let reading, !newText { view.textStorage?.become(reading.text) } else { view.string = reading?.text ?? desk.source }
                 if reading == nil {
                     view.undoManager?.removeAllActions()
                     c.buffer.load(length: view.textStorage?.length ?? 0)
@@ -378,6 +394,33 @@ struct Editor: NSViewRepresentable {
             // After a click the page stays as it is.
             if NSApp.currentEvent?.type == .keyDown { hold.followCaret() }
             turnMarks()
+        }
+        /// The rows and columns of the table with the caret, in the menu of the text. The system may bring the same
+        /// menu again, with what was added the last time.
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            let own = NSUserInterfaceItemIdentifier("table")
+            for item in menu.items where item.identifier == own { menu.removeItem(item) }
+            guard reading == nil, !preview, desk.editor === self, !view.hasMarkedText(), desk.inTable else { return menu }
+            let steps = NSMenu(title: tr("Table"))
+            for group in TableStep.groups {
+                if steps.numberOfItems > 0 { steps.addItem(.separator()) }
+                for step in group {
+                    let item = NSMenuItem(title: tr(step.name), action: #selector(changeTable(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = step.rawValue
+                    steps.addItem(item)
+                }
+            }
+            let table = NSMenuItem(title: tr("Table"), action: nil, keyEquivalent: ""), line = NSMenuItem.separator()
+            table.submenu = steps
+            for (place, item) in [table, line].enumerated() {
+                item.identifier = own
+                menu.insertItem(item, at: place)
+            }
+            return menu
+        }
+        @objc func changeTable(_ item: NSMenuItem) {
+            if let step = item.representedObject as? String { desk.format(step) }
         }
         // The keys of the open link candidates. Otherwise the text view handles them itself.
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -527,14 +570,13 @@ struct Editor: NSViewRepresentable {
             // editable refuses every change. An insertion just after the desk stops being busy
             // would find the view still read-only.
             if !view.isEditable { view.isEditable = true }
-            var selection = view.selectedRange()
-            if completion {
-                guard let storage = view.textStorage,
-                      let range = Markdown.completionRange(in: storage.mutableString, caret: selection.location)
-                else { return }
-                selection = range
+            guard completion else {
+                view.insertText(value, replacementRange: view.selectedRange())
+                return
             }
-            view.insertText(value, replacementRange: selection)
+            guard let text = view.textStorage?.mutableString,
+                  let found = Markdown.completion(value, in: text, caret: view.selectedRange().location) else { return }
+            view.insertText(found.link, replacementRange: found.range)
         }
         func replace(_ edit: NoteEdit) -> Bool {
             guard let view, let storage = view.textStorage, !applying, document == desk.document,
@@ -622,6 +664,15 @@ struct Editor: NSViewRepresentable {
             showMarks()
             hold.hold(hit.place, .below(hit.below), enough: 8)
             return true
+        }
+        /// Where something is put in that is let go over a place: never into the source of something that is drawn, or
+        /// between signs that are hidden.
+        func opening(at point: NSPoint) -> Int? {
+            guard let view, let text = view.textStorage?.mutableString else { return nil }
+            if let place = hold.page?.block(at: point)?.place { return place }
+            let place = view.characterIndexForInsertion(at: point)
+            guard mode == .live, document == desk.document, desk.looksReady, place <= text.length else { return place }
+            return desk.structure.opening(at: place, in: text)
         }
         func tick(_ range: NSRange, _ value: String) -> Bool {
             guard reading == nil, let view, let storage = view.textStorage, !applying, document == desk.document,

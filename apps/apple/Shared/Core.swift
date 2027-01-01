@@ -107,7 +107,7 @@ struct Proposal: Decodable, Identifiable {
 }
 /// A note under its new name, with the changes to links in other notes that wait for approval.
 struct Renamed: Decodable {
-    let path, text, version: String
+    let path, version: String
     let proposals: [Proposal]
     let skipped: [String]
 }
@@ -188,6 +188,15 @@ struct Attachment: Decodable { let path: String }
 struct AttachmentFile: Decodable {
     let path, type, file: String
     let size: Int64
+    /// Nil where nobody asked for it, and for a file that is too large to keep a copy of.
+    let version: String?
+}
+/// A note or an attachment that was deleted, as it was last.
+struct MissingFile: Decodable {
+    let path, version: String
+    /// Nil for an attachment, which has a size instead.
+    let text: String?
+    let size: Int64?
 }
 struct Span: Decodable {
     let kind: String
@@ -200,6 +209,13 @@ struct Heading: Decodable {
     var plain = ""
     let start: Int
     var shown: String { plain.isEmpty ? title : plain }
+    /// The same for a list. A line without an end, or a picture that is written into it, would take long to measure.
+    static func label(_ words: String) -> String {
+        let start = words.prefix(200)
+        if let data = start.range(of: "](data:", options: .caseInsensitive),
+           let end = start[data.upperBound...].firstIndex(where: { $0 == ";" || $0 == "," }) { return String(start[..<end]) + "…" }
+        return start.endIndex == words.endIndex ? words : String(start) + "…"
+    }
 }
 struct NoteLink: Decodable {
     let target: String
@@ -252,6 +268,14 @@ struct Markdown: Decodable {
     var callouts: [FoldingCallout] = []
     /// What stands for each picture, file and note that cannot be shown, in the order of the note.
     var names: [EmbedName] = []
+    /// Lines that are too long for looks, like a picture that is written into the note. They would hold up the page.
+    var long: [NSRange] = []
+    private static let longest = 20_000
+    /// What hides so much is for the good of a long line.
+    static let shortens = 1000
+    func isLong(_ range: NSRange) -> Bool {
+        long.contains { $0.location <= range.location && NSMaxRange(range) <= NSMaxRange($0) }
+    }
     // Delimiters and comments that the reading view leaves out. They join the spans when offsets are converted.
     private var hidden: [Piece] = []
     private var comments: [Piece] = []
@@ -331,24 +355,30 @@ struct Markdown: Decodable {
             for place in [embed.start, embed.end, embed.name.start, embed.name.end] { mapping[place] = -1 }
         }
         let places = mapping.keys.sorted()
-        var bytes = 0, units = 0, next = 0
+        var bytes = 0, units = 0, next = 0, line = 0
+        func endLine() {
+            if units - line > Self.longest { long.append(NSRange(location: line, length: units - line)) }
+            line = units + 1
+        }
         for scalar in source.unicodeScalars {
             if units & 4095 == 0 && Task.isCancelled { return }
             while next < places.count, places[next] <= bytes {
                 if places[next] == bytes { mapping[bytes] = units }
                 next += 1
             }
+            if scalar == "\n" || scalar == "\r" { endLine() }
             bytes += scalar.utf8.count
             units += scalar.utf16.count
         }
         mapping[bytes] = units
+        endLine()
         spans = spans.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
             return Span(kind: $0.kind, start: a, end: b)
         }
         headings = headings.compactMap {
             guard let a = mapping[$0.start], a >= 0 else { return nil }
-            return Heading(title: $0.title, plain: $0.plain, start: a)
+            return Heading(title: $0.title, plain: Heading.label($0.shown), start: a)
         }
         links = links.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
@@ -360,11 +390,20 @@ struct Markdown: Decodable {
         }
         tables = tables.compactMap { table in table.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
         math = math.compactMap { formula in formula.moved { byte in mapping[byte].flatMap { $0 >= 0 ? $0 : nil } } }
+        let lines = long, text = source as NSString
+        if !lines.isEmpty {
+            // A table with such a line, and a formula in one, stay as they are written.
+            tables.removeAll { table in lines.contains { $0.location < table.end && table.start < NSMaxRange($0) } }
+            math.removeAll { item in lines.contains { $0.location <= item.start && item.start < NSMaxRange($0) } }
+        }
         let targets = Dictionary(links.map { ($0.start, $0.target) }, uniquingKeysWith: { first, _ in first })
         names = embeds.compactMap { embed in
             guard let start = mapping[embed.start], let end = mapping[embed.end], let a = mapping[embed.name.start],
                   let b = mapping[embed.name.end], start >= 0, start <= a, a < b, b <= end else { return nil }
-            return EmbedName(start: start, end: end, name: NSRange(location: a, length: b - a), target: targets[start])
+            let found = NSRange(location: a, length: b - a), name = Self.kind(of: found, from: start, in: text) ?? found
+            // In a long line only an address gives way to its name, which makes the line short.
+            guard end - start > Self.shortens || !lines.contains(where: { NSLocationInRange(start, $0) }) else { return nil }
+            return EmbedName(start: start, end: end, name: name, target: targets[start])
         }
         embeds = []
         let bodies = folds.compactMap { fold -> (body: NSRange, closed: Bool)? in
@@ -375,6 +414,14 @@ struct Markdown: Decodable {
         buildPaintIndex(length: units)
         findCallouts(bodies, in: source as NSString)
         findBlocks(in: source as NSString)
+    }
+    /// The kind of a picture that is written into the note and has no other name, like `image/png`.
+    private static func kind(of name: NSRange, from start: Int, in text: NSString) -> NSRange? {
+        let sign = text.range(of: "](data:", options: .caseInsensitive, range: NSRange(location: start, length: name.location - start))
+        guard sign.location != NSNotFound else { return nil }
+        let rest = NSRange(location: NSMaxRange(sign), length: NSMaxRange(name) - NSMaxRange(sign))
+        let end = text.rangeOfCharacter(from: CharacterSet(charactersIn: ";,"), options: [], range: rest).location
+        return end == NSNotFound || end == rest.location ? nil : NSRange(location: rest.location, length: end - rest.location)
     }
     mutating func buildPaintIndex(length: Int) {
         paintIndex.removeAll()
@@ -453,6 +500,21 @@ struct Markdown: Decodable {
         guard marker.location != NSNotFound else { return nil }
         return NSRange(location: marker.location, length: caret - marker.location)
     }
+    /// What a chosen link takes the place of, and the link itself. Where the caret is in a link that was there before,
+    /// that goes up to its end, and the words that stand for it stay.
+    static func completion(_ link: String, in text: NSString, caret: Int) -> (range: NSRange, link: String)? {
+        guard let typed = completionRange(in: text, caret: caret) else { return nil }
+        var end = caret
+        while end < text.length, end - caret < 1000, ![10, 13, 91, 93].contains(text.character(at: end)) { end += 1 }
+        guard end + 1 < text.length, text.character(at: end) == 93, text.character(at: end + 1) == 93 else { return (typed, link) }
+        let rest = text.substring(with: NSRange(location: caret, length: end - caret))
+        var target = String(link.dropFirst(2).dropLast(2))
+        // The name of a heading stays only where nothing of the link before it is left.
+        if let from = rest.hasPrefix("#") && !target.contains("#") ? rest.startIndex : rest.firstIndex(of: "|") {
+            target = String(target.prefix { $0 != "|" }) + String(rest[from...])
+        }
+        return (NSRange(location: typed.location, length: end + 2 - typed.location), "[[" + target + "]]")
+    }
     // The text typed after "[[", or nil when the core would refuse it as a query.
     static func completionQuery(in text: NSString, caret: Int) -> String? {
         guard let marker = completionRange(in: text, caret: caret) else { return nil }
@@ -507,6 +569,8 @@ struct Core {
     let state: URL
     let external: Bool
     let selectedFolder: Bool
+    /// The window that this works for. The others with the same vault hear what it changes.
+    var owner: ObjectIdentifier?
     static var scratch: Core { Core(root: local.appendingPathComponent(".一時メモ"), external: false) }
     var isScratch: Bool { !selectedFolder && root.lastPathComponent == ".一時メモ" }
     var name: String { isScratch ? tr("Scratchpad") : root.lastPathComponent }
@@ -533,7 +597,7 @@ struct Core {
     func followMove(_ defaults: UserDefaults) {
         guard !external, !isScratch, let earlier = try? decoded([String].self, "movedFrom", [:]) else { return }
         for old in earlier where old != root.path {
-            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments."]
+            for key in ["provider.", "destination.", "position.", "sort.", "tabs.", "pinned.", "newNotes.", "attachments.", "showAttachments."]
             where defaults.object(forKey: key + root.path) == nil {
                 guard let value = defaults.object(forKey: key + old) else { continue }
                 defaults.set(value, forKey: key + root.path)
@@ -555,6 +619,11 @@ struct Core {
         }
     }
     func process(_ operation: String, _ fields: [String: Any] = [:]) throws -> Any {
+        let result = try perform(operation, fields)
+        if let news = VaultNews(operation, fields, result, in: self) { Task { @MainActor in Desk.hear(news) } }
+        return result
+    }
+    private func perform(_ operation: String, _ fields: [String: Any]) throws -> Any {
         let stateless = ["parse", "math", "properties", "setProperty", "cancelSearch", "cancelSync", "inspectInvite", "edit", "compare",
                          "attachmentTypes", "agentOptions"].contains(operation)
         if !stateless { try prepare() }

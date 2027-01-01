@@ -85,6 +85,7 @@ struct CommandItem: Identifiable {
                 desk.format(style.rawValue)
                 desk.editor?.focus()
             }
+            if style == .table { addTable() }
         }
         add(.writing, "Insert Link", enabled: editable) {
             desk.closePanel()
@@ -101,6 +102,23 @@ struct CommandItem: Identifiable {
         add(.writing, "Toggle Task", enabled: !desk.source.isEmpty) {
             desk.closePanel()
             desk.toggleOrFollow()
+        }
+        for (name, action) in [("Move Line Up", "lineUp"), ("Move Line Down", "lineDown")] {
+            add(.writing, name, enabled: editable) {
+                desk.closePanel()
+                desk.format(action)
+                desk.editor?.focus()
+            }
+        }
+    }
+    private mutating func addTable() {
+        let desk = self.desk, inside = desk.inTable
+        for step in TableStep.allCases {
+            add(.writing, step.name, enabled: inside) {
+                desk.closePanel()
+                desk.format(step.rawValue)
+                desk.editor?.focus()
+            }
         }
     }
     private mutating func addNote() {

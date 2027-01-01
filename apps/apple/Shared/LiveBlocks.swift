@@ -69,6 +69,7 @@ extension Markdown {
             guard link.start >= 0, link.end <= text.length, link.end - link.start > 4,
                   text.character(at: link.start) == 33, !inTable(link.start) else { continue }
             let range = NSRange(location: link.start, length: link.end - link.start)
+            if isLong(range) { continue }
             if Self.isPicture(link.target) {
                 guard pictures < Self.mostPictures else { continue }
                 pictures += 1

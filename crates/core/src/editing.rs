@@ -219,7 +219,7 @@ fn shift(up: bool, above: &str, lines: &Lines, below: &str) -> Option<Lines> {
         let (Some((a, _, mine)), Some((b, _, theirs))) = (numbered(&text), numbered(other)) else {
             return other.to_owned();
         };
-        if a != b || mine.end > own.before.len() || text.contains('\n') {
+        if a != b || text.contains('\n') {
             return other.to_owned();
         }
         let number = other[theirs.clone()].to_owned();
@@ -229,8 +229,17 @@ fn shift(up: bool, above: &str, lines: &Lines, below: &str) -> Option<Lines> {
             &text[mine.clone()],
             &other[theirs.end..]
         );
-        own.before.replace_range(mine, &number);
-        next
+        // The caret can stand on either side of the number.
+        let mut from = 0;
+        for part in [&mut own.before, &mut own.selected, &mut own.after] {
+            let to = from + part.len();
+            if from <= mine.start && mine.end <= to {
+                part.replace_range(mine.start - from..mine.end - from, &number);
+                return next;
+            }
+            from = to;
+        }
+        other.to_owned()
     };
     if up {
         let kept = above.strip_suffix('\n')?;
@@ -1097,6 +1106,8 @@ mod tests {
             ("lineUp", "a\nb‸c", "b‸c\na"),
             ("lineDown", "a‸\nb\nc", "b\na‸\nc"),
             ("lineDown", "1. a‸\n2. b\n3. c", "1. b\n2. a‸\n3. c"),
+            ("lineDown", "‸1. a\n2. b", "1. b\n‸2. a"),
+            ("lineUp", "1. a\n2. ‸b‸", "1. ‸b‸\n2. a"),
             ("lineUp", "0\n‸a\nb‸\nc", "‸a\nb‸\n0\nc"),
             ("lineUp", "a‸\nb", "-"),
             ("lineDown", "a\nb‸", "-"),

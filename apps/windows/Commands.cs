@@ -26,6 +26,8 @@ public sealed partial class Workspace
         public bool Writes { get; init; }
         // Changes the rows and columns of the table at the caret.
         public bool Table { get; init; }
+        // Works on the whole note, so an HTML page in front of it leaves the command out.
+        public bool Note { get; init; }
         // Other words that find it.
         public string? Also { get; init; }
     }
@@ -83,7 +85,7 @@ public sealed partial class Workspace
         new("Copy link", () => WithNote(row => CopyText(LinkFor(row)))),
         new("Copy path", () => WithNote(row => CopyText(row.Path))),
         new("Show in File Explorer", () => WithNote(row => ShowInExplorer(row))),
-        new("Export as PDF…", () => Guard(() => ExportPdf())),
+        new("Export as PDF…", () => { if (!sheetVisible) Guard(() => ExportPdf()); }) { Note = true },
         new("Delete…", () => WithNote(DeleteEntry)),
         new("Next tab    Ctrl+Tab", () => Guard(() => CycleTab(1)), VirtualKey.Tab),
         new("Previous tab    Ctrl+Shift+Tab", () => Guard(() => CycleTab(-1)), VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift),
@@ -394,7 +396,7 @@ public sealed partial class Workspace
     private void PaletteClick(object sender, RoutedEventArgs e) => Guard(Palette);
     private async Task Palette()
     {
-        var commands = Commands().ToList();
+        var commands = CommandsHere().ToList();
         foreach (var plugin in session.Plugins.Values)
             foreach (var item in plugin.Commands)
                 commands.Add(new($"{plugin.Id}   /   {item.Title}", () => Guard(() => Transform(item.Id, plugin.Id))));
@@ -411,6 +413,7 @@ public sealed partial class Workspace
         string? selected = await FilterList(Tr("Commands"), Tr("Filter"), typed => CommandsFor(usual, table, typed, inside, also));
         commands.FirstOrDefault(c => LabelFor(c) == selected)?.Run();
     }
+    private IEnumerable<ActionItem> CommandsHere() => Commands().Where(command => !command.Note || !sheetVisible);
     private static string[] CommandsFor(string[] usual, string[] table, string typed, bool inside, Dictionary<string, string>? also = null) =>
         [.. Typed.Find(usual, label => (label, also?.GetValueOrDefault(label) ?? ""), typed), .. typed.Length > 0 || inside ? Typed.Find(table, null, typed) : []];
     private void PreferencesClick(object sender, RoutedEventArgs e) => Guard(Settings);

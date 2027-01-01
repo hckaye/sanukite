@@ -85,6 +85,12 @@ internal data class NoteEmbed(val link: NoteLink, private val note: NoteText) {
 data class Heading(val title: String, val plain: String, val start: Int)
 /** The heading of the part that a place of the text belongs to, or -1 before the first one. */
 internal fun List<Heading>.around(place: Int) = indexOfLast { it.start <= place }
+/** The heading that was number [at] in an [earlier] outline: the same one of those with its title. */
+internal fun List<Heading>.again(earlier: List<Heading>, at: Int): Heading? {
+    val title = earlier.getOrNull(at)?.title ?: return null
+    val same = filter { it.title == title }
+    return same.getOrNull(earlier.take(at).count { it.title == title }) ?: same.lastOrNull() ?: getOrNull(at)
+}
 data class Structure(val spans: List<Span>, val links: List<String>, val outline: List<Heading>,
                      val targets: List<NoteLink> = emptyList(), val reading: List<Span> = emptyList(),
                      val tables: List<NoteTable> = emptyList(), val math: List<Formula> = emptyList(),
@@ -120,6 +126,8 @@ data class Structure(val spans: List<Span>, val links: List<String>, val outline
         }
         return marker
     }
+    /** Whether a place is in a table, or behind its last letter. */
+    fun inTable(place: Int) = tables.any { place in it.start..it.end }
     fun blockAt(start: Int) = if (start < 0) null else blocks.at(start) { it.start == start }
     /** The blocks of the live preview that a selection reaches, whose source it opens. */
     fun touched(text: CharSequence, first: Int, last: Int): List<LiveBlock> {
@@ -148,7 +156,7 @@ fun webAddress(address: String) = address.substringBefore(':', "").lowercase() i
 fun JSONObject.note() = Note(getString("path"), getString("text"), getString("version"))
 /** The parts of a cell that have a look or a link of their own, and those between them. */
 internal fun JSONObject.pieces(): List<CellPiece> = optJSONArray("pieces")?.objects().orEmpty().map {
-    CellPiece(it.getString("text"), it.getJSONArray("look").strings(), it.opt("target") as? String, it.opt("web") as? String)
+    CellPiece(withoutFiles(it.getString("text")), it.getJSONArray("look").strings(), it.opt("target") as? String, it.opt("web") as? String)
 }
 fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 fun JSONArray.strings() = List(length()) { getString(it) }
@@ -268,6 +276,11 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             opened.getJSONArray("missing").length() + opened.getJSONArray("blocked").length(),
             opened.getBoolean("scripts"))
     }
+    /** The version of an attachment, which the core asks for before it takes the file away. */
+    internal fun attachmentVersion(path: String): String = obj("attachmentFile", "path" to "./$path", "version" to true).let {
+        check(!it.isNull("version")) { tr("Files over 50 MiB cannot be renamed, moved or deleted here.") }
+        it.getString("version")
+    }
     /** False once a file of the page differs from the copy on display. */
     fun pageCurrent(page: HtmlPage) = obj("appStatus", "session" to page.session).getBoolean("current")
     /** One file of the copy on display, under the policy that runs no script. [path] is still escaped. */
@@ -297,6 +310,15 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         return (answer(withBase64(head, "base64", input, length, MAX_PICKED_ATTACHMENT)) as JSONObject).getString("path")
     }
 
+    /** Saves the [text] that someone made of [base], and tells whether it was joined with the change of another program or
+     *  device. The core does that when both changed different lines. Otherwise the reason for the first failure stands. */
+    internal fun save(base: Note, text: String): Pair<Note, Boolean> = try {
+        obj("save", "path" to base.path, "version" to base.version, "text" to text).note() to false
+    } catch (error: Exception) {
+        try { obj("saveMerged", "path" to base.path, "version" to base.version, "base" to base.text, "text" to text).note() to true }
+        catch (_: Exception) { throw error }
+    }
+
     fun parse(text: String, path: String): Structure {
         val parsed = obj("parse", "text" to text, "path" to path)
         val offsets = ByteOffsets(text)
@@ -318,7 +340,7 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val tables = parsed.getJSONArray("tables").objects().map { table ->
             val rows = table.getJSONArray("rows").let { all -> List(all.length()) { all.getJSONArray(it).objects() } }
             NoteTable(offsets[table.getInt("start")], offsets[table.getInt("end")], table.getJSONArray("align").strings(),
-                rows.map { row -> row.map { TableCell(it.getString("text"), it.pieces()) } },
+                rows.map { row -> row.map { TableCell(withoutFiles(it.getString("text")), it.pieces()) } },
                 rows.map { row -> row.map { endOfCell(text, offsets[it.getInt("start")], offsets[it.getInt("end")]) } })
         }
         val math = parsed.getJSONArray("math").objects().map {
@@ -335,9 +357,13 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val folds = foldsOf(text, parsed.getJSONArray("folds").objects().map {
             Triple(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("closed"))
         })
+        val long = longLines(text)
+        val drawnTables = tables.outside(long, whole = true)
+        val drawnMath = math.outside(long, whole = true)
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links + web, tables, embeds, comments), tables, math, web,
-            liveMarks(text, spans, hidden, links + web, embeds), liveBlocks(text, tables, math, links), folds)
+            readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments).outside(long), drawnTables, drawnMath, web,
+            liveMarks(text, spans, hidden, links + web, embeds).outside(long),
+            liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds)
     }
 }
 

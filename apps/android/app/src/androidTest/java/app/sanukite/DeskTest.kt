@@ -320,6 +320,41 @@ class DeskTest {
         }
     }
 
+    @Test fun anAttachmentIsRenamedMovedAndDeletedLikeANote() {
+        val folder = "添付-" + UUID.randomUUID()
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            fun action(work: () -> Unit) {
+                onMain(work)
+                until("file operation") { onMain { !desk.busy } }
+                assertEquals("", onMain { desk.problem })
+            }
+            fun undo() = action { desk.news!!.also { desk.news = null }.run() }
+            fun rows(shown: Boolean) = onMain { Library(desk.entries, desk.folderPaths, shown) }.visible(emptySet())
+                .filter { it.path.startsWith(folder) }.map { it.path }
+            action { desk.createFolder(folder) }
+            File(files, "$folder/浜辺.pdf").writeText("%PDF-1.4")
+            onMain { desk.refreshLibrary() }
+            until("the list") { rows(true) == listOf(folder, "$folder/浜辺.pdf") }
+            assertEquals(listOf(folder, "$folder/"), rows(false))
+            action { desk.rename("$folder/海", "$folder/浜辺.pdf") }
+            assertTrue(File(files, "$folder/海.pdf").isFile && !File(files, "$folder/浜辺.pdf").exists())
+            undo()
+            assertTrue(File(files, "$folder/浜辺.pdf").isFile)
+            action { desk.openAttachment("$folder/浜辺.pdf") }
+            until("the preview") { onMain { desk.attachment?.path == "$folder/浜辺.pdf" } }
+            onMain { desk.closePanel() }
+            action { desk.trash("$folder/浜辺.pdf") }
+            assertFalse(File(files, "$folder/浜辺.pdf").exists())
+            assertTrue("$folder/浜辺.pdf" in runBlocking { desk.missingNotes() })
+            assertEquals(8L, runBlocking { desk.missingNote("$folder/浜辺.pdf") }.second)
+            undo()
+            assertEquals("%PDF-1.4", File(files, "$folder/浜辺.pdf").readText())
+            action { desk.trash("$folder/浜辺.pdf") }
+            action { desk.deleteFolder(folder) }
+        }
+    }
+
     @Test fun openTabsAndPinsSurviveARestart() {
         val first = "固定-" + UUID.randomUUID() + ".md"
         val second = "作業-" + UUID.randomUUID() + ".md"
@@ -468,6 +503,33 @@ class DeskTest {
             assertEquals("- 牛乳\n- 卵", text())
             onMain { editor.snapshot(); desk.trash() }
             until("the deletion") { onMain { !desk.busy && path !in desk.tabs } }
+        }
+    }
+
+    @Test fun aTableGetsRowsAndColumnsAndALineChangesItsPlace() {
+        withNote("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n") { desk, editor, _ ->
+            val before = onMain { editor.text.toString() }
+            fun caret(words: String) = onMain { editor.setSelection(editor.text.indexOf(words) + words.length) }
+            fun settled() = until("the looks") { onMain { desk.annotationsReady && editor.isEnabled } }
+            caret("| 1")
+            assertTrue(onMain { editor.inTable })
+            assertTrue(onMain { editor.format("rowBelow") })
+            assertEquals("1. 朝\n2. 昼\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|  |  |\n", onMain { editor.text.toString() })
+            settled()
+            assertTrue(onMain { editor.format("alignRight") })
+            onMain { repeat(2) { editor.onTextContextMenuItem(android.R.id.undo) } }
+            assertEquals(before, onMain { editor.text.toString() })
+            settled()
+            caret("朝")
+            assertFalse(onMain { editor.inTable })
+            assertFalse("Nothing happens outside of a table", onMain { editor.format("rowBelow") })
+            assertTrue(onMain { editor.format("lineDown") })
+            assertEquals("1. 昼\n2. 朝\n\n", onMain { editor.text.substring(0, 11) })
+            assertEquals("朝", onMain { editor.text.substring(editor.selectionStart - 1, editor.selectionStart) })
+            onMain { editor.onTextContextMenuItem(android.R.id.undo) }
+            assertEquals(before, onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
         }
     }
 
@@ -963,6 +1025,79 @@ class DeskTest {
         }
     }
 
+    @Test fun linesThatChangedElsewhereAreJoinedWithTheTextThatIsBeingWritten() {
+        withNote("一\n二\n三\n四\n五\n") { desk, editor, file ->
+            onMain { desk.recoveries() }
+            until("the versions") { onMain { desk.panel == Panel.RECOVERY } }
+            file.writeText("零\n一\n二\n三\n四\n五\n")
+            onMain { editor.setSelection(editor.length()); editor.append("六"); editor.snapshot() }
+            until("both changes") { onMain { !desk.dirty } && file.readText() == "零\n一\n二\n三\n四\n五\n六" }
+            until("the text") { onMain { editor.text.toString() == "零\n一\n二\n三\n四\n五\n六" } }
+            assertEquals("Still behind the same letter", 13, onMain { editor.selectionStart })
+            assertEquals("A sheet stays open", Panel.RECOVERY, onMain { desk.panel })
+            assertEquals("", onMain { desk.problem })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)) }
+            assertEquals("一\n二\n三\n四\n五\n六", onMain { editor.text.toString() })
+            onMain { desk.closePanel(); editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun replacingEveryMatchLeavesTheCaretAtItsWords() {
+        withNote("波\n".repeat(200) + "岸\n" + "波\n".repeat(200)) { desk, editor, _ ->
+            onMain { desk.findOpen = true; editor.setSelection(401) }
+            val text = onMain { editor.text.toString() }
+            val (after, places) = replaceEvery(text, TextQuery("波"), "さざ波", 10_000, listOf(401))!!
+            assertTrue(onMain { editor.replaceMatches(desk.revision, after, places[0], places[0], editor.spot()?.copy(line = places[0])) })
+            assertEquals("岸", onMain { editor.text.substring(editor.selectionStart - 1, editor.selectionStart) })
+            until("the saved note") { onMain { !desk.dirty && desk.annotationsReady } }
+            assertTrue("The line with the caret is on the page", onMain {
+                editor.layout.let { it.getLineTop(it.getLineForOffset(editor.selectionStart)) - editor.scrollY } in 0..editor.height
+            })
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)); desk.findOpen = false }
+            assertEquals(text, onMain { editor.text.toString() })
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun aPictureWrittenIntoANoteTakesOneShortPlace() {
+        val file = "data:image/png;base64," + "iVBOR/+=".repeat(10_000)
+        withNote("前\n![浜]($file)\n後\n") { desk, editor, _ ->
+            fun covers() = onMain { editor.text.getSpans(0, editor.length(), AddressSpan::class.java).map {
+                editor.text.substring(editor.text.getSpanStart(it), editor.text.getSpanEnd(it))
+            } }
+            assertEquals(listOf(file), covers())
+            for (mode in Mode.entries) {
+                onMain { desk.mode = mode }
+                until("the other view") { onMain { desk.annotationsReady && editor.layout != null && editor.layout.lineCount < 10 } }
+                assertEquals(listOf(file), covers())
+            }
+            onMain { desk.mode = Mode.RAW; editor.append("$file\n") }
+            assertEquals(listOf(file, file), covers())
+            onMain { assertTrue(editor.onTextContextMenuItem(android.R.id.undo)); editor.snapshot(); desk.mode = Mode.LIVE }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
+    @Test fun aKeyBetweenTwoNotesStaysOutOfTheOneThatOpens() {
+        withNote("開いたノート\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            onMain { desk.go() }
+            until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() && editor.isEnabled && editor.length() == 0 } }
+            val usual = onMain { desk.hand }
+            try {
+                // The key comes when the other note is open and its text is not on the screen yet.
+                onMain { desk.hand = { editor.append("前のノートの文字") }; desk.go(path) }
+                until("the note") { onMain { !desk.busy && editor.isEnabled && desk.annotationsReady && desk.note.path == path } }
+            } finally { onMain { desk.hand = usual } }
+            assertEquals("開いたノート\n", onMain { editor.text.toString() })
+            assertEquals("開いたノート\n", onMain { desk.source })
+            assertFalse(onMain { desk.dirty })
+            assertEquals("開いたノート\n", file.readText())
+        }
+    }
+
     @Test fun aChangeFromOutsideKeepsTheCaretAtItsWordsAndTheStepsToUndo() {
         withNote("一\n二番\n") { desk, editor, file ->
             onMain { editor.setSelection(editor.length()); editor.append("三"); editor.snapshot() }
@@ -1043,7 +1178,7 @@ class DeskTest {
             assertTrue(onMain { desk.note.path != path })
             val preview = runBlocking {
                 assertTrue(path in desk.missingNotes())
-                desk.missingNote(path)
+                desk.missingNote(path).first
             }
             assertEquals("# 本文\n", preview.text)
             onMain { desk.restoreMissing(preview) }

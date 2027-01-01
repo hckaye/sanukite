@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         editor = NativeEditor(this, desk)
         desk.settle = { editor.settle(); editor.snapshot() }
+        desk.hand = editor::take
         QuickNoteWidget.refresh(applicationContext)
         // A rotation or a start from the recent apps brings the old intent once more.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) accept(intent)
@@ -168,6 +169,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onDestroy() {
         desk.settle = {}
+        desk.hand = {}
         store.close()
         super.onDestroy()
     }
@@ -227,6 +229,11 @@ class MainActivity : ComponentActivity() {
         if (writes && !editor.hasFocus()) return false
         editor.settle()
         editor.snapshot()
+        // Ctrl+Enter opens the link that the caret is on. The other keys are for the task.
+        if (shortcut == Shortcut.ACTIVATE && event.keyCode != KeyEvent.KEYCODE_ENTER && editor.hasFocus()) {
+            editor.activate(links = false)
+            return true
+        }
         return perform(desk, editor, shortcut)
     }
 }
@@ -247,9 +254,8 @@ private fun perform(desk: Desk, editor: NativeEditor, shortcut: Shortcut): Boole
         }
         Shortcut.NEXT_MATCH -> desk.findNext(1)
         Shortcut.PREVIOUS_MATCH -> desk.findNext(-1)
-        Shortcut.RENAME -> if (desk.external) desk.tellExternal() else desk.asking = Entry(desk.note.path) to FileAction.RENAME
-        Shortcut.NEW_FOLDER -> if (desk.external) desk.tellExternal()
-            else desk.asking = Entry("", folder = true) to FileAction.FOLDER
+        Shortcut.RENAME -> desk.asking = Entry(desk.note.path) to FileAction.RENAME
+        Shortcut.NEW_FOLDER -> desk.asking = Entry("", folder = true) to FileAction.FOLDER
         Shortcut.TAB_LEFT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) - 1)
         Shortcut.TAB_RIGHT -> desk.moveTab(desk.note.path, desk.tabs.indexOf(desk.note.path) + 1)
         Shortcut.SAVE -> desk.saveNow()
@@ -441,7 +447,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     SidebarTheme(d.strong) {
                         Surface(Modifier.width(300.dp).fillMaxHeight()) {
                             Column(Modifier.padding(14.dp)) {
-                                Notes(d, sidebarList, false) { path, from -> checked { d.go(path, from) } }
+                                Notes(d, sidebarList, false, editor) { path, from -> checked { d.go(path, from) } }
                             }
                         }
                     }
@@ -455,7 +461,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                                 d.focused = false
                             } else checked { d.showNotes(search = false) }
                         }
-                        Column(Modifier.weight(1f).clickable(onClickLabel = if (d.external) null else tr("Rename")) {
+                        Column(Modifier.weight(1f).clickable(onClickLabel = tr("Rename")) {
                             checked { perform(d, editor, Shortcut.RENAME) }
                         }.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
                             // The first line names the note when it is finished.
@@ -535,7 +541,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
         if (!focused || WindowInsets.isImeVisible) Surface(color = color.surfaceContainer) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                if (WindowInsets.isImeVisible && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
+                if (WindowInsets.isImeVisible && editor.inText && !d.findOpen && !d.agent.typing && d.mode != Mode.READ && d.panel == Panel.CLOSED) {
                     if (prefs.toolbar) EditorToolbar(editor, pickers)
                 } else if (!WindowInsets.isImeVisible) {
                     Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack) {
@@ -583,7 +589,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                 .fillMaxHeight(.87f).imePadding().padding(horizontal = 20.dp)) {
                 Column(Modifier.fillMaxSize()) {
                     Problems(d)
-                    if (d.panel == Panel.NOTES) Notes(d, list, true) { path, from -> d.go(path, from) }
+                    if (d.panel == Panel.NOTES) Notes(d, list, true, editor) { path, from -> d.go(path, from) }
                     else if (d.panel == Panel.OPEN) OpenNote(d)
                     else if (d.panel == Panel.TABS) Tabs(d, vertical = true)
                     else if (d.panel == Panel.TAGS) Tags(d)
@@ -654,7 +660,7 @@ private fun ColumnScope.Outline(d: Desk, checked: (() -> Unit) -> Unit, close: (
                 val color = MaterialTheme.colorScheme
                 Text(heading.plain, Modifier.fillMaxWidth()
                     .background(if (shown) color.primaryContainer else Color.Transparent, MaterialTheme.shapes.small)
-                    .clickable { checked { d.jump(heading.start) } }.semantics { selected = shown }
+                    .clickable { checked { d.visit(at) } }.semantics { selected = shown }
                     .padding(horizontal = 8.dp, vertical = 13.dp), fontSize = 16.sp,
                     fontWeight = if (shown) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (shown) color.primary else LocalContentColor.current)
@@ -749,7 +755,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
     command(tr("New note")) { d.go() }
     command(tr("New tab")) { d.go() }
-    command(tr("New folder"), !d.external) { action = FileAction.FOLDER }
+    command(tr("New folder")) { action = FileAction.FOLDER }
     command(tr("Open note")) { d.panel = Panel.OPEN }
     command(tr("Search notes")) { d.showNotes(true, d.selectedQuery()) }
     command(tr("Open today’s note")) { d.openDailyNote() }
@@ -768,6 +774,14 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
     if (writes) {
         EditorTool.listed.forEach(::write)
+        // Outside of a table they only show in a search.
+        val inTable = editor.inTable
+        if (inTable || query.isNotBlank()) for (edit in TableEdit.entries) command(tr(edit.label), inTable) {
+            d.closePanel()
+            editor.format(edit.action)
+        }
+        keyed(Shortcut.LINE_UP)
+        keyed(Shortcut.LINE_DOWN)
         command(tr("Attach file…")) { d.closePanel(); pickers.file() }
         command(tr("Add photo…")) { d.closePanel(); pickers.picture() }
         pickers.photo?.let { command(tr("Take a photo…")) { d.closePanel(); it() } }
@@ -779,9 +793,9 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     }
 
     keyed(Shortcut.SAVE)
-    command(tr("Rename…"), !d.external) { action = FileAction.RENAME }
+    command(tr("Rename…")) { action = FileAction.RENAME }
     if (saved) {
-        command(tr("Move to…"), !d.external) { action = FileAction.MOVE }
+        command(tr("Move to…")) { action = FileAction.MOVE }
         command(tr("Duplicate")) { d.duplicate(path) }
         command(tr("Copy link")) { context.copyText(noteName(path), linkTo(path)); d.closePanel() }
         command(tr("Copy path")) { context.copyText(path, path); d.closePanel() }
@@ -789,7 +803,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     if (d.source.isNotBlank()) command(tr("Share text…")) { d.shareText() }
     if (saved) command(tr("Share file…")) { d.shareFile() }
     command(tr("Export as PDF…"), d.source.isNotBlank()) { d.closePanel(); d.exportPdf() }
-    if (saved) command(tr("Delete…"), !d.external) { action = FileAction.DELETE }
+    if (saved) command(tr("Delete…")) { action = FileAction.DELETE }
 
     if (d.tabs.any { it != path }) {
         keyed(Shortcut.NEXT_TAB)
@@ -881,9 +895,6 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         }
     }
     if (d.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (d.external) Text(tr("Rename, move, delete and add folders in the original folder."),
-        Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (commands.isEmpty()) EmptyPlace(tr("No results"), Modifier.weight(1f).fillMaxWidth())
     else LazyColumn(Modifier.weight(1f), state = list) {
         itemsIndexed(commands) { i, item ->
@@ -966,7 +977,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
     Text(d.title() + " · " + tr(d.connection))
     if (d.linked && d.syncFailure.isNotEmpty()) Text(d.syncFailure)
     if (d.external) {
-        Text(tr("To rename, move or delete files here, or to add a folder, use a file manager. This app keeps its copy, and Compare entire folder lists the difference under Needs attention."),
+        Text(tr("When another app moves or deletes a file of this folder, this app keeps its copy. Compare entire folder lists it under Needs attention."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val reconnect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
             if (it != null) d.scanFolder(it)
@@ -1122,7 +1133,7 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
 
 @Composable private fun Compare(title: String, text: String) {
     Text(title, fontWeight = FontWeight.Bold)
-    SelectionContainer { Text(text, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
+    SelectionContainer { Text(remember(text) { withoutFiles(text) }, modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(10.dp)) }
 }
 @Composable private fun Conflicts(d: Desk) {

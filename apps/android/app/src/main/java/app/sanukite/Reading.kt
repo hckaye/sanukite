@@ -222,7 +222,7 @@ internal class WordsSpan(private val words: String, private val color: Int) : Re
 
 /** Draws something else in the place of a marker. With [keeps], it is no narrower than the source, so that the line
  *  does not jump when the marker shows. */
-internal class GlyphSpan(private val glyph: String, private val keeps: Boolean = false) : ReplacementSpan() {
+internal open class GlyphSpan(private val glyph: String, private val keeps: Boolean = false) : ReplacementSpan() {
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
         val own = paint.measureText(glyph)
         return ceil(if (keeps) maxOf(own, paint.measureText(text, start, end)) else own).toInt()
@@ -231,6 +231,18 @@ internal class GlyphSpan(private val glyph: String, private val keeps: Boolean =
                       top: Int, y: Int, bottom: Int, paint: Paint) =
         canvas.drawText(glyph, x + (getSize(paint, text, start, end, null) - paint.measureText(glyph)) / 2, y.toFloat(),
             paint.inkAt(text, start, end))
+}
+
+/** Covers an address that holds a whole file, in every view. Android would measure all of its letters otherwise. */
+internal class AddressSpan : GlyphSpan(FILE_ADDRESS)
+/** The part of a text that goes into a view, with its addresses covered. Null where there are none. */
+internal fun coveredAddresses(text: CharSequence, start: Int, end: Int): CharSequence? {
+    val files = fileAddresses(text, start, end)
+    if (files.isEmpty()) return null
+    val covered = SpannableStringBuilder(text, start, end)
+    for ((from, to) in files) if (covered.getSpans(from - start, to - start, AddressSpan::class.java).isEmpty())
+        covered.setSpan(AddressSpan(), from - start, to - start, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    return covered
 }
 
 internal class RuleSpan(private val width: () -> Int, private val thickness: Float) : ReplacementSpan() {

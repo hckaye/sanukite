@@ -106,21 +106,31 @@ internal fun replacementAt(text: String, query: TextQuery, start: Int, value: St
 }
 
 /** The text with every match replaced, or null when it has more than [limit] characters. */
-internal fun replaceEvery(text: String, query: TextQuery, value: String, limit: Int): String? {
+internal fun replaceEvery(text: String, query: TextQuery, value: String, limit: Int): String? =
+    replaceEvery(text, query, value, limit, emptyList())?.first
+
+/** The same, and where the [places] of the text are in the new one. */
+internal fun replaceEvery(text: String, query: TextQuery, value: String, limit: Int, places: List<Int>): Pair<String, List<Int>>? {
     val result = StringBuilder()
+    val moved = places.toMutableList()
     var copied = 0
     var fits = true
     scan(text, query) { start, end, match ->
         val inserted = expand(value, match)
         fits = result.length + (start - copied).toLong() + inserted.length <= limit
         if (fits) {
+            for ((i, place) in places.withIndex()) if (place > start) {
+                // A place inside a match stays inside what takes its place.
+                moved[i] = if (place >= end) moved[i] + inserted.length - (end - start)
+                    else result.length + start - copied + minOf(place - start, inserted.length)
+            }
             result.append(text, copied, start).append(inserted)
             copied = end
         }
         fits
     }
     if (!fits || result.length + (text.length - copied).toLong() > limit) return null
-    return result.append(text, copied, text.length).toString()
+    return result.append(text, copied, text.length).toString() to moved
 }
 
 /** One thread for all searches. Nothing can stop a regular expression that takes too long, so the app goes on

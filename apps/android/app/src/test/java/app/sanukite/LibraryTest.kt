@@ -16,6 +16,31 @@ class LibraryTest {
             Library(notes.reversed(), folders.reversed()).visible(folders.toSet()).map { it.path })
     }
 
+    @Test fun attachmentsStandAmongTheNotesOrAreCounted() {
+        val folders = listOf("絵", "文", "文/図")
+        val files = listOf("a.png", "絵/b.PNG", "絵/c.mp3", "文/d.md", "文/e#1.pdf", "文/図/f.svg").map { Hit(it) }
+        assertEquals(listOf("絵", "絵/b.PNG", "絵/c.mp3", "文", "文/図", "文/図/f.svg", "文/d.md", "文/e#1.pdf", "a.png"),
+            Library(files, folders, attachments = true).visible(emptySet()).map { it.path })
+        val hidden = Library(files, folders)
+        assertEquals(listOf("絵", "絵/", "文", "文/図", "文/図/", "文/d.md"), hidden.visible(emptySet()).map { it.path })
+        assertEquals(listOf(2, 1), hidden.visible(emptySet()).filter { it.hidden > 0 }.map { it.hidden })
+        assertEquals("The line goes with the folder", listOf("絵", "文", "文/図", "文/図/", "文/d.md"),
+            hidden.visible(setOf("絵")).map { it.path })
+        assertEquals("b.PNG", Entry("絵/b.PNG").title)
+        assertEquals("絵", Entry("絵/").parent)
+    }
+
+    @Test fun aFileKeepsItsEndingAndANoteGetsItsOwn() {
+        assertEquals("絵/海.PNG", filePath("絵/海", "絵/浜.PNG"))
+        assertEquals("絵/海.png", filePath("絵/海.png", "絵/浜.PNG"))
+        assertEquals("絵/海.jpg.PNG", filePath("絵/海.jpg", "絵/浜.PNG"))
+        assertEquals("絵/2026.12.png", filePath("絵/2026.12", "絵/浜.png"))
+        assertEquals("朝.png.md", filePath("朝.png", "夜.md"))
+        assertEquals("朝.md", filePath("朝", "夜.md"))
+        assertEquals("![[絵/海 1.png]]", linkTo("絵/海 1.png"))
+        assertEquals("[[./日誌/朝]]", linkTo("日誌/朝.md"))
+    }
+
     @Test fun aFolderMoveOnlyChangesDescendantPaths() {
         assertEquals("B/C/朝.md", movedPath("A/C/朝.md", "A", "B", true))
         assertEquals("A plans/朝.md", movedPath("A plans/朝.md", "A", "B", true))

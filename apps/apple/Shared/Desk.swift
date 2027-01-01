@@ -2579,10 +2579,13 @@ extension EditorLink {
     func pair() {
         let code = invite.trimmingCharacters(in: .whitespacesAndNewlines)
         let pin = pairingPin
-        invite = ""
+        // The invitation stays for another try. A few wrong PINs end it, so this one is typed anew.
         pairingPin = ""
         configureSync { current in
-            try await current.get(Connected.self, "pair", ["invite": code, "pin": pin, "device": "Apple", "review": true])
+            let account = try await current.get(Connected.self, "pair",
+                                                ["invite": code, "pin": pin, "device": "Apple", "review": true])
+            self.invite = ""
+            return account
         }
     }
     func configureSync(provider: String = "", destination: String? = nil,

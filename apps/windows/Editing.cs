@@ -175,6 +175,18 @@ public sealed partial class Workspace
     private static bool WritesCharacter(VirtualKeyModifiers held) =>
         held.HasFlag(VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu) && IsKeyDown(VirtualKey.RightMenu);
 
+    // The keys by which RichEdit gives the text looks that Markdown does not have: bold, italic and
+    // underline, the sides of a paragraph, the distance of its lines, letters below and above the
+    // line, capitals, bullets and sizes. Here they do what the app has for them, or nothing.
+    private static bool StylesText(KeyChord pressed) => pressed.Modifiers switch
+    {
+        VirtualKeyModifiers.Control => pressed.Key is VirtualKey.B or VirtualKey.I or VirtualKey.U or
+            VirtualKey.E or VirtualKey.J or VirtualKey.L or VirtualKey.R or
+            VirtualKey.Number1 or VirtualKey.Number2 or VirtualKey.Number5 or (VirtualKey)187,
+        CtrlShift => pressed.Key is VirtualKey.A or VirtualKey.L or (VirtualKey)187 or (VirtualKey)188 or (VirtualKey)190,
+        _ => false
+    };
+
     private bool EditKey(VirtualKey key)
     {
         if (!CanEdit) return false;
@@ -183,8 +195,7 @@ public sealed partial class Workspace
         if (key == VirtualKey.Tab && pressed.Modifiers is VirtualKeyModifiers.None or VirtualKeyModifiers.Shift)
             return Format(pressed.Modifiers == VirtualKeyModifiers.None ? "indent" : "outdent");
         if (WritesCharacter(pressed.Modifiers)) return false;
-        // RichEdit would otherwise create a rich-text style outside Markdown.
-        bool style = pressed.Modifiers == VirtualKeyModifiers.Control && key is VirtualKey.B or VirtualKey.I or VirtualKey.U;
+        bool style = StylesText(pressed);
         if (!shortcuts.TryGetValue(pressed, out var command) || !style && !command.Early) return style;
         command.Run();
         return true;

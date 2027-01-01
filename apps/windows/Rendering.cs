@@ -2127,6 +2127,7 @@ public sealed partial class Workspace
                 if (NamesFit && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected) Complete(selected.Insert);
                 else Guard(() => CompleteNewest(e.Key));
             }
+            if (!e.Handled) e.Handled = EditKey(e.Key);
         }
         else if (e.Key == VirtualKey.Escape) e.Handled = StepBack();
         else if (EditKey(e.Key)) e.Handled = true;

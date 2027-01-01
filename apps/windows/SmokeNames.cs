@@ -311,6 +311,10 @@ public sealed partial class Workspace
         ConfigureShortcuts();
         check(new KeyChord((VirtualKey)191, VirtualKeyModifiers.Control) is { } slash && slash.CanAssign() && slash.Display() == "Ctrl+/" &&
             shortcuts[slash].Id == "Keyboard shortcuts", "Ctrl+/ shows the shortcuts");
+        check(new[] { VirtualKey.B, VirtualKey.E, VirtualKey.J, VirtualKey.L, VirtualKey.R, VirtualKey.Number1, VirtualKey.Number5, (VirtualKey)187 }
+            .All(key => StylesText(new(key, VirtualKeyModifiers.Control)) && !StylesText(new(key, VirtualKeyModifiers.None))) &&
+            StylesText(new(VirtualKey.L, CtrlShift)) && !StylesText(new(VirtualKey.C, VirtualKeyModifiers.Control)) && !StylesText(new(VirtualKey.V, CtrlShift)),
+            "The keys for rich text never reach the text control");
         check(KeyChord.Sign('@', '`') == "@" && KeyChord.Sign(':', ';') == ":" && KeyChord.Sign('-', '-') == "−" && KeyChord.Sign(0x80000060, '/') == "`" && KeyChord.Sign(0, ';') == ";",
             "A key is called by what it writes on the keyboard");
         check(Commands().Where(c => c.Key != VirtualKey.None).All(c => Get(c.Caption).EndsWith("  " + prefs.KeyBindings.GetValueOrDefault(c.Id, c.Default).Display())),

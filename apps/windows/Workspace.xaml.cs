@@ -117,9 +117,9 @@ public sealed partial class Workspace : UserControl
         Editor.SizeChanged += (_, _) => PlaceCompletions();
         Editor.SelectionChanged += (_, _) =>
         {
-            // The candidates belong to one place of the caret in one version of the text.
-            if (candidates.Length > 0 && serial == candidatesAt.Serial &&
-                Editor.TextDocument.Selection.StartPosition != candidatesAt.Caret) CloseCompletions();
+            // The candidates belong to one place of the caret in one version of the text. Others come
+            // while someone goes on with the name.
+            if (candidates.Length > 0 && !NamesFit && (serial == candidatesAt.Serial || !InName())) CloseCompletions();
             if (!injecting && !composing && ready && !dirty)
                 Schedule(syntax, 150);
             FollowCaret();

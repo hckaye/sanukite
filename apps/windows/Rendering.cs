@@ -341,7 +341,7 @@ public sealed partial class Workspace
         int caret = Math.Clamp(Editor.TextDocument.Selection.StartPosition, 0, text.Length);
         CountSoon();
         if (Finding) Locate(0, select: false);
-        UpdateCompletions(text, caret);
+        Guard(() => UpdateCompletions(text, caret));
         if (parsedAt != tick || parsed == null)
         {
             var result = await ParseNow(text, tick);
@@ -1662,9 +1662,47 @@ public sealed partial class Workspace
         }
         return await owner.Call<Candidate[]>("linkCandidates", request);
     }
+    private async Task<Candidate[]> NamesFor(Vault owner, string text, int start, int caret)
+    {
+        string typed = text[start..caret].Trim();
+        try
+        {
+            var found = await LinkCandidates(owner, text, start, caret);
+            // A link can come before its note. A click on it makes the note.
+            return found.Length > 0 || typed.Length == 0 || typed.Contains('#') ? found
+                : [new(typed, Tr("Link to a new note: {0}", typed), "", "new")];
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { return []; }
+    }
+    // Whether the names in the list are those for the letters before the caret.
+    private bool NamesFit => Editor.TextDocument.Selection is var caret && candidatesAt == (caret.StartPosition, serial) &&
+        caret.EndPosition == caret.StartPosition;
+    // Whether the caret still stands behind the brackets that the list belongs to.
+    private bool InName()
+    {
+        int caret = Editor.TextDocument.Selection.StartPosition;
+        return linkStart >= 0 && caret >= linkStart && caret - linkStart < 180 && Words(linkStart, caret).IndexOfAny(['\n', ']', '[', '|']) < 0;
+    }
+    // The letters came faster than their names. The key takes the first of those that belong to
+    // them, or does what it does without a list.
+    private async Task CompleteNewest(VirtualKey key)
+    {
+        var (owner, text, tick, caret) = (vault, Snapshot(), serial, Editor.TextDocument.Selection.StartPosition);
+        int start = LinkQueryStart(text, caret);
+        var found = start < 0 ? [] : await NamesFor(owner, text, start, caret);
+        if (owner != vault || tick != serial || !CanEdit || Editor.TextDocument.Selection.StartPosition != caret) return;
+        if (found.Length > 0)
+        {
+            linkStart = start;
+            Complete(found[0].Insert);
+            return;
+        }
+        CloseCompletions();
+        if (!EditKey(key)) Insert(key == VirtualKey.Tab ? "\t" : "\n");
+    }
     // Names are offered to someone who writes one. A caret that only passes a link, or Undo, asks for none.
     private bool suggests, undoing;
-    private async void UpdateCompletions(string text, int caret)
+    private async Task UpdateCompletions(string text, int caret)
     {
         int start = !suggests || composing || Editor.FocusState == FocusState.Unfocused ||
             Editor.TextDocument.Selection.EndPosition != Editor.TextDocument.Selection.StartPosition ? -1 : LinkQueryStart(text, caret);
@@ -1672,15 +1710,7 @@ public sealed partial class Workspace
         int ticket = ++completionTicket;
         long tick = serial;
         var owner = vault;
-        Candidate[] found;
-        string typed = text[start..caret].Trim();
-        try
-        {
-            found = await LinkCandidates(owner, text, start, caret);
-            // A link can come before its note. A click on it makes the note.
-            if (found.Length == 0 && typed.Length > 0 && !typed.Contains('#')) found = [new(typed, Tr("Link to a new note: {0}", typed), "", "new")];
-        }
-        catch (Exception e) when (e is IOException or InvalidOperationException) { found = []; }
+        var found = await NamesFor(owner, text, start, caret);
         if (ticket != completionTicket || owner != vault || composing || closed) return;
         if (found.Length == 0) { CloseCompletions(); return; }
         linkStart = start;
@@ -1698,7 +1728,7 @@ public sealed partial class Workspace
         int start = linkStart, end = Editor.TextDocument.Selection.StartPosition;
         CloseCompletions();
         var text = Source();
-        if (start < 2 || end < start || text.Length < end || text[(start - 2)..start] != "[[") return;
+        if (start < 2 || LinkQueryStart(text, end) != start) return;
         var (stop, words) = Completion(text, end, chosen);
         Editor.TextDocument.Selection.SetRange(start, stop);
         Insert(words);
@@ -1759,6 +1789,7 @@ public sealed partial class Workspace
         if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown ||
             candidates.Length == 0 && e.Key is VirtualKey.Up or VirtualKey.Down) suggests = false;
         undoing = e.Key is VirtualKey.Z or VirtualKey.Y && IsKeyDown(VirtualKey.Control);
+        if (candidates.Length > 0 && !NamesFit && !InName()) CloseCompletions();
         // Ctrl+Enter follows the link, whatever is offered for it.
         if (e.Key == VirtualKey.Enter && IsKeyDown(VirtualKey.Control))
         {
@@ -1776,8 +1807,12 @@ public sealed partial class Workspace
                 if (Completions.SelectedItem is FrameworkElement row) Announce(Completions, AutomationProperties.GetName(row));
                 e.Handled = true;
             }
-            if (e.Key is VirtualKey.Tab or VirtualKey.Enter && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected)
-            { Complete(selected.Insert); e.Handled = true; }
+            if (e.Key is VirtualKey.Tab or VirtualKey.Enter)
+            {
+                e.Handled = true;
+                if (NamesFit && candidates.ElementAtOrDefault(Completions.SelectedIndex) is { } selected) Complete(selected.Insert);
+                else Guard(() => CompleteNewest(e.Key));
+            }
         }
         else if (e.Key == VirtualKey.Escape) e.Handled = StepBack();
         else if (EditKey(e.Key)) e.Handled = true;

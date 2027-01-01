@@ -3431,6 +3431,40 @@ mod tests {
         assert_eq!(text(code[0]), "`短い`");
     }
 
+    #[test]
+    fn blocks_below_an_item_take_its_margin() {
+        let source = "1. a\n\n   ```sh\n   b\n   ```\n\n- c\n  - d\n\n    > e\n\n```\nf\n```\n- ```\n  g\n  ```\n";
+        let found = insets(source, &markdown::layout_at(source, None).spans);
+        let found: Vec<_> = (found.iter())
+            .map(|inset| (&source[inset.start..inset.end], inset.depth))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("   ```sh\n   b\n   ```", 1),
+                ("    > e\n", 2),
+                ("  g\n  ```", 1)
+            ]
+        );
+        let view = Presentation::parse("&amp; `&amp;`\n", "日記.md", 1);
+        assert_eq!(view.signs, [(0, '&')]);
+    }
+
+    #[test]
+    fn a_cell_with_a_picture_and_nothing_else_shows_it() {
+        let source = "| a | b |\n|--|--|\n| ![[海.png\\|80]] | c ![[海.png]] |\n";
+        let view = Presentation::parse(source, "日記.md", 1);
+        let (_, _, table) = &view.tables[0];
+        let of = |column: usize| {
+            let cell = &table.rows[1][column];
+            cell_picture(cell, &source[cell.start..cell.end])
+        };
+        assert_eq!(of(0), Some(("海.png".to_owned(), Some(80))));
+        assert_eq!(of(1), None);
+        assert_eq!(cell_size((400, 300), None), (240, 180));
+        assert_eq!(cell_size((100, 50), None), (100, 50));
+    }
+
     #[gtk::test]
     #[ignore = "Requires a GTK display"]
     fn a_table_covers_its_source_and_fits_the_pane() {
@@ -3444,7 +3478,7 @@ mod tests {
         buffer.create_tag(Some("covered"), &[]);
         buffer.set_text(source);
         let (start, end, table) = &view.tables[0];
-        let block = grid(table, false, |_| {});
+        let block = grid(table, source, &mut vec![], false, |_| {});
         cover(&buffer, *start, *end, |at| {
             let anchor = buffer.create_child_anchor(at);
             reader.add_child_at_anchor(&block, &anchor);

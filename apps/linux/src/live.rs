@@ -834,6 +834,7 @@ mod tests {
             columns: vec![0., 50., 100.],
             rows: vec![0., 20., 40.],
             cells: vec![],
+            pictures: vec![],
             zoom: 1.,
         };
         assert_eq!(grid.cell_at(10., 5.), (0, 0));

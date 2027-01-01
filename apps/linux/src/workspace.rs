@@ -115,6 +115,10 @@ pub(crate) struct Desktop {
     /// Cells of drawn tables in the reading view with formulas: table, row and column.
     pub words: RefCell<Vec<(crate::canvas::Words, usize, usize, usize)>>,
     /// Pictures in the reading view, the largest size of each and where it is.
+    /// The pictures of the open note as they were last read, so that they stay while it is written.
+    pub known_photos: RefCell<std::collections::HashMap<String, presentation::Photo>>,
+    /// The same for the notes inside of it, by their target, and whether they can have changed.
+    pub known_notes: RefCell<std::collections::HashMap<String, (presentation::EmbeddedNote, bool)>>,
     pub photos: RefCell<Vec<(crate::canvas::Picture, (i32, i32), gtk::TextMark)>>,
     pub folding: crate::folds::Folds,
     /// The links of the open note that lead nowhere yet.
@@ -867,6 +871,8 @@ pub(crate) fn start(app: &gtk::Application) {
         lost: Default::default(),
         frames: Default::default(),
         words: Default::default(),
+        known_photos: Default::default(),
+        known_notes: Default::default(),
         photos: Default::default(),
         merges: Default::default(),
         dirty: Default::default(),

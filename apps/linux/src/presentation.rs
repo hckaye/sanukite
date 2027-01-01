@@ -57,8 +57,18 @@ pub(crate) struct Link {
     framed: bool,
 }
 
-#[derive(Deserialize)]
-struct EmbeddedNote {
+/// A picture that was read for the reading view.
+pub(crate) struct Photo {
+    texture: gdk::Texture,
+    size: (i32, i32),
+    /// The length and the time of its file.
+    stamp: Option<Stamp>,
+    fresh: bool,
+}
+type Stamp = (u64, std::time::SystemTime);
+
+#[derive(Clone, PartialEq, Deserialize)]
+pub(crate) struct EmbeddedNote {
     target: String,
     path: String,
     text: String,
@@ -177,7 +187,7 @@ pub(crate) struct Presentation {
     styles: Vec<Style>,
     tasks: Vec<(i32, i32)>,
     pub headings: Vec<Heading>,
-    links: Vec<Link>,
+    pub links: Vec<Link>,
     web: Vec<(i32, i32, String)>,
     // Only the reader has these. The editor keeps the indentation of the source.
     reading: Vec<Style>,
@@ -1916,6 +1926,7 @@ impl Ui {
                 self.render_reader(self.snapshot().as_str());
             } else if previous.shows_reader() {
                 self.reader.buffer().set_text("");
+                self.forget_known();
             }
         }
         if mode == Mode::Read {
@@ -1939,6 +1950,7 @@ impl Ui {
         self.hide_suggestions();
         self.display.replace(Presentation::default());
         self.reader.buffer().set_text("");
+        self.forget_known();
     }
     /// Shows which links lead nowhere yet. A click on one still offers to make the note.
     pub async fn check_links(&self) -> Result<()> {
@@ -2761,9 +2773,16 @@ impl Ui {
         let view = self.display.borrow();
         if self.mode.get().shows_reader()
             && view.generation == self.generation.get()
-            && view.links.iter().any(|link| link.note_embed)
+            && view.links.iter().any(|link| link.image)
         {
-            self.render_reader(self.snapshot().as_str());
+            for photo in self.known_photos.borrow_mut().values_mut() {
+                photo.fresh = false;
+            }
+            for (_, fresh) in self.known_notes.borrow_mut().values_mut() {
+                *fresh = false;
+            }
+            drop(view);
+            self.render_again();
         }
     }
 
@@ -2903,7 +2922,7 @@ impl Ui {
         self.show_blocks(&view);
         self.show_folds(true);
         if let Some(place) = place {
-            self.go_to_spot(true, place);
+            self.hold_along(true, place.line(), place.aim());
         }
         self.show_read_selection();
         let ticket = self.preview_ticket.get() + 1;
@@ -2937,6 +2956,37 @@ impl Ui {
         }
         let cells = self.fill_words(&view).into_iter().take(1000);
         formulas.extend(cells.map(|(item, key)| (None, item, key)));
+        let keys: std::collections::HashSet<_> = images.iter().map(|i| self.photo_key(i)).collect();
+        self.known_photos
+            .borrow_mut()
+            .retain(|key, _| keys.contains(key));
+        self.known_notes
+            .borrow_mut()
+            .retain(|target, _| notes.iter().any(|link| link.target == *target));
+        // What is on the page already, by the target of a note or the key of a picture.
+        let mut shown = std::collections::HashSet::new();
+        for link in &notes {
+            let known = self.known_notes.borrow();
+            let found = known.get(&link.target).map(|(note, _)| note.clone());
+            drop(known);
+            if let Some(note) = found {
+                self.show_note(&note, link, &look);
+                shown.insert(link.target.clone());
+            }
+        }
+        if !shown.is_empty() {
+            self.size_note_previews();
+            self.show_folds(true);
+        }
+        for image in &images {
+            let known = self.known_photos.borrow();
+            let found = known.get(&self.photo_key(image));
+            if let Some((texture, size)) = found.map(|photo| (photo.texture.clone(), photo.size)) {
+                drop(known);
+                self.place_photo(image, &texture, size);
+                shown.insert(self.photo_key(image));
+            }
+        }
         if images.is_empty() && notes.is_empty() && formulas.is_empty() {
             return;
         }
@@ -2981,6 +3031,13 @@ impl Ui {
                     ui.size_note_previews();
                 }
             }
+            let mut again = false;
+            let fresh = |link: &Link| {
+                let known = ui.known_notes.borrow();
+                shown.contains(&link.target)
+                    && known.get(&link.target).is_some_and(|(_, fresh)| *fresh)
+            };
+            let notes: Vec<_> = notes.into_iter().filter(|link| !fresh(link)).collect();
             // The core answers for eight at a time, so those at the top are there first.
             for (index, notes) in notes.chunks(8).enumerate() {
                 if index > 0 {
@@ -3031,18 +3088,17 @@ impl Ui {
                         let note = resolved.iter().find(|n| n.target == link.target);
                         let why = note.is_none().then(String::new);
                         ui.found_embeds(vec![(link.target.clone(), why)]);
+                        let mut known = ui.known_notes.borrow_mut();
+                        let before = known.remove(&link.target).map(|(note, _)| note);
                         if let Some(note) = note {
-                            let owner = ui.clone();
-                            note.show(
-                                &ui.reader,
-                                link,
-                                ui.card_ink(),
-                                ui.card_room(),
-                                drawn,
-                                move |way| {
-                                    owner.go_along(way);
-                                },
-                            );
+                            known.insert(link.target.clone(), (note.clone(), true));
+                        }
+                        drop(known);
+                        if shown.contains(&link.target) {
+                            // The page is drawn once more without the old one.
+                            again |= before.as_ref() != note;
+                        } else if let Some(note) = note {
+                            ui.show_note(note, link, &look);
                         }
                     }
                     ui.size_note_previews();
@@ -3060,6 +3116,43 @@ impl Ui {
                 if stale() {
                     break;
                 }
+                let key = ui.photo_key(&image);
+                let known = {
+                    let known = ui.known_photos.borrow();
+                    let found = known.get(&key);
+                    found.map(|p| (p.fresh, p.stamp, p.texture.clone(), p.size))
+                };
+                if let Some((true, _, texture, size)) = &known {
+                    // The same one stood further up.
+                    if !shown.contains(&key) {
+                        ui.place_photo(&image, texture, *size);
+                    }
+                    continue;
+                }
+                let file = ui
+                    .call("attachmentFile", json!({"path":image.target}))
+                    .await;
+                let file = file
+                    .ok()
+                    .and_then(|f| Some(PathBuf::from(f["file"].as_str()?)));
+                let stamp = gio::spawn_blocking(move || {
+                    let data = std::fs::metadata(file?).ok()?;
+                    Some((data.len(), data.modified().ok()?))
+                })
+                .await
+                .unwrap_or_default();
+                if stale() {
+                    break;
+                }
+                if let Some((_, before, ..)) = known {
+                    if stamp.is_some() && stamp == before {
+                        if let Some(photo) = ui.known_photos.borrow_mut().get_mut(&key) {
+                            photo.fresh = true;
+                        }
+                        continue;
+                    }
+                    again = true;
+                }
                 // No URI loader. Only validated Vault-relative paths reach the core.
                 let data = ui.call("image", json!({"path":image.target})).await;
                 if stale() {
@@ -3068,6 +3161,7 @@ impl Ui {
                 let data = match data {
                     Ok(data) => data,
                     Err(error) => {
+                        ui.known_photos.borrow_mut().remove(&key);
                         ui.found_embeds(vec![(image.target, Some(no_picture(&error)))]);
                         continue;
                     }
@@ -3085,6 +3179,7 @@ impl Ui {
                 else {
                     // Without the gdk-pixbuf loader for this format its name stands here, and a
                     // click on it opens the file in the OS viewer.
+                    ui.known_photos.borrow_mut().remove(&key);
                     ui.found_embeds(vec![(image.target, Some(String::new()))]);
                     continue;
                 };
@@ -3092,19 +3187,65 @@ impl Ui {
                     break;
                 }
                 ui.found_embeds(vec![(image.target.clone(), None)]);
-                if image.framed {
-                    ui.fill_frames(&image.target, &texture, size);
-                    ui.size_note_previews();
-                    continue;
+                if known.is_none() {
+                    ui.place_photo(&image, &texture, size);
                 }
-                let now = ui.formula_room().unwrap_or(WIDEST);
-                let picture = canvas::Picture::new(texture, shrunk(size, now));
-                image.preview(&buffer, |at| buffer.insert_paintable(at, &picture));
-                let mark = buffer.create_mark(None, &buffer.iter_at_offset(image.start), true);
-                ui.photos.borrow_mut().push((picture, size, mark));
+                let photo = Photo {
+                    texture,
+                    size,
+                    stamp,
+                    fresh: true,
+                };
+                ui.known_photos.borrow_mut().insert(key, photo);
+            }
+            if !stale() && again {
+                ui.render_again();
+            } else if !stale() {
+                // What is written beside it can have moved out of sight.
+                ui.scroll_along_writing();
             }
             Ok(())
         });
+    }
+
+    fn forget_known(&self) {
+        self.known_photos.take();
+        self.known_notes.take();
+    }
+    fn render_again(&self) {
+        self.render_reader(self.snapshot().as_str());
+        self.display.borrow_mut().visible = None;
+        self.schedule_styles();
+    }
+    fn show_note(&self, note: &EmbeddedNote, link: &Link, look: &Look) {
+        let owner = self.clone();
+        let drawn = |math: &markdown::Formula| known_formula(&formula_key(math, look).1).flatten();
+        let follow = move |way| owner.go_along(way);
+        note.show(
+            &self.reader,
+            link,
+            self.card_ink(),
+            self.card_room(),
+            drawn,
+            follow,
+        );
+    }
+    fn photo_key(&self, image: &Link) -> String {
+        let scale = self.reader.scale_factor();
+        format!("{}\n{scale} {:?}", image.target, image.width)
+    }
+    fn place_photo(&self, image: &Link, texture: &gdk::Texture, size: (i32, i32)) {
+        if image.framed {
+            self.fill_frames(&image.target, texture, size);
+            self.size_note_previews();
+            return;
+        }
+        let buffer = self.reader.buffer();
+        let now = self.formula_room().unwrap_or(WIDEST);
+        let picture = canvas::Picture::new(texture.clone(), shrunk(size, now));
+        image.preview(&buffer, |at| buffer.insert_paintable(at, &picture));
+        let mark = buffer.create_mark(None, &buffer.iter_at_offset(image.start), true);
+        self.photos.borrow_mut().push((picture, size, mark));
     }
 }
 

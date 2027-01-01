@@ -1077,9 +1077,17 @@ impl Ui {
             };
             let ui = self.clone();
             monitor.connect_changed(move |_, file, other, event| {
-                use gio::FileMonitorEvent::{Created, Deleted, MovedIn, MovedOut, Renamed};
-                if matches!(event, Created | Deleted | MovedIn | MovedOut | Renamed) {
-                    let names = [Some(file), other];
+                use gio::FileMonitorEvent::{
+                    ChangesDoneHint, Created, Deleted, MovedIn, MovedOut, Renamed,
+                };
+                let names = [Some(file), other];
+                let shown = || {
+                    let mut names = names.iter().copied().flatten();
+                    names.any(|file| file.path().is_some_and(|path| ui.embeds(&path)))
+                };
+                if matches!(event, Created | Deleted | MovedIn | MovedOut | Renamed)
+                    || event == ChangesDoneHint && shown()
+                {
                     ui.arrivals
                         .borrow_mut()
                         .extend(names.into_iter().flatten().filter_map(|file| file.path()));
@@ -1099,11 +1107,31 @@ impl Ui {
             move || {
                 ui.listing.take();
                 // The client's own saves and renames are in the list by now.
-                if ui.list_is_old(&ui.arrivals.take()) {
+                let changed = ui.arrivals.take();
+                if ui.list_is_old(&changed) {
                     ui.spawn(|ui| async move { ui.refresh().await });
+                } else if changed.iter().any(|path| ui.embeds(path)) {
+                    ui.refresh_embeds();
+                    ui.renew_live();
                 }
             },
         )));
+    }
+    /// Whether the open note shows this picture, or this note inside of it.
+    fn embeds(&self, path: &Path) -> bool {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        let note = name.strip_suffix(".md").unwrap_or(name);
+        let open = path.strip_prefix(self.root()).ok();
+        if open.is_some_and(|open| open == Path::new(&self.page.borrow().path)) {
+            return false;
+        }
+        self.display.borrow().links.iter().any(|link| {
+            let target = link.target.split(['#', '|']).next().unwrap_or_default();
+            let target = target.rsplit('/').next().unwrap_or_default();
+            link.image && (target == name || target == note)
+        })
     }
     fn list_is_old(&self, changed: &[PathBuf]) -> bool {
         let root = self.root();

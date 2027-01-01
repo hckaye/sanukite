@@ -491,7 +491,11 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             val next = if (saved == null && path.isNotEmpty()) neighbour(path) else null
-            if (gone) vanish(path)
+            if (gone) {
+                vanish(path)
+                // Without another note, the next start would speak of it once more.
+                prefs.edit().remove("$name.path").apply()
+            }
             show(saved ?: next?.first ?: untitled(), if (saved != null) previous.copy(path = saved.path) else next?.second)
             refreshLibrary()
             vaults = io(::available) - hiddenVaults

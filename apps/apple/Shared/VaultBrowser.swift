@@ -15,12 +15,10 @@ struct Library: View {
             HStack {
                 ResultSearch(title: tr("Search Notes"), query: $desk.query, paths: choices,
                              selected: $result, autofocus: desk.panel == .library, searching: desk.searching,
-                             spoken: { $0 == Self.creation ? offer : VaultEntry(path: $0, kind: .note).title }) { choice in
+                             busy: desk.indexing || desk.searching, spoken: { $0 == Self.creation ? offer : VaultEntry(path: $0, kind: .note).title }) { choice in
                     if choice == Self.creation { create() }
                     else { desk.visit(choice, fromSearch: !desk.searchPosition.term.isEmpty) }
                 }
-                // It has its room also while it is not there, so that the field keeps its width.
-                ZStack { if desk.indexing || desk.searching { ProgressView().controlSize(.small) } }.frame(width: 20)
                 Menu {
                     rootActions
                 } label: {
@@ -34,7 +32,9 @@ struct Library: View {
             }
             .padding(.horizontal)
             if desk.searchPosition.term.isEmpty {
-                if desk.treeRows.isEmpty && !desk.indexing && desk.ready { EmptyVault(desk: desk) } else { browser }
+                if desk.hasNoNotes {
+                    EmptyVault(desk: desk, onSheet: onSheet).frame(maxWidth: 320).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else { browser }
             } else {
                 Text(resultCount).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal).accessibilityAddTraits(.isHeader)
@@ -328,6 +328,7 @@ struct NotePicker: View {
     /// No folder is set for the templates, and the vault has none with their name.
     @State private var homeless = false
     @State private var query = ""
+    @State private var selected: String?
     @State private var files: [String] = []
     /// What the files belong to.
     @State private var answered: Question?
@@ -336,12 +337,9 @@ struct NotePicker: View {
         let paths: [String]
     }
     private var question: Question { Question(words: query, paths: panel == .templates ? templates : desk.bookmarks) }
-    var body: some View {
+    private var list: some View {
         List(loading ? [] : files, id: \.self) { path in
-            Button {
-                if panel == .templates { desk.insertTemplate(path) }
-                else { desk.visit(path) }
-            } label: {
+            Button { open(path) } label: {
                 EntryName(path).frame(minHeight: Look.target)
             }
             .buttonStyle(.plain)
@@ -349,6 +347,8 @@ struct NotePicker: View {
             .contextMenu {
                 if panel == .bookmarks { BookmarkButton(desk: desk, path: path) }
             }
+            .accessibilityAddTraits(selected == path ? .isSelected : [])
+            .listRowBackground(selected == path ? Color.jade.opacity(0.2) : Color.clear)
         }
         .overlay {
             if loading || (files.isEmpty && answered != question) { ProgressView() }
@@ -363,7 +363,19 @@ struct NotePicker: View {
                 EmptyLine(query.isEmpty ? (panel == .templates ? tr("No templates yet. Notes in a folder named Templates appear here.") : tr("No bookmarks yet. Add one from the menu of a note.")) : tr("No results"))
             }
         }
-        .searchable(text: $query, prompt: Text(tr("Search Notes")))
+    }
+    private func open(_ path: String) {
+        if panel == .templates { desk.insertTemplate(path) } else { desk.visit(path) }
+    }
+    var body: some View {
+        VStack {
+            ResultSearch(title: tr("Search Notes"), query: $query, paths: files, selected: $selected, searching: answered != question,
+                         spoken: { VaultEntry(file: $0).title }) { path in
+                if !desk.busy { open(path) }
+            }
+            .padding(.horizontal)
+            list
+        }
         .task(id: question) {
             let asked = question, filter = CommandFilter(asked.words)
             let found = await Task.detached(priority: .userInitiated) { filter.notes(asked.paths, most: .max) }.value

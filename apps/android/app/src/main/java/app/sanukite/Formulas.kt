@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
 import android.text.Layout
+import android.text.Spanned
 import android.text.style.LineBackgroundSpan
 import android.text.style.ReplacementSpan
 import android.util.Base64
@@ -78,10 +79,14 @@ internal class FormulaSpan(private val picture: FormulaPicture, tex: String, roo
     }
 }
 
-/** A line of the source that another line already shows. */
+/** A line of the source that another line already shows. Words behind it, as after a formula of several lines, keep
+ *  the height of their line. */
 internal class SpentLineSpan : ReplacementSpan(), WholeLine {
     override val height get() = 0
     override val spacing get() = 1f
+    override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, lineHeight: Int, fm: Paint.FontMetricsInt) {
+        if (endsLine(text, (text as Spanned).getSpanEnd(this))) super<WholeLine>.chooseHeight(text, start, end, spanstartv, lineHeight, fm)
+    }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
         fm?.hold(0, 1f)
         return 0

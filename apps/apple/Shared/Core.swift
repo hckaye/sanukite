@@ -207,8 +207,11 @@ struct Heading: Decodable {
     let title: String
     /// Without Markdown.
     var plain = ""
+    var level = 1
     let start: Int
     var shown: String { plain.isEmpty ? title : plain }
+    /// How far it stands to the right in a list.
+    var indent: CGFloat { CGFloat(min(max(level, 1), 6) - 1) * 12 }
     /// The same for a list. A line without an end, or a picture that is written into it, would take long to measure.
     static func label(_ words: String) -> String {
         let start = words.prefix(200)
@@ -388,7 +391,7 @@ struct Markdown: Decodable {
         }
         headings = headings.compactMap {
             guard let a = mapping[$0.start], a >= 0 else { return nil }
-            return Heading(title: $0.title, plain: Heading.label($0.shown), start: a)
+            return Heading(title: $0.title, plain: Heading.label($0.shown), level: $0.level, start: a)
         }
         links = links.compactMap {
             guard let a = mapping[$0.start], let b = mapping[$0.end], a >= 0, a < b else { return nil }
@@ -475,7 +478,8 @@ struct Markdown: Decodable {
             span.kind == "code" && span.start <= place && place < span.end && span.start != properties?.location
         }
     }
-    func styles(in window: NSRange, reading: Bool, apply: (String, NSRange) -> Void) {
+    /// `linked`: links have a line below them, as on every page that hides their signs.
+    func styles(in window: NSRange, linked underlines: Bool, apply: (String, NSRange) -> Void) {
         guard window.length > 0 else { return }
         func draw(_ span: Span) {
             guard span.end > window.location, span.start < NSMaxRange(window) else { return }
@@ -484,7 +488,7 @@ struct Markdown: Decodable {
         }
         if paintIndex.isEmpty {
             for span in spans { draw(span) }
-            if reading {
+            if underlines {
                 for link in links { draw(Span(kind: "underline", start: link.start, end: link.end)) }
                 for link in web { draw(Span(kind: "underline", start: link.start, end: link.end)) }
             }
@@ -500,7 +504,7 @@ struct Markdown: Decodable {
             guard let entries = paintIndex[n] else { continue }
             for span in entries where n == first || span.start >= n * Self.block {
                 if span.kind == "linked" {
-                    if reading { linked.append(Span(kind: "underline", start: span.start, end: span.end)) }
+                    if underlines { linked.append(Span(kind: "underline", start: span.start, end: span.end)) }
                 } else { draw(span) }
             }
         }

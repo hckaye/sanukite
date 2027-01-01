@@ -208,6 +208,18 @@ func center(_ element: AXUIElement) -> CGPoint? {
 switch arguments[2] {
 case "has" where arguments.count >= 5:
     _ = find(arguments[3], arguments[4])
+case "inside" where arguments.count >= 5:
+    // The whole of it is in the window.
+    func area(_ element: AXUIElement) -> CGRect? {
+        guard let middle = center(element), let size = attribute(element, "AXSize") else { return nil }
+        var extent = CGSize.zero
+        guard AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(x: middle.x - extent.width / 2, y: middle.y - extent.height / 2, width: extent.width, height: extent.height)
+    }
+    guard let window = windows.first, let whole = area(window), let part = area(find(arguments[3], arguments[4])) else {
+        fail("The element has no place on the screen")
+    }
+    if !whole.insetBy(dx: -1, dy: -1).contains(part) { fail("The element is at \(part), and the window at \(whole)") }
 case "press" where arguments.count >= 5:
     let element = find(arguments[3], arguments[4])
     if let enabled = attribute(element, "AXEnabled") as? Bool, !enabled { fail("The element is not enabled") }
@@ -352,8 +364,9 @@ keys() {
 }
 closed() { [[ "$(ui sheets)" == 0 ]]; }
 opened() { [[ "$(ui sheets)" != 0 ]]; }
-# The press of a button of a dialog acts and closes the dialog, and can still report an
-# error: the one that ends the connection reported error -25205. What follows decides.
+# The press of a button that closes a dialog or opens a panel acts, and can still report an
+# error: the one that ends the connection reported error -25205, and the one for the vaults
+# error -25200 while its panel stood there. What follows decides.
 confirm() { ui press AXButton "$1" 2> /dev/null || :; }
 saved() { grep -rqF -- "$1" "$2"; }
 vault="$support/Vaults/ノート"
@@ -397,7 +410,7 @@ ui press AXButton '閉じる' last
 await closed
 
 echo 'Making a second Vault in the Vault panel, writing there, and returning to the first'
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui has AXTextField '新しい保管庫の名前'
 ui focus AXTextField '新しい保管庫の名前'
 keys type Second
@@ -408,7 +421,7 @@ ui focus AXTextArea 'Markdown 本文'
 keys type '2 in the second vault'
 keys menu '保存'
 await saved '2 in the second vault' "$support/Vaults/Second"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton 'ノート'
 await closed
 ui focus AXTextArea 'Markdown 本文'
@@ -429,7 +442,9 @@ invited() { grep -q '^sanukite://pair' "$1"; }
 await invited "$work/invite"
 kept() { security find-generic-password -s app.sanukite.server > /dev/null 2>&1; }
 if kept; then echo 'The keychain already has credentials of the app'; exit 1; fi
-await ui has AXButton 'この端末のみ'
+# A vault of this device shows no state of a sync in its header.
+unsynced() { ! ui has AXButton '同期済み' > /dev/null 2>&1; }
+unsynced
 # The invitation goes through the clipboard, as from a message, and leaves it afterwards.
 grep '^sanukite://pair' "$work/invite" | tr -d '\n' | pbcopy
 keys menu '同期'
@@ -470,7 +485,7 @@ await received '8 sent after the connection'
 await ui has AXButton '同期済み'
 
 echo 'Ending the connection in the sync panel, which removes the credentials from the keychain'
-ui press AXButton '同期済み'
+confirm '同期済み'
 await ui has AXButton '今すぐ同期'
 await ui press AXButton '接続を解除'
 await ui has AXButton '解除'
@@ -480,7 +495,7 @@ released() { ! kept; }
 await released
 ui press AXButton '閉じる' last
 await closed
-await ui has AXButton 'この端末のみ'
+await unsynced
 settled
 
 # Each stage that follows runs by itself. One that fails shows the window, and the next one
@@ -649,10 +664,29 @@ await closed
 await ui has AXTextArea '[[from the command line]]' within
 STAGE
 
+attempt 'Opening the first result of a search with Return, and closing the list with Escape' <<'STAGE'
+fresh
+keys menu 'ノートを開く'
+await opened
+await ui has AXTextField 'ノートを検索'
+keys all
+keys type 'written by the command'
+await ui has AXButton 'from the command line, written by the command line'
+keys enter
+await closed
+await ui has AXTextArea 'written by the command line' within
+keys menu 'ノートを開く'
+await opened
+keys all
+keys type 'written'
+keys escape
+await closed
+STAGE
+
 attempt 'Opening an HTML app of the Vault, changing its source, and seeing the change' <<'STAGE'
 mkdir "$vault/Board"
 printf '<!doctype html>\n<title>Board</title>\n<h1>11 drawn by the page</h1>\n' > "$vault/Board/index.html"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton 'HTML アプリとソース'
 await ui press AXButton 'Board/index.html'
 await ui has AXStaticText '静的ページ'
@@ -728,7 +762,7 @@ STAGE
 
 attempt 'Opening a chosen folder as a Vault, writing there, and exporting it to another folder' <<'STAGE'
 mkdir "$work/folder" "$work/exported"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton 'フォルダーを開く…'
 choose "$work/folder"
 # A folder that no note of the app was opened in before opens on the list of its notes.
@@ -739,7 +773,7 @@ ui focus AXTextArea 'Markdown 本文'
 keys type '13 in the chosen folder'
 keys menu '保存'
 await saved '13 in the chosen folder' "$work/folder"
-ui press AXButton '保管庫'
+confirm '保管庫'
 await ui press AXButton '保管庫を書き出す…'
 choose "$work/exported"
 await saved '13 in the chosen folder' "$work/exported"
@@ -748,6 +782,30 @@ await ui has AXStaticText 'フォルダーを書き出しました。'
 # by the Vault that it opens.
 await ui press AXButton 'ノート'
 await closed
+STAGE
+attempt 'Making the window as small as it goes, where the sidebar lies over the text and nothing is cut' <<'STAGE'
+shape() {
+    osascript - "$pid" "$1" "$2" <<'OSA' > /dev/null
+on run argv
+    tell application "System Events" to tell (first process whose unix id is ((item 1 of argv) as integer))
+        set size of window 1 to {(item 2 of argv) as integer, (item 3 of argv) as integer}
+    end tell
+end run
+OSA
+}
+fresh
+shape 400 300
+sleep 2
+await ui inside AXButton 'サイドバー'
+await ui inside AXButton 'コマンドを開く'
+await ui inside AXButton '戻る'
+await ui inside AXButton '設定'
+shape 980 640
+sleep 2
+await ui inside AXMenuButton 'ファイル操作'
+await ui inside AXButton '分割表示'
+await ui inside AXButton 'コマンドを開く'
+await ui inside AXButton '設定'
 STAGE
 attempt 'Switching tabs and restoring the split preview after focus mode' <<'STAGE'
 fresh

@@ -101,8 +101,11 @@ struct BarIcon: View {
 struct PaperHeader: View {
     @ObservedObject var desk: Desk
     let compact: Bool
+    /// The button for the sidebar is here, in a window that has one.
+    var offersSidebar = false
     /// The window is low and the keyboard is open, so the header has one line.
     var low = false
+    @State private var width: CGFloat = 0
     @EnvironmentObject private var preferences: EditorPreferences
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.barHeight) private var height
@@ -113,11 +116,11 @@ struct PaperHeader: View {
                 // Large letters need the whole width.
                 VStack(alignment: .leading, spacing: 2) {
                     title
-                    connection
-                    HStack(spacing: 8) { vaults; Spacer(minLength: 0); changes; views; commands }
+                    HStack(spacing: 8) { vaults; Spacer(minLength: 0); connection; changes; views; commands }
                 }
             } else {
                 HStack(spacing: 8) {
+                    if offersSidebar { BarButton("sidebar.left", tr("Sidebar")) { desk.turnSidebar() } }
                     vaults
                     title
                     Spacer(minLength: 0)
@@ -132,6 +135,7 @@ struct PaperHeader: View {
         .buttonStyle(.plain)
         .padding(.horizontal, compact ? 8 : 16)
         .padding(.vertical, low ? 0 : 4)
+        .modifier(Measured { if width != $0.width { width = $0.width } })
     }
 
     /// Goes to the reading view, and back to the view that the note was written in.
@@ -147,10 +151,21 @@ struct PaperHeader: View {
         BarButton("ellipsis.circle", tr("Open Commands")) { desk.present(.commands) }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
-    private var connection: some View {
-        Button { desk.present(.sync) } label: {
-            Text(tr(desk.connection)).font(.footnote).lineLimit(compact && !textSize.isAccessibilitySize ? 1 : nil)
-                .frame(minHeight: height).contentShape(Rectangle())
+    /// Nothing for a vault of this device. The others have a symbol, and its words beside it where there is room.
+    @ViewBuilder private var connection: some View {
+        if let sign = SyncSign(desk.connection) {
+            let words = tr(desk.connection)
+            Button { desk.present(.sync) } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: sign.image)
+                    if !compact && width > 760 { Text(words).font(.footnote).fixedSize() }
+                }
+                .foregroundStyle(sign.asks ? Color.warning : Color.primary)
+                .frame(minWidth: Look.bar, minHeight: height).contentShape(Rectangle())
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .accessibilityLabel(words).help(words)
+            .accessibilityShowsLargeContentViewer { Label(words, systemImage: sign.image) }
         }
     }
     @ViewBuilder private var changes: some View {
@@ -173,11 +188,16 @@ struct PaperHeader: View {
             let name = Text(verbatim: desk.note.path.isEmpty ? "Sanukite" : named ? entry.title : tr("New Note"))
                 .font(.headline).lineLimit(large && !low ? 3 : 1).truncationMode(.middle)
             if named {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Button { desk.fileAction = .rename(entry) } label: { name.contentShape(Rectangle().inset(by: -8)) }
-                        .help(tr("Rename…")).accessibilityHint(tr("Rename…")).layoutPriority(1)
-                    if !entry.parent.isEmpty {
-                        Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).lineLimit(1).truncationMode(.middle)
+                let button = Button { desk.fileAction = .rename(entry) } label: { name.contentShape(Rectangle().inset(by: -8)) }
+                    .help(tr("Rename…")).accessibilityHint(tr("Rename…"))
+                if large || entry.parent.isEmpty { button } else {
+                    // The folder only where both are whole.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            button
+                            Text(verbatim: entry.parent).font(.caption).foregroundStyle(.muted).lineLimit(1)
+                        }
+                        button
                     }
                 }
             } else { name }
@@ -185,18 +205,23 @@ struct PaperHeader: View {
         }
         .sheet(item: $desk.fileAction, onDismiss: { desk.returnFocus() }) { FileActionEditor(desk: desk, action: $0) }
     }
+    /// What became of the text comes first, and the count only where it fits too.
     private func state(_ large: Bool) -> some View {
-        HStack(spacing: 8) {
-            if desk.status != "New Note" { Text(tr(desk.status)).layoutPriority(1) }
-            if preferences.writing.showsCounts, let counts = desk.counts, counts.characters > 0 {
-                Text(verbatim: counts.label)
+        let saved = desk.status == "New Note" ? nil : tr(desk.status)
+        let counts = preferences.writing.showsCounts ? desk.counts.flatMap { $0.characters > 0 ? $0.label : nil } : nil
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                if let saved { Text(verbatim: saved) }
+                if let counts { Text(verbatim: counts) }
             }
+            if let saved { Text(verbatim: saved) }
         }
         .font(.caption).foregroundStyle(.muted).lineLimit(large ? 3 : 1)
     }
 
     @ViewBuilder private var tools: some View {
-        if preferences.writing.showsTools && desk.mode != .read {
+        let room = SideRoom.tools(in: width)
+        if preferences.writing.showsTools && desk.mode != .read && room > 0 {
             Menu { FormatItems(desk: desk) } label: { BarIcon(image: "textformat") }
                 .fixedSize()
                 #if os(macOS)
@@ -204,18 +229,45 @@ struct PaperHeader: View {
                 #endif
                 .disabled(!desk.editable)
                 .accessibilityLabel(tr("Formatting")).help(tr("Formatting"))
-            #if os(macOS)
-            BarButton("paperclip", tr("Attach File…")) { desk.chooseAttachment(.file) }.disabled(!desk.editable)
-            #else
-            Menu { AttachItems(desk: desk) } label: { BarIcon(image: "paperclip") }
-                .disabled(!desk.editable)
-                .accessibilityLabel(tr("Attach"))
-            #endif
+            if room > 1 {
+                #if os(macOS)
+                BarButton("paperclip", tr("Attach File…")) { desk.chooseAttachment(.file) }.disabled(!desk.editable)
+                #else
+                Menu { AttachItems(desk: desk) } label: { BarIcon(image: "paperclip") }
+                    .disabled(!desk.editable)
+                    .accessibilityLabel(tr("Attach"))
+                #endif
+            }
         }
-        BarButton("rectangle.split.2x1", tr("Split View")) { desk.togglePreview() }
-            .accessibilityAddTraits(desk.splitPreview && !desk.focusMode ? .isSelected : [])
-        BarButton(desk.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                  tr("Focus Mode")) { desk.focusMode.toggle() }
+        if room > 2 {
+            BarButton("rectangle.split.2x1", tr("Split View")) { desk.togglePreview() }
+                .accessibilityAddTraits(desk.splitPreview && !desk.focusMode ? .isSelected : [])
+        }
+        // The way out of it stays.
+        if room > 3 || desk.focusMode { BarButton(desk.focusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                  tr("Focus Mode")) { desk.focusMode.toggle() } }
+    }
+}
+
+/// How the sync of a vault stands, as a symbol. Nil for a vault that does not sync, or that is only looked at.
+struct SyncSign: Equatable {
+    let image: String
+    /// Somebody has to do something.
+    var asks = false
+    init?(_ connection: String) {
+        switch connection {
+        case "Synced Folder": image = "folder"
+        case "Synced": image = "checkmark.circle"
+        case "Syncing": image = "arrow.triangle.2.circlepath"
+        case "Waiting to Send": image = "arrow.up.circle"
+        case "Needs Attention":
+            image = "exclamationmark.triangle"
+            asks = true
+        case "Sign In Again":
+            image = "person.crop.circle.badge.exclamationmark"
+            asks = true
+        default: return nil
+        }
     }
 }
 
@@ -224,24 +276,41 @@ struct PaperStage: View {
     @ObservedObject var desk: Desk
     @ObservedObject var assistant: AssistantPanel
     let compact: Bool
+    let showsSidebar: Bool
+    #if os(macOS)
+    /// The reading view beside the text, as a part of the width.
+    @SceneStorage("workspace.previewShare") private var share = 0.5
+    @SceneStorage("workspace.assistantHeight") private var assistantHeight = 300.0
+    #endif
     private var split: Bool { !compact && desk.splitPreview && !desk.focusMode }
 
     var body: some View {
         #if os(macOS)
-        VSplitView {
-            HSplitView {
-                text.frame(minWidth: 190)
-                if split { preview.frame(minWidth: 190) }
+        GeometryReader { area in
+            let whole = max(1, area.size.width)
+            let beside = min(max(190, whole * CGFloat(share)), max(190, whole - 190))
+            let most = max(160, area.size.height - 120)
+            let below = min(CGFloat(assistantHeight), most)
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    text
+                    if split {
+                        DragEdge(upright: true, size: beside, range: 190...max(190, whole - 190)) { share = Double($0 / whole) }
+                        preview.frame(width: beside)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+                .overlay(alignment: .bottom) { news }
+                if assistant.isOpen {
+                    if !desk.focusMode { DragEdge(upright: false, size: below, range: 160...most) { assistantHeight = Double($0) } }
+                    Assistant(desk: desk, panel: assistant)
+                        .modifier(EscapeToText(desk: desk))
+                        .frame(height: desk.focusMode ? 0 : below)
+                        .clipped().accessibilityHidden(desk.focusMode)
+                        .allowsHitTesting(!desk.focusMode)
+                }
             }
-            .frame(minHeight: 180)
-            .overlay(alignment: .bottom) { news }
-            if assistant.isOpen {
-                Assistant(desk: desk, panel: assistant)
-                    .modifier(EscapeToText(desk: desk))
-                    .frame(height: desk.focusMode ? 0 : nil)
-                    .clipped().accessibilityHidden(desk.focusMode)
-                    .allowsHitTesting(!desk.focusMode)
-            }
+            .frame(width: area.size.width, height: area.size.height)
         }
         .onChange(of: assistant.isOpen) { _, open in if !open && desk.panel == nil { desk.editor?.focus() } }
         #else
@@ -279,6 +348,7 @@ struct PaperStage: View {
                 if let reading { Editor(desk: desk, reading: reading) }
                 else { LinkSuggestions(desk: desk) }
             }
+            .overlay(alignment: .bottom) { if !showsSidebar { Greeting(desk: desk) } }
     }
 }
 
@@ -311,7 +381,7 @@ struct PaperBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 4)
         .buttonStyle(.plain)
-        .background(.bar)
+        .background(Color.panelGround)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
     private var create: some View {

@@ -144,7 +144,7 @@ struct NotePathPicker: View {
             if matches.isEmpty && (desk.indexing || answered == nil) { ProgressView() }
             else if matches.isEmpty && !query.isEmpty { EmptyLine(tr("No results")) }
         }
-        .searchable(text: $query, prompt: Text(tr("Search")))
+        .searchOnTop($query, tr("Search"))
         .onSubmit(of: .search) {
             let words = query
             guard !words.isEmpty else { return }

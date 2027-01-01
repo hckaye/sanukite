@@ -817,7 +817,9 @@ public sealed partial class Workspace : UserControl
     }
     private void FocusEditor()
     {
-        if (prefs.Mode == "read" || dialogOpen || composing || sheetVisible) return;
+        if (dialogOpen || composing || sheetVisible) return;
+        // Without this the keyboard would go from the hidden text to the next button.
+        if (prefs.Mode == "read") { Reader?.Focus(FocusState.Programmatic); return; }
         Editor.Focus(FocusState.Programmatic);
         if (resting) EndRest();
     }

@@ -1076,7 +1076,11 @@ private class PaletteAction(val label: String, val enabled: Boolean, val detail:
         OutlinedTextField(pin, { if (it.length <= 12) pin = it }, enabled = valid, label = { Text(tr("PIN (if required)")) },
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
             singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-        Button({ d.pair(invite, pin); invite = ""; pin = "" }, enabled = valid && !d.busy) { Text(tr("Connect and review")) }
+        Button({
+            d.pair(invite, pin)
+            // The invitation stays for another try. A few wrong PINs end it, so this one is typed anew.
+            pin = ""
+        }, enabled = valid && !d.busy) { Text(tr("Connect and review")) }
     }
 }
 @Composable private fun ColumnScope.ProposalReview(d: Desk) {

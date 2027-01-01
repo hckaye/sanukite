@@ -47,7 +47,15 @@ impl Ui {
     /// Takes a menu away once it has closed, and gives the keyboard back unless a command has it.
     pub fn lend_focus(&self, popup: &impl IsA<gtk::Popover>) {
         let (ui, place) = (self.clone(), Cell::new(Some(self.place())));
+        // The tip of what lies below would come over the menu.
+        let mut tips = vec![];
+        if let Some(parent) = popup.upcast_ref::<gtk::Popover>().parent() {
+            hush(&parent, &mut tips);
+        }
         popup.connect_closed(move |popup| {
+            for widget in tips.iter().filter_map(|tip| tip.upgrade()) {
+                widget.set_has_tooltip(true);
+            }
             let popup = popup.clone().upcast::<gtk::Popover>();
             let (ui, place) = (ui.clone(), place.take());
             // The chosen command runs after the menu has closed.
@@ -136,5 +144,17 @@ impl Ui {
         if held {
             self.focus_document();
         }
+    }
+}
+
+fn hush(widget: &gtk::Widget, tips: &mut Vec<glib::WeakRef<gtk::Widget>>) {
+    if widget.has_tooltip() {
+        widget.set_has_tooltip(false);
+        tips.push(widget.downgrade());
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        hush(&next, tips);
+        child = next.next_sibling();
     }
 }

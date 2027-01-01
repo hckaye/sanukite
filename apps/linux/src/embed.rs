@@ -40,6 +40,9 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
     for link in &doc.links {
         edges.extend([link.start, link.end]);
     }
+    for sign in &doc.entities {
+        edges.extend([sign.start, sign.end]);
+    }
     edges.extend(text.match_indices('\n').map(|(at, _)| at + 1));
     edges.sort_unstable();
     edges.dedup();
@@ -106,6 +109,8 @@ pub(crate) fn markup(text: &str, path: &str, ink: Ink, label: bool) -> (String, 
         } else if let Some(embed) = doc.embeds.iter().find(|e| e.start == start) {
             whole = embed.end;
             words = text[embed.name.clone()].to_owned();
+        } else if let Some(sign) = doc.entities.iter().find(|e| e.start == start) {
+            words = sign.text.clone();
         } else if has("titlecase") {
             words = words[..1].to_uppercase() + &words[1..];
         }
@@ -208,6 +213,7 @@ mod tests {
             ),
             "題 名\n\n☐ 一\n\u{2003}• 二 大事\n\n▎ 引用\n▎ 続き"
         );
+        assert_eq!(plain("a &amp; <!-- b -->&lt;c&gt;\n"), "a & <c>");
         assert_eq!(
             plain(
                 "[[資料#今週|先]] と <b> & `a*b*`\n\n| 甲 | 乙 |\n|--|--|\n| **一** | 二 |\n\n---\n"

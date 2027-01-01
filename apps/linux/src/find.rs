@@ -19,6 +19,9 @@ pub(crate) struct FindBar {
     context: RefCell<sourceview5::SearchContext>,
     /// The match that is marked, and the version of the text that it belongs to.
     marked: Cell<Option<(i32, i32, u64)>>,
+    /// Where the search began, and in which version of the text. Other words are looked for from
+    /// there, not from a match of the letters before.
+    origin: Cell<Option<(i32, u64)>>,
 }
 
 fn toggle(label: &str, name: &str) -> gtk::ToggleButton {
@@ -96,6 +99,7 @@ impl FindBar {
             counter,
             context: RefCell::new(context),
             marked: Default::default(),
+            origin: Default::default(),
         }
     }
 
@@ -240,6 +244,14 @@ impl Ui {
         f.expand.set_sensitive(self.mode.get() != Mode::Read);
         f.expand.set_active(replace);
         self.hide_suggestions();
+        if !f.area.is_visible() || self.text().has_selection() {
+            let caret = self.text().cursor_position();
+            let start = self
+                .text()
+                .selection_bounds()
+                .map_or(caret, |b| b.0.offset());
+            f.origin.set(Some((start, self.generation.get())));
+        }
         f.area.set_visible(true);
         self.show_folds(false);
         self.find_changed();
@@ -267,8 +279,25 @@ impl Ui {
         settings.set_at_word_boundaries(f.words.is_active());
         settings.set_regex_enabled(f.regex.is_active());
         settings.set_search_text((!query.is_empty()).then_some(query.as_str()));
+        let version = self.generation.get();
+        let origin = f.origin.get().filter(|(_, of)| *of == version);
+        if let Some((origin, _)) = origin {
+            f.marked.set(None);
+            self.text()
+                .place_cursor(&self.text().iter_at_offset(origin));
+        }
         if !query.is_empty() {
             self.select_match(true, true);
+        }
+        // Nothing was found: back to where it began.
+        if let Some((origin, _)) = origin
+            && f.marked.get().is_none()
+        {
+            if self.mode.get() == Mode::Read {
+                let shown = self.reader.buffer();
+                shown.place_cursor(&shown.iter_at_offset(origin));
+            }
+            self.show_spot(origin, Aim::Show(0.25));
         }
         self.update_matches();
     }
@@ -319,6 +348,9 @@ impl Ui {
             self.show_find(false);
         } else if !self.find.query.text().is_empty() {
             self.select_match(forward, false);
+            // Whoever goes on from match to match starts from there.
+            let marked = self.find.marked.get();
+            self.find.origin.set(marked.map(|m| (m.0, m.2)));
         }
     }
 

@@ -99,6 +99,9 @@ const RENDER: u64 = 300;
 /// The least time between a key and the looks of what it wrote.
 const QUICK: Duration = Duration::from_millis(12);
 
+/// What the core says when a file is not the one that was read.
+const CHANGED: &str = "The file changed. Compare the two versions.";
+
 #[derive(Clone)]
 pub(crate) struct ReturnPoint {
     pub path: String,
@@ -536,15 +539,17 @@ impl Ui {
     pub fn restore_tab(&self, page: Page) {
         let pos = self.config.borrow().positions.get(&page.path).copied();
         self.load(page, pos.map_or(0, |p| p.caret));
-        if let Some(pos) = pos.filter(|pos| pos.caret + pos.anchor > 0) {
+        let Some(pos) = pos else { return };
+        if pos.caret + pos.anchor > 0 {
             let endpoint = |n: i32| {
                 self.text()
                     .iter_at_offset(n.clamp(0, self.text().char_count()))
             };
             self.text()
                 .select_range(&endpoint(pos.caret), &endpoint(pos.anchor));
-            self.restore_scroll(pos.place, pos.offset);
         }
+        // Someone may have read on without touching the text.
+        self.restore_scroll(pos.place, pos.offset);
     }
     pub async fn switch_tab(&self, next: bool) -> Result<()> {
         let path = {
@@ -1014,7 +1019,15 @@ impl Ui {
         {
             return Ok(());
         }
-        if self.dirty.get() || self.composing.get() || self.busy.get() {
+        if self.composing.get() || self.busy.get() {
+            self.defer_check();
+            return Ok(());
+        }
+        if self.dirty.get() {
+            // The save joins both texts where they differ in other lines.
+            if page.is_some() && self.store(false).await.is_ok() {
+                return Ok(());
+            }
             self.state.set_label(t("Needs attention"));
             if page.is_some() {
                 self.report_with(
@@ -1054,7 +1067,7 @@ impl Ui {
         if self.composing.get() || !self.dirty.get() {
             return self.report(&error.to_string());
         }
-        if error.to_string() == t("The file changed. Compare the two versions.") {
+        if error.to_string() == t(CHANGED) {
             self.report_with(&error.to_string(), t("Review"), Self::compare_versions);
         } else {
             self.report_with(
@@ -1224,29 +1237,38 @@ impl Ui {
             !self.composing.get(),
             t("Finish composing text before saving.")
         );
-        let (path, version) = {
-            let page = self.page.borrow();
-            (page.path.clone(), page.version.clone())
-        };
+        let Page {
+            path,
+            version,
+            text: base,
+        } = self.page.borrow().clone();
         let first = version.is_empty();
         let root = self.root();
         let source = self.snapshot();
+        let saved = source.clone();
         let generation = self.generation.get();
         self.saving.set(true);
         // Use the same core draft + version-checked commit, without cloning
         // the previous body and serializing the new one on GTK's main loop.
         let result = gio::spawn_blocking(move || {
             let vault = sanukite::Vault::open(&json!({"root":root}))?;
+            let text = source.as_str();
             if version.is_empty() {
-                vault.save_new(&path, source.as_str(), finished)
-            } else {
-                vault.save(&path, &version, source.as_str())
+                return Ok((vault.save_new(&path, text, finished)?, false));
+            }
+            match vault.save(&path, &version, text) {
+                // Another program or device wrote other lines meanwhile. Both changes stay.
+                Err(error) if error.to_string() == t(CHANGED) => vault
+                    .save_merged(&path, &version, &base, text)
+                    .map(|saved| (saved, true))
+                    .map_err(|_| error),
+                saved => saved.map(|saved| (saved, false)),
             }
         })
         .await;
         self.saving.set(false);
         match result.map_err(|_| anyhow::anyhow!(t("Saving stopped.")))? {
-            Ok(data) => {
+            Ok((data, joined)) => {
                 self.forget_problem();
                 let page: Page = serde_json::from_value(data)?;
                 let settled = generation == self.generation.get();
@@ -1261,8 +1283,18 @@ impl Ui {
                     }
                     return Ok(());
                 }
-                *self.page.borrow_mut() = page;
-                self.dirty.set(!settled);
+                if joined && settled && !self.composing.get() {
+                    self.renew(page);
+                    self.inform(t("Reloaded external changes."));
+                } else if joined {
+                    // What was typed since belongs to the text that was saved. The next save joins
+                    // it with the file as this one did.
+                    self.page.borrow_mut().text = saved.as_str().to_owned();
+                    self.schedule_edit();
+                } else {
+                    *self.page.borrow_mut() = page;
+                    self.dirty.set(!settled);
+                }
                 if first {
                     self.watch_page();
                     self.update_tabs();

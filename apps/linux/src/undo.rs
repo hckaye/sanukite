@@ -153,6 +153,7 @@ impl Ui {
     pub fn wire_buffer(&self, buffer: &sourceview5::Buffer) {
         buffer.set_highlight_syntax(false);
         buffer.set_implicit_trailing_newline(false);
+        presentation::mark_long(buffer);
         let ui = self.clone();
         buffer.connect_changed(move |_| {
             ui.text_changed();

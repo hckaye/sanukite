@@ -99,6 +99,8 @@ pub(crate) struct Desktop {
     pub injecting: Cell<bool>,
     pub scrolling: crate::scroll::Holds,
     pub live: crate::live::Live,
+    /// Cells of drawn tables in the reading view that wait for their pictures.
+    pub frames: RefCell<Vec<presentation::Frame>>,
     pub folding: crate::folds::Folds,
     /// The links of the open note that lead nowhere yet.
     pub missing: RefCell<std::collections::HashSet<String>>,
@@ -826,6 +828,7 @@ pub(crate) fn start(app: &gtk::Application) {
         folding: Default::default(),
         missing: Default::default(),
         lost: Default::default(),
+        frames: Default::default(),
         merges: Default::default(),
         dirty: Default::default(),
         busy: Default::default(),
@@ -906,9 +909,15 @@ pub(crate) fn start(app: &gtk::Application) {
         });
     }
     let view = ui.clone();
-    editor.draw_with(move |to| view.paint(view.edit.upcast_ref(), to));
+    editor.draw_with(move |to, above| match above {
+        true => view.paint_chosen(view.edit.upcast_ref(), to),
+        false => view.paint(view.edit.upcast_ref(), to),
+    });
     let view = ui.clone();
-    page_view.draw_with(move |to| view.paint(&view.reader, to));
+    page_view.draw_with(move |to, above| match above {
+        true => view.paint_chosen(&view.reader, to),
+        false => view.paint(&view.reader, to),
+    });
     ui.wire_explorer(&factory);
     ui.wire_editor();
     ui.wire_find();

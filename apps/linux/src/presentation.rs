@@ -53,6 +53,8 @@ pub(crate) struct Link {
     pub note_embed: bool,
     /// The width that the source asks for, as in `![[a.png|300]]`.
     pub width: Option<i32>,
+    /// It stands in a table.
+    framed: bool,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +181,8 @@ pub(crate) struct Presentation {
     tables: Vec<(i32, i32, markdown::Table)>,
     // The part of the source that makes a table, and where its cells begin in it.
     grids: Vec<(String, Vec<Vec<i32>>)>,
+    // Where the name of a character stands, and which one it is.
+    signs: Vec<(i32, char)>,
     math: Vec<(i32, i32, markdown::Formula)>,
     pub callouts: Vec<crate::reader::Area>,
     pub folds: Vec<folds::Fold>,
@@ -350,6 +354,39 @@ impl Presentation {
                 key: (name.to_owned(), *count),
             });
         }
+        let insets = insets(source, &doc.spans);
+        let inset = |at: usize| {
+            let after = insets.partition_point(|inset| inset.start <= at);
+            let near = after.checked_sub(1).map(|index| &insets[index]);
+            near.filter(|inset| at < inset.end)
+        };
+        for part in &insets {
+            let (start, end) = (offsets.at(part.start), offsets.at(part.end));
+            view.lists.push(Style {
+                tag: INSETS[part.depth.clamp(1, INSETS.len()) - 1],
+                start,
+                end,
+            });
+            view.reading.push(Style {
+                tag: "continued",
+                start,
+                end,
+            });
+        }
+        for sign in &doc.entities {
+            let mut letters = sign.text.chars();
+            if let (Some(letter), None) = (letters.next(), letters.next())
+                && !letter.is_control()
+            {
+                let start = offsets.at(sign.start);
+                view.signs.push((start, letter));
+                view.reading.push(Style {
+                    tag: "syntax",
+                    start: start + 1,
+                    end: offsets.at(sign.end),
+                });
+            }
+        }
         let blocks: Vec<_> = doc
             .spans
             .iter()
@@ -360,10 +397,15 @@ impl Presentation {
             // One range can hold the mark of a quote and the fence after it.
             let after = blocks.partition_point(|b| b.start < range.end);
             if after > 0 && range.start < blocks[after - 1].end {
-                let start = range.start.max(blocks[after - 1].start);
+                let listed = inset(blocks[after - 1].start);
+                let first = listed.map_or(blocks[after - 1].start, |inset| {
+                    inset.start.min(blocks[after - 1].start)
+                });
+                let start = range.start.max(first);
                 view.marks.push(Style {
-                    // Its fences show while the caret is anywhere in the block.
-                    tag: if source[start..range.end].starts_with(['`', '~']) {
+                    // Its fences show while the caret is anywhere in the block, and so do the
+                    // spaces that place it below an item.
+                    tag: if listed.is_some() || source[start..range.end].starts_with(['`', '~']) {
                         "fences"
                     } else {
                         "syntax"
@@ -435,7 +477,8 @@ impl Presentation {
             if span.kind == "quote" {
                 quotes.retain(|end| *end > span.start);
                 quotes.push(span.end);
-                view.quote(&offsets, &span, quotes.len());
+                let start = inset(span.start).map_or(span.start, |i| i.start.min(span.start));
+                view.quote(&offsets, &span, quotes.len(), start);
             } else if span.kind == "code" && blocks.iter().any(|b| b.start == span.start) {
                 // The text of a whole block, which has no delimiters of its own here.
                 view.frames.push(Style {
@@ -443,8 +486,24 @@ impl Presentation {
                     start: offsets.at(span.start),
                     end: offsets.at(span.end),
                 });
+            } else if span.kind == "continued" && inset(span.start).is_some() {
+                // The whole quote or block has this margin.
             } else {
                 view.span(&offsets, span);
+            }
+        }
+        // Its ground begins with the spaces in front of the first fence.
+        for part in &insets {
+            let start = offsets.at(part.start);
+            for tag in ["block", "listing"] {
+                let mut frames = view.frames.iter_mut();
+                let frame = frames.find(|s| s.tag == tag && s.start >= start);
+                if let Some(frame) = frame.filter(|s| s.start < offsets.at(part.end)) {
+                    let lead = &source[part.start..];
+                    if lead.trim_start().starts_with(['`', '~']) {
+                        frame.start = start;
+                    }
+                }
             }
         }
         let embeds: Vec<_> = (doc.embeds.into_iter())
@@ -512,6 +571,11 @@ impl Presentation {
                     && !is_file(&link.target)
                     && loader_for(&kind_of(&link.target)).is_none(),
                 width: picture_width(&source[link.start..link.end]),
+                framed: {
+                    let at = offsets.at(link.start);
+                    let after = view.tables.partition_point(|t| t.0 <= at);
+                    after > 0 && at < view.tables[after - 1].1
+                },
                 target: link.target,
                 image: source[link.start..link.end].starts_with('!'),
             })
@@ -590,7 +654,13 @@ impl Presentation {
             end: offsets.at(start + line.len()),
         });
     }
-    fn quote(&mut self, offsets: &Offsets<'_>, span: &markdown::Span, depth: usize) {
+    fn quote(
+        &mut self,
+        offsets: &Offsets<'_>,
+        span: &markdown::Span,
+        depth: usize,
+        outside: usize,
+    ) {
         let text = &offsets.text[span.start..span.end];
         // A quote inside a quote begins after the marks of the outer one. The line takes its
         // margin from its first character.
@@ -610,8 +680,8 @@ impl Presentation {
             // The outermost quote has the marks of all.
             return;
         }
-        let mut at = span.start;
-        for line in text.split_inclusive('\n') {
+        let mut at = outside;
+        for line in offsets.text[outside..span.end].split_inclusive('\n') {
             let lead = line.len() - line.trim_start_matches([' ', '\t', '>']).len();
             if let Some(last) = line[..lead].rfind('>') {
                 let end = last + 1 + usize::from(line[last + 1..].starts_with(' '));
@@ -881,6 +951,8 @@ pub(crate) const HANGS: [&str; 16] = [
     "hang11", "hang12", "hang13", "hang14", "hang15", "hang16",
 ];
 pub(crate) const DEPTHS: [&str; 4] = ["depth1", "depth2", "depth3", "depth4"];
+/// The margins of what stands below the text of a list item, by the depth of the item.
+pub(crate) const INSETS: [&str; 6] = ["inset1", "inset2", "inset3", "inset4", "inset5", "inset6"];
 const QUOTES: [&str; 3] = ["quote1", "quote2", "quote3"];
 pub(crate) const ITEMS: [&str; 6] = ["item1", "item2", "item3", "item4", "item5", "item6"];
 
@@ -921,6 +993,77 @@ pub(crate) fn cell_markup(cell: &markdown::Cell, link: Option<&str>, dark: bool)
     out
 }
 
+/// A quote or a block of code below the text of a list item: whole lines, and how deep the item is.
+struct Inset {
+    start: usize,
+    end: usize,
+    depth: usize,
+}
+
+fn insets(source: &str, spans: &[markdown::Span]) -> Vec<Inset> {
+    let mut found: Vec<Inset> = vec![];
+    let mut items: Vec<(usize, usize)> = vec![];
+    for span in spans {
+        while items.last().is_some_and(|(end, _)| *end <= span.start) {
+            items.pop();
+        }
+        if let Some(depth) = span.kind.strip_prefix("item") {
+            items.push((span.end, depth.parse().unwrap_or(1)));
+            continue;
+        }
+        let Some((_, depth)) = items.last() else {
+            continue;
+        };
+        if !matches!(span.kind.as_str(), "quote" | "block")
+            || found.last().is_some_and(|last| span.start < last.end)
+        {
+            continue;
+        }
+        let line = source[..span.start].rfind('\n').map_or(0, |i| i + 1);
+        // After the marker of the item it is the next line that needs a margin.
+        let start = if source[line..span.start]
+            .trim_matches([' ', '\t'])
+            .is_empty()
+        {
+            line
+        } else {
+            let next = source[span.start..span.end].find('\n');
+            next.map_or(span.end, |i| span.start + i + 1)
+        };
+        if start < span.end {
+            let end = span.end;
+            let depth = *depth;
+            found.push(Inset { start, end, depth });
+        }
+    }
+    found
+}
+
+/// The picture that a cell holds and nothing else, with the width that its source asks for.
+pub(crate) fn cell_picture(cell: &markdown::Cell, raw: &str) -> Option<(String, Option<i32>)> {
+    let raw = raw.trim();
+    let [piece] = &cell.pieces[..] else {
+        return None;
+    };
+    let target = piece.target.clone()?;
+    let whole = raw.starts_with('!') && loader_for(&kind_of(&target)).is_some();
+    whole.then(|| (target, picture_width(raw)))
+}
+
+/// How large a picture is in a cell.
+pub(crate) fn cell_size((width, height): (i32, i32), asked: Option<i32>) -> (i32, i32) {
+    let wanted = width.min(asked.unwrap_or(240)).max(1);
+    let height = f64::from(height) * f64::from(wanted) / f64::from(width.max(1));
+    (wanted, (height.round() as i32).max(1))
+}
+
+/// A cell of a table in the reading view that waits for its picture.
+pub(crate) struct Frame {
+    target: String,
+    asked: Option<i32>,
+    label: gtk::Label,
+}
+
 /// Where a link in a table leads.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Way {
@@ -937,6 +1080,8 @@ impl Way {
 
 fn grid(
     table: &markdown::Table,
+    source: &str,
+    frames: &mut Vec<Frame>,
     dark: bool,
     follow: impl Fn(Way) + Clone + 'static,
 ) -> gtk::Widget {
@@ -967,6 +1112,15 @@ fn grid(
                 glib::Propagation::Stop
             });
             label.add_css_class(if y == 0 { "table-head" } else { "table-cell" });
+            let raw = source.get(cell.start - table.start..cell.end - table.start);
+            if let Some((target, asked)) = raw.and_then(|raw| cell_picture(cell, raw)) {
+                let label = label.clone();
+                frames.push(Frame {
+                    target,
+                    asked,
+                    label,
+                });
+            }
             grid.attach(&label, x as i32, y as i32, 1, 1);
         }
     }
@@ -1121,7 +1275,8 @@ impl Ui {
         for name in HANGS {
             buffer.create_tag(Some(name), &[]);
         }
-        for name in DEPTHS {
+        for name in DEPTHS.iter().chain(&INSETS) {
+            let name = *name;
             buffer.create_tag(Some(name), &[("accumulative-margin", &true)]);
         }
         buffer.create_tag(Some("dot"), &[("foreground", &clear)]);
@@ -1170,7 +1325,9 @@ impl Ui {
             Some("covered"),
             &[("underline", &gtk::pango::Underline::None)],
         );
+        buffer.create_tag(Some("long"), &[]);
         let preview = gtk::TextBuffer::new(Some(&buffer.tag_table()));
+        mark_long(&preview);
         preview.set_enable_undo(false);
         self.reader.set_buffer(Some(&preview));
         for (reading, pane) in [(false, &self.source_pane), (true, &self.read_pane)] {
@@ -1753,18 +1910,20 @@ impl Ui {
     }
 
     fn clear_styles(buffer: &gtk::TextBuffer, start: i32, end: i32) {
-        if start >= end {
-            return;
-        }
-        let (from, to) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
-        for name in TAGS {
-            buffer.remove_tag_by_name(name, &from, &to);
+        for (from, to) in short_lines(buffer, start, end) {
+            for name in TAGS {
+                buffer.remove_tag_by_name(name, &from, &to);
+            }
         }
     }
     fn clear_frames(buffer: &gtk::TextBuffer, start: i32, end: i32) {
-        let (from, to) = (buffer.iter_at_offset(start), buffer.iter_at_offset(end));
-        for name in FRAMES.iter().chain(&HANGS).chain(&DEPTHS) {
-            buffer.remove_tag_by_name(name, &from, &to);
+        for (from, to) in short_lines(buffer, start, end) {
+            Self::clear_frames_of(buffer, &from, &to);
+        }
+    }
+    fn clear_frames_of(buffer: &gtk::TextBuffer, from: &gtk::TextIter, to: &gtk::TextIter) {
+        for name in FRAMES.iter().chain(&HANGS).chain(&DEPTHS).chain(&INSETS) {
+            buffer.remove_tag_by_name(name, from, to);
         }
     }
 
@@ -1832,7 +1991,7 @@ impl Ui {
         let buffer = self.text();
         let start = buffer.iter_at_offset(a.offset().max(buffer.iter_at_mark(from).offset()));
         let end = buffer.iter_at_offset(b.offset().min(buffer.iter_at_mark(to).offset()));
-        if start < end {
+        for (start, end) in short_lines(buffer.upcast_ref(), start.offset(), end.offset()) {
             for name in ["syntax", "around", "line", "footnote", "fence", "titlecase"] {
                 buffer.remove_tag_by_name(name, &start, &end);
             }
@@ -1921,7 +2080,11 @@ impl Ui {
         } else {
             vec![]
         };
+        let long = long_lines(&buffer, start, end);
         let covered = |s: &Style| {
+            if long.iter().any(|(from, to)| s.start < *to && s.end > *from) {
+                return true;
+            }
             let after = folded.partition_point(|range| range.0 <= s.start);
             after > 0 && folded[after - 1].1 >= s.end
         };
@@ -2020,7 +2183,8 @@ impl Ui {
                 beneath: false,
                 cells: offsets.clone(),
             };
-            self.place_block(place, self.table_art(table, source));
+            let art = self.table_art(table, source, &mut wanted);
+            self.place_block(place, art);
             folded.push((*a, *b));
         }
         // Whether nothing but spaces and marks stands beside it on its lines.
@@ -2063,7 +2227,8 @@ impl Ui {
             .take_while(|link| link.start < end)
         {
             let (a, b) = (link.start, link.end);
-            if !live::drawable(link) || shut(a) || in_table(a) || b - a < 3 {
+            let long = buffer.iter_at_offset(a).chars_in_line() > LONG;
+            if !live::drawable(link) || shut(a) || in_table(a) || b - a < 3 || long {
                 continue;
             }
             let alone = alone(a, b);
@@ -2096,6 +2261,65 @@ impl Ui {
         self.load_live(wanted, look);
         folded.sort_unstable();
         folded
+    }
+
+    /// The characters that a shape stands for get the colour of the selection, which would show
+    /// them. So the ground goes over them, and the shape over that.
+    pub fn paint_chosen(&self, view: &gtk::TextView, snapshot: &gtk::Snapshot) {
+        let live = view == self.edit.upcast_ref::<gtk::TextView>();
+        if live && self.mode.get() != Mode::Live {
+            return;
+        }
+        let buffer = view.buffer();
+        let Some((from, to)) = buffer.selection_bounds() else {
+            return;
+        };
+        let area = view.visible_rect();
+        let top = view.line_at_y(area.y()).0.max(from);
+        let mut bottom = view.line_at_y(area.y() + area.height()).0;
+        bottom.forward_to_line_end();
+        let bottom = bottom.min(to);
+        let palette = self.palette.get();
+        let brush = canvas::Brush {
+            view,
+            snapshot,
+            palette,
+            size: self.preferences.borrow().size() as f32,
+        };
+        let callouts: Vec<_> = tints_of(&buffer, palette.dark());
+        for name in ["box", "dot", "line"] {
+            let Some(tag) = buffer.tag_table().lookup(name) else {
+                continue;
+            };
+            let mut at = top;
+            while at < bottom {
+                if !at.starts_tag(Some(&tag)) && !at.forward_to_tag_toggle(Some(&tag)) {
+                    break;
+                }
+                if at >= bottom || !at.starts_tag(Some(&tag)) {
+                    continue;
+                }
+                let mut end = at;
+                end.forward_to_tag_toggle(Some(&tag));
+                let shape = match name {
+                    "box" => {
+                        let mut mark = at;
+                        mark.forward_char();
+                        canvas::Shape::Task(mark.char() != ' ')
+                    }
+                    "dot" => canvas::Shape::Bullet,
+                    _ => canvas::Shape::Rule,
+                };
+                let tints: Vec<_> = callouts
+                    .iter()
+                    .filter(|(tag, _)| at.has_tag(tag))
+                    .map(|(_, color)| *color)
+                    .collect();
+                brush.cover(&at, &end, &tints);
+                brush.draw(shape, &at, &end);
+                at = end;
+            }
+        }
     }
 
     /// The shapes below the visible text of a view. The tags say where they are, since those
@@ -2170,10 +2394,18 @@ impl Ui {
                         }
                         continue;
                     }
-                    "quote1" => canvas::Shape::Quote(0),
-                    "quote2" => canvas::Shape::Quote(1),
-                    "quote3" => canvas::Shape::Quote(2),
-                    "block" => canvas::Shape::Block(depth_of(&at)),
+                    "quote1" => canvas::Shape::Quote(edge_of(view, &at, 0)),
+                    "quote2" => canvas::Shape::Quote(edge_of(view, &at, 1)),
+                    "quote3" => canvas::Shape::Quote(edge_of(view, &at, 2)),
+                    "block" => {
+                        // The line of the fence can be a part of an item, so the next one counts.
+                        let mut line = at;
+                        if !line.forward_line() || line >= end {
+                            line = at;
+                        }
+                        let depth = depth_of(&line);
+                        canvas::Shape::Block(edge_of(view, &line, depth))
+                    }
                     "box" => {
                         let mut mark = at;
                         mark.forward_char();
@@ -2257,15 +2489,22 @@ impl Ui {
     // the selection keep their positions.
     fn show_blocks(&self, view: &Presentation) {
         let buffer = self.reader.buffer();
+        for &(at, letter) in &view.signs {
+            let mut start = buffer.iter_at_offset(at);
+            buffer.delete(&mut start, &mut buffer.iter_at_offset(at + 1));
+            buffer.insert(&mut start, letter.encode_utf8(&mut [0; 4]));
+        }
         let mut cells = 0;
-        for (start, end, table) in &view.tables {
+        let mut frames = vec![];
+        for ((start, end, table), (source, _)) in view.tables.iter().zip(&view.grids) {
             cells += table.rows.len() * table.align.len();
             if cells > 3000 {
                 // The rest of a very large note keeps its source.
                 break;
             }
             let ui = self.clone();
-            let block = grid(table, self.palette.get().dark(), move |way| {
+            let dark = self.palette.get().dark();
+            let block = grid(table, source, &mut frames, dark, move |way| {
                 ui.go_along(way)
             });
             cover(&buffer, *start, *end, |at| {
@@ -2273,7 +2512,42 @@ impl Ui {
                 self.reader.add_child_at_anchor(&block, &anchor);
             });
         }
+        self.frames.replace(frames);
         self.size_note_previews();
+    }
+
+    /// Puts a picture in the cells of tables that wait for it.
+    fn fill_frames(&self, target: &str, texture: &gdk::Texture, size: (i32, i32)) {
+        for frame in self.frames.borrow().iter().filter(|f| f.target == target) {
+            let Some(grid) = frame.label.parent().and_downcast::<gtk::Grid>() else {
+                continue;
+            };
+            let (x, y, ..) = grid.query_child(&frame.label);
+            let (width, height) = cell_size(size, frame.asked);
+            let shown = canvas::Picture::new(texture.clone(), (width, height));
+            let picture = named(gtk::Picture::for_paintable(&shown), &link_name(target));
+            picture.set_halign(match frame.label.xalign() {
+                0. => gtk::Align::Start,
+                1. => gtk::Align::End,
+                _ => gtk::Align::Center,
+            });
+            // Its smallest size would be nothing, and a table gives its rows no more.
+            picture.set_size_request(width, height);
+            let holder = gtk::Box::new(Vertical, 0);
+            for class in ["table-head", "table-cell"] {
+                if frame.label.has_css_class(class) {
+                    holder.add_css_class(class);
+                }
+            }
+            holder.append(&picture);
+            holder.set_cursor_from_name(Some("pointer"));
+            let click = gtk::GestureClick::new();
+            let (ui, way) = (self.clone(), Way::Note(target.to_owned()));
+            click.connect_released(move |_, _, _, _| ui.go_along(way.clone()));
+            holder.add_controller(click);
+            grid.remove(&frame.label);
+            grid.attach(&holder, x, y, 1, 1);
+        }
     }
 
     pub fn show_read_selection(&self) {
@@ -2541,8 +2815,13 @@ impl Ui {
                 if stale() {
                     break;
                 }
-                let picture = canvas::Picture::new(texture, size);
                 ui.found_embeds(vec![(image.target.clone(), None)]);
+                if image.framed {
+                    ui.fill_frames(&image.target, &texture, size);
+                    ui.size_note_previews();
+                    continue;
+                }
+                let picture = canvas::Picture::new(texture, size);
                 image.preview(&buffer, |at| buffer.insert_paintable(at, &picture));
             }
             Ok(())
@@ -2709,6 +2988,87 @@ pub(crate) fn is_file(target: &str) -> bool {
 }
 
 /// How many quotes a line stands in.
+/// A line with more characters than this stays without looks. The view lays a line out as a whole
+/// whenever something of it changes, which takes it too long then.
+const LONG: i32 = 20_000;
+
+/// Such a line wraps between any two characters. The search for the ends of its words takes many
+/// seconds where it has none.
+pub(crate) fn mark_long(buffer: &impl IsA<gtk::TextBuffer>) {
+    buffer.upcast_ref::<gtk::TextBuffer>().connect_closure(
+        "insert-text",
+        true,
+        glib::closure_local!(move |buffer: gtk::TextBuffer,
+                                   end: gtk::TextIter,
+                                   text: &str,
+                                   _: i32| {
+            let mut start = end;
+            start.backward_chars(text.chars().count() as i32);
+            for (from, to) in long_lines(&buffer, start.offset(), end.offset().max(1)) {
+                let (from, to) = (buffer.iter_at_offset(from), buffer.iter_at_offset(to));
+                buffer.apply_tag_by_name("long", &from, &to);
+            }
+        }),
+    );
+}
+
+/// The lines of a range that stay without looks.
+fn long_lines(buffer: &gtk::TextBuffer, start: i32, end: i32) -> Vec<(i32, i32)> {
+    let mut found = vec![];
+    let mut line = buffer.iter_at_offset(start);
+    line.set_line_offset(0);
+    while line.offset() < end {
+        let length = line.chars_in_line();
+        if length > LONG {
+            found.push((line.offset(), line.offset() + length));
+        }
+        if !line.forward_line() {
+            break;
+        }
+    }
+    found
+}
+
+/// The rest of it.
+pub(crate) fn short_lines(
+    buffer: &gtk::TextBuffer,
+    start: i32,
+    end: i32,
+) -> Vec<(gtk::TextIter, gtk::TextIter)> {
+    let mut found = vec![];
+    let mut at = start;
+    for (from, to) in long_lines(buffer, start, end)
+        .into_iter()
+        .chain([(end, end)])
+    {
+        if at < from {
+            found.push((buffer.iter_at_offset(at), buffer.iter_at_offset(from)));
+        }
+        at = to;
+    }
+    found
+}
+
+/// The grounds of callouts, by the tag that their text has.
+fn tints_of(buffer: &gtk::TextBuffer, dark: bool) -> Vec<(gtk::TextTag, gdk::RGBA)> {
+    let table = buffer.tag_table();
+    let of = |(name, light, dim): &(&str, &str, &str)| {
+        let color = look::color(if dark { dim } else { light });
+        Some((table.lookup(name)?, color.with_alpha(0.1)))
+    };
+    CALLOUTS.iter().filter_map(of).collect()
+}
+
+/// Where a quote inside of this many others begins on a line, or code inside of them.
+fn edge_of(view: &gtk::TextView, at: &gtk::TextIter, depth: i32) -> f32 {
+    let mut line = *at;
+    line.set_line_offset(0);
+    let block = line.buffer().tag_table().lookup("block");
+    let block = block.is_some_and(|tag| line.has_tag(&tag));
+    let inner = 18 * (depth_of(&line) - depth) + if block { 12 } else { 0 };
+    (view.iter_location(&line).x() - inner) as f32
+}
+
 fn depth_of(at: &gtk::TextIter) -> i32 {
     let table = at.buffer().tag_table();
     let inside = |name: &&&str| table.lookup(name).is_some_and(|tag| at.has_tag(&tag));

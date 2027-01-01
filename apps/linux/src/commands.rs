@@ -108,6 +108,26 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("commands", "Commands", "<Ctrl>p"),
 ];
 
+/// What other programs call some of them, for whoever looks for that.
+const ALSO: &[(&str, &str)] = &[
+    ("open", "quick switcher クイックスイッチャー"),
+    ("graph", "open graph view グラフビュー"),
+    ("mode", "edit preview 編集 プレビュー"),
+    ("rail", "toggle left sidebar 左"),
+    (
+        "details",
+        "toggle right sidebar backlinks 右 サイドバー バックリンク",
+    ),
+    ("focus", "zen distraction 全画面"),
+    ("recovery", "file recovery versions ファイル復元 版"),
+    ("missing", "trash ゴミ箱 ごみ箱"),
+    ("toggle-task", "checkbox チェックボックス"),
+    ("find", "search current file ファイル内検索"),
+    ("search", "search in all files 全文検索"),
+    ("commands", "command palette コマンドパレット"),
+    ("settings", "preferences options 環境設定"),
+];
+
 impl Ui {
     pub fn install_commands(&self) {
         self.wire_text_size();
@@ -591,7 +611,9 @@ impl Ui {
                     let shown = open::key(entry);
                     let other = match COMMANDS.get(index).filter(|_| commands) {
                         Some((id, title, _)) => {
-                            open::key(&format!("{shown} {title} {}", id.replace('-', "")))
+                            let also = ALSO.iter().find(|(name, _)| name == id);
+                            let also = also.map_or("", |(_, words)| words);
+                            open::key(&format!("{shown} {title} {} {also}", id.replace('-', "")))
                         }
                         None => String::new(),
                     };

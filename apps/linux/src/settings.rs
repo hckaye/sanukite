@@ -269,6 +269,11 @@ impl Ui {
                 tag.set_left_margin(level);
             }
         }
+        for (i, name) in presentation::INSETS.iter().enumerate() {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_left_margin(i as i32 * level + 14);
+            }
+        }
         for (i, name) in presentation::HANGS.iter().enumerate() {
             if let Some(tag) = table.lookup(name) {
                 tag.set_indent(-(i as i32 + 1) * size / 2);
@@ -281,6 +286,13 @@ impl Ui {
         self.count_soon();
         // Without the count, the state of the note still stands at the other edge.
         self.state.set_hexpand(!prefs.show_count);
+        if let Some(tag) = table.lookup("long") {
+            tag.set_wrap_mode(if prefs.wrap {
+                gtk::WrapMode::Char
+            } else {
+                gtk::WrapMode::None
+            });
+        }
         self.edit.set_wrap_mode(if prefs.wrap {
             gtk::WrapMode::WordChar
         } else {

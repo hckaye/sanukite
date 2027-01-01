@@ -4,7 +4,8 @@
 use super::*;
 use crate::look::color;
 use crate::presentation::{
-    Drawing, Link, Look, is_file, kind_of, loader_for, no_picture, thumbnail,
+    Drawing, Link, Look, cell_picture, cell_size, is_file, kind_of, loader_for, no_picture,
+    short_lines, thumbnail,
 };
 use gtk::{graphene::Rect, pango};
 use sanukite::markdown::{Formula, Table};
@@ -78,6 +79,9 @@ pub(crate) struct Place {
     pub cells: Vec<Vec<i32>>,
 }
 
+/// Row, column, the picture and its size.
+type Framed = Vec<(usize, usize, gdk::Texture, (i32, i32))>;
+
 /// The bytes of the text of a cell that lead somewhere.
 type Ways = Vec<(std::ops::Range<i32>, Way)>;
 
@@ -86,6 +90,8 @@ pub(crate) struct Grid {
     columns: Vec<f32>,
     rows: Vec<f32>,
     cells: Vec<Vec<(pango::Layout, f32, Ways)>>,
+    /// Pictures that stand in the place of the text of their cells: row, column, size.
+    pictures: Vec<(usize, usize, gdk::Texture, (f32, f32))>,
     /// Less than 1 where even the narrowest columns are too many for the page.
     zoom: f32,
 }
@@ -101,7 +107,14 @@ fn share(wanted: &[f32], room: f32) -> Vec<f32> {
 }
 
 impl Grid {
-    fn new(view: &gtk::TextView, table: &Table, room: f32, link: &str, dark: bool) -> Self {
+    fn new(
+        view: &gtk::TextView,
+        table: &Table,
+        room: f32,
+        link: &str,
+        dark: bool,
+        framed: Framed,
+    ) -> Self {
         let count = table.rows.iter().map(Vec::len).max().unwrap_or(0);
         let mut wanted = vec![0f32; count];
         let mut cells = vec![];
@@ -133,16 +146,30 @@ impl Grid {
             }
             cells.push(line);
         }
+        for (_, x, _, (width, _)) in &framed {
+            wanted[*x] = wanted[*x].max(*width as f32 + 2. * PAD.0 + 2.);
+        }
         let widths = share(&wanted, room - 1.);
         let mut columns = vec![0.];
         for width in &widths {
             columns.push(columns.last().unwrap_or(&0.) + width.round());
         }
         let mut rows = vec![0.];
+        let pictures: Vec<_> = framed
+            .into_iter()
+            .map(|(y, x, texture, (width, height))| {
+                let room = columns[x + 1] - columns[x] - 2. * PAD.0 - 1.;
+                let scale = (room / width as f32).min(1.);
+                let size = (width as f32 * scale, height as f32 * scale);
+                (y, x, texture, size)
+            })
+            .collect();
         let cells = cells
             .into_iter()
-            .map(|line| {
-                let mut height = 0f32;
+            .enumerate()
+            .map(|(y, line)| {
+                let own = pictures.iter().filter(|picture| picture.0 == y);
+                let mut height = own.map(|picture| picture.3.1).fold(0f32, f32::max);
                 let line: Vec<_> = line
                     .into_iter()
                     .enumerate()
@@ -162,6 +189,7 @@ impl Grid {
             columns,
             rows,
             cells,
+            pictures,
             zoom: (room / whole).clamp(0.6, 1.),
         }
     }
@@ -190,6 +218,9 @@ impl Grid {
     fn way_at(&self, x: f32, y: f32) -> Option<Way> {
         let (row, column) = self.cell_at(x, y);
         let (layout, left, ways) = self.cells.get(row)?.get(column)?;
+        if self.framed(row, column) {
+            return ways.first().map(|(_, way)| way.clone());
+        }
         let units = |at: f32| (at * pango::SCALE as f32) as i32;
         let (inside, byte, _) = layout.xy_to_index(
             units(x / self.zoom - left),
@@ -197,6 +228,9 @@ impl Grid {
         );
         let way = ways.iter().find(|(place, _)| place.contains(&byte));
         way.filter(|_| inside).map(|(_, way)| way.clone())
+    }
+    fn framed(&self, row: usize, column: usize) -> bool {
+        self.pictures.iter().any(|p| (p.0, p.1) == (row, column))
     }
     fn draw(&self, to: &gtk::Snapshot, left: f32, top: f32, room: f32, look: &look::Palette) {
         let (width, height) = (self.width() / self.zoom, self.height() / self.zoom);
@@ -215,7 +249,10 @@ impl Grid {
             to.append_color(&rule, &Rect::new(left, top + y, width, 1.));
         }
         for (y, line) in self.cells.iter().enumerate() {
-            for (layout, x, _) in line {
+            for (column, (layout, x, _)) in line.iter().enumerate() {
+                if self.framed(y, column) {
+                    continue;
+                }
                 to.save();
                 to.translate(&gtk::graphene::Point::new(
                     left + x,
@@ -224,6 +261,22 @@ impl Grid {
                 to.append_layout(layout, &ink);
                 to.restore();
             }
+        }
+        for (y, x, texture, (width, height)) in &self.pictures {
+            let room = self.rows[y + 1] - self.rows[*y] - 1.;
+            let spare = self.columns[x + 1] - self.columns[*x] - 2. * PAD.0 - 1. - width;
+            let part = match self.cells[*y][*x].0.alignment() {
+                pango::Alignment::Center => 0.5,
+                pango::Alignment::Right => 1.,
+                _ => 0.,
+            };
+            let place = Rect::new(
+                (self.columns[*x] + PAD.0 + 1. + spare * part).round(),
+                (self.rows[*y] + 1. + (room - height) / 2.).round(),
+                *width,
+                *height,
+            );
+            to.append_texture(texture, &place);
         }
         to.pop();
         to.restore();
@@ -334,8 +387,14 @@ impl Ui {
 
     pub fn clear_blocks(&self, start: &gtk::TextIter, end: &gtk::TextIter) {
         let buffer = self.text();
-        for tag in self.live.tags.take() {
-            buffer.remove_tag(&tag, start, end);
+        let tags = self.live.tags.take();
+        if !tags.is_empty() {
+            let lines = short_lines(buffer.upcast_ref(), start.offset(), end.offset());
+            for (from, to) in lines {
+                for tag in &tags {
+                    buffer.remove_tag(tag, &from, &to);
+                }
+            }
         }
         for item in self.live.items.take() {
             buffer.delete_mark(&item.mark);
@@ -431,21 +490,38 @@ impl Ui {
         });
     }
 
-    pub fn table_art(&self, table: &Table, source: &str) -> Art {
+    pub fn table_art(&self, table: &Table, source: &str, wanted: &mut Wanted) -> Art {
         let view: &gtk::TextView = self.edit.upcast_ref();
         let room = self.live_room();
         let font = view.pango_context().font_description();
         let font = font.map(|font| font.to_string()).unwrap_or_default();
         let link = self.palette.get().jade;
         let dark = self.palette.get().dark();
-        let key = format!("{room} {font} {link} {source}");
+        let mut framed = vec![];
+        if source.contains('!') {
+            for (y, row) in table.rows.iter().enumerate() {
+                for (x, cell) in row.iter().enumerate() {
+                    let raw = source.get(cell.start - table.start..cell.end - table.start);
+                    let picture = raw.and_then(|raw| cell_picture(cell, raw));
+                    if let Some((target, asked)) = picture
+                        && let Some(Art::Picture(texture, size)) =
+                            self.picture_art(&target, asked, wanted)
+                    {
+                        framed.push((y, x, texture, cell_size(size, asked)));
+                    }
+                }
+            }
+        }
+        // A picture that is read again is another object.
+        let came: Vec<_> = framed.iter().map(|f| (f.0, f.1, f.2.as_ptr())).collect();
+        let key = format!("{room} {font} {link} {came:?} {source}");
         let mut known = self.live.tables.borrow_mut();
         if known.len() > 80 && !known.contains_key(&key) {
             known.clear();
         }
         let grid = known
             .entry(key)
-            .or_insert_with(|| Rc::new(Grid::new(view, table, room, link, dark)));
+            .or_insert_with(|| Rc::new(Grid::new(view, table, room, link, dark, framed)));
         Art::Table(grid.clone())
     }
 

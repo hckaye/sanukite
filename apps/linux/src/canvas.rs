@@ -4,7 +4,8 @@ use super::*;
 use gtk::subclass::prelude::*;
 use sourceview5::subclass::prelude::*;
 
-type Painter = Box<dyn Fn(&gtk::Snapshot)>;
+/// Draws below the text, or above it where the answer is asked for.
+type Painter = Box<dyn Fn(&gtk::Snapshot, bool)>;
 
 mod imp {
     use super::*;
@@ -23,7 +24,10 @@ mod imp {
     impl WidgetImpl for Editor {}
     impl TextViewImpl for Editor {
         fn snapshot_layer(&self, layer: gtk::TextViewLayer, snapshot: gtk::Snapshot) {
-            paint(&self.painter, layer, &snapshot);
+            let painter = self.painter.borrow();
+            if let Some(painter) = &*painter {
+                painter(&snapshot, layer == gtk::TextViewLayer::AboveText);
+            }
             self.parent_snapshot_layer(layer, snapshot);
         }
     }
@@ -57,14 +61,6 @@ mod imp {
             }
         }
     }
-
-    fn paint(painter: &RefCell<Option<Painter>>, layer: gtk::TextViewLayer, to: &gtk::Snapshot) {
-        if layer == gtk::TextViewLayer::BelowText
-            && let Some(painter) = &*painter.borrow()
-        {
-            painter(to);
-        }
-    }
 }
 
 glib::wrapper! {
@@ -89,7 +85,7 @@ impl Editor {
     pub fn new(buffer: &sourceview5::Buffer) -> Self {
         glib::Object::builder().property("buffer", buffer).build()
     }
-    pub fn draw_with(&self, painter: impl Fn(&gtk::Snapshot) + 'static) {
+    pub fn draw_with(&self, painter: impl Fn(&gtk::Snapshot, bool) + 'static) {
         self.imp().painter.replace(Some(Box::new(painter)));
     }
 }
@@ -97,10 +93,10 @@ impl Editor {
 /// What the text of a range has below it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Shape {
-    /// A quote inside this many others.
-    Quote(i32),
-    /// Code of whole lines, inside this many quotes.
-    Block(i32),
+    /// A quote that begins here.
+    Quote(f32),
+    /// Code of whole lines, from here to the other edge.
+    Block(f32),
     Code,
     /// Words that are marked as with a pen.
     Mark,
@@ -151,25 +147,35 @@ impl Brush<'_> {
         )
     }
 
+    /// Puts the ground of selected text over some characters of one line.
+    pub fn cover(&self, start: &gtk::TextIter, end: &gtk::TextIter, tints: &[gdk::RGBA]) {
+        let (from, to) = (self.view.iter_location(start), self.view.iter_location(end));
+        let area = rectangle(
+            from.x() as f32,
+            from.y() as f32,
+            (to.x() - from.x()).max(1) as f32,
+            from.height() as f32,
+        );
+        let ground = look::color(self.palette.canvas);
+        let chosen = self.faded(self.palette.jade, 0.28);
+        for color in [ground].iter().chain(tints).chain(&[chosen]) {
+            self.snapshot.append_color(color, &area);
+        }
+    }
+
     pub fn draw(&self, shape: Shape, start: &gtk::TextIter, end: &gtk::TextIter) {
         let (left, width) = self.column();
         let ink = self.palette.ink;
         match shape {
-            Shape::Quote(depth) => {
+            Shape::Quote(x) => {
                 let (top, bottom) = self.rows(start, end);
-                let x = left + 18.0 * depth as f32;
                 let bar = rectangle(x, top, 3.0, (bottom - top).max(0.0));
                 self.fill(bar, 1.5, &self.faded(self.palette.jade, 0.45));
             }
-            Shape::Block(depth) => {
+            Shape::Block(x) => {
                 let (top, bottom) = self.rows(start, end);
-                let inside = 18.0 * depth as f32;
-                let ground = rectangle(
-                    left + inside,
-                    top,
-                    (width - inside).max(1.0),
-                    (bottom - top).max(0.0),
-                );
+                let ground =
+                    rectangle(x, top, (left + width - x).max(1.0), (bottom - top).max(0.0));
                 self.fill(ground, 8.0, &self.faded(ink, 0.06));
             }
             Shape::Code | Shape::Mark => {

@@ -17,7 +17,7 @@ impl Reader {
         glib::Object::new()
     }
     /// What else is drawn below the text: the shapes that both text views of a note have.
-    pub fn draw_with(&self, painter: impl Fn(&gtk::Snapshot) + 'static) {
+    pub fn draw_with(&self, painter: impl Fn(&gtk::Snapshot, bool) + 'static) {
         self.imp().painter.replace(Some(Box::new(painter)));
     }
     pub fn show_callouts(view: &gtk::TextView, areas: Vec<Area>) {
@@ -41,7 +41,7 @@ mod area {
     pub struct Reader {
         pub areas: RefCell<Vec<Area>>,
         pub dark: Cell<bool>,
-        pub painter: RefCell<Option<Box<dyn Fn(&gtk::Snapshot)>>>,
+        pub painter: RefCell<Option<Box<dyn Fn(&gtk::Snapshot, bool)>>>,
     }
 
     #[glib::object_subclass]
@@ -56,9 +56,9 @@ mod area {
         fn snapshot_layer(&self, layer: gtk::TextViewLayer, snapshot: gtk::Snapshot) {
             if layer == gtk::TextViewLayer::BelowText {
                 self.draw(&snapshot);
-                if let Some(painter) = &*self.painter.borrow() {
-                    painter(&snapshot);
-                }
+            }
+            if let Some(painter) = &*self.painter.borrow() {
+                painter(&snapshot, layer == gtk::TextViewLayer::AboveText);
             }
             self.parent_snapshot_layer(layer, snapshot);
         }

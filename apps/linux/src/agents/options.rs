@@ -154,6 +154,8 @@ impl Controls {
         }
         let connection = button(t("Connection…"), t("OpenAI-compatible API"));
         let status = caption("");
+        status.set_wrap(true);
+        status.set_lines(2);
         status.set_hexpand(true);
         status.add_css_class("dim-label");
         let stop = button(t("Stop"), t("Stop generation"));

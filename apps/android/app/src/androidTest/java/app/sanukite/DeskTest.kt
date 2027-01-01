@@ -1713,6 +1713,26 @@ class DeskTest {
         }
     }
 
+    @Test fun linksToFilesKeepATableAndCodeInOneStepToUndo() {
+        val text = "| 絵 | 名 |\n|--|--|\n| 一 | 海 |\n\n```\nx\n```\n終わり"
+        withNote(text) { desk, editor, _ ->
+            fun put(at: Int) = onMain {
+                editor.setSelection(at)
+                editor.insertLinks("![[浜.png]]\n![[空.png]]")
+                val now = editor.text.toString()
+                assertEquals("The caret is behind the links", "![[空.png]]", now.substring(0, editor.selectionStart).takeLast(10))
+                editor.onTextContextMenuItem(android.R.id.undo)
+                assertEquals(text, editor.text.toString())
+                now
+            }
+            assertEquals(text.replace("一", "一![[浜.png]] ![[空.png]]"), put(text.indexOf("一") + 1))
+            assertEquals(text.replace("海 |\n", "海 |\n\n![[浜.png]]\n![[空.png]]\n"), put(text.indexOf("海 |") + 3))
+            assertEquals(text.replace("x\n```", "x\n```\n![[浜.png]]\n![[空.png]]"), put(text.indexOf("\n終わり")))
+            onMain { editor.snapshot() }
+            until("the end") { onMain { !desk.dirty } }
+        }
+    }
+
     @Test fun aSuggestionForANoteThatIsGoneSaysSo() {
         val name = "提案-" + UUID.randomUUID()
         started { desk ->

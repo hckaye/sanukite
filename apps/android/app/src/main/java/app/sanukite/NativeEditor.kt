@@ -1654,6 +1654,11 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val to = maxOf(selectionStart, selectionEnd)
         val (first, lines) = linesFor(action, text, from, to)
         val next = editLines(action, lines, desk.preferences.indent) ?: return false
+        write(first, lines, next)
+        return true
+    }
+    /** Puts what the core made of the [lines] from [first] on in their place, with its selection. */
+    private fun write(first: Int, lines: EditLines, next: EditLines) {
         requestFocus()
         // One replacement is one step to undo, and only what differs is written.
         val change = propertyEdit(lines.all, next.all)
@@ -1662,14 +1667,23 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val start = first + next.before.length
         setSelection(start, start + next.selected.length)
         snapshot(immediate = false)
-        return true
+    }
+    /** Writes links to files or notes, one to a line. The core keeps a table, code or the properties whole, and then they
+     *  can land beside the caret. */
+    fun insertLinks(links: String) {
+        settle()
+        if (showing == Mode.READ) return
+        val from = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val to = maxOf(selectionStart, selectionEnd).coerceAtLeast(0)
+        val note = EditLines(text.substring(0, from), text.substring(from, to), text.substring(to, length()))
+        write(0, note, editLines("insert", note, links = links) ?: EditLines(note.before + links, "", note.after))
     }
     /** Writes a link at a place of the view, where someone let go of a file from the list. */
     fun drop(link: String, x: Float, y: Float) {
         if (showing == Mode.READ || !isEnabled) return
         settle()
         setSelection(dropPlace(x, y))
-        replace(link)
+        insertLinks(link)
     }
     private fun tableAt(at: Int): Boolean = if (desk.annotationsReady) desk.structure.inTable(at) else inTable(text, at)
     /** Whether a place is in a row, also in one without a bar at its start. */

@@ -759,6 +759,17 @@ public sealed partial class Workspace
         check(NextSync(false, true) < 1000 && NextSync(false, false) == 90_000 && NextSync(true, true) == 30_000, "It follows soon, unless the connection failed");
     }
 
+    private void CheckMerges(Action<bool, string> check)
+    {
+        static Conflict Entry(string id, string path) => new(id, path, "此", "彼", ["both", "manual"]);
+        session.Merges = new() { ["旧"] = "番号の文", ["乙.md"] = "途中の文", ["済.md"] = "終わった文" };
+        KeepMerges([Entry("旧", "甲.md"), Entry("新", "乙.md")]);
+        check(session.Merges.Count == 2 && session.Merges["甲.md"] == "番号の文" && session.Merges["乙.md"] == "途中の文",
+            "A text that was merged by hand stays when a newer version makes another conflict of its note");
+        KeepMerges([]);
+        check(session.Merges.Count == 0, "It goes once the conflict is solved");
+    }
+
     private void CheckSyncNotices(Action<bool, string> check)
     {
         Notice.IsOpen = false;

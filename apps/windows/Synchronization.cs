@@ -588,6 +588,7 @@ public sealed partial class Workspace
                 return;
             }
             if (session.Provider == null && !closed) Guard(() => WatchChanges(vault, SyncKey()));
+            if (result.Conflicts == 0) KeepMerges([]);
             syncLabel = result.Conflicts > 0 ? Tr("Conflicts: {0}", result.Conflicts) :
                 result.Drafts > 0 ? Tr("Drafts: {0}", result.Drafts) :
                 result.Pending > 0 ? Tr("Waiting to send: {0}", result.Pending) :
@@ -671,11 +672,19 @@ public sealed partial class Workspace
         if (result.Note != null) Message(result.Note);
     }
 
+    // What was merged by hand stays until its note has no conflict any more. A newer version of the note
+    // makes a new conflict of it, so the text goes by the path. It went by the conflict before.
+    private void KeepMerges(Conflict[] entries)
+    {
+        foreach (var entry in entries)
+            if (session.Merges.Remove(entry.Id, out var text)) session.Merges.TryAdd(entry.Path, text);
+        foreach (string solved in session.Merges.Keys.Except(entries.Select(c => c.Path)).ToArray()) session.Merges.Remove(solved);
+    }
+
     private async Task ResolveConflicts()
     {
         var entries = await vault.Call<Conflict[]>("conflicts");
-        // What was merged by hand stays until its conflict is solved.
-        foreach (var solved in session.Merges.Keys.Except(entries.Select(c => c.Id)).ToArray()) session.Merges.Remove(solved);
+        KeepMerges(entries);
         var all = Tr("Keep both for all ({0})", entries.Length);
         var paths = entries.Select(r => r.Path);
         var path = await Pick(Tr("Resolve conflicts"), (entries.Length > 1 ? paths.Append(all) : paths).ToArray(),
@@ -690,7 +699,7 @@ public sealed partial class Workspace
             "both" => Tr("Keep both"), "local" => Tr("Use this device's"), "remote" => Tr("Use the synced one"), _ => Tr("Merge by hand")
         }).ToArray();
         string first = item.Local ?? item.Remote ?? "";
-        var kept = session.Merges.GetValueOrDefault(item.Id);
+        var kept = session.Merges.GetValueOrDefault(path);
         var choices = new ComboBox { ItemsSource = labels, SelectedIndex = kept == null ? 0 : Math.Max(0, Array.IndexOf(item.Choices, "manual")), Header = Tr("Keep") };
         var content = item.Compare is { } compare
             ? Column(Subheading(compare.Summary), Differences(compare),
@@ -707,19 +716,20 @@ public sealed partial class Workspace
             string merged = manual.Text.ReplaceLineEndings("\n");
             if (kept != null || merged != first.ReplaceLineEndings("\n"))
             {
-                session.Merges[item.Id] = merged;
+                session.Merges[path] = merged;
                 if (!IsSmoke) prefs.Persist();
             }
             if (!done) return;
         }
         if (choice is "local" or "remote" && !await Confirm(Tr("Use this version?"), Label(Tr("This replaces the other version.")), Tr("Use this version"))) return;
         try { await vault.Run("resolveConflict", new() { ["id"] = item.Id, ["choice"] = choice, ["text"] = manual.Text.ReplaceLineEndings("\n") }); }
-        catch (IOException error) when (choice == "manual")
+        catch (IOException error)
         {
-            Message(error.Message, InfoBarSeverity.Error, Tr("Merge by hand"), () => Navigate(ResolveConflicts));
+            // A sync can have brought another version meanwhile. The button reads the list again.
+            Message(error.Message, InfoBarSeverity.Error, choice == "manual" ? Tr("Merge by hand") : Tr("Resolve conflicts"), () => Navigate(ResolveConflicts));
             return;
         }
-        if (session.Merges.Remove(item.Id) && !IsSmoke) prefs.Persist();
+        if (session.Merges.Remove(path) && !IsSmoke) prefs.Persist();
         if (current?.Path == path)
         {
             if ((choice == "local" && item.Local == null) || (choice == "remote" && item.Remote == null))

@@ -485,7 +485,7 @@ internal sealed class VaultSession
     public Dictionary<string, Plugin> Plugins { get; set; } = [];
     public HashSet<string> Pinned { get; set; } = [];
     public HashSet<string> Collapsed { get; set; } = [];
-    // Texts that were merged by hand, by the conflict that they are for, until it is solved.
+    // Texts that were merged by hand, by the note that they are for, until its conflict is solved.
     public Dictionary<string, string> Merges { get; set; } = [];
     public bool NewNoteInFolder { get; set; }
     public FileOrder? Order { get; set; }

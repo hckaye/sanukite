@@ -1436,6 +1436,8 @@ final class BridgeTests: XCTestCase {
         }
         func place(_ name: String) -> URL { root.appendingPathComponent(name) }
         try await desk.core.run("save", ["path": "朝.md", "text": "本文\n", "version": ""])
+        // A folder without any file counts as one that is away.
+        try await desk.core.run("save", ["path": "隣.md", "text": "隣\n", "version": ""])
         desk.go("朝.md")
         try await waitForDesk(desk)
         try files.moveItem(at: place("朝.md"), to: place("昼.md"))

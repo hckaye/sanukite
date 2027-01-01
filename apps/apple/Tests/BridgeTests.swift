@@ -4481,6 +4481,19 @@ final class BridgeTests: XCTestCase {
         try await edit(text + "]] の件", caret: caret.location + 5)
         XCTAssertTrue(desk.matching.isEmpty)
         XCTAssertFalse(desk.completeChosen(at: NSRange(location: caret.location + 5, length: 0)))
+        // Brackets in code begin no link, so that a key there keeps its own meaning.
+        for (code, typed) in [("```\nm = [[", "```\nm = [["), ("~~~sh\n[[ -f x ]]\n~~~\n", "~~~sh\n[[ -f x"), ("    [[会", "    [[会"),
+                              ("海 `[[会` 山", "海 `[[会")] {
+            try await edit(code, caret: (typed as NSString).length)
+            XCTAssertTrue(desk.matching.isEmpty, code)
+            XCTAssertFalse(desk.completeChosen(at: NSRange(location: (typed as NSString).length, length: 0)))
+        }
+        // Behind code, and in the properties, they do.
+        for (words, typed) in [("```\nx\n```\n[[会", "```\nx\n```\n[[会"), ("`x` [[会", "`x` [[会"),
+                               ("---\nup: \"[[会\"\n---\n", "---\nup: \"[[会")] {
+            try await edit(words, caret: (typed as NSString).length)
+            XCTAssertEqual(desk.matching.map(\.insert), ["仕事/会議"], words)
+        }
     }
 
     func testSuggestionsStayInsideTheEditorNextToTheLine() {

@@ -196,6 +196,68 @@ public sealed partial class Workspace
         await Save();
     }
 
+    // Tags are offered in the list of the notes and taken with the same keys.
+    private async Task CheckTags(Action<bool, string> check)
+    {
+        check(TypedStart("a #b", 4) == 3 && TypedStart("# b", 3) == -1 && TypedStart("a #", 3) == -1 && TypedStart("#a\u3000b", 4) == -1 && TypedStart("[[a#b", 5) == 2,
+            "A tag begins behind its sign, and headings of a note belong to the link");
+        check(Finish("#印", "#印 後", 1, 2, 4, "印影") == (1, 4, "印影 後", 3, 5), "A late tag takes its own letters and no others");
+        await vault.Save(new("札.md", "#印影 #印影/海\n", ""));
+        await vault.Run("index");
+        SelectMode("source");
+        await Open((await vault.Save(new("札を書く.md", " 後ろ\n", ""))).Path);
+        var doc = Editor.TextDocument;
+        async Task Write(string words, int at)
+        {
+            long was = serial;
+            doc.Selection.SetRange(at, at);
+            Insert(words);
+            await Until(() => Task.FromResult(serial > was), "The text control tells of its change");
+        }
+        check(await NamesFor(vault, "#印", 1, 2) is [{ Insert: "印影", Label: "#印影", Detail: "1", Kind: "tag" }, { Insert: "印影/海" }] &&
+            await NamesFor(vault, "[語](#印", 5, 6) is [], "Tags are found by their first letters, and an address is none");
+        await Write("#印", 0);
+        long count = serial;
+        await CompleteNewest(VirtualKey.Enter);
+        await Until(() => Task.FromResult(serial > count), "The change of the chosen tag");
+        check(Source() == "#印影 後ろ\n" && doc.Selection.StartPosition == 3, "Enter takes the tag without a space behind it");
+        doc.Undo();
+        check(Source() == "#印 後ろ\n", "A chosen tag is one step of Undo");
+        doc.Redo();
+        await Until(() => Task.FromResult(Snapshot() == "#印影 後ろ\n"), "The tag comes back");
+        doc.Selection.SetRange(3, 3);
+        await CompleteNewest(VirtualKey.Enter);
+        check(Source() == "#印影\n 後ろ\n", "Behind a complete tag the key breaks the line");
+        FocusEditor();
+        if (Editor.FocusState != Microsoft.UI.Xaml.FocusState.Unfocused)
+        {
+            Task Offered(string what) => Until(() => Task.FromResult(CompletionBox is { IsOpen: true } && candidates is [{ Insert: "印影" }, ..] && NamesFit), what);
+            await Write("#印", Source().Length);
+            await Offered("Tags open in the list");
+            Dismiss();
+            await Write("影/", Source().Length);
+            string text = Snapshot();
+            await UpdateCompletions(text, text.Length);
+            check(suggests && candidates.Length == 0 && CompletionBox is not { IsOpen: true } && !EditKey(VirtualKey.Enter) &&
+                await NamesFor(vault, text, TypedStart(text, text.Length), text.Length) is [{ Insert: "印影/海" }], "After Escape the same tag gets no list, and Enter breaks the line");
+            await Write(" #印", text.Length);
+            await Offered("The next tag has its list again");
+            count = serial;
+            Complete(candidates[0].Insert);
+            await Until(() => Task.FromResult(serial > count), "The change of the tag from the list");
+            check(Source() == text + " #印影" && CompletionBox is not { IsOpen: true }, "A tag from the list completes the letters");
+            await Write("\n[[札", Source().Length);
+            await Until(() => Task.FromResult(CompletionBox is { IsOpen: true } && candidates is [{ Kind: "note" }, ..] && NamesFit), "Notes open in the list");
+            Dismiss();
+            await Write("を", Source().Length);
+            text = Snapshot();
+            await UpdateCompletions(text, text.Length);
+            check(suggests && candidates.Length == 0 && await NamesFor(vault, text, TypedStart(text, text.Length), text.Length) is not [], "After Escape the same link gets no list");
+        }
+        await Save();
+        SelectMode("live");
+    }
+
     // The tab of a new note, which has no file and no name yet.
     private async Task CheckUnnamed(Action<bool, string> check)
     {
@@ -602,6 +664,7 @@ public sealed partial class Workspace
         check(sheetVisible && sheet!.Path == "頁2.css" && current!.Path != note.Path && session.Tabs.Count == count - 1, "Closing the note behind a page leaves the page in front");
         await CloseOthers("頁2.css");
         check(sheetVisible && session.Tabs.SequenceEqual(["頁2.css"]) && Unwritten, "A page can be the only tab");
+        check(!CommandsHere().Any(command => command.Id == "Export as PDF…") && Commands().Count(command => command.Id == "Export as PDF…") == 1, "With a page in front no command exports the note behind it");
         await OpenSheet("頁1.css");
         check(session.Tabs.SequenceEqual(["頁2.css", "頁1.css"]), "A note without words has no tab behind a page");
         await CloseTab("頁1.css");
@@ -612,6 +675,7 @@ public sealed partial class Workspace
         Notice.IsOpen = false;
         await CloseTab("頁2.css");
         check(!sheetVisible && session.Tabs.Count == 1 && current!.Path == session.Tabs[0], "The new note gets its tab when it is shown");
+        check(CommandsHere().Any(command => command.Id == "Export as PDF…"), "With a note in front a command exports it");
         await Open(note.Path);
         await OpenSheet("頁2.css");
         await Open(note.Path);

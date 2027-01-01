@@ -50,6 +50,36 @@ public sealed partial class Workspace
         return (Grid)settingsWindow!.Content;
     }
 
+    // A folder that is not there holds back no other value of the settings, and its field says so.
+    private async Task CheckOptions(Action<bool, string> check)
+    {
+        var before = await vault.Call<NoteOptions>("noteOptions");
+        var edits = new OptionEdits(before) { Wanted = new("ない場所", "", "", "YYYYMMDD") };
+        check(await KeepOptions(vault, edits) && edits.Refused is { Count: 1 } && edits.Refused["Daily notes folder"] == "フォルダーが見つかりません。" &&
+            await vault.Call<NoteOptions>("noteOptions") is { DailyFolder: var kept, DateFormat: "YYYYMMDD" } && kept == before.DailyFolder,
+            "A wrong folder is refused by name, and the other values are kept");
+        check(await KeepOptions(vault, edits) && edits.Refused.Count == 1, "A refused value is sent again");
+        string folder = Directory.CreateDirectory(Path.Combine(vault.Root, "消える場所")).FullName;
+        edits.Wanted = edits.Wanted with { DailyFolder = "消える場所" };
+        check(await KeepOptions(vault, edits) && edits.Refused.Count == 0 && edits.Kept == edits.Wanted, "The right folder is taken");
+        Directory.Delete(folder);
+
+        var opening = ShowSettings("Daily notes and templates");
+        var page = await SettingsPage();
+        T Named<T>(string name) where T : DependencyObject =>
+            Inside(page).OfType<T>().First(node => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(node) == name);
+        var field = Named<AutoSuggestBox>(Tr("Daily notes folder"));
+        Named<ComboBox>(Tr("Date format")).SelectedIndex = 0;
+        await Until(() => Task.FromResult(!savingSettings && field.Description is "フォルダーが見つかりません。"), "The field of the folder that is gone says so");
+        ((IInvokeProvider)new ButtonAutomationPeer(Named<Button>(Tr("Reset {0}", Tr("Daily notes folder"))))).Invoke();
+        await Until(async () => !savingSettings && field.Description == null &&
+            await vault.Call<NoteOptions>("noteOptions") is { DailyFolder: "", DateFormat: "YYYY-MM-DD" }, "Another folder lets the values through");
+        settingsWindow!.Close();
+        await opening;
+        edits = new(await vault.Call<NoteOptions>("noteOptions")) { Wanted = before };
+        check(await KeepOptions(vault, edits) && edits.Kept == before, "The settings of the daily notes are as before");
+    }
+
     private async Task CheckAiPanel(Func<string, Task<ContentDialog>> opened, Func<DependencyObject, IEnumerable<DependencyObject>> inside, Action<bool, string> check)
     {
         static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
@@ -281,6 +311,14 @@ public sealed partial class Workspace
         ConfigureShortcuts();
         check(new KeyChord((VirtualKey)191, VirtualKeyModifiers.Control) is { } slash && slash.CanAssign() && slash.Display() == "Ctrl+/" &&
             shortcuts[slash].Id == "Keyboard shortcuts", "Ctrl+/ shows the shortcuts");
+        check(new[] { VirtualKey.B, VirtualKey.E, VirtualKey.J, VirtualKey.L, VirtualKey.R, VirtualKey.Number1, VirtualKey.Number5, (VirtualKey)187 }
+            .All(key => StylesText(new(key, VirtualKeyModifiers.Control)) && !StylesText(new(key, VirtualKeyModifiers.None))) &&
+            StylesText(new(VirtualKey.L, CtrlShift)) && !StylesText(new(VirtualKey.C, VirtualKeyModifiers.Control)) && !StylesText(new(VirtualKey.V, CtrlShift)),
+            "The keys for rich text never reach the text control");
+        check(KeyChord.Sign('@', '`') == "@" && KeyChord.Sign(':', ';') == ":" && KeyChord.Sign('-', '-') == "−" && KeyChord.Sign(0x80000060, '/') == "`" && KeyChord.Sign(0, ';') == ";",
+            "A key is called by what it writes on the keyboard");
+        check(Commands().Where(c => c.Key != VirtualKey.None).All(c => Get(c.Caption).EndsWith("  " + prefs.KeyBindings.GetValueOrDefault(c.Id, c.Default).Display())),
+            "The label of every command names the key that works");
         check(shortcuts[alternate].Id == graph.Id && !shortcuts.ContainsKey(graph.Default) &&
             Tr("Graph    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
         keyEditor.Reset(graph, shortcutButton);
@@ -379,6 +417,7 @@ public sealed partial class Workspace
         prefs.DefaultView = "live";
         await CheckPreferences(true);
         await CheckPreferences(false);
+        await CheckOptions(check);
         prefs.AutoSaveDelay = wait;
         SelectMode(mode);
         check(double.IsPositiveInfinity(Editor.MaxWidth), "Reset restores full editor width");
@@ -529,6 +568,7 @@ public sealed partial class Workspace
         await CheckVersions(check);
         await CheckAttachments(folder, check);
         await CheckMeanwhile(folder, check);
+        await CheckTags(check);
         await CheckRows(check);
         await CheckLongLines(check);
         await CheckUnnamed(check);

@@ -516,6 +516,18 @@ class ReadingTest {
         assertEquals(emptyList<String>(), of("hidden") + of("property") + of("rule") + of("spent"))
     }
 
+    @Test fun aFormulaInAnEmbeddedNoteLooksLikeCodeWithoutItsSigns() {
+        val text = "前 \$x^2\$ と\n$$\na_b\n$$\n> $$\n> c\n> d\n> $$\n$$ e $$ \$5"
+        val math = listOf("\$x^2\$", "$$\na_b\n$$", "$$\n> c\n> d\n> $$", "$$ e $$").map { source ->
+            at(text, source).let { Formula(it.first, it.second, true, true, 0, "") } }
+        val quote = text.indexOf("> $$")
+        val hidden = Regex("(?m)^> ").findAll(text).map { Span("hidden", it.range.first, it.range.last + 1) }.toList()
+        val shown = excerpt(text, Structure(emptyList(), emptyList(), emptyList(), math = math,
+            reading = hidden + Span("inset", quote, text.indexOf("\n$$ e"))))
+        assertEquals("前 x^2 と\na_b\nc\nd\n e  \$5", shown.text)
+        assertEquals(listOf("x^2", "a_b", "c\nd", " e "), shown.marks.filter { it.kind == "code" }.map { shown.text.substring(it.start, it.end) })
+    }
+
     @Test fun aTableStaysWholeInAnEmbeddedNote() {
         val text = "\n**前**\n| **a** |\n|--|\n| ![[b]] |\n"
         val place = at(text, "| **a** |\n|--|\n| ![[b]] |")

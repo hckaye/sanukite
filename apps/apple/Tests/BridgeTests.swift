@@ -1296,6 +1296,232 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.problem, "")
     }
 
+    func testTheNewPathOfANoteTellsWhereItsFolderIs() {
+        func shift(_ old: String, _ next: String) -> [String]? { FolderShift(of: old, to: next).map { [$0.from, $0.to] } }
+        XCTAssertEqual(shift("旅/朝.md", "記録/朝.md"), ["旅", "記録"])
+        XCTAssertEqual(shift("旅/夏/朝.md", "記録/夏/朝.md"), ["旅", "記録"])
+        XCTAssertEqual(shift("夏/朝.md", "旅/夏/朝.md"), ["夏", "旅/夏"])
+        XCTAssertEqual(shift("旅/夏/朝.md", "夏/朝.md"), ["旅/夏", "夏"])
+        XCTAssertEqual(shift("旅/朝.md", "朝.md"), ["旅", ""])
+        for (old, next) in [("朝.md", "旅/朝.md"), ("旅/朝.md", "旅/昼.md"), ("旅/朝.md", "記録/昼.md")] { XCTAssertNil(shift(old, next), next) }
+        let moved = FolderShift(of: "旅/朝.md", to: "記録/朝.md")
+        XCTAssertEqual(moved?.place(of: "旅/夏/昼.md"), "記録/夏/昼.md")
+        XCTAssertNil(moved?.place(of: "旅行/昼.md"))
+        XCTAssertEqual(FolderShift(of: "旅/朝.md", to: "朝.md")?.place(of: "旅/昼.md"), "昼.md")
+    }
+
+    @MainActor
+    func testTheOtherTabsGoAlongWhenAnotherProgramMovesTheirFolder() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite), files = FileManager.default
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? files.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func place(_ name: String) -> URL { root.appendingPathComponent(name) }
+        for name in ["旅/朝.md", "旅/昼.md", "旅/夜.md", "旅/朝.md"] {
+            if !files.fileExists(atPath: place(name).path) {
+                try await desk.core.run("save", ["path": name, "text": name + "\n", "version": ""])
+            }
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        XCTAssertEqual(desk.tabs, ["旅/朝.md", "旅/昼.md", "旅/夜.md"])
+        // One of the notes got another name besides.
+        try files.moveItem(at: place("旅"), to: place("記録"))
+        try files.moveItem(at: place("記録/夜.md"), to: place("星.md"))
+        desk.folderChanged(nil)
+        try await settle { desk.tabs == ["記録/朝.md", "記録/昼.md", "星.md"] }
+        XCTAssertEqual(desk.note.path, "記録/朝.md")
+        XCTAssertEqual(desk.closed.count, 0)
+        XCTAssertEqual(desk.problem, "")
+
+        // A tab whose note nobody finds can be opened again once its file is back.
+        try files.moveItem(at: place("星.md"), to: place("外.txt"))
+        desk.folderChanged(["星.md"])
+        try await settle { desk.tabs == ["記録/朝.md", "記録/昼.md"] }
+        XCTAssertEqual(desk.closed.map(\.path), ["星.md"])
+        desk.reopenTab()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "記録/朝.md")
+        XCTAssertEqual(desk.closed.map(\.path), ["星.md"])
+        try files.moveItem(at: place("外.txt"), to: place("星.md"))
+        desk.reopenTab()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "星.md")
+        XCTAssertEqual(desk.tabs, ["記録/朝.md", "記録/昼.md", "星.md"])
+        XCTAssertEqual(desk.closed.count, 0)
+
+        // A note that is chosen where it was opens where it is, and so does the way back.
+        try files.moveItem(at: place("記録/昼.md"), to: place("午後.md"))
+        desk.go("記録/昼.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "午後.md")
+        XCTAssertEqual(desk.tabs, ["記録/朝.md", "午後.md", "星.md"])
+        XCTAssertEqual(desk.news?.text, tr("“{0}” is now “{1}”.", "昼", "午後"))
+        try files.moveItem(at: place("星.md"), to: place("月.md"))
+        desk.back()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "月.md")
+        XCTAssertEqual(desk.tabs, ["記録/朝.md", "午後.md", "月.md"])
+    }
+
+    @MainActor
+    func testASaveGoesToTheNewPlaceOfANoteThatAnotherProgramMoved() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite), files = FileManager.default
+        let desk = Desk(defaults: defaults)
+        defer {
+            desk.changed()
+            defaults.removePersistentDomain(forName: suite)
+            try? files.removeItem(at: root)
+        }
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func write(_ text: String) {
+            desk.changed()
+            desk.snapshot(text, marked: false)
+        }
+        func place(_ name: String) -> URL { root.appendingPathComponent(name) }
+        try await desk.core.run("save", ["path": "朝.md", "text": "本文\n", "version": ""])
+        desk.go("朝.md")
+        try await waitForDesk(desk)
+        try files.moveItem(at: place("朝.md"), to: place("昼.md"))
+        write("本文\n続き\n")
+        try await desk.flush()
+        XCTAssertEqual(desk.note.path, "昼.md")
+        XCTAssertFalse(desk.dirty || desk.saveFailed)
+        XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(try String(contentsOf: place("昼.md"), encoding: .utf8), "本文\n続き\n")
+        XCTAssertTrue(desk.core.lacks("朝.md"))
+        // The text that the save could not write to the old place is no longer among those that were not saved.
+        let drafts = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(drafts.count, 0)
+
+        // Nobody knows where the note is. It is told once that was looked for, and not again with every pause.
+        try files.removeItem(at: place("昼.md"))
+        write("本文\n続き\n末\n")
+        desk.checkpoint(finished: false)
+        XCTAssertEqual(desk.problem, "")
+        try await settle { !desk.problem.isEmpty }
+        XCTAssertTrue(desk.dirty && desk.saveFailed)
+        XCTAssertEqual(desk.note.path, "昼.md")
+        desk.problem = ""
+        write("本文\n続き\n末\nまた\n")
+        try await settle { desk.missed != nil }
+        try await settle { desk.missed == nil }
+        XCTAssertEqual(desk.problem, "")
+        // Its file comes back, and the text goes into it.
+        try "本文\n続き\n".write(to: place("昼.md"), atomically: true, encoding: .utf8)
+        try await settle { desk.missed == nil }
+        try await desk.flush()
+        XCTAssertEqual(try String(contentsOf: place("昼.md"), encoding: .utf8), "本文\n続き\n末\nまた\n")
+        XCTAssertFalse(desk.saveFailed)
+    }
+
+    @MainActor
+    func testTheNoteOfTheLastTimeIsLookedForAtTheNextStart() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = Core.local.appendingPathComponent(suite), files = FileManager.default
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? files.removeItem(at: root)
+        }
+        defaults.set(suite, forKey: "vault")
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(20)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func start() async -> Desk {
+            let desk = Desk(defaults: defaults)
+            await desk.start()
+            return desk
+        }
+        let first = Desk(defaults: defaults)
+        first.core = Core(root: root, external: false)
+        first.ready = true
+        for name in ["旅/朝.md", "旅/昼.md"] {
+            try await first.core.run("save", ["path": name, "text": name + "\n", "version": ""])
+            first.go(name)
+            try await waitForDesk(first)
+        }
+        first.selection = NSRange(location: 2, length: 0)
+        first.remember()
+        try files.moveItem(at: root.appendingPathComponent("旅"), to: root.appendingPathComponent("記録"))
+        let second = await start()
+        try await settle { second.note.path == "記録/昼.md" && second.tabs == ["記録/朝.md", "記録/昼.md"] }
+        XCTAssertEqual(second.selection.location, 2)
+        XCTAssertEqual(second.news?.text, tr("“{0}” is now “{1}”.", "旅/昼", "記録/昼"))
+        XCTAssertEqual(second.problem, "")
+
+        // One that is gone for good makes way for its neighbour, and the person hears of it.
+        try files.removeItem(at: root.appendingPathComponent("記録/昼.md"))
+        let third = await start()
+        try await settle { third.note.path == "記録/朝.md" }
+        XCTAssertEqual(third.news?.text, tr("“{0}” was deleted.", "昼"))
+        XCTAssertEqual(third.tabs, ["記録/朝.md"])
+        XCTAssertEqual(third.closed.map(\.path), ["記録/昼.md"])
+        XCTAssertTrue(third.leavesKeyboard)
+    }
+
+    @MainActor
+    func testTheFirstPathOfANoteNeverStandsForAnotherNote() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults)
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        desk.go()
+        try await waitForDesk(desk)
+        // A menu that is open holds this path.
+        let held = VaultEntry(path: desk.note.path, kind: .note)
+        desk.changed()
+        desk.snapshot("朝\n", marked: false)
+        try await desk.flush()
+        XCTAssertEqual(desk.note.path, "朝.md")
+        desk.apply(.rename(held), to: "夜.md")
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "夜.md")
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.note.path, "朝.md")
+        desk.apply(.rename(held), to: "夜.md")
+        try await waitForDesk(desk)
+        // Another note takes the name that the first one had.
+        try await desk.core.run("save", ["path": "朝.md", "text": "別の朝\n", "version": ""])
+        try await confirmDeletion(desk, held)
+        try await waitForDesk(desk)
+        XCTAssertEqual(desk.news?.text, tr("Deleted {0}.", "夜"))
+        XCTAssertTrue(desk.core.lacks("夜.md"))
+        XCTAssertFalse(desk.core.lacks("朝.md"))
+        desk.requestDeletion(held)
+        try await waitForDesk(desk)
+        XCTAssertNil(desk.deletion)
+        XCTAssertFalse(desk.core.lacks("朝.md"))
+    }
+
     @MainActor
     func testTwoWindowsOfAVaultSeeWhatTheOtherOneDoes() async throws {
         let suite = UUID().uuidString

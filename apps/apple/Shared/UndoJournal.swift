@@ -59,7 +59,8 @@ struct TextJournal {
 }
 
 extension Desk {
-    /// The steps of the other tabs, the note that was left last at the end.
+    /// The steps of the other tabs, the note that was left last at the end. The text of each tells where the note is
+    /// when another program moves it.
     struct KeptJournal {
         var path: String
         let version: String
@@ -70,7 +71,7 @@ extension Desk {
         // The same text under a new name.
         if !note.version.isEmpty, next.version == note.version, journal.base == next.text { return }
         journals.removeAll { $0.path == note.path }
-        if !note.version.isEmpty, tabs.contains(note.path), !journal.steps.isEmpty, journal.base == note.text {
+        if !note.version.isEmpty, tabs.contains(note.path), journal.base == note.text {
             journals.append(KeptJournal(path: note.path, version: note.version, journal: journal))
             if journals.count > 20 { journals.removeFirst() }
         }

@@ -80,12 +80,12 @@ extension Desk {
     }
     func reopenTab() {
         guard panel == nil, !busy else { return }
-        while let last = closed.popLast() {
-            guard !tabs.contains(last.path) else { continue }
-            tabPositions[last.path] = last
-            go(last.path, atTab: last.tab)
-            return
-        }
+        closed.removeAll { tabs.contains($0.path) }
+        // One whose file is gone waits until that is back. The others leave when their note is on the screen.
+        guard let place = closed.lastIndex(where: { tree.contains($0.path) }) ?? closed.indices.last else { return }
+        let last = closed[place]
+        tabPositions[last.path] = last
+        go(last.path, atTab: last.tab)
     }
 }
 

@@ -94,6 +94,8 @@ private struct VaultSnapshot {
     let bookmark: Data?
     let position: Position?
     let note: Note?
+    /// The note of the last time is gone from its place.
+    let lost: Bool
 
     init(_ core: Core, defaults: UserDefaults, automatic: Bool) throws {
         self.core = core
@@ -106,12 +108,14 @@ private struct VaultSnapshot {
         position = saved
         if let position = saved {
             let read = { try core.decoded(Note.self, "read", ["path": position.path]) }
-            // The folder opens without a note that another app or device has deleted.
-            if core.lacks(position.path) { note = nil }
+            // The folder opens without a note that another app or device has deleted or moved. It is looked for then.
+            lost = core.lacks(position.path)
+            if lost { note = nil }
             else if automatic && core.selectedFolder { note = try read() }
             else { note = try? read() }
         } else {
             note = nil
+            lost = false
         }
     }
 }
@@ -321,6 +325,16 @@ extension EditorLink {
     private var hearing: Task<Void, Never>?
     /// The open note whose file is gone, until it is known what became of it.
     private(set) var missed: (path: String, look: UUID)?
+    /// What a save said that found no file. It is told once nobody knows where the note is.
+    private var missTrouble: String?
+    /// The note whose loss was told. A pause in the typing does not tell it again.
+    private var missTold: String?
+    /// What a save left among the drafts whose file was gone.
+    private var leftDraft: (path: String, version: String, text: String)?
+    /// Other tabs whose files are gone, until it is known what became of them.
+    var lostTabs: Set<String> = []
+    var seeksTabs = false
+    var shifts: [FolderShift] = []
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
     /// The line where the typed name begins. The candidates open next to it.
@@ -704,6 +718,9 @@ extension EditorLink {
         tabPositions = [:]
         journals = []
         journal = TextJournal("")
+        named = ("", "")
+        lostTabs = []
+        shifts = []
         query = ""
         hits = []
         syncID = UUID()
@@ -725,6 +742,7 @@ extension EditorLink {
         refreshLibrary()
         loadVaults(opened: bookmark)
         if syncPhase == .checking { restoreSync() }
+        if snapshot.lost, let saved { seekLast(saved) }
     }
     func choose(_ url: URL, osSync: Bool) {
         transition(leaving: true) { try await self.open(Core(root: url, external: osSync, selected: true)) }
@@ -804,8 +822,9 @@ extension EditorLink {
     }
     /// The provisional path of the last note that got its name, and that name.
     private var named = (from: "", to: "")
-    /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile.
-    private func settled(_ path: String) -> String { path == named.from ? named.to : path }
+    /// A menu or a sheet may still hold the provisional path of a note that was saved meanwhile. A path that is in the
+    /// list stands for the note that it names.
+    private func settled(_ path: String) -> String { path == named.from && !tree.contains(path) ? named.to : path }
     private func untitled() -> Note {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
@@ -901,6 +920,7 @@ extension EditorLink {
         pictures.forget()
         embeds.forget()
         saveWorked()
+        leftDraft = nil
         counts = nil
         document += 1
         #if os(iOS)
@@ -954,6 +974,8 @@ extension EditorLink {
         saveFailed = false
         if saveTroubles.contains(problem) { problem = "" }
         saveTroubles = []
+        missTrouble = nil
+        missTold = nil
     }
     /// A new way from here. The one that was ahead is given up.
     private func leave(_ entry: BackEntry) {
@@ -966,6 +988,7 @@ extension EditorLink {
                 tabs.append(note.path)
                 saveTabs()
             }
+            if closed.contains(where: { $0.path == note.path }) { closed.removeAll { $0.path == note.path } }
             tabPositions[note.path] = position
             defaults.set(try? JSONEncoder().encode(position), forKey: "position." + core.root.path)
         }
@@ -973,11 +996,13 @@ extension EditorLink {
     var visibleTabs: [String] {
         note.version.isEmpty && !note.path.isEmpty && !tabs.contains(note.path) ? tabs + [note.path] : tabs
     }
-    private func forget(_ path: String) {
+    func forget(_ path: String) {
         tabs.removeAll { $0 == path }
         pinned.remove(path)
         tabPositions.removeValue(forKey: path)
         journals.removeAll { $0.path == path }
+        // Another note can get that name.
+        if named.to == path { named = ("", "") }
         saveTabs()
     }
     /// The same for a tab that a person closes, and may want back.
@@ -1010,25 +1035,35 @@ extension EditorLink {
         }
     }
     /// The note of the tab that takes the place of this one. A tab whose note is gone goes too.
-    private func nextTab(beside path: String) async throws -> Note? {
+    func nextTab(beside path: String) async throws -> Note? {
         let current = core, index = tabs.firstIndex(of: path) ?? tabs.count
         let candidates = Array(tabs.dropFirst(index + 1)) + Array(tabs.prefix(index).reversed())
         for other in candidates {
-            let missing = await Task.detached { current.lacks(other) }.value
-            if missing { forget(other); continue }
-            return try await current.get(Note.self, "read", ["path": other])
+            guard let place = await whereabouts(of: other, in: current) else { close(other); continue }
+            if place != other { goOn(other, at: place) }
+            return try await current.get(Note.self, "read", ["path": place])
         }
         return nil
     }
-    /// Reads a note that a person chose. One that is gone by now leaves the tabs and the list.
+    /// Reads a note that a person chose, also where another program moved it. One that is gone by now leaves the tabs
+    /// and the list.
     private func readChosen(_ path: String) async throws -> Note {
         let current = core
         do { return try await current.get(Note.self, "read", ["path": path]) }
         catch {
             let missing = await Task.detached { current.lacks(path) }.value
             guard missing else { throw error }
-            if path != note.path { forget(path) }
-            refreshLibrary(index: false)
+            defer { refreshLibrary(index: false) }
+            if path != note.path, let place = await whereabouts(of: path, in: current) {
+                let found = try await current.get(Note.self, "read", ["path": place])
+                if place != path {
+                    goOn(path, at: place)
+                    bringOthers(of: path, to: place)
+                    tellMove(from: path, to: place)
+                }
+                return found
+            }
+            if tabs.contains(path), path != note.path { missTabs([path]) }
             throw Failure(tr("“{0}” was deleted.", VaultEntry(path: path, kind: .note).title))
         }
     }
@@ -1104,12 +1139,14 @@ extension EditorLink {
             let here = BackEntry(position: self.position, blank: self.note.version.isEmpty,
                                  search: nil, anchor: nil, reopen: false)
             @MainActor func drop() { if forward { self.ahead.removeLast() } else { self.stack.removeLast() } }
-            // Another app or device may have deleted a note since.
+            // Another app or device may have moved or deleted a note since.
             while let entry = forward ? self.ahead.last : self.stack.last, !entry.blank {
-                let core = self.core, path = entry.position.path
-                let gone = await Task.detached { core.lacks(path) }.value
-                if !gone { break }
-                self.forget(path)
+                let path = entry.position.path
+                if let place = await self.whereabouts(of: path, in: self.core) {
+                    if place != path { self.goOn(path, at: place) }
+                    break
+                }
+                self.close(path)
                 drop()
             }
             guard let last = forward ? self.ahead.last : self.stack.last else { throw Failure(tr("The previous note was deleted.")) }
@@ -1198,12 +1235,18 @@ extension EditorLink {
         let current = core
         if composing {
             let fields = ["path": note.path, "text": source, "version": note.version]
+            leftDraft?.text = source
             perform { try await current.run("draft", fields) }
         } else {
             perform {
                 do { try await self.flush(finished: finished) }
                 catch is CancellationError { throw CancellationError() }
-                catch { throw Failure(tr("Could not save: {0}", error.localizedDescription)) }
+                catch {
+                    let trouble = tr("Could not save: {0}", error.localizedDescription), lost = self.note
+                    guard self.missed?.path == lost.path else { throw Failure(trouble) }
+                    // The note is looked for, and this is told when nobody finds it.
+                    if finished || self.missTold != lost.path + "\n" + lost.version { self.missTrouble = trouble }
+                }
             }
         }
     }
@@ -1293,6 +1336,8 @@ extension EditorLink {
             let result = answer.note
             try Task.checkCancellation()
             guard current.root == core.root && path == note.path else { throw CancellationError() }
+            let left = leftDraft
+            leftDraft = nil
             if answer.joined {
                 takeJoined(result, saved: text, at: rev)
                 return
@@ -1320,14 +1365,39 @@ extension EditorLink {
                 search()
             }
             refresh()
+            if let left, left.path != result.path {
+                await Self.discard(left, savedAs: text, in: current)
+                guard current.root == core.root else { return }
+            }
             if linked { sync() }
         } catch {
             // Another window can have given the note a new path meanwhile.
             guard !Task.isCancelled, current.root == core.root, path == note.path else { throw CancellationError() }
+            let lost = note, gone = await Task.detached { !created && current.lacks(path) }.value
+            if gone {
+                leftDraft = (path, lost.version, text)
+                // Perhaps the note only has another name or place.
+                let place = await Task.detached { current.moved(path, version: lost.version, text: lost.text) }.value
+                guard !Task.isCancelled, current.root == core.root, path == note.path else { throw CancellationError() }
+                if let place, place == path || !tabs.contains(place) {
+                    if place != path { follow(to: place, saving: false) }
+                    try await saveRevision(finished: finished)
+                    return
+                }
+                missNote(after: .seconds(2))
+            }
             status = "Cannot Save"
             saveFailed = true
             saveTroubles = [error.localizedDescription, tr("Could not save: {0}", error.localizedDescription)]
             throw error
+        }
+    }
+    /// The text of a save that failed is in a file now, so it is no longer among those that were not saved.
+    private static func discard(_ left: (path: String, version: String, text: String), savedAs text: String, in core: Core) async {
+        guard let drafts = try? await core.get([Version].self, "drafts") else { return }
+        for draft in drafts where draft.path == left.path && draft.version == left.version
+            && (draft.text == left.text || draft.text == text) {
+            try? await core.run("discard", ["id": draft.id])
         }
     }
     /// Writes a text over the one that it came from. Where another program, device or window wrote other lines
@@ -1591,8 +1661,8 @@ extension EditorLink {
                     try Task.checkCancellation()
                     if generation == inventoryRevision {
                         tree = inventory
-                        // Another program can have taken the note of a tab away.
-                        for path in tabs where path != note.path && !inventory.contains(path) { forget(path) }
+                        // Another program can have moved the note of a tab, or taken it away.
+                        missTabs(tabs.filter { $0 != note.path && !inventory.contains($0) })
                         let folded = collapsed.intersection(inventory.folders)
                         if folded != collapsed { collapsed = folded }
                         if collapsed != closed.intersection(inventory.folders) || showsAttachments != all || treeRows != before { drawRows() }
@@ -1844,8 +1914,9 @@ extension EditorLink {
                 }
                 self.openInTab(next)
             case .move(let entry), .rename(let entry):
+                let old = self.settled(entry.path)
                 guard let links = try await self.move(entry, to: name) else { break }
-                let moved = VaultEntry(path: name, kind: entry.kind), old = self.settled(entry.path)
+                let moved = VaultEntry(path: name, kind: entry.kind)
                 let message = moved.parent == entry.parent ? tr("Renamed to {0}.", moved.title)
                     : moved.parent.isEmpty ? tr("Moved to the top of the vault.") : tr("Moved to {0}.", moved.parent)
                 self.offerUndo(message) {
@@ -1955,8 +2026,10 @@ extension EditorLink {
                 } else {
                     guard self.note.path == entry.path, self.note.version.isEmpty else { return }
                 }
-                if entry.path == self.note.path { self.closeDeleted(opening: try? await self.nextTab(beside: entry.path)) }
-                else {
+                if entry.path == self.note.path {
+                    let next = try? await self.nextTab(beside: entry.path)
+                    self.closeDeleted(opening: next)
+                } else {
                     self.forget(entry.path)
                     self.stack.removeAll { $0.position.path == entry.path }
                     self.ahead.removeAll { $0.position.path == entry.path }
@@ -2004,6 +2077,7 @@ extension EditorLink {
         tabPositions = positions
         saveTabs()
         historyOf = move(historyOf)
+        named.to = move(named.to)
         let place = move(note.path)
         guard place != note.path else { return }
         // The same text goes on, with its caret and the way back of its changes.
@@ -2134,7 +2208,8 @@ extension EditorLink {
         guard let id = lastApproval else { return }
         transition {
             let changed = try await self.core.get(Note.self, "undo", ["id": id])
-            if changed.path == self.note.path { self.renew(changed, keepPanel: false) } else { self.show(changed) }
+            if changed.path == self.note.path { self.renew(changed, keepPanel: false) }
+            else { self.show(changed) }
             self.lastApproval = nil
         }
     }
@@ -2511,8 +2586,13 @@ extension EditorLink {
     }
     private func reloadCurrent(resolving: Bool = false) async throws {
         let rev = revision, current = core, path = note.path, version = note.version
+        guard !composing, !version.isEmpty else { return }
         // Text that waits to be saved meets the other version then. A folder without a connection says so at once.
-        guard !dirty || (core.selectedFolder && !linked), !composing, !version.isEmpty else { return }
+        if dirty, !core.selectedFolder || linked {
+            let gone = await Task.detached { current.lacks(path) }.value
+            if gone, current.root == core.root, note.path == path, note.version == version { missNote(after: .seconds(2)) }
+            return
+        }
         let latest: Note?
         do { latest = try await current.get(Note?.self, "readCurrent", ["path": path]) }
         catch {
@@ -2555,7 +2635,10 @@ extension EditorLink {
                     guard isOpen() else { return }
                     if busy || composing || saving != nil { continue }
                     missed = nil
-                    if found == lost.path { try await reloadCurrent() }
+                    if found == lost.path {
+                        missTrouble = nil
+                        if dirty { checkpoint(finished: false) } else { try await reloadCurrent() }
+                    }
                     // A note that has a tab was there before, so the lost one did not become it.
                     else if let found, !tabs.contains(found) { follow(to: found) }
                     else { try await closeMissed(lost) }
@@ -2567,18 +2650,24 @@ extension EditorLink {
         }
     }
     /// Another program gave the open note another name or place. The same text goes on there.
-    private func follow(to path: String) {
-        let old = VaultEntry(path: note.path, kind: .note), new = VaultEntry(path: path, kind: .note)
-        relocate(old.path, to: path)
-        let moved = old.title == new.title
-        inform(tr("“{0}” is now “{1}”.", moved ? old.shown : old.title, moved ? new.shown : new.title))
+    private func follow(to path: String, saving: Bool = true) {
+        let old = note.path
+        missTrouble = nil
+        relocate(old, to: path)
+        bringOthers(of: old, to: path)
+        tellMove(from: old, to: path)
         refreshLibrary(index: false)
-        if dirty { checkpoint(finished: false) }
+        if dirty && saving { checkpoint(finished: false) }
     }
     /// Nobody knows where the open note is, so the one beside it takes its place. The keyboard does not go along.
     private func closeMissed(_ lost: Note) async throws {
         guard !dirty else {
-            status = "Modified elsewhere"
+            if !saveFailed { status = "Modified elsewhere" }
+            if let trouble = missTrouble {
+                missTrouble = nil
+                missTold = lost.path + "\n" + lost.version
+                problem = trouble
+            }
             return
         }
         let rev = revision, vault = core.root, next = try? await nextTab(beside: lost.path)
@@ -2587,14 +2676,23 @@ extension EditorLink {
         // The keyboard can leave a last word behind.
         guard rev == revision else { return }
         let place = position, tab = tabs.firstIndex(of: lost.path), fixed = pinned.contains(lost.path)
+        // Its tab can be opened again when another program brings the file back.
+        tabPositions[lost.path] = place
+        close(lost.path)
         closeDeleted(opening: next, keepPanel: true, byHand: false)
         leavesKeyboard = true
-        offerUndo(tr("“{0}” was deleted.", VaultEntry(path: lost.path, kind: .note).title), leaving: true) {
+        offerUndo(tr("“{0}” was deleted.", VaultEntry(path: lost.path, kind: .note).title), leaving: true, untilSeen: true) {
             try await self.bringBack(lost, at: place, tab: tab, pinned: fixed)
         }
     }
+    /// The note of another tab comes in place of one that is gone. The keyboard does not go along.
+    func showNeighbour(_ next: Note) {
+        if mode != .read { sourceEditor?.letGo() }
+        show(next, at: tabPositions[next.path], keepPanel: true, byHand: false)
+        leavesKeyboard = true
+    }
     /// Writes a note again that another program took away, and opens it where it was.
-    private func bringBack(_ lost: Note, at place: Position, tab: Int?, pinned fixed: Bool) async throws {
+    func bringBack(_ lost: Note, at place: Position, tab: Int?, pinned fixed: Bool) async throws {
         let kept = try? await core.get(Note.self, "missingNote", ["path": lost.path])
         let back: Note
         if kept?.version == lost.version {

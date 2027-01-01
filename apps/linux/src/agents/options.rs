@@ -156,7 +156,11 @@ impl Controls {
         let status = caption("");
         status.set_wrap(true);
         status.set_lines(2);
-        status.set_hexpand(true);
+        // It has a line of its own, and none while there is nothing to say.
+        status.set_visible(false);
+        status.connect_label_notify(|status| status.set_visible(!status.label().is_empty()));
+        let gap = gtk::Box::new(Horizontal, 0);
+        gap.set_hexpand(true);
         status.add_css_class("dim-label");
         let stop = button(t("Stop"), t("Stop generation"));
         stop.set_sensitive(false);
@@ -164,7 +168,7 @@ impl Controls {
         let review = button(t("Suggested changes"), t("Suggested changes"));
         header.append(&provider);
         header.append(&connection);
-        header.append(&status);
+        header.append(&gap);
         header.append(&stop);
         header.append(&reset);
         header.append(&review);
@@ -182,6 +186,7 @@ impl Controls {
         let (effort, select_effort) = field(&effort_row, t("Reasoning effort"), 6);
         row.append(&effort_row);
         chat.append(&row);
+        chat.append(&status);
         let setup = gtk::Box::new(Vertical, 8);
         setup.set_visible(false);
         setup.set_margin_top(8);

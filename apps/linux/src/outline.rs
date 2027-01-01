@@ -7,11 +7,14 @@ pub(crate) const MOST: usize = 500;
 /// How far down the page the line lies that decides which heading is the current one. Near the
 /// ends of the note it goes to the edges, so that the first and the last heading get their turn.
 fn mark_line(value: f64, page: f64, upper: f64) -> f64 {
-    let rest = (upper - page - value).max(0.);
-    if rest < page && upper > page {
-        page * (0.3 + 0.7 * (1. - rest / page))
+    let usual = (page * 0.3).min(value + 40.);
+    // Within the last page it goes down to the edge, or all along a note that has hardly more.
+    let whole = (upper - page).max(0.);
+    let from = (whole - page).max(0.);
+    if value > from && whole > 0. {
+        usual + (page - usual) * ((value - from) / (whole - from)).min(1.)
     } else {
-        (page * 0.3).min(value + 40.)
+        usual
     }
 }
 
@@ -124,7 +127,15 @@ impl Ui {
         let at = at.offset();
         let current = {
             let headings = &self.display.borrow().headings;
-            headings.partition_point(|heading| heading.start <= at)
+            let found = headings.partition_point(|heading| heading.start <= at);
+            // At the start of the note it is the first one that can be seen.
+            let (end, _) = view.line_at_y((bar.value() + bar.page_size()) as i32);
+            let seen = headings.first().is_some_and(|h| h.start <= end.offset());
+            if found == 0 && bar.value() <= bar.lower() && seen {
+                1
+            } else {
+                found
+            }
         };
         for (index, entry) in self.entries().iter().enumerate() {
             let marked = index + 1 == current;
@@ -163,5 +174,8 @@ mod tests {
         assert_eq!(mark_line(5400., 600., 6000.), 600.);
         // A note that fits the page has no part that is more on the screen than another.
         assert_eq!(mark_line(0., 600., 600.), 40.);
+        // One and a half pages: the first heading at the start, the last one at the end.
+        assert_eq!(mark_line(0., 600., 900.), 40.);
+        assert_eq!(mark_line(300., 600., 900.), 600.);
     }
 }

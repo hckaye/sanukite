@@ -672,7 +672,7 @@ public sealed partial class Workspace
         session.Tabs = session.Tabs.Select(Map).Distinct().ToList();
         session.Collapsed = session.Collapsed.Select(Map).ToHashSet();
         session.Pinned = session.Pinned.Select(Map).ToHashSet();
-        var closed = recentlyClosed.Reverse().Select(tab => (Map(tab.Path), tab.Index)).ToArray();
+        var closed = recentlyClosed.Reverse().Select(tab => (Map(tab.Path), tab.Index, tab.Pinned)).ToArray();
         recentlyClosed.Clear();
         foreach (var tab in closed) recentlyClosed.Push(tab);
         session.AttachmentFolder = Map(session.AttachmentFolder);

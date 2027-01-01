@@ -151,6 +151,13 @@ public sealed partial class Workspace
         check(current?.Path == "右.md" && !session.Tabs.Contains("中.md") && Notice is { IsOpen: true, Message: "「中」は削除されました。" },
             "A note that another program deletes gives way to its neighbour");
         Notice.IsOpen = false;
+        TogglePin("右.md");
+        int pin = session.Tabs.IndexOf("右.md");
+        await CloseTab("右.md");
+        check(!session.Pinned.Contains("右.md"), "A closed tab has no fixed place");
+        await ReopenTab();
+        check(session.Pinned.Contains("右.md") && session.Tabs.IndexOf("右.md") == pin, "A pinned tab that comes back is pinned again");
+        TogglePin("右.md");
 
         await Open((await vault.Save(new("性質.md", "---\na: 1\n---\n本文", ""))).Path);
         check(doc.Selection.StartPosition == 13, "A note opens below its properties");

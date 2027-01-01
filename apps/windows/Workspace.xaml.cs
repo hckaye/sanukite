@@ -580,7 +580,7 @@ public sealed partial class Workspace : UserControl
         ConfigureContrast();
         ConfigureFocus();
         ConfigureShortcuts();
-        if (prefs.KeyBindings.Count != 0) Bindings.Update();
+        if (UiText.Hints.Count != 0) Bindings.Update();
         VaultLabel.Text = vault.Name;
         ApplyMode();
         UpdateTitle();

@@ -311,6 +311,10 @@ public sealed partial class Workspace
         ConfigureShortcuts();
         check(new KeyChord((VirtualKey)191, VirtualKeyModifiers.Control) is { } slash && slash.CanAssign() && slash.Display() == "Ctrl+/" &&
             shortcuts[slash].Id == "Keyboard shortcuts", "Ctrl+/ shows the shortcuts");
+        check(KeyChord.Sign('@', '`') == "@" && KeyChord.Sign(':', ';') == ":" && KeyChord.Sign('-', '-') == "−" && KeyChord.Sign(0x80000060, '/') == "`" && KeyChord.Sign(0, ';') == ";",
+            "A key is called by what it writes on the keyboard");
+        check(Commands().Where(c => c.Key != VirtualKey.None).All(c => Get(c.Caption).EndsWith("  " + prefs.KeyBindings.GetValueOrDefault(c.Id, c.Default).Display())),
+            "The label of every command names the key that works");
         check(shortcuts[alternate].Id == graph.Id && !shortcuts.ContainsKey(graph.Default) &&
             Tr("Graph    Ctrl+G").EndsWith("Ctrl+Shift+G"), "Rebinding updates the shortcut and the visible menu hint");
         keyEditor.Reset(graph, shortcutButton);

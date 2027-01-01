@@ -18,6 +18,7 @@ public sealed partial class Workspace
         public string? Shown { get; init; }
         public string Id => Known ?? (Key == VirtualKey.None ? Caption : Caption.Split("  ", 2, StringSplitOptions.TrimEntries)[0]);
         public string Title => Key == VirtualKey.None ? Get(Caption) : Get(Caption).Split("  ", 2, StringSplitOptions.TrimEntries)[0];
+        public string? Keys => Key != VirtualKey.None && Caption.LastIndexOf("  ", StringComparison.Ordinal) is >= 0 and var at ? Caption[(at + 2)..] : null;
         public KeyChord Default => Key == VirtualKey.None ? default : new(Key, Mods);
         // Runs before the text control sees the key, which has rich text of its own on some of them.
         public bool Early { get; init; }
@@ -163,8 +164,8 @@ public sealed partial class Workspace
         {
             KeyChord key = prefs.KeyBindings.GetValueOrDefault(command.Id, command.Default);
             if (key != command.Default && !key.CanAssign()) key = command.Default;
-            if (key != command.Default && command.Key != VirtualKey.None)
-                hints[command.Default.Display()] = key.Display();
+            // The labels are written for an English keyboard. They name the key that works.
+            if (command.Keys is { } label && label != key.Display()) hints[label] = key.Display();
             if (key == default || !shortcuts.TryAdd(key, command)) continue;
             var accel = new KeyboardAccelerator { Key = key.Key, Modifiers = key.Modifiers };
             accel.Invoked += (_, args) =>

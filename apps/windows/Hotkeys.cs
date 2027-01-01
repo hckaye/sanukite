@@ -14,6 +14,14 @@ internal readonly record struct KeyChord(VirtualKey Key, VirtualKeyModifiers Mod
     public static KeyChord Plus => new((VirtualKey)187, Semicolon == (VirtualKey)187
         ? VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift : VirtualKeyModifiers.Control);
 
+    // What a key writes without Shift, which depends on the keyboard: 192 is "@" on a Japanese one. A
+    // key that waits for a letter, as an accent does, has the highest bit as well.
+    internal static string Sign(uint written, char usual)
+    {
+        char sign = (written & 0xFFFF) == 0 ? usual : (char)written;
+        return sign == '-' ? "−" : sign.ToString();
+    }
+
     public string Display()
     {
         if (Key == VirtualKey.None) return "";
@@ -23,8 +31,7 @@ internal readonly record struct KeyChord(VirtualKey Key, VirtualKeyModifiers Mod
             VirtualKey.Left => "←", VirtualKey.Right => "→", VirtualKey.Up => "↑", VirtualKey.Down => "↓",
             VirtualKey.PageUp => "Page Up", VirtualKey.PageDown => "Page Down",
             >= VirtualKey.Number0 and <= VirtualKey.Number9 => ((int)Key - (int)VirtualKey.Number0).ToString(),
-            (VirtualKey)186 => ";", (VirtualKey)187 => Semicolon == Key ? ";" : "+", (VirtualKey)189 => "−",
-            (VirtualKey)188 => ",", (VirtualKey)191 => "/", (VirtualKey)192 => ((char)96).ToString(),
+            >= (VirtualKey)186 and <= (VirtualKey)192 => Sign(MapVirtualKeyW((uint)Key, 2), ";=,-./`"[(int)Key - 186]),
             _ => Key.ToString()
         };
         return (Modifiers.HasFlag(VirtualKeyModifiers.Control) ? "Ctrl+" : "") +

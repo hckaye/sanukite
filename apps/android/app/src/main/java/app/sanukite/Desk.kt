@@ -32,6 +32,8 @@ enum class Mode(private val label: String) {
 private const val LONGEST_SHARE = 100_000
 /** For so long a file can be gone while another program writes it again. */
 private const val MOMENT = 2_000L
+/** The page before stays no longer than this while the looks of the next one are read. */
+private const val LOOKS = 150L
 data class Position(val path: String, val offset: Int, val scroll: Int, val end: Int = offset,
                     val search: SearchPosition? = null, val blank: Boolean = false, val place: Spot? = null,
                     /** Where the tab stood before it was closed. */
@@ -290,11 +292,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             return if (now == Mode.SPLIT && !wide) Mode.LIVE else now
         }
         set(value) {
-            chosen = value
-            if (value != Mode.READ) editing = value
-            writing = false
+            turning?.cancel()
+            if (!ready || annotationsReady || value == Mode.RAW) { turnTo(value); return }
+            // What was just typed has no looks yet. The view of before stays until it has.
+            next = value
+            turning = viewModelScope.launch {
+                withTimeoutOrNull(LOOKS) { snapshotFlow { structure; annotationsReady }.first { it } }
+                turnTo(value)
+            }
         }
-    fun toggleReading() { mode = if (mode == Mode.READ) editing else Mode.READ }
+    private var turning: Job? = null
+    private var next: Mode? = null
+    private fun turnTo(value: Mode) {
+        next = null
+        chosen = value
+        if (value != Mode.READ) editing = value
+        writing = false
+    }
+    fun toggleReading() { mode = if ((next ?: mode) == Mode.READ) editing else Mode.READ }
     /** Makes the text of notes larger or smaller by some steps, or takes the default for 0. */
     fun resizeText(steps: Int) {
         preferences.textSize(if (steps == 0) DEFAULT_SIZE else preferences.size + steps)
@@ -539,10 +554,36 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         return result
     }
     private suspend fun read(path: String) = io { it.obj("read", "path" to path).note() }
+    /** A note whose looks are read before it takes the page. */
+    private class Early(val path: String, val text: String) {
+        var looks: Structure? = null
+        var job: Job? = null
+    }
+    private var early: Early? = null
+    /** Reads the looks of a note that opens next, so that nobody sees its source first. A long one does not hold up the page. */
+    private suspend fun prepare(value: Note): Note {
+        if (value.path == note.path || mode == Mode.RAW) return value
+        early?.job?.cancel()
+        val next = Early(value.path, value.text)
+        early = next
+        val job = viewModelScope.launch {
+            next.looks = try { looksOf(value.text, value.path) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { null }
+        }
+        next.job = job
+        withTimeoutOrNull(LOOKS) { job.join() }
+        return value
+    }
+    /** A running native parser cannot be interrupted. Only one is active, and what is no longer wanted does not begin. */
+    private suspend fun looksOf(text: String, path: String) = parser.withLock {
+        val began = System.nanoTime()
+        io { it.parse(text, path) }.also { parseTook = (System.nanoTime() - began) / 1_000_000 }
+    }
     /** The note, also where another program moved it, or null when its file is gone. That is said, and its tab goes as well.
      *  The open one is looked for first. */
     private suspend fun open(path: String): Note? {
-        try { return read(path) }
+        try { return prepare(read(path)) }
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) { if (io { it.vault.resolve(path).exists() }) throw error }
         if (path == note.path) { lookAgain(note); return null }
@@ -552,7 +593,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             withTimeoutOrNull(MOMENT) { while (io { !it.vault.resolve(path).exists() }) delay(200) }
             now = pursue(path)
         }
-        if (now != null) return read(now).also { tellMoved(path, it.path) }
+        if (now != null) return prepare(read(now)).also { tellMoved(path, it.path) }
         if (path in tabs) vanish(path) else forgetDeleted(path)
         refreshLibrary(index = false)
         inform(tr("“{0}” was deleted.", Entry(path).title))
@@ -565,10 +606,10 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         val others = if (at < 0) recentPaths.filter { it in tabs && it != path } else tabs.drop(at + 1) + tabs.take(at).asReversed()
         for (other in others) {
             val found = existing(other)
-            if (found != null) return found to tabPositions[other]
+            if (found != null) return prepare(found) to tabPositions[other]
             if (io { it.vault.resolve(other).exists() }) continue
             val moved = pursue(other)?.let { existing(it) }
-            if (moved != null) return moved to tabPositions[moved.path]
+            if (moved != null) return prepare(moved) to tabPositions[moved.path]
             lookForTabs()
         }
         return null
@@ -999,7 +1040,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         rememberVisit(from)
         show(destination, selected, heading)
         leaveSearch()
-        if (match != null) wanted = match.first
+        if (match != null) { if (annotationsReady) unfold(match.first) else wanted = match.first }
         if (path == null) focusText(type = true)
     }
     /** The search in the sidebar, which the way back brings again. */
@@ -1062,7 +1103,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         // One whose file is gone waits until it is back.
         val tab = recentlyClosed.toList().asReversed().firstOrNull { closed -> io { it.vault.resolve(closed.path).isFile } }
         if (tab == null) { problem = tr("The previous note was deleted."); return@transition }
-        val reopened = read(tab.path)
+        val reopened = prepare(read(tab.path))
         rememberVisit(current.copy(search = searchBeside()))
         putTab(tab)
         show(reopened, tab)
@@ -1133,7 +1174,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         check(from.isNotEmpty()) { tr("The previous note was deleted.") }
         val position = from.last()
-        val destination = if (position.blank) Note(position.path, "", "") else read(position.path)
+        val destination = if (position.blank) Note(position.path, "", "") else prepare(read(position.path))
         from.removeAt(from.lastIndex)
         to.add(current.copy(search = searchBeside()))
         show(destination, position)
@@ -1177,12 +1218,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         analysis = task {
             // The end of a word that was composed is no other text.
             if (!annotationsReady) {
-                // A running native parser cannot be interrupted. Keep only one active parse
-                // and allow pending work for superseded revisions to be cancelled.
-                val parsed = parser.withLock {
-                    val began = System.nanoTime()
-                    io { it.parse(text, path) }.also { parseTook = (System.nanoTime() - began) / 1_000_000 }
+                val begun = early?.takeIf { it.path == path && it.text == text }
+                if (begun != null) {
+                    early = null
+                    begun.job?.join()
                 }
+                val parsed = begun?.looks ?: looksOf(text, path)
                 if (revision != rev) return@task
                 parsedRevision = rev
                 structure = parsed
@@ -1876,7 +1917,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
         openCreated(copy, editBlank = false, keepSearch = true)
     }
-    private fun openCreated(saved: Note, editBlank: Boolean, keepSearch: Boolean = false) {
+    private suspend fun openCreated(saved: Note, editBlank: Boolean, keepSearch: Boolean = false) {
+        prepare(saved)
         if (saved.path != note.path) rememberVisit(current.copy(search = if (keepSearch) null else searchBeside()))
         show(saved, tabPositions[saved.path])
         if (editBlank) writing = true
@@ -2025,7 +2067,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             if (marked) it.run("setBookmark", "path" to gone.path, "enabled" to true)
         }
         if (open) {
-            val back = read(gone.path)
+            val back = prepare(read(gone.path))
             rememberVisit()
             if (place != null) putTab(place)
             show(back, place, keepPanel = panel == Panel.NOTES)
@@ -2303,7 +2345,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (isAttachment(preview.path)) {
             closePanel()
             inform(tr("Restored {0}.", Entry(preview.path).title))
-        } else show(read(preview.path))
+        } else show(prepare(read(preview.path)))
         reconcile(preview.path)
         refreshLibrary(index = false)
         if (linked) sync()

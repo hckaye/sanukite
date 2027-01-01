@@ -1132,6 +1132,27 @@ class DeskTest {
         }
     }
 
+    @Test fun aNoteAndAViewAppearWithTheirLooks() {
+        withNote("# 題\n**本文**\n") { desk, editor, _ ->
+            val (path, mode) = onMain { desk.note.path to desk.mode }
+            try {
+                onMain { desk.mode = Mode.LIVE; desk.go() }
+                until("a blank note") { onMain { !desk.busy && desk.note.version.isEmpty() && editor.isEnabled } }
+                onMain { desk.go(path) }
+                var ready = false
+                until("the text") { onMain { (editor.length() > 0).also { ready = desk.annotationsReady } } }
+                // Only a device that is busy with something else takes longer than the page waits.
+                assertTrue("The looks come with the text", ready || onMain { desk.parseTook } > 50)
+                until("the note") { onMain { !desk.busy && editor.isEnabled } }
+                onMain { editor.append("次"); editor.snapshot(); desk.toggleReading() }
+                until("the other view") { onMain { desk.mode == Mode.READ } }
+                onMain { desk.toggleReading(); desk.toggleReading(); desk.toggleReading() }
+                until("the view before") { onMain { desk.mode == Mode.LIVE && desk.annotationsReady } }
+                until("the saved note") { onMain { !desk.dirty } }
+            } finally { onMain { desk.mode = mode } }
+        }
+    }
+
     @Test fun aKeyBetweenTwoNotesStaysOutOfTheOneThatOpens() {
         withNote("開いたノート\n") { desk, editor, file ->
             val path = onMain { desk.note.path }

@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.json.JSONObject
 import uniffi.sanukite.call
+import java.io.File
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -56,6 +57,20 @@ class LocalTest {
             text.substring(text.indexOf("`6"), table.ends[1][1])))
         assertEquals(listOf(text.substring(0, text.indexOf("\n\n")), "\$x\$", "\$\$\ny\n\$\$", "![[旅]]"),
             parsed.drawable.map { text.substring(it.start, it.end) })
+    }
+
+    @Test fun aMovedNoteIsFoundByWhatTheIndexKnowsAndADeletedOneIsNot() {
+        val db = Bridge(InstrumentationRegistry.getInstrumentation().targetContext, "moved-" + UUID.randomUUID())
+        fun write(path: String, text: String) = File(db.vault, path).run { parentFile!!.mkdirs(); writeText(text) }
+        for (name in listOf("一", "二", "三")) write("前/$name.md", "# $name\n")
+        write("後/三.md", "# 別\n")
+        db.run("index")
+        assertEquals("前/一.md", db.whereabouts("前/一.md", null))
+        for (name in listOf("一", "二")) assertTrue(File(db.vault, "前/$name.md").renameTo(File(db.vault, "後/$name.md")))
+        assertEquals("Nobody has read it", "後/一.md", db.whereabouts("前/一.md", null))
+        assertEquals("It changed since it was read", "後/二.md", db.whereabouts("前/二.md", Note("前/二.md", "二\n", "0".repeat(64))))
+        assertTrue(File(db.vault, "前/三.md").delete())
+        assertEquals("Another note has its name there", null, db.whereabouts("前/三.md", null))
     }
 
     @Test fun dailyNotesKeepTheirContentsAndTemplatesUseTheActiveNoteTitle() {

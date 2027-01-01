@@ -1,0 +1,329 @@
+name: Release packages
+
+# Builds the files of docs/releases.md. Only a run started by hand on main signs for people and
+# prepares a draft. A pull request builds and tries the same packages with keys made for that run.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/android-upgrade.sh'
+      - 'scripts/build-windows.ps1'
+      - 'scripts/linux-container.sh'
+      - 'scripts/package-android.ps1'
+      - 'scripts/package-deb.ps1'
+      - 'scripts/package-linux.ps1'
+      - 'scripts/stage-release.ps1'
+  workflow_dispatch:
+    inputs:
+      apple_run:
+        description: 'Number of the run of Apple clients, on the same commit, that prepares the packages. Without it no draft is made'
+        type: string
+        default: ''
+      android:
+        description: 'Include Android. Needs the keys of the earlier previews in the environment release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.configuration }})
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Release, Debug]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Select Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build, test and package
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -Configuration ${{ matrix.configuration }}
+      - name: Type and paste into the packaged app
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $suffix = if ('${{ matrix.configuration }}' -eq 'Debug') { '-debug' } else { '' }
+          $unpacked = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/packaged").FullName
+          Expand-Archive -LiteralPath "dist/Sanukite-Windows-x64$suffix.zip" -DestinationPath $unpacked
+          ./scripts/type-windows.ps1 -Desktop "$unpacked/windows-x64$suffix/desktop"
+      - name: Save the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sanukite-Windows-${{ matrix.configuration }}
+          path: dist/Sanukite-Windows-x64*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Select Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build for the libraries of Debian 12 and package
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Select-String -LiteralPath apps/android/app/build.gradle.kts -Pattern '"([0-9.]+-preview\.[0-9]+)"').Matches[0].Groups[1].Value
+          bash scripts/linux-container.sh debug
+          ./scripts/package-linux.ps1
+          bash scripts/linux-container.sh release
+          ./scripts/package-linux.ps1
+          ./scripts/package-deb.ps1 -Version $version.Replace('-','~')
+      - name: Install the package on Debian 12
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:12 sh -euc '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /dist/sanukite_*_amd64.deb > /tmp/apt.log 2>&1 || { tail -n 40 /tmp/apt.log; exit 1; }
+            for program in sanukite sanukite-desktop sanukite-plugin sanukite-server; do
+              if ldd /usr/lib/sanukite/$program | grep "not found"; then exit 1; fi
+            done
+            sanukite-server --version
+          '
+      - name: Install the package on Ubuntu 24.04 and use the app
+        timeout-minutes: 15
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/sanukite_*_amd64.deb gnome-keyring gcr dbus-daemon xvfb xauth xdotool dwm x11-apps busybox-static bsdextrautils procps libsecret-tools bubblewrap libwebkitgtk-6.0-4
+          sanukite isolation
+          xvfb-run -a -s "-screen 0 1400x900x24 -nolisten tcp -noreset" sh scripts/linux-smoke.sh /usr/lib/sanukite
+      - name: Save the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sanukite-Linux
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  android:
+    name: Android
+    if: github.event_name == 'pull_request' || inputs.android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      NDK_REVISION: '28.2.13676358'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          java-version: '21'
+          distribution: temurin
+      - name: Prepare native toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_REVISION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_REVISION" >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Generate Kotlin bindings and the libraries of both builds
+        run: |
+          sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android28 --sysroot=$sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android="--target=x86_64-linux-android28 --sysroot=$sysroot"
+          sh apps/android/build-native.sh --with-debug
+      - name: Collect the notices
+        shell: pwsh
+        run: ./scripts/notices.ps1 -ClientTargets aarch64-linux-android,x86_64-linux-android -Destination apps/android/generated/notices
+      - name: Test and assemble
+        run: sh apps/android/gradlew -p apps/android --no-daemon -PsanukitePreview=true :app:testDebugUnitTest :app:assembleRelease :app:assembleDebug
+      - name: Save the packages to sign
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-Android
+          path: apps/android/app/build/outputs/apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # The keys are in the environment "release", which only main can use. This job runs no build.
+  sign:
+    name: Sign for Android
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n unsigned-Android -D apps/android/app/build/outputs/apk
+      - name: Sign with the keys of the earlier previews
+        env:
+          PREVIEW_KEYSTORE: ${{ secrets.ANDROID_PREVIEW_KEYSTORE }}
+          DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
+          SANUKITE_PREVIEW_PASSWORD: ${{ secrets.ANDROID_PREVIEW_PASSWORD }}
+          # SHA-256 of the certificates since preview.1. Android refuses an update with another one.
+          RELEASE_CERTIFICATE: 8de73f7350adf04ae19d5a6c22d941238e79b232cf3b033da65740fec6bb855a
+          DEBUG_CERTIFICATE: 57563bf47240a6d19cfe4af284a898a32519a9afbf4cc3c5402061115d85e15f
+        run: |
+          umask 077
+          keys="$(mktemp -d "$RUNNER_TEMP/keys.XXXXXXXX")"
+          trap 'rm -rf -- "$keys"' EXIT
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            for name in PREVIEW_KEYSTORE DEBUG_KEYSTORE SANUKITE_PREVIEW_PASSWORD; do
+              [[ -n "${!name}" ]] || { echo "::error::The environment release has no ${name}"; exit 1; }
+            done
+            base64 -d <<< "$PREVIEW_KEYSTORE" > "$keys/preview.p12"
+            base64 -d <<< "$DEBUG_KEYSTORE" > "$keys/debug.keystore"
+          else
+            export SANUKITE_PREVIEW_PASSWORD=android
+            for key in preview.p12=sanukite-preview debug.keystore=androiddebugkey; do
+              keytool -genkeypair -keystore "$keys/${key%=*}" -storetype PKCS12 -storepass android \
+                -alias "${key#*=}" -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=One run only'
+            done
+          fi
+          pwsh -NoProfile -File scripts/package-android.ps1 -KeyStore "$keys/preview.p12" -DebugKeyStore "$keys/debug.keystore" |
+            tee "$keys/signed"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            for certificate in "$RELEASE_CERTIFICATE" "$DEBUG_CERTIFICATE"; do
+              grep -q "certificate SHA-256 digest: $certificate" "$keys/signed" ||
+                { echo '::error::Signed with another key than the earlier previews'; exit 1; }
+            done
+          fi
+      - name: Save the signed packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Sanukite-Android
+          path: dist/android/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  upgrade:
+    name: Start on Android
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Boot a disposable Android 35 emulator
+        timeout-minutes: 12
+        run: |
+          test -e /dev/kvm
+          sudo chown "$USER" /dev/kvm
+          image="system-images;android-35;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          mkdir -p "$ANDROID_AVD_HOME"
+          sdkmanager "emulator" "$image"
+          echo no | avdmanager create avd --force --name sanukite-test --package "$image" --device pixel_4
+          avd="$ANDROID_AVD_HOME/sanukite-test.avd/config.ini"
+          sed -i '/^disk.dataPartition.size[ =]/d' "$avd"
+          echo 'disk.dataPartition.size=4096M' >> "$avd"
+          adb start-server
+          emulator -avd sanukite-test -no-snapshot -no-window -no-audio -no-boot-anim \
+            -gpu swiftshader -camera-back none -memory 2048 -cores 2 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 < /dev/null &
+          pid=$!
+          for i in {1..150}; do
+            kill -0 "$pid" 2>/dev/null || break
+            if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q '^1'; then
+              adb shell input keyevent 82
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Emulator exited or did not boot"
+          tail -n 100 "$RUNNER_TEMP/emulator.log"
+          exit 1
+      - name: Install over the release before, or afresh in a pull request, and start
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OVER: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n Sanukite-Android -D dist/android
+          if [[ "$OVER" == true ]]; then
+            tag="$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq 'map(select(.draft | not))[0].tag_name')"
+            echo "Updating from $tag"
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -p 'Sanukite-Android-*.apk' -D dist/before
+          fi
+          bash scripts/android-upgrade.sh dist/android dist/before
+
+  # The only job here that can write to the repository. It adds a draft, which nobody else sees,
+  # and never publishes it. A person compares the files and publishes.
+  draft:
+    name: Prepare the draft
+    needs: [windows, linux, sign, upgrade]
+    # Without Android, its jobs are skipped, which would skip this one too.
+    if: >-
+      ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.windows.result == 'success' && needs.linux.result == 'success'
+      && (needs.upgrade.result == 'success' || !inputs.android)
+      && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.apple_run != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Collect the packages and make a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLE_RUN: ${{ inputs.apple_run }}
+          ANDROID: ${{ inputs.android }}
+        run: |
+          [[ "$APPLE_RUN" =~ ^[0-9]+$ ]] || exit 1
+          version="$(grep -oE '[0-9.]+-preview\.[0-9]+' apps/android/app/build.gradle.kts)"
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPLE_RUN" --jq .head_sha)"
+          [[ "$commit" == "$GITHUB_SHA" ]] || { echo "::error::The Apple packages are of $commit"; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --silent 2>/dev/null; then
+            echo "::error::v$version is already published"; exit 1
+          fi
+          until [[ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APPLE_RUN" --jq .status)" == completed ]]; do sleep 60; done
+          for name in Windows-Release Windows-Debug Linux; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "Sanukite-$name" -D dist
+          done
+          without=(-WithoutAndroid)
+          if [[ "$ANDROID" == true ]]; then
+            without=()
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n Sanukite-Android -D dist/android
+          fi
+          gh run download "$APPLE_RUN" -R "$GITHUB_REPOSITORY" -n Sanukite-Apple -D dist/apple
+          pwsh -NoProfile -File scripts/stage-release.ps1 -Version "$version" "${without[@]}"
+          gh release create "v$version" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "v$version" --notes '準備中' "dist/v$version"/*

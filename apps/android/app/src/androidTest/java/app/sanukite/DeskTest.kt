@@ -991,6 +991,37 @@ class DeskTest {
         }
     }
 
+    @Test fun theFormulasOfAnEmbeddedNoteAreDrawnInBothViews() {
+        val name = "式-" + UUID.randomUUID()
+        val text = "前\n\n![[$name]]\n\n終わり\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val other = File(file.parentFile, "$name.md")
+            fun card() = onMain { editor.text.getSpans(0, editor.length(), NoteEmbedSpan::class.java).singleOrNull() }
+            fun height(card: NoteEmbedSpan) = onMain {
+                val lines = android.graphics.Paint.FontMetricsInt()
+                card.getSize(editor.paint, editor.text, 0, 0, lines)
+                lines.descent - lines.ascent
+            }
+            try {
+                other.writeText("# 題 \$x\$\n> \$\$\n> \\begin{matrix}1\\\\2\\\\3\\\\4\\\\5\\\\6\\end{matrix}\n> \$\$\n\n終 \$\\nope\$\n")
+                onMain { desk.refreshLibrary() }
+                for (view in listOf(Mode.LIVE, Mode.READ)) {
+                    onMain { desk.mode = view; desk.formulas.clear(); editor.setSelection(editor.length()) }
+                    until("the pictures in the card: $view") { card()?.look?.math?.map { it != null } == listOf(true, true, false) }
+                    val drawn = card()!!
+                    val source = onMain { NoteEmbedSpan(drawn.note, drawn.look.copy(math = listOf(null, null, null)), android.text.TextPaint(editor.paint),
+                        0, 0, android.graphics.Typeface.MONOSPACE, editor.lineSpacingMultiplier) }
+                    assertTrue("The rows of the matrix take room: $view", height(drawn) > height(source))
+                    assertEquals(text, onMain { editor.text.toString() })
+                }
+            } finally {
+                other.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
     @Test fun aCalloutFoldsWithoutAChangeToTheNoteAndCommentsAreNotRead() {
         val text = "前\n\n> [!tip]-\n> 中身\n>\n> 次\n\n%%\n私用\n%%\n\n終わり\n"
         withNote(text) { desk, editor, _ ->

@@ -526,6 +526,19 @@ class ReadingTest {
             reading = hidden + Span("inset", quote, text.indexOf("\n$$ e"))))
         assertEquals("前 x^2 と\na_b\nc\nd\n e  \$5", shown.text)
         assertEquals(listOf("x^2", "a_b", "c\nd", " e "), shown.marks.filter { it.kind == "code" }.map { shown.text.substring(it.start, it.end) })
+        assertEquals("Each has a place for its picture", listOf("x^2", "a_b", "c\nd", " e "), shown.math.map { shown.text.substring(it.start, it.end) })
+        assertEquals("A quote is narrower", listOf(300, 268), listOf(0, 2).map { shown.roomAt(shown.math[it].start, 300, 2f) })
+    }
+
+    @Test fun onlyTheFormulasThatAnEmbeddedNoteShowsAreDrawn() {
+        fun math(text: String) = Regex("\\$\\w+\\$").findAll(text).mapIndexed { level, it ->
+            Formula(it.range.first, it.range.last + 1, level % 2 == 0, true, level % 7, it.value.trim('$')) }.toList()
+        fun shown(text: String) = excerpt(text, Structure(emptyList(), emptyList(), emptyList(), math = math(text)))
+        val lines = shown((1..40).joinToString("\n") { "\$a$it\$" }).math
+        assertEquals((1..16).map { "a$it" }, lines.map { it.tex })
+        assertEquals(math("\$x\$ \$y\$").map { listOf(it.display, it.alone, it.heading, it.tex) },
+            shown("\$x\$ \$y\$").math.map { listOf(it.display, it.alone, it.heading, it.tex) })
+        assertEquals(MOST_CELL_FORMULAS, shown("\$z\$ ".repeat(300)).math.size)
     }
 
     @Test fun aTableStaysWholeInAnEmbeddedNote() {

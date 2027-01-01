@@ -4940,15 +4940,19 @@ final class BridgeTests: XCTestCase {
             XCTAssertTrue(desk.annotationsReady)
             return place
         }
-        // A tag that only this note has is complete too, once it was taken.
-        var caret = try await edit("#山の")
+        // A tag that only this note has is offered while its text has it, and is complete once it was taken.
+        let both = "#山の道 #山の道具\n"
+        var caret = try await edit(both + "#山の")
         XCTAssertEqual(desk.matching.map(\.label), ["#山の道", "#山の道具"])
         XCTAssertTrue(desk.completeChosen(at: caret))
-        caret = try await edit("#山の道")
+        caret = try await edit(both + "#山の道")
         XCTAssertTrue(desk.matching.isEmpty)
         XCTAssertFalse(desk.completeChosen(at: caret))
-        _ = try await edit("#山の")
+        _ = try await edit(both + "#山の")
         XCTAssertEqual(desk.matching.count, 2)
+        // The saved copy still has them, and the text has not.
+        _ = try await edit("#山の")
+        XCTAssertTrue(desk.matching.isEmpty)
 
         caret = try await edit("今日は #ho")
         XCTAssertEqual(desk.matching, [LinkCandidate(insert: "home", label: "#home", detail: "1", kind: "tag"),

@@ -25,10 +25,10 @@ struct Preview {
     request: Rc<Cell<u64>>,
 }
 
-// Words that can be marked with the mouse. Tab goes past them from button to button.
+// Words that Tab goes past, from button to button.
 fn message(text: &str) -> gtk::Label {
     let label = commands::message(text);
-    label.set_focusable(false);
+    label.set_selectable(false);
     label
 }
 

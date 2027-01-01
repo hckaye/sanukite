@@ -627,8 +627,8 @@ sleep 1
 if none; then echo 'The second rename proposed no link update'; exit 1; fi
 xdotool key space
 sleep 1
-# Backwards from the first choice: the group title, then Approve and Reject.
-for step in 1 2 3; do
+# Backwards from the first choice: Approve, then Reject. The words between are no stop.
+for step in 1 2; do
     xdotool key shift+Tab
     sleep 0.3
 done

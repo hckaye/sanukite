@@ -97,6 +97,8 @@ private struct VaultSnapshot {
     let note: Note?
     /// The note of the last time is gone from its place.
     let lost: Bool
+    /// Why the note of the last time cannot be read although it is there.
+    let unread: String?
 
     init(_ core: Core, defaults: UserDefaults, automatic: Bool) throws {
         self.core = core
@@ -107,17 +109,20 @@ private struct VaultSnapshot {
             try? JSONDecoder().decode(Position.self, from: $0)
         }
         position = saved
-        if let position = saved {
-            let read = { try core.decoded(Note.self, "read", ["path": position.path]) }
-            // The folder opens without a note that another app or device has deleted or moved. It is looked for then.
-            lost = core.lacks(position.path)
-            if lost { note = nil }
-            else if automatic && core.selectedFolder { note = try read() }
-            else { note = try? read() }
-        } else {
-            note = nil
-            lost = false
+        // The folder opens without a note that another app or device has deleted or moved. It is looked for then.
+        let gone = saved.map { core.lacks($0.path) } ?? false
+        var found: Note?, reason: String?
+        if let saved, !gone {
+            do { found = try core.decoded(Note.self, "read", ["path": saved.path]) }
+            catch {
+                // One note does not keep its folder closed. At the start, a folder that fails itself does not open.
+                if automatic && core.selectedFolder { _ = try core.process("movedFrom") }
+                reason = error.localizedDescription
+            }
         }
+        note = found
+        lost = gone
+        unread = reason
     }
 }
 
@@ -337,6 +342,10 @@ extension EditorLink {
     var seeksTabs = false
     @Published private(set) var matching: [LinkCandidate] = []
     @Published private(set) var matchingIndex = 0
+    /// Where the brackets or the "#" of the typed name stand.
+    private var matchingMark: Int?
+    /// The name that gets no candidates, since Escape closed them. After a tag was taken, only as long as it stays as it is.
+    private var refused: (mark: Int, typed: String?)?
     /// The line where the typed name begins. The candidates open next to it.
     @Published private(set) var suggestionLine: CGRect?
     private var matchingCaret = 0
@@ -740,11 +749,12 @@ extension EditorLink {
         news = nil
         draftsSought = false
         show(previous ?? untitled(), at: previous == nil ? nil : saved)
-        if previous == nil && !automatic && next.selectedFolder { panel = .library }
+        if previous == nil && snapshot.unread == nil && !automatic && next.selectedFolder { panel = .library }
         refreshLibrary()
         loadVaults(opened: bookmark)
         if syncPhase == .checking { restoreSync() }
         if snapshot.lost, let saved { seekLast(saved) }
+        if let reason = snapshot.unread, let saved { tellUnread(saved.path, reason) }
     }
     func choose(_ url: URL, osSync: Bool) {
         transition(leaving: true) { try await self.open(Core(root: url, external: osSync, selected: true)) }
@@ -938,6 +948,7 @@ extension EditorLink {
         if !keepPanel || panel == .commandList { panel = nil }
         composing = false
         dismissMatching()
+        refused = nil
         choices = []
         missingLink = nil
         deletion = nil
@@ -1519,29 +1530,52 @@ extension EditorLink {
             }
         }
     }
-    /// The notes and headings for the text after "[[". The core ranks them identically on every OS.
-    private func candidates(in text: String, caret: Int, looks: Markdown) async -> (found: [LinkCandidate], typed: String) {
-        guard mode != .read, let query = Markdown.completionQuery(in: text as NSString, caret: caret),
-              let begin = Markdown.completionRange(in: text as NSString, caret: caret)?.location, !looks.isCode(begin) else { return ([], "") }
+    private struct Matches {
+        var found: [LinkCandidate] = []
+        var typed = ""
+        /// Nil where no name is typed.
+        var mark: Int?
+    }
+    private func refuses(_ name: Matches) -> Bool {
+        guard let refused, refused.mark == name.mark else { return false }
+        return refused.typed == nil || refused.typed == name.typed
+    }
+    /// The notes and headings for the text after "[[", or the tags for the one after "#". The core ranks them
+    /// identically on every OS.
+    private func candidates(in text: String, caret: Int, looks: Markdown, typing: Bool) async -> Matches {
+        guard mode != .read, selection.length == 0 else { return Matches() }
+        let source = text as NSString
+        guard let query = Markdown.completionQuery(in: source, caret: caret),
+              let begin = Markdown.completionRange(in: source, caret: caret)?.location, !looks.isCode(begin) else {
+            // A tag that is only read keeps Enter for the line.
+            guard typing, let tag = Markdown.tagLine(in: source, caret: caret), !looks.isCode(tag.mark) else { return Matches() }
+            let letters = NSRange(location: tag.mark + 1, length: caret - tag.mark - 1)
+            let name = Matches(typed: source.substring(with: letters), mark: tag.mark)
+            guard !refuses(name), let answer = try? await core.get(TagCandidates.self, "tagCandidates",
+                ["line": tag.line, "path": note.path, "limit": 8]), !answer.tags.isEmpty else { return name }
+            return Matches(found: answer.items, typed: answer.typed, mark: tag.mark)
+        }
+        let name = Matches(typed: query, mark: begin)
+        if refuses(name) { return name }
         var request: [String: Any] = ["query": query, "path": note.path, "limit": 8]
         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
         if text.utf16.count <= 200_000 { request["text"] = text }
-        if Markdown.isRow(caret, in: text as NSString, of: looks.tables) { request["table"] = true }
-        guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return ([], query) }
-        if found.isEmpty, let new = LinkCandidate(newNote: query) { return ([new], query) }
-        return (found, query)
+        if Markdown.isRow(caret, in: source, of: looks.tables) { request["table"] = true }
+        guard let found = try? await core.get([LinkCandidate].self, "linkCandidates", request) else { return name }
+        if found.isEmpty, let new = LinkCandidate(newNote: query) { return Matches(found: [new], typed: query, mark: begin) }
+        return Matches(found: found, typed: query, mark: begin)
     }
     /// `painted` stands for a page that began with its looks.
     private func analyze(heading: String? = nil, painted: Bool = false) {
         analysis?.cancel()
-        let text = source, rev = revision, caret = selection.location
+        let text = source, rev = revision, caret = selection.location, typing = dirty
         analysis = Task {
             do {
                 try await Task.sleep(for: .milliseconds(70))
                 // The looks that followed the typing are here already.
                 var result: Reading?
                 if parsedRevision != rev { result = try await read(looksOf: text) }
-                let (options, typed) = await candidates(in: text, caret: caret, looks: result?.parsed ?? structure)
+                let name = await candidates(in: text, caret: caret, looks: result?.parsed ?? structure, typing: typing)
                 guard !Task.isCancelled, revision == rev, !needsSnapshot, !composing else { return }
                 if let result { take(result.parsed, of: text, at: rev) }
                 if let place = sought { unfold(around: place) }
@@ -1552,10 +1586,14 @@ extension EditorLink {
                 checkLinks()
                 recount()
                 if let heading { followHeading(heading, remember: false); return }
-                if selection.location == caret {
+                if selection == NSRange(location: caret, length: 0) {
+                    // Escape can have come while the core looked for them.
+                    let options = refuses(name) ? [] : name.found
+                    if refused?.mark != name.mark { refused = nil }
                     matchingCaret = caret
-                    if typed != matchingQuery { matchingIndex = 0 }
-                    matchingQuery = typed
+                    matchingMark = name.mark
+                    if name.typed != matchingQuery { matchingIndex = 0 }
+                    matchingQuery = name.typed
                     if matching != options { matching = options }
                     if !matching.indices.contains(matchingIndex) { matchingIndex = 0 }
                     locateMatching()
@@ -1581,8 +1619,21 @@ extension EditorLink {
     var canComplete: Bool { !matching.isEmpty && mode != .read && panel == nil && !busy }
     func complete(_ candidate: LinkCandidate) {
         guard canComplete else { return }
-        editor?.insert("[[" + candidate.insert + "]]", completion: true)
+        if candidate.kind == "tag" { takeTag(candidate.insert) }
+        else { editor?.insert("[[" + candidate.insert + "]]", completion: true) }
         dismissMatching()
+    }
+    /// A late click finds other letters there, and changes nothing.
+    private func takeTag(_ tag: String) {
+        editor?.capture()
+        let length = matchingQuery.utf16.count, typed = NSRange(location: matchingCaret - length, length: length)
+        let text = source as NSString
+        guard editable, !composing, selection == NSRange(location: matchingCaret, length: 0), typed.location > 0,
+              NSMaxRange(typed) <= text.length, text.substring(with: typed) == matchingQuery else { return }
+        // The tag is complete now, also where no other note has it.
+        refused = (mark: typed.location - 1, typed: tag)
+        editor?.replace(NoteEdit(range: typed, replacement: tag,
+                                 selection: NSRange(location: typed.location + tag.utf16.count, length: 0)))
     }
     // A key accepts the chosen candidate only at the caret it was computed for.
     func completeChosen(at caret: NSRange) -> Bool {
@@ -1598,6 +1649,13 @@ extension EditorLink {
     func canChoose(at caret: NSRange) -> Bool {
         canComplete && !composing && caret.length == 0 && caret.location == matchingCaret
             && matching.indices.contains(matchingIndex)
+    }
+    /// Escape closes the candidates of the name that is typed now. The next name gets its own.
+    func closeMatching() -> Bool {
+        guard canComplete, !composing else { return false }
+        if let mark = matchingMark { refused = (mark: mark, typed: nil) }
+        dismissMatching()
+        return true
     }
     func dismissMatching() {
         if !matching.isEmpty { matching = [] }
@@ -2139,26 +2197,49 @@ extension EditorLink {
     /// note is saved, and one that cannot be saved does not keep the others waiting.
     func addShared() {
         transition(leaving: true) {
-            var problem: Error?
+            var problem: Error?, refused: [String] = []
             for item in SharedInbox.waiting() where Self.takenShares.insert(item.folder).inserted {
                 do {
-                    var parts = item.text.isEmpty ? [] : [item.text]
-                    for file in item.files {
-                        let data = try await Task.detached { try Data(contentsOf: file).base64EncodedString() }.value
-                        let result = try await self.core.get(Attachment.self, "attach",
-                            ["path": self.attachmentPath(file.lastPathComponent), "base64": data, "number": true])
-                        parts.append("![[" + result.path + "]]")
-                    }
-                    let saved = try await self.core.get(Note.self, "saveNew",
-                        ["path": self.untitled().path, "text": parts.joined(separator: "\n\n") + "\n", "finished": true])
+                    let made = try await self.noteOf(item)
                     SharedInbox.remove(item)
-                    self.openInTab(saved)
+                    refused += made.refused
+                    if let note = made.note { self.openInTab(note) }
                 } catch { problem = error }
             }
             self.refreshLibrary(index: false)
             if self.linked { self.sync() }
+            self.tellRefused(refused, untilSeen: true)
             if let problem { throw problem }
         }
+    }
+    /// The saved note of a share, and what was said about each picture that cannot be attached. Such a picture does
+    /// not keep the words back, and alone it makes no note.
+    func noteOf(_ item: SharedInbox.Item) async throws -> (note: Note?, refused: [String]) {
+        var parts = item.text.isEmpty ? [] : [item.text]
+        var refused = item.refused.map { tr("“{0}” could not be attached. {1}", $0.name, $0.reason) }
+        var trouble: Error?
+        for file in item.files {
+            do {
+                let picture = try await Task.detached(priority: .userInitiated) { try AttachmentSource.shared(file) }.value
+                do {
+                    let result = try await core.get(Attachment.self, "attach",
+                        ["path": attachmentPath(picture.name), "base64": picture.base64, "number": true])
+                    parts.append("![[" + result.path + "]]")
+                } catch {
+                    trouble = error
+                    throw error
+                }
+            } catch {
+                refused.append(tr("“{0}” could not be attached. {1}", file.lastPathComponent, error.localizedDescription))
+            }
+        }
+        guard !parts.isEmpty else {
+            // The vault may take a good picture the next time.
+            if let trouble { throw trouble }
+            return (nil, refused)
+        }
+        let text = parts.joined(separator: "\n\n") + "\n"
+        return (try await core.get(Note.self, "saveNew", ["path": untitled().path, "text": text, "finished": true]), refused)
     }
     var hasShared: Bool { SharedInbox.waiting().contains { !Self.takenShares.contains($0.folder) } }
     // Shared by the windows of an iPad, so that one share never becomes two notes.

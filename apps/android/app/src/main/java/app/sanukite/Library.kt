@@ -15,6 +15,10 @@ internal fun filePath(typed: String, from: String) = when {
 internal fun folderName(path: String) = path.split('/').all { part ->
     part.isNotBlank() && !part.startsWith('.') && part.none { it in "\\:*?\"<>|#^[]" || it.isISOControl() }
 }
+/** Why the last note did not open, and what is there instead: [other], or a new one. */
+internal fun unreadable(path: String, reason: String, other: String?) =
+    tr("“{0}” couldn’t be opened: {1}", Entry(path).title, reason) + "\n" +
+        if (other == null) tr("A new note is open instead.") else tr("“{0}” is open instead.", Entry(other).title)
 /** The place of a copy: beside the note or the source file, with a number when the name is taken. [taken] are the names there
  *  in lower case. */
 internal fun copyPath(path: String, taken: Set<String>): String {

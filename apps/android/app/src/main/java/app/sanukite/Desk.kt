@@ -509,11 +509,12 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             place = if (line < 0) null else Spot(line, prefs.getInt("$name.below", 0)))
         task {
             var gone = false
+            var fault: Exception? = null
             val saved = try { if (path.isEmpty()) null else read(path) }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) {
+            catch (error: Exception) {
                 if (io { it.vault.resolve(path).exists() }) {
-                    problem = tr("Couldn’t reopen the last note. A new local note is open.")
+                    fault = error
                     null
                 } else {
                     val now = pursue(path)?.let { existing(it) }
@@ -523,6 +524,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 }
             }
             val next = if (saved == null && path.isNotEmpty()) neighbour(path) else null
+            fault?.let { failure = Notice(unreadable(path, it.forDisplay(), next?.first?.path)); unread = failure }
             if (gone) {
                 vanish(path)
                 // Without another note, the next start would speak of it once more.
@@ -535,6 +537,8 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** What was said about the last note of this vault, which could not be read. */
+    private var unread: Notice? = null
     private val earlier = EarlierPaths()
     /** A menu or a dialog may still hold the earlier path of a note. A file that is at this path now is the one that is meant. */
     private suspend fun settled(path: String): String {
@@ -2590,6 +2594,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         if (ready) { persist(); saveTabs() }
         agent.leave()
         news = null
+        if (failure === unread) problem = ""
         forgetAway()
         syncing?.cancel()
         syncAgain = false

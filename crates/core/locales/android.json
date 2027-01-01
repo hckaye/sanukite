@@ -4,6 +4,7 @@
   "1 attachment": "添付ファイル 1件",
   "1 note links to it.": "1件のノートがリンクしています。",
   "1 version ({0} bytes)": "1件（{0} バイト）",
+  "A new note is open instead.": "代わりに新規ノートを開きました。",
   "A vault with this name already exists.": "同名の保管庫があります。",
   "AI": "AI",
   "AI panel": "AI パネル",
@@ -126,7 +127,6 @@
   "Couldn’t load.": "読み込めませんでした。",
   "Couldn’t read the file.": "ファイルを読み取れませんでした。",
   "Couldn’t read the shared content.": "共有された内容を読み取れませんでした。",
-  "Couldn’t reopen the last note. A new local note is open.": "前回のノートを開けなかったため、端末に新規ノートを開きました。",
   "Couldn’t scan the code. Paste the invitation.": "読み取れませんでした。招待コードを貼り付けてください。",
   "Couldn’t schedule background sync.": "バックグラウンド同期を開始できませんでした。",
   "Couldn’t verify purchase details.": "購入情報を確認できません。",
@@ -700,6 +700,8 @@
   "{0}: {1}": "{0}　{1}",
   "{0}–{1}": "{0}–{1}件",
   "“Restore deleted notes” brings it back.": "「削除したノートを復元」で元に戻せます。",
+  "“{0}” couldn’t be opened: {1}": "「{0}」を開けません：{1}",
   "“{0}” is now “{1}”.": "「{0}」は「{1}」になりました。",
+  "“{0}” is open instead.": "代わりに「{0}」を開きました。",
   "“{0}” was deleted.": "「{0}」は削除されました。"
 }

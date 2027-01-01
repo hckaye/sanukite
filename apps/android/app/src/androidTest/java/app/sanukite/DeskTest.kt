@@ -1961,6 +1961,32 @@ class DeskTest {
         }
     }
 
+    @Test fun aLastNoteThatCannotBeReadIsNamedAndAnotherOneOpens() {
+        val path = "読めない-" + UUID.randomUUID() + ".md"
+        lateinit var file: File
+        started { desk ->
+            file = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName } + "/" + path)
+            file.writeText("本文\n")
+            onMain { desk.go(path) }
+            until("the note") { onMain { !desk.busy && desk.note.path == path } }
+        }
+        file.writeBytes(byteArrayOf(0x82.toByte(), 0xA0.toByte()))
+        try {
+            started { desk ->
+                onMain {
+                    val reason = runCatching { Bridge(instrumentation.targetContext, desk.vaultName).obj("read", "path" to path) }
+                        .exceptionOrNull()!!.forDisplay()
+                    assertEquals(unreadable(path, reason, desk.note.path.takeIf { desk.note.version.isNotEmpty() }), desk.problem)
+                    assertTrue(desk.note.path != path)
+                    desk.problem = ""
+                }
+                file.delete()
+                onMain { desk.closeTab(path) }
+                until("the tab is closed") { onMain { !desk.busy && path !in desk.tabs } }
+            }
+        } finally { file.delete() }
+    }
+
     @Test fun aNameIsCheckedBeforeItIsUsedAndANoteWithoutOneCanBeClosed() {
         val name = "名前-" + UUID.randomUUID()
         started { desk ->

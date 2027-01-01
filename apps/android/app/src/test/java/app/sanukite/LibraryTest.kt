@@ -75,6 +75,10 @@ class LibraryTest {
         assertEquals("site/style.min copy 1.css", copyPath("site/style.min.css", setOf("style.min.css", "style.min copy.css")))
         assertEquals("Plan copy 2.md", copyPath("Plan.md", setOf("plan copy.md", "plan copy 1.md", "plan copy 3.md")))
     }
+    @Test fun aLastNoteThatCannotBeReadIsNamedWithTheReasonAndWhatOpened() {
+        assertEquals("“朝” couldn’t be opened: Not UTF-8.\nA new note is open instead.", unreadable("日記/朝.md", "Not UTF-8.", null))
+        assertEquals("“朝” couldn’t be opened: Not UTF-8.\n“昼” is open instead.", unreadable("朝.md", "Not UTF-8.", "日記/昼.md"))
+    }
 
     @Test fun notesOpenByTheirNameAndTheLastOnesComeFirst() {
         val notes = listOf("仕事/会議.md", "会議の準備.md", "日誌.md", "旅.md", "A/会.md")

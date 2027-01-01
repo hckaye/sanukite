@@ -152,10 +152,6 @@ private struct VaultSnapshot {
     func restyle(_ change: LookChange?)
     /// Gives the keyboard away, where the text has it.
     func letGo()
-    /// The keyboard writes into this text, and what is selected there was selected by the person.
-    var hasKeyboard: Bool { get }
-    /// Puts the search bar of the system away that would stand over a sheet.
-    func endFind()
 }
 extension EditorLink {
     var spot: PageSpot? { nil }
@@ -164,8 +160,6 @@ extension EditorLink {
     func follow(_ spot: PageSpot) {}
     func restyle(_ change: LookChange?) {}
     func letGo() {}
-    var hasKeyboard: Bool { false }
-    func endFind() {}
 }
 
 @MainActor final class Desk: ObservableObject {
@@ -236,8 +230,6 @@ extension EditorLink {
                 if oldValue == nil {
                     #if os(iOS)
                     if !editorFocused { focused = nil }
-                    sourceEditor?.endFind()
-                    reader?.endFind()
                     #endif
                     keepFocus()
                 }
@@ -331,14 +323,7 @@ extension EditorLink {
     @Published var deletion: PendingDeletion?
     /// A new name or place that the person is asked for, outside the list of notes.
     @Published var fileAction: FileAction? {
-        didSet {
-            guard oldValue == nil && fileAction != nil else { return }
-            keepFocus()
-            #if os(iOS)
-            sourceEditor?.endFind()
-            reader?.endFind()
-            #endif
-        }
+        didSet { if oldValue == nil && fileAction != nil { keepFocus() } }
     }
     /// The note whose text had the keyboard when something came over it.
     private var focused: Int?
@@ -351,7 +336,7 @@ extension EditorLink {
     private var heardMore = false
     private var hearing: Task<Void, Never>?
     /// The open note whose file is gone, until it is known what became of it.
-    private(set) var missed: (path: String, version: String, look: UUID)?
+    private(set) var missed: (path: String, look: UUID)?
     /// What a save said that found no file. It is told once nobody knows where the note is.
     private var missTrouble: String?
     /// The note whose loss was told. A pause in the typing does not tell it again.
@@ -419,8 +404,6 @@ extension EditorLink {
     var composing = false
     #if os(iOS)
     @Published var editorFocused = false
-    /// The search bar of the system is open. It stands where the bar below the text is.
-    @Published var finding = false
     #endif
     private(set) weak var sourceEditor: EditorLink?
     /// What a click on a web address does. The tests look at the address instead.
@@ -460,8 +443,6 @@ extension EditorLink {
     private var listing: Task<Void, Never>?
     private(set) var tree = VaultTree()
     @Published private(set) var treeRows: [VaultEntry] = []
-    /// The list of the open vault was read once.
-    @Published private(set) var listed = false
     /// Remembered for each vault.
     @Published private(set) var sort = VaultSort.name
     /// The list has the attachments among the notes. Remembered for each vault too.
@@ -746,7 +727,6 @@ extension EditorLink {
         refreshJob?.cancel()
         tree = VaultTree()
         treeRows = []
-        listed = false
         collapsed = []
         bookmarks = []
         waiting = 0
@@ -1768,7 +1748,7 @@ extension EditorLink {
     }
     /// A caret that moves without an edit leaves the link that the candidates are for.
     func caretMoved() {
-        countAgain()
+        if selection.length > 0 || counts?.selected == true { recount() }
         guard !matching.isEmpty else { return }
         Task {
             // An edit moves the caret first and reports its change right after.
@@ -1861,7 +1841,6 @@ extension EditorLink {
                         if folded != collapsed { collapsed = folded }
                         if collapsed != closed.intersection(inventory.folders) || showsAttachments != all || treeRows != before { drawRows() }
                         else if let rows { treeRows = rows }
-                        if !listed { listed = true }
                         search()
                         if !note.version.isEmpty, !inventory.contains(note.path) { try? await reloadCurrent() }
                     }
@@ -2898,8 +2877,8 @@ extension EditorLink {
     /// the page stays as it is until a second look.
     private func missNote(after pause: Duration) {
         let lost = note, current = core, look = UUID()
-        guard missed?.path != lost.path || missed?.version != lost.version else { return }
-        missed = (lost.path, lost.version, look)
+        guard missed?.path != lost.path else { return }
+        missed = (lost.path, look)
         Task {
             defer { if missed?.look == look { missed = nil } }
             @MainActor func isOpen() -> Bool {
@@ -2927,12 +2906,7 @@ extension EditorLink {
                         follow(to: found)
                         if !dirty { try await reloadCurrent() }
                     }
-                    else if await !closeMissed(lost) {
-                        // Something else went on in this window just then.
-                        if missed == nil { missed = (lost.path, lost.version, look) }
-                        try await Task.sleep(for: .milliseconds(200))
-                        continue
-                    }
+                    else { await closeMissed(lost) }
                     return
                 }
             } catch is CancellationError { } catch {
@@ -2951,8 +2925,7 @@ extension EditorLink {
         if dirty && saving { checkpoint(finished: false) }
     }
     /// Nobody knows where the open note is, so the one beside it takes its place. The keyboard does not go along.
-    /// False where the window did something else meanwhile.
-    private func closeMissed(_ lost: Note) async -> Bool {
+    private func closeMissed(_ lost: Note) async {
         guard !dirty else {
             if !saveFailed { status = "Modified elsewhere" }
             if let trouble = missTrouble {
@@ -2960,13 +2933,13 @@ extension EditorLink {
                 missTold = lost.path + "\n" + lost.version
                 problem = trouble
             }
-            return true
+            return
         }
         let rev = revision, vault = core.root, next = await nextTab(beside: lost.path), looks = await self.looks(ofAny: next)
-        guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return false }
+        guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return }
         if mode != .read { sourceEditor?.letGo() }
         // The keyboard can leave a last word behind.
-        guard rev == revision else { return false }
+        guard rev == revision else { return }
         let place = position, tab = tabs.firstIndex(of: lost.path), fixed = pinned.contains(lost.path)
         // Its tab can be opened again when another program brings the file back.
         tabPositions[lost.path] = place
@@ -2976,7 +2949,6 @@ extension EditorLink {
         offerUndo(tr("“{0}” was deleted.", VaultEntry(path: lost.path, kind: .note).title), leaving: true, untilSeen: true) {
             try await self.bringBack(lost, at: place, tab: tab, pinned: fixed)
         }
-        return true
     }
     /// The note of another tab comes in place of one that is gone. The keyboard does not go along.
     func showNeighbour(_ next: Note, looks: Markdown?) {

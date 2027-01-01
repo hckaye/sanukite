@@ -72,7 +72,11 @@ struct NoteTypography: Equatable, Codable {
         let body = font
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = CGFloat(spacing)
-        let foreground = Look.text, accent = Look.jade
+        #if os(iOS)
+        let foreground = UIColor.label, accent = Look.jade
+        #else
+        let foreground = NSColor.textColor, accent = Look.jade
+        #endif
         let defaults: [NSAttributedString.Key: Any] = [
             .font: body, .paragraphStyle: paragraph, .foregroundColor: foreground
         ]
@@ -127,9 +131,7 @@ struct NoteTypography: Equatable, Codable {
         var unread: [NSRange] = []
         // The quotes and brackets of the properties.
         var signs: [NSRange] = []
-        // Code between words has a ground of its own, and a block of code has one already.
-        var codes: [NSRange] = [], listings: [NSRange] = []
-        markdown?.styles(in: window, linked: reading || live != nil) { kind, range in
+        markdown?.styles(in: window, reading: reading) { kind, range in
             if inside(kept, range) { return }
             if kind != "hidden" || range.length < Markdown.shortens, markdown?.isLong(range) == true { return }
             if let head, NSLocationInRange(range.location, head) {
@@ -149,7 +151,6 @@ struct NoteTypography: Equatable, Codable {
                 Self.markers(kind: kind, range: range, text: text) { markers.append($0) }
             }
             marks?.add(kind, range)
-            if kind == "code" { codes.append(range) } else if kind == "block" { listings.append(range) }
             switch kind {
             case "heading1", "heading2", "heading3", "heading4", "heading5", "heading6", "strong", "italic", "code":
                 if fonts[kind] == nil {
@@ -162,9 +163,6 @@ struct NoteTypography: Equatable, Codable {
                     }
                 }
                 if let face = fonts[kind] { storage.addAttribute(.font, value: face, range: range) }
-                if kind == "italic", let face = fonts[kind] {
-                    for (place, slanted) in Slant.faces(for: face, in: text, range) { storage.addAttribute(.font, value: slanted, range: place) }
-                }
             case "rule" where reading: rules.append(range)
             case "hidden" where reading: markers.append(range)
             case "unread" where reading: unread.append(range)
@@ -189,7 +187,7 @@ struct NoteTypography: Equatable, Codable {
             case "strike": storage.addAttribute(.strikethroughStyle, value: 1, range: range)
             case "mark": storage.addAttribute(.marked, value: true, range: range)
             case "underline": storage.addAttribute(.underlineStyle, value: 1, range: range)
-            case "link", "tag", "task": storage.addAttribute(.foregroundColor, value: accent, range: range)
+            case "link", "tag", "quote", "task": storage.addAttribute(.foregroundColor, value: accent, range: range)
             default: break
             }
         }
@@ -201,11 +199,6 @@ struct NoteTypography: Equatable, Codable {
                 let place = NSIntersectionRange(window, NSRange(location: link.start, length: link.end - link.start))
                 guard place.length > 0, !inside(kept, place), !markdown.isLong(place) else { continue }
                 storage.addAttributes([.foregroundColor: Look.muted, .underlineStyle: 1], range: place)
-            }
-        }
-        if reading || live != nil {
-            for range in codes where !listings.contains(where: { NSIntersectionRange($0, range).length > 0 }) {
-                storage.addAttribute(.inlineCode, value: true, range: range)
             }
         }
         marks?.finish(in: text)

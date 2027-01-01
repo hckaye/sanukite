@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// A folder outside the app that was open as a vault before.
 struct KnownFolder: Codable, Equatable {
@@ -125,66 +124,23 @@ struct VaultList: View {
     }
 }
 
-/// What an empty vault says and offers first.
+/// What an empty vault offers first.
 struct EmptyVault: View {
-    @ObservedObject var desk: Desk
-    /// The buttons stand side by side, where they fit.
-    var inLine = false
-    /// A sheet has a file panel for its own purposes, and a second one would not open there.
-    var onSheet = false
-    @State private var choosing = false
+    let desk: Desk
     var body: some View {
         VStack(spacing: 12) {
-            Text(tr("No notes yet. Start writing: the first line becomes the name of the note."))
+            Text(tr("This vault has no notes yet. Start writing, or open a folder that has some."))
                 .foregroundStyle(.muted).multilineTextAlignment(.center)
-            if inLine {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 20) { actions }
-                    VStack(spacing: 4) { actions }
-                }
-            } else { actions }
-        }
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case .success(let folder):
-                if case .vault(let osSync) = FileChoice.folder { desk.choose(folder, osSync: osSync) }
-            case .failure(let error): desk.problem = error.localizedDescription
+            Button(tr("New Note")) { desk.go() }
+            Button(tr("Open Another Folder…")) { desk.present(.vault) }
+            if !desk.core.external && !desk.core.isScratch && !desk.linked {
+                Button(tr("Set Up Sync")) { desk.present(.sync) }
             }
         }
+        .frame(maxWidth: 320)
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    @ViewBuilder private var actions: some View {
-        action(tr("New Note")) { desk.go() }
-        action(tr("Open Folder…")) { if onSheet { desk.present(.vault) } else { choosing = true } }
-        if !desk.core.external && !desk.core.isScratch && !desk.linked {
-            action(tr("Set Up Sync")) { desk.present(.sync) }
-        }
-    }
-    private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            Text(verbatim: title).lineLimit(1).frame(minHeight: Look.target).contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless).tint(Color.jade)
-    }
-}
-
-/// The same on the page, where no sidebar says it. It leaves with the first letter and with the first note.
-struct Greeting: View {
-    @ObservedObject var desk: Desk
-    var body: some View {
-        if desk.hasNoNotes && desk.isUntouched && desk.panel == nil && desk.mode != .read {
-            EmptyVault(desk: desk, inLine: true)
-                .frame(maxWidth: 460)
-                .padding(.horizontal, 20).padding(.bottom, 20)
-                .disabled(desk.busy)
-        }
-    }
-}
-
-extension Desk {
-    /// The list of the vault was read, and there is nothing in it.
-    var hasNoNotes: Bool { ready && listed && treeRows.isEmpty }
-    /// The open note has no file and no text yet.
-    var isUntouched: Bool { note.version.isEmpty && source.isEmpty && !dirty }
 }
 
 /// The vaults, the ways to another one, and what belongs to the open one.

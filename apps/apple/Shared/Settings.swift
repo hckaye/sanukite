@@ -7,8 +7,7 @@ enum SettingGroup: String, CaseIterable {
     var lines: [String] {
         switch self {
         case .appearance:
-            return ["Language", "Theme", "Text Font", "Code Font", "Font Size", "Line Spacing", "Limit Line Width",
-                    "Show Character Count", "Show Editing Toolbar"]
+            return ["Language", "Theme", "Text Font", "Code Font", "Font Size", "Line Spacing", "Limit Line Width"] + Self.shown
         case .editor:
             return ["Default View", "Continue Lists on Enter", "Indent Size", "Spell Check", "Auto-Save Delay"] + Self.wrapped
         case .files: return ["Manage Vaults", "New Note Location", "Attachment Folder", "Sort By", "Show Attachments"]
@@ -20,9 +19,9 @@ enum SettingGroup: String, CaseIterable {
         }
     }
     #if os(macOS)
-    private static let wrapped = ["Wrap Long Lines"], bought: [String] = []
+    private static let shown = ["Show Character Count", "Show Editing Toolbar"], wrapped = ["Wrap Long Lines"], bought: [String] = []
     #else
-    private static let wrapped: [String] = [], bought = ["Remove Ads or Restore Purchase"]
+    private static let shown: [String] = [], wrapped: [String] = [], bought = ["Remove Ads or Restore Purchase"]
     #endif
 }
 
@@ -55,6 +54,8 @@ struct ResetArrow: View {
 /// button before it that brings back what the app begins with.
 struct SettingRow<Content: View>: View {
     let name: String
+    /// The words of the line, where they say more than the name.
+    var title: String?
     let changed: Bool
     let reset: () -> Void
     @ViewBuilder let content: () -> Content
@@ -75,7 +76,7 @@ struct SettingRow<Content: View>: View {
         }
     }
     // The control says its name itself.
-    private var label: some View { Text(verbatim: tr(name)).accessibilityHidden(true) }
+    private var label: some View { Text(verbatim: title ?? tr(name)).accessibilityHidden(true) }
     @ViewBuilder private var control: some View {
         if changed { ResetArrow(name: name, reset: reset) }
         content().labelsHidden()
@@ -92,7 +93,7 @@ struct EditorSettings: View {
         let filter = SettingFilter(search)
         VStack(spacing: 0) {
             TextField(tr("Search Settings"), text: $search)
-                .modifier(SearchLook()).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 .padding(.horizontal).padding(.vertical, 8)
             Form {
                 if filter.shows(.appearance) { AppearanceSettings(filter: filter, fontRole: $fontRole) }
@@ -144,12 +145,14 @@ private struct AppearanceSettings: View {
             if shows("Limit Line Width") {
                 SettingSwitch(name: "Limit Line Width", value: $preferences.writing.limitsWidth, usual: false)
             }
+            #if os(macOS)
             if shows("Show Character Count") {
                 SettingSwitch(name: "Show Character Count", value: $preferences.writing.showsCounts, usual: true)
             }
             if shows("Show Editing Toolbar") {
                 SettingSwitch(name: "Show Editing Toolbar", value: $preferences.writing.showsTools, usual: true)
             }
+            #endif
         }
     }
     private var language: some View {
@@ -157,7 +160,6 @@ private struct AppearanceSettings: View {
             Picker(tr("Language"), selection: $preferences.language) {
                 ForEach(AppLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .fixedSize()
         }
     }
     private var theme: some View {
@@ -165,28 +167,21 @@ private struct AppearanceSettings: View {
             Picker(tr("Theme"), selection: $preferences.theme) {
                 ForEach(EditorPreferences.Theme.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .fixedSize()
         }
     }
     private var size: some View {
-        SettingRow(name: "Font Size", changed: preferences.typography.size != usual.size,
+        SettingRow(name: "Font Size", title: tr("Font Size · {0} pt", preferences.typography.size), changed: preferences.typography.size != usual.size,
                    reset: { preferences.typography.size = usual.size }) {
-            points(preferences.typography.size)
             Stepper(tr("Font Size · {0} pt", preferences.typography.size),
                     value: $preferences.typography.size, in: EditorPreferences.textSizes)
         }
     }
     private var spacing: some View {
-        SettingRow(name: "Line Spacing", changed: preferences.typography.spacing != usual.spacing,
+        SettingRow(name: "Line Spacing", title: tr("Line Spacing · {0} pt", preferences.typography.spacing), changed: preferences.typography.spacing != usual.spacing,
                    reset: { preferences.typography.spacing = usual.spacing }) {
-            points(preferences.typography.spacing)
             Stepper(tr("Line Spacing · {0} pt", preferences.typography.spacing),
                     value: $preferences.typography.spacing, in: 0...18)
         }
-    }
-    /// The value stands where the other lines have theirs. The stepper says it too.
-    private func points(_ value: Int) -> some View {
-        Text(verbatim: "\(value) pt").monospacedDigit().foregroundStyle(.muted).accessibilityHidden(true)
     }
     private var sample: some View {
         VStack(alignment: .leading) {
@@ -412,7 +407,7 @@ private struct FontPicker: View {
                         id: \.self) { row($0) }
             }
             .navigationTitle(title)
-            .searchOnTop($search, tr("Search Fonts"))
+            .searchable(text: $search, prompt: Text(tr("Search Fonts")))
             .onAppear { families = NoteTypography.families }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

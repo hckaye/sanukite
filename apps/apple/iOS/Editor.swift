@@ -332,7 +332,6 @@ struct Editor: UIViewRepresentable {
         /// The match that the search bar of the system shows, in the text of the view.
         private var match: NSRange?
         private var searchTask: Task<Void, Never>?
-        private var finds = false
         /// The places of the words that are looked for, with the state that they were looked up for.
         private var matches: (key: SearchKey, places: [NSRange])?
         private struct SearchKey: Equatable {
@@ -387,7 +386,6 @@ struct Editor: UIViewRepresentable {
         }
         func textViewDidBeginEditing(_ editor: UITextView) {
             if desk.editor === self { desk.editorFocused = true }
-            desk.countAgain()
             turnMarks()
         }
         func textViewDidEndEditing(_ editor: UITextView) {
@@ -395,7 +393,6 @@ struct Editor: UIViewRepresentable {
                 desk.editorFocused = false
                 desk.dismissMatching()
             }
-            desk.countAgain()
             turnMarks()
             // The search bar of the system may have taken the keyboard.
             followSearch()
@@ -730,24 +727,11 @@ struct Editor: UIViewRepresentable {
             guard let view, view.markedTextRange == nil else { return }
             focus()
             view.findInteraction?.presentFindNavigator(showingReplace: replace)
-            turnFinding(true)
             followSearch()
         }
-        /// The bar below the text makes room for that of the search.
-        private func turnFinding(_ on: Bool) {
-            guard finds != on else { return }
-            finds = on
-            if desk.finding != on { desk.finding = on }
-        }
-        func endFind() {
-            guard let search = view?.findInteraction, search.isFindNavigatorVisible || finds else { return }
-            search.dismissFindNavigator()
-            turnFinding(false)
-        }
-        var hasKeyboard: Bool { view?.isFirstResponder == true }
         func stepBack() {
             if let search = view?.findInteraction, search.isFindNavigatorVisible {
-                endFind()
+                search.dismissFindNavigator()
                 focus()
             } else { desk.stepBack() }
         }
@@ -764,13 +748,11 @@ struct Editor: UIViewRepresentable {
                 // The bar comes a moment after the keyboard went to it.
                 try? await Task.sleep(for: .milliseconds(400))
                 while self?.searches == true, !Task.isCancelled {
-                    self?.turnFinding(true)
                     self?.showMatch()
                     try? await Task.sleep(for: .milliseconds(150))
                 }
                 guard let self, !Task.isCancelled else { return }
                 self.searchTask = nil
-                self.turnFinding(false)
                 self.matches = nil
                 guard self.match != nil else { return }
                 self.match = nil
@@ -780,7 +762,6 @@ struct Editor: UIViewRepresentable {
         func stopSearch() {
             searchTask?.cancel()
             searchTask = nil
-            turnFinding(false)
         }
         private var searches: Bool { view?.findInteraction?.isFindNavigatorVisible == true }
         private func showMatch() {

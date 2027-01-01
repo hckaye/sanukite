@@ -75,7 +75,8 @@ struct ProposalReview: View {
             }
             if loading { ProgressView().frame(maxHeight: .infinity) }
             else if list.items.isEmpty {
-                EmptyLine(history ? tr("Nothing to undo. Changes that you approve appear here.") : tr("No suggested changes. They wait here for your approval."))
+                ContentUnavailableView(history ? tr("Nothing to undo. Changes that you approve appear here.") : tr("No suggested changes. They wait here for your approval."),
+                                       systemImage: "checkmark.circle")
             } else {
                 #if os(macOS)
                 HSplitView {

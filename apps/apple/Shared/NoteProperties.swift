@@ -3,10 +3,6 @@ import SwiftUI
 struct NoteProperty: Decodable {
     let name, kind, value: String
     let editable: Bool
-    /// A list has an item on each line, and is shown as it stands in a note.
-    var shown: String {
-        kind == "list" ? value.split(whereSeparator: \.isNewline).joined(separator: ", ") : value
-    }
 }
 
 struct PropertySnapshot {
@@ -25,7 +21,7 @@ struct PropertySnapshot {
                           originalName: String?, remove: Bool = false) async throws {
         @MainActor func check() throws {
             desk.editor?.capture()
-            guard desk.panel == .properties, desk.ready, !desk.busy, desk.panelSession == session,
+            guard desk.panel == .properties, desk.editable, desk.panelSession == session,
                   generation == desk.document, !desk.composing, !desk.needsSnapshot,
                   text.utf8.elementsEqual(desk.source.utf8) else {
                 throw Failure(tr("The note changed. Reopen the property."))
@@ -42,12 +38,6 @@ struct PropertySnapshot {
         }.value
         try Task.checkCancellation()
         try check()
-        guard desk.mode != .read else {
-            // The reading view takes no typing. The text below it takes the lines as one step.
-            guard let change = TextMove(from: text, to: result.text) else { return }
-            guard desk.sourceEditor?.take(change) == true else { throw Failure(tr("The note changed. Reopen the property.")) }
-            return
-        }
         if let edit {
             guard desk.selection == selected, desk.editor?.replace(edit) == true else {
                 throw Failure(tr("The note changed. Reopen the property."))
@@ -74,7 +64,7 @@ struct PropertyListView: View {
             if let snapshot {
                 ForEach(fields.indices, id: \.self) { index in
                     let item = fields[index]
-                    if item.editable {
+                    if item.editable && desk.editable {
                         Button { draft = PropertyDraft(snapshot: snapshot, original: item) } label: {
                             row(item)
                         }.buttonStyle(.plain)
@@ -82,9 +72,11 @@ struct PropertyListView: View {
                         row(item).textSelection(.enabled)
                     }
                 }
-                Button { draft = PropertyDraft(snapshot: snapshot, original: nil) } label: {
-                    Label(tr("Add Property"), systemImage: "plus")
-                }
+                if desk.editable {
+                    Button { draft = PropertyDraft(snapshot: snapshot, original: nil) } label: {
+                        Label(tr("Add Property"), systemImage: "plus")
+                    }
+                } else if fields.isEmpty { Text(tr("No properties")).foregroundStyle(.muted) }
             } else if desk.problem.isEmpty { ProgressView() }
         }
         .formStyle(.grouped)
@@ -111,12 +103,12 @@ struct PropertyListView: View {
                 Image(systemName: item.value == "true" ? "checkmark.square" : "square")
                     .accessibilityLabel(item.value == "true" ? tr("Checked") : tr("Unchecked"))
             } else {
-                Text(verbatim: item.shown).foregroundStyle(.muted).lineLimit(3).multilineTextAlignment(.trailing)
+                Text(verbatim: item.value).foregroundStyle(.muted).lineLimit(3)
             }
             if !item.editable {
                 Image(systemName: "lock").foregroundStyle(.muted)
                     .accessibilityLabel(tr("Read Only")).help(tr("Read Only"))
-            } else {
+            } else if desk.editable {
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.muted)
             }
         }.contentShape(Rectangle())

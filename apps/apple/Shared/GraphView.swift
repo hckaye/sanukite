@@ -61,7 +61,7 @@ struct GraphView: View {
                 .labelStyle(.iconOnly)
             }
             TextField(tr("Search Notes"), text: $query)
-                .modifier(SearchLook()).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
             Group {
                 if let graph, !graph.nodes.isEmpty {
                     if listing {
@@ -90,6 +90,9 @@ struct GraphView: View {
             }
         }
         .padding()
+        #if os(macOS)
+        .frame(minWidth: 640, minHeight: 500)
+        #endif
         .task(id: request) {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
@@ -156,9 +159,6 @@ private struct GraphCanvas: View {
                     .updating($pinch) { gesture, value, _ in value = gesture.magnification }
                     .onEnded { setZoom(zoom * $0.magnification) })
                 .clipped()
-                #if os(macOS)
-                .background(Self.ground, in: RoundedRectangle(cornerRadius: 10))
-                #endif
             }
             HStack {
                 Button { setZoom(zoom / 1.4) } label: { Label(tr("Zoom Out"), systemImage: "minus.magnifyingglass") }
@@ -173,14 +173,6 @@ private struct GraphCanvas: View {
         }
     }
 
-    /// What is behind the graph. On the grey panel of a Mac it stands on a page of its own.
-    private static var ground: Color {
-        #if os(macOS)
-        Color.page
-        #else
-        Color(uiColor: .systemBackground)
-        #endif
-    }
     private func clipped(_ value: CGFloat) -> CGFloat { max(0.6, min(6, value)) }
 
     private func setZoom(_ value: CGFloat) {
@@ -206,7 +198,7 @@ private struct GraphCanvas: View {
                     if active || CGFloat(graph.nodes.count) <= 25 * scale {
                         Text(verbatim: node.label).font(.caption).lineLimit(1).truncationMode(.middle)
                             .frame(maxWidth: 100).fixedSize()
-                            .background(Self.ground.opacity(0.85)).offset(y: 16).allowsHitTesting(false)
+                            .background(.background.opacity(0.85)).offset(y: 16).allowsHitTesting(false)
                     }
                 }
                 .frame(width: 30, height: 30).contentShape(Circle())

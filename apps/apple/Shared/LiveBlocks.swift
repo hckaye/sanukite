@@ -207,8 +207,6 @@ final class LineDrawing: NSObject {
         let area: CGRect
         /// The callouts around it, and the place of their grounds and bars.
         var marks: (kinds: CalloutMarks, area: CGRect)?
-        /// The same for the quotes.
-        var bars: QuoteBars?
     }
     let pieces: [Piece]
     let ground: NoteColor?
@@ -240,14 +238,8 @@ final class LineDrawing: NSObject {
     @MainActor static func card(_ words: NSAttributedString, width: CGFloat) -> LineDrawing {
         let text = words.string as NSString
         var pieces: [Piece] = [], top: CGFloat = 0
-        var runs: [(callouts: CalloutMarks?, bars: QuoteBars?, place: NSRange)] = []
         words.enumerateAttribute(.callout, in: NSRange(location: 0, length: words.length)) { value, place, _ in
-            words.enumerateAttribute(.quoted, in: place) { bars, part, _ in
-                runs.append((callouts: value as? CalloutMarks, bars: bars as? QuoteBars, place: part))
-            }
-        }
-        for run in runs {
-            var place = run.place
+            var place = place
             // The break before the next piece would be another line.
             if NSMaxRange(place) < text.length, text.character(at: NSMaxRange(place) - 1) == 10 { place.length -= 1 }
             let part = NSMutableAttributedString(attributedString: words.attributedSubstring(from: place))
@@ -255,8 +247,8 @@ final class LineDrawing: NSObject {
                 part.append(NSAttributedString(string: " ", attributes: words.attributes(at: place.location, effectiveRange: nil)))
             }
             let area = CGRect(x: 0, y: top, width: width, height: height(of: part, width: width))
-            let inner = area.divided(atDistance: ReadingLayout.inset, from: .minXEdge).remainder
-            pieces.append(Piece(text: part, area: area, marks: run.callouts.map { (kinds: $0, area: inner) }, bars: run.bars))
+            let marks = value as? CalloutMarks, inner = area.divided(atDistance: ReadingLayout.inset, from: .minXEdge).remainder
+            pieces.append(Piece(text: part, area: area, marks: marks.map { (kinds: $0, area: inner) }))
             top = area.maxY
         }
         return LineDrawing(pieces, size: CGSize(width: width, height: top))
@@ -292,7 +284,6 @@ final class LineDrawing: NSObject {
         #endif
         for piece in pieces {
             if let marks = piece.marks { marks.kinds.draw(in: marks.area, context) }
-            piece.bars?.draw(in: piece.area, besides: piece.marks?.kinds.kinds.count ?? 0, context)
             piece.text.draw(with: piece.area, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }
         #if os(iOS)
@@ -399,24 +390,13 @@ extension ReadingLayout {
         return words
     }
 
-    /// Outside of a page, the text draws the ground of its marked words and of its code itself, and a
-    /// box is a letter.
+    /// Outside of a page, the text draws the ground of its marked words itself.
     static func groundMarked(_ words: NSMutableAttributedString) {
         var places: [NSRange] = []
         words.enumerateAttribute(.marked, in: NSRange(location: 0, length: words.length)) { value, place, _ in
             if value != nil { places.append(place) }
         }
         for place in places { words.addAttribute(.backgroundColor, value: Look.marker, range: place) }
-        places = []
-        words.enumerateAttribute(.inlineCode, in: NSRange(location: 0, length: words.length)) { value, place, _ in
-            if value != nil { places.append(place) }
-        }
-        for place in places { words.addAttribute(.backgroundColor, value: Look.code, range: place) }
-        places = []
-        words.enumerateAttribute(.box, in: NSRange(location: 0, length: words.length)) { value, place, _ in
-            if value != nil { places.append(place) }
-        }
-        for place in places { words.addAttribute(.foregroundColor, value: Look.jade, range: place) }
     }
 
     /// Whether a table or a note is drawn as it would be drawn again. Only blocks that begin a line are left alone,

@@ -1,11 +1,11 @@
 name: iPhone probe
 on:
   push:
-    branches: [claude/iphone-probe]
+    branches: [claude/iphone-probe-main]
 permissions:
   contents: read
 concurrency:
-  group: iphone-probe
+  group: iphone-probe-main
   cancel-in-progress: true
 env:
   CARGO_INCREMENTAL: '0'

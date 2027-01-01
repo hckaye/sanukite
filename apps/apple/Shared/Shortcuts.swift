@@ -331,7 +331,7 @@ struct ShortcutList: View {
         }
         VStack(spacing: 0) {
             TextField(tr("Search Shortcuts"), text: $query)
-                .modifier(SearchLook()).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                 .padding(.horizontal).padding(.vertical, 8)
             List(rows) { line($0) }
                 .overlay { if rows.isEmpty { EmptyLine(tr("No results")) } }

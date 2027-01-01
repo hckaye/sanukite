@@ -1,5 +1,4 @@
 import AuthenticationServices
-import CoreText
 import ImageIO
 import PDFKit
 import SwiftUI
@@ -681,7 +680,7 @@ final class BridgeTests: XCTestCase {
         let text = source as NSString
         let visible = try XCTUnwrap(window.update(text: text, force: true) { (30_000, 32_000) })
         var kinds: [String] = []
-        parsed.styles(in: visible, linked: true) { kind, range in
+        parsed.styles(in: visible, reading: true) { kind, range in
             kinds.append(kind)
             XCTAssertEqual(NSIntersectionRange(range, visible), range)
         }
@@ -2224,7 +2223,7 @@ final class BridgeTests: XCTestCase {
             // The names stand back, and the lines around them are gone or only a line.
             let name: UIColor? = value(.foregroundColor, "tags"), word: UIColor? = value(.foregroundColor, "海]")
             XCTAssertEqual(name, Look.muted)
-            XCTAssertEqual(word, Look.text)
+            XCTAssertEqual(word, .label)
             XCTAssertFalse(seen("[海]"))
             let ground: UIColor? = value(.backgroundColor, "海]"), style: NSParagraphStyle? = value(.paragraphStyle, "date")
             XCTAssertNil(ground)
@@ -2239,105 +2238,11 @@ final class BridgeTests: XCTestCase {
         paint(place("date"))
         for part in ["---\ntags", "---\n\nここ", "tags"] { XCTAssertTrue(seen(part), part) }
         let plain: UIColor? = value(.foregroundColor, "tags")
-        XCTAssertEqual(plain, Look.text)
+        XCTAssertEqual(plain, .label)
         // What a drawing shows has the ground in its own text.
         let words = NSMutableAttributedString(string: "潮", attributes: [.marked: true])
         ReadingLayout.groundMarked(words)
         XCTAssertNotNil(words.attribute(.backgroundColor, at: 0, effectiveRange: nil))
-    }
-
-    @MainActor
-    func testAQuoteHasABarAndCodeAGroundAndJapaneseLeans() async throws {
-        let source = "> 潮が引く\n> > 波\n\n岩場の*足元 foot*と`靴`と[[海]]\n\n```js\nlet x\n```\n"
-        let markdown = try await parsed(source), text = source as NSString, storage = NSTextStorage(string: source)
-        func value<T>(_ key: NSAttributedString.Key, _ part: String) -> T? {
-            storage.attribute(key, at: text.range(of: part).location, effectiveRange: nil) as? T
-        }
-        func lean(_ part: String) -> CGFloat? {
-            let font: UIFont? = value(.font, part)
-            return font.map { CTFontGetMatrix($0 as CTFont).c }
-        }
-        for reading in [true, false] {
-            _ = NoteTypography().apply(to: storage, in: NSRange(location: 0, length: text.length), markdown: markdown, reading: reading,
-                                       live: reading ? nil : .nothing, width: 600)
-            XCTAssertEqual(storage.string, source)
-            let words: UIColor? = value(.foregroundColor, "潮が"), one: QuoteBars? = value(.quoted, "潮が"), two: QuoteBars? = value(.quoted, "波")
-            XCTAssertEqual(words, Look.text)
-            XCTAssertEqual(one?.count, 1)
-            XCTAssertEqual(two?.count, 2)
-            let outside: QuoteBars? = value(.quoted, "岩場")
-            XCTAssertNil(outside)
-            let code: Bool? = value(.inlineCode, "靴"), listing: Bool? = value(.inlineCode, "let x"), plain: Bool? = value(.inlineCode, "岩場")
-            XCTAssertEqual(code, true)
-            XCTAssertNil(listing)
-            XCTAssertNil(plain)
-            let line: Int? = value(.underlineStyle, "海")
-            XCTAssertEqual(line, 1)
-            XCTAssertEqual(lean("足元") ?? 0, 0.2, accuracy: 0.01)
-            XCTAssertEqual(lean("foot") ?? 1, 0, accuracy: 0.01)
-            XCTAssertEqual(lean("岩場") ?? 1, 0, accuracy: 0.01)
-        }
-        // The line of the quote is drawn by its paragraph.
-        let layout = NSTextLayoutManager(), content = NSTextContentStorage(), glyphs = GlyphParagraphs()
-        content.textStorage = storage
-        content.addTextLayoutManager(layout)
-        layout.delegate = glyphs
-        layout.textContainer = NSTextContainer(size: CGSize(width: 300, height: 0))
-        layout.ensureLayout(for: layout.documentRange)
-        var bars: [Int] = [], codes = 0
-        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
-            bars.append((fragment as? BlockFragment)?.bars.count ?? 0)
-            codes += (fragment as? BlockFragment)?.codes.count ?? 0
-            return true
-        }
-        XCTAssertEqual(Array(bars.prefix(4)), [1, 2, 0, 0])
-        XCTAssertEqual(codes, 1)
-    }
-
-    @MainActor
-    func testTheCountIsAboutASelectionOnlyWhileTheTextHasTheKeyboard() async throws {
-        let desk = Desk(), editor = InsertRecorder()
-        desk.editor = editor
-        desk.source = "朝の船と海"
-        desk.selection = NSRange(location: 0, length: 1)
-        func counted(_ wanted: Bool) async throws -> TextCounts? {
-            let deadline = ContinuousClock.now + .seconds(3)
-            while desk.counts?.selected != wanted && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            return desk.counts
-        }
-        desk.recount()
-        let whole = try await counted(false)
-        XCTAssertEqual(whole?.characters, 5)
-        editor.hasKeyboard = true
-        desk.countAgain()
-        let part = try await counted(true)
-        XCTAssertEqual(part?.characters, 1)
-        editor.hasKeyboard = false
-        desk.countAgain()
-        let again = try await counted(false)
-        XCTAssertEqual(again?.characters, 5)
-    }
-
-    @MainActor
-    func testTheHeaderAndTheRowAboveTheKeyboardSayWhatTheyAre() {
-        // A vault of this device shows nothing, and every other state has a symbol that the system knows.
-        for quiet in ["On This Device", "Checking…"] { XCTAssertNil(SyncSign(quiet)) }
-        for state in ["Synced Folder", "Synced", "Syncing", "Waiting to Send", "Needs Attention", "Sign In Again"] {
-            XCTAssertNotNil(SyncSign(state).flatMap { UIImage(systemName: $0.image) }, state)
-        }
-        XCTAssertEqual(SyncSign("Needs Attention")?.asks, true)
-        XCTAssertEqual(SyncSign("Synced")?.asks, false)
-        XCTAssertEqual(WritingTool.allCases.prefix(11).map(\.name), ["Undo", "Redo", "Insert Link", "Insert Task", "Attach", "Indent", "Outdent",
-                                                                    "Heading 1", "Heading 2", "Heading 3", "Plain Text"])
-        for tool in WritingTool.allCases {
-            XCTAssertNotNil(AppLanguage.japanese[tool.name], tool.name)
-            XCTAssertNotNil(UIImage(systemName: tool.symbol), tool.name)
-        }
-        XCTAssertTrue(KeyboardWatch.isOpen(CGRect(x: 0, y: 500, width: 400, height: 370), height: 870))
-        XCTAssertFalse(KeyboardWatch.isOpen(CGRect(x: 0, y: 800, width: 400, height: 69), height: 870))
-        XCTAssertFalse(KeyboardWatch.isOpen(CGRect(x: 0, y: 870, width: 400, height: 370), height: 870))
-        XCTAssertEqual(Heading(title: "題", level: 3, start: 0).indent, 24)
-        XCTAssertEqual(NoteProperty(name: "tags", kind: "list", value: "調査\n海", editable: true).shown, "調査, 海")
     }
 
     @MainActor
@@ -2362,9 +2267,9 @@ final class BridgeTests: XCTestCase {
             for sign in ["\"[[", "[[旅", "旅|", "]]\"", "\"\n"] { XCTAssertEqual(colour(sign)?.cgColor.alpha, 0, sign) }
             XCTAssertEqual(glyph("- \""), "•")
             XCTAssertEqual(glyph("- 海"), "•")
-            XCTAssertEqual(colour("海"), Look.text)
+            XCTAssertEqual(colour("海"), .label)
             let line = storage.attribute(.underlineStyle, at: text.range(of: "https").location, effectiveRange: nil) as? Int
-            XCTAssertEqual(line, 1)
+            XCTAssertEqual(line, reading ? 1 : nil)
         }
         // With the caret in them they are as they are written.
         paint(text.range(of: "海").location)
@@ -2615,17 +2520,8 @@ final class BridgeTests: XCTestCase {
         room.window.width = 900
         XCTAssertTrue(room.outlineCovers(besideSidebar: true))
         XCTAssertFalse(room.outlineCovers(besideSidebar: false))
-        room.outline = room.widestOutline(besideSidebar: false)
-        XCTAssertFalse(room.outlineCovers(besideSidebar: false), "The edge stops before the text gets too narrow")
         room.window.width = 760
         XCTAssertEqual(room.widestSidebar, 340)
-        XCTAssertFalse(room.isSlim)
-        // The sidebar keeps its width in another window, and has room for a name in every one.
-        XCTAssertEqual([265, 145, 400].map { SideRoom.held($0, widest: room.widestSidebar) }, [265, 210, 340])
-        room.window.width = 600
-        XCTAssertTrue(room.isSlim)
-        // The tools of the header leave one after the other, and the commands still have them.
-        XCTAssertEqual([0, 420, 560, 1200].map { SideRoom.tools(in: $0) }, [4, 0, 1, 4])
 
         let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -2851,7 +2747,7 @@ final class BridgeTests: XCTestCase {
             }
             for part in ["**太い", "[[海", "\\|b", "[w]", "](https"] { XCTAssertEqual(colour(part)?.cgColor.alpha, 0, part) }
             for part in ["波", "w]"] { XCTAssertEqual(colour(part), Look.jade, part) }
-            for part in ["太い", "字", "の音", "|b", "と |"] { XCTAssertEqual(colour(part), Look.text, part) }
+            for part in ["太い", "字", "の音", "|b", "と |"] { XCTAssertEqual(colour(part), .label, part) }
         }
     }
 
@@ -2976,8 +2872,8 @@ final class BridgeTests: XCTestCase {
             return (found[1] + 0.05) / (found[0] + 0.05)
         }
         for style in [UIUserInterfaceStyle.light, .dark] {
-            for page in [UIColor.systemBackground, .secondarySystemBackground, Look.page, Look.panel] {
-                for text in [Look.text, Look.jade, Look.muted, Look.danger, Look.warning] {
+            for page in [UIColor.systemBackground, .secondarySystemBackground] {
+                for text in [Look.jade, Look.muted, Look.danger, Look.warning] {
                     XCTAssertGreaterThanOrEqual(contrast(text, page, style), 4.5)
                 }
             }
@@ -3001,9 +2897,9 @@ final class BridgeTests: XCTestCase {
         for (part, kind) in [("let", "code-keyword"), ("'a'", "code-string"), ("// 注", "code-comment")] {
             XCTAssertEqual(colour(part), CodeColors.all[kind])
         }
-        XCTAssertEqual(colour("x ="), Look.text)
+        XCTAssertEqual(colour("x ="), .label)
         _ = NoteTypography().apply(to: storage, in: all, markdown: markdown, reading: false, width: 600)
-        XCTAssertEqual(colour("let"), Look.text)
+        XCTAssertEqual(colour("let"), .label)
     }
 
     @MainActor
@@ -3085,7 +2981,7 @@ final class BridgeTests: XCTestCase {
         let title = text.range(of: "注意").location
         XCTAssertEqual((storage.attribute(.callout, at: title, effectiveRange: nil) as? CalloutMarks)?.kinds, ["callout-orange"])
         XCTAssertEqual(storage.attribute(.foregroundColor, at: title, effectiveRange: nil) as? UIColor, CodeColors.all["code-number"])
-        XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, Look.text)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "本文").location, effectiveRange: nil) as? UIColor, .label)
 
         // A note and another one in it have different room for the same long formula, and each keeps its picture.
         let long = NoteFormula(start: 0, end: 1, display: false, alone: false, heading: 0,
@@ -5693,7 +5589,6 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     private(set) var focused = 0
     func focus() { focused += 1 }
-    var hasKeyboard = false
     private(set) var released = 0
     func letGo() { released += 1 }
     func find(replace: Bool) {}

@@ -23,18 +23,12 @@ struct TextCounts: Equatable {
 }
 
 extension Desk {
-    /// The selection is another one, or the keyboard came to it or left it.
-    func countAgain() {
-        if selection.length > 0 || counts?.selected == true { recount() }
-    }
-    /// What the count is about: the selection of a person. A search selects what it found too, and nobody writes there.
-    var counted: NSRange { editor?.hasKeyboard == true ? selection : NSRange(location: 0, length: 0) }
     /// Counts once the writing or the selecting rests, away from the main thread.
     func recount() {
         countJob?.cancel()
+        let text = source, place = selection
         countJob = Task {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            let text = source, place = counted
             let count = Task.detached(priority: .utility) { () -> TextCounts? in
                 guard place.length > 0 else { return TextCounts.of(text) }
                 let whole = text as NSString

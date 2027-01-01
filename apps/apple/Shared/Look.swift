@@ -12,17 +12,6 @@ enum Look {
     /// The button that begins something, with its ink. Both stay the same on a dark page.
     static let fill = CodeColors.pair(0xA1F3CD, 0xA1F3CD)
     static let ink = CodeColors.pair(0x132421, 0x132421)
-    /// The page, the letters on it, and the parts beside it.
-    static let page = CodeColors.pair(0xFFFEFC, 0x1A1E21, strong: (0xFFFFFF, 0x000000))
-    static let text = CodeColors.pair(0x1F2322, 0xE6EBE9, strong: (0x000000, 0xFFFFFF))
-    static let panel = CodeColors.pair(0xF7F6F2, 0x20262A, strong: (0xFFFFFF, 0x000000))
-    /// The ground of some code between words, and of a block of it. It has the colour of the letters.
-    static let code = CodeColors.pair(0x1F2322, 0xE6EBE9, opacity: (0.08, 0.12))
-    static let codeBlock = CodeColors.pair(0x1F2322, 0xE6EBE9, opacity: (0.06, 0.07))
-    /// The edge of something empty that can be filled.
-    static let field = CodeColors.pair(0x8C8682, 0x75817D, strong: (0x000000, 0xFFFFFF))
-    /// The bar beside a quote.
-    static let quote = CodeColors.pair(0x057253, 0x7AE0BA, opacity: (0.45, 0.45))
     /// The smallest side of what is pressed: a finger needs more room than a pointer.
     #if os(iOS)
     static let target: CGFloat = 44, bar: CGFloat = 44
@@ -57,8 +46,6 @@ extension ShapeStyle where Self == Color {
     static var muted: Color { Look.muted.onPage }
     static var danger: Color { Look.danger.onPage }
     static var warning: Color { Look.warning.onPage }
-    static var page: Color { Look.page.onPage }
-    static var panelGround: Color { Look.panel.onPage }
     static var jadeFill: Color { Look.fill.onPage }
     static var jadeInk: Color { Look.ink.onPage }
 }

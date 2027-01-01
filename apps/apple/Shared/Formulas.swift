@@ -135,7 +135,7 @@ final class FormulaPicture: NSObject {
                 let request: [String: Any] = [
                     "items": part.map { ["tex": $0.look.tex, "display": $0.look.display] as [String: Any] },
                     "size": Double(look.size * zoom), "width": Double(first.room * zoom),
-                    "color": look.dark ? "#e6ebe9" : "#1f2322", "fonts": SystemFonts.paths(for: part.map(\.look.tex).joined().filter { !$0.isASCII })
+                    "color": look.dark ? "#ffffff" : "#000000", "fonts": SystemFonts.paths(for: part.map(\.look.tex).joined().filter { !$0.isASCII })
                 ]
                 guard let answer = try? core.decoded([Drawn?].self, "math", request), answer.count == part.count else { return nil }
                 return answer.map { item in
@@ -169,36 +169,6 @@ extension NSAttributedString.Key {
     static let formula = NSAttributedString.Key("app.sanukite.formula")
     /// The callouts around a paragraph, the outermost first.
     static let callout = NSAttributedString.Key("app.sanukite.callout")
-    /// The bars of the quotes around a paragraph.
-    static let quoted = NSAttributedString.Key("app.sanukite.quoted")
-    /// Code between other words.
-    static let inlineCode = NSAttributedString.Key("app.sanukite.inlineCode")
-    /// The box of a task, and whether it is done.
-    static let box = NSAttributedString.Key("app.sanukite.box")
-}
-
-/// The quotes around a paragraph that are no callouts. Each has a bar at its left.
-final class QuoteBars: NSObject {
-    let count: Int
-    /// How far the first one stands from the edge of the text.
-    let left: CGFloat
-    init(_ count: Int, left: CGFloat = 0) {
-        self.count = count
-        self.left = left
-    }
-    override func isEqual(_ object: Any?) -> Bool {
-        guard let other = object as? QuoteBars else { return false }
-        return count == other.count && left == other.left
-    }
-    override var hash: Int { count }
-    /// `callouts` around the same paragraph have bars of their own.
-    func draw(in area: CGRect, besides callouts: Int, _ context: CGContext) {
-        guard count > callouts else { return }
-        context.setFillColor(Look.quote.cgColor)
-        for depth in callouts..<count {
-            context.fill(CGRect(x: area.minX + left + CGFloat(depth) * CalloutMarks.inset, y: area.minY, width: 3, height: area.height))
-        }
-    }
 }
 
 /// A formula with the room it has on its line.
@@ -251,12 +221,8 @@ final class CalloutMarks: NSObject {
 /// what is drawn in its place.
 final class BlockFragment: NSTextLayoutFragment {
     var marks = CalloutMarks([])
-    var bars = QuoteBars(0)
     var marked: [NSRange] = []
-    /// Some code, and how far its letters go above and below their line.
-    var codes: [(range: NSRange, above: CGFloat, below: CGFloat)] = []
     var drawings: [(place: Int, picture: LineDrawing)] = []
-    var boxes: [(place: Int, done: Bool, font: NoteFont)] = []
     /// Whether the lines below this title are hidden, or nil where it does not fold.
     var closed: Bool?
     private var breadth: CGFloat {
@@ -273,20 +239,16 @@ final class BlockFragment: NSTextLayoutFragment {
         return CGPoint(x: right - FoldArrow.room / 2, y: line.midY)
     }
     override var renderingSurfaceBounds: CGRect {
-        let words = codes.isEmpty ? super.renderingSurfaceBounds : super.renderingSurfaceBounds.insetBy(dx: -3, dy: -2)
-        guard !marks.kinds.isEmpty || bars.count > 0 else { return words }
-        return words.union(CGRect(x: -layoutFragmentFrame.minX, y: 0, width: breadth, height: layoutFragmentFrame.height))
+        guard !marks.kinds.isEmpty else { return super.renderingSurfaceBounds }
+        return super.renderingSurfaceBounds.union(CGRect(x: -layoutFragmentFrame.minX, y: 0,
+                                                         width: breadth, height: layoutFragmentFrame.height))
     }
     override func draw(at point: CGPoint, in context: CGContext) {
         let padding = textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
         context.saveGState()
-        let area = CGRect(x: point.x - layoutFragmentFrame.minX + padding, y: point.y,
-                          width: max(0, breadth - 2 * padding), height: layoutFragmentFrame.height)
-        marks.draw(in: area, context)
-        bars.draw(in: area, besides: marks.kinds.count, context)
+        marks.draw(in: CGRect(x: point.x - layoutFragmentFrame.minX + padding, y: point.y,
+                              width: max(0, breadth - 2 * padding), height: layoutFragmentFrame.height), context)
         for range in marked { ground(range, at: point, in: context) }
-        for code in codes { ground(code.range, at: point, in: context, letters: (above: code.above, below: code.below)) }
-        for box in boxes { draw(box.done, place: box.place, font: box.font, at: point, in: context) }
         context.restoreGState()
         if let closed, let arrow = arrowPlace {
             FoldArrow.draw(at: CGPoint(x: point.x + arrow.x, y: point.y + arrow.y), closed: closed, in: context)
@@ -299,49 +261,16 @@ final class BlockFragment: NSTextLayoutFragment {
         }
         super.draw(at: point, in: context)
     }
-    /// The box of a task, as high as the letters beside it.
-    private func draw(_ done: Bool, place: Int, font: NoteFont, at point: CGPoint, in context: CGContext) {
-        guard let line = textLineFragments.first(where: { NSLocationInRange(place, $0.characterRange) }) else { return }
-        let bounds = line.typographicBounds, side = (font.pointSize * 0.9).rounded()
-        let from = line.locationForCharacter(at: place).x, to = line.locationForCharacter(at: place + 1).x
-        let left = point.x + bounds.minX + from + max(0, (to - from - side) / 2)
-        let top = point.y + bounds.minY + line.glyphOrigin.y - (font.capHeight + side) / 2
-        let area = CGRect(x: left, y: top, width: side, height: side), corner = side * 0.24
-        guard done else {
-            let edge = area.insetBy(dx: 0.75, dy: 0.75)
-            context.addPath(CGPath(roundedRect: edge, cornerWidth: corner, cornerHeight: corner, transform: nil))
-            context.setStrokeColor(Look.field.cgColor)
-            context.setLineWidth(1.5)
-            context.strokePath()
-            return
-        }
-        context.addPath(CGPath(roundedRect: area, cornerWidth: corner, cornerHeight: corner, transform: nil))
-        context.setFillColor(Look.jade.cgColor)
-        context.fillPath()
-        context.setStrokeColor(Look.page.cgColor)
-        context.setLineWidth(side * 0.13)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        let points = [(0.26, 0.52), (0.43, 0.69), (0.75, 0.33)]
-        context.addLines(between: points.map { CGPoint(x: left + side * CGFloat($0.0), y: top + side * CGFloat($0.1)) })
-        context.strokePath()
-    }
     /// The words can go on in the next line, and each line has a ground of its own.
-    private func ground(_ range: NSRange, at point: CGPoint, in context: CGContext, letters: (above: CGFloat, below: CGFloat)? = nil) {
-        context.setFillColor(letters == nil ? Look.marker.cgColor : Look.code.cgColor)
+    private func ground(_ range: NSRange, at point: CGPoint, in context: CGContext) {
+        context.setFillColor(Look.marker.cgColor)
         for line in textLineFragments {
             let part = NSIntersectionRange(range, line.characterRange), bounds = line.typographicBounds
             guard part.length > 0 else { continue }
             let from = line.locationForCharacter(at: part.location).x
             let to = NSMaxRange(part) < NSMaxRange(line.characterRange) ? line.locationForCharacter(at: NSMaxRange(part)).x : bounds.width
-            var area = CGRect(x: point.x + bounds.minX + min(from, to), y: point.y + bounds.minY, width: abs(to - from), height: bounds.height)
-            if let letters {
-                // What is drawn in another way left nothing of it on the line.
-                guard area.width > 1 else { continue }
-                let base = point.y + bounds.minY + line.glyphOrigin.y
-                area = CGRect(x: area.minX - 2, y: base - letters.above - 1, width: area.width + 4, height: letters.above + letters.below + 2)
-            }
-            let corner = min(letters == nil ? 3 : 4, area.width / 2, area.height / 2)
+            let area = CGRect(x: point.x + bounds.minX + min(from, to), y: point.y + bounds.minY, width: abs(to - from), height: bounds.height)
+            let corner = min(3, area.width / 2, area.height / 2)
             guard corner > 0 else { continue }
             context.addPath(CGPath(roundedRect: area, cornerWidth: corner, cornerHeight: corner, transform: nil))
             context.fillPath()
@@ -364,30 +293,8 @@ extension GlyphParagraphs: NSTextLayoutManagerDelegate {
         text.enumerateAttribute(.marked, in: NSRange(location: 0, length: text.length)) { value, place, _ in
             if value != nil { marked.append(place) }
         }
-        let bars = text.attribute(.quoted, at: 0, effectiveRange: nil) as? QuoteBars
-        var codes: [(range: NSRange, above: CGFloat, below: CGFloat)] = []
-        text.enumerateAttribute(.inlineCode, in: NSRange(location: 0, length: text.length)) { value, place, _ in
-            guard value != nil else { return }
-            // The signs around it can be hidden, and are no letters then.
-            var above: CGFloat = 0, below: CGFloat = 0
-            text.enumerateAttribute(.font, in: place) { font, _, _ in
-                guard let font = font as? NoteFont else { return }
-                above = max(above, font.ascender)
-                below = max(below, -font.descender)
-            }
-            codes.append((range: place, above: above, below: below))
-        }
-        var boxes: [(place: Int, done: Bool, font: NoteFont)] = []
-        text.enumerateAttribute(.box, in: NSRange(location: 0, length: text.length)) { value, place, _ in
-            guard let done = value as? Bool, let font = text.attribute(.font, at: place.location, effectiveRange: nil) as? NoteFont else { return }
-            boxes.append((place: place.location, done: done, font: font))
-        }
-        guard marks != nil || bars != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty || !codes.isEmpty || !boxes.isEmpty
-        else { return plain() }
+        guard marks != nil || closed != nil || !drawings.isEmpty || !marked.isEmpty else { return plain() }
         let fragment = BlockFragment(textElement: textElement, range: textElement.elementRange)
-        if let bars { fragment.bars = bars }
-        fragment.codes = codes
-        fragment.boxes = boxes
         if let marks { fragment.marks = marks }
         fragment.drawings = drawings
         fragment.closed = closed

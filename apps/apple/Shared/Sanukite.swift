@@ -22,18 +22,14 @@ struct SanukiteApp: App {
                 .preferredColorScheme(preferences.theme.scheme)
                 .tint(Color.jade)
                 #if os(macOS)
-                .frame(minWidth: 560, minHeight: 400)
+                .frame(minWidth: 760, minHeight: 480)
                 #endif
         }
-        #if os(macOS)
-        .defaultSize(width: 1100, height: 720)
-        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
-        #endif
         .commands { WorkspaceCommands(preferences: preferences) }
         #if os(macOS)
         Settings {
             // The lines of a vault are those of the window that was in front.
-            NavigationStack { EditorSettings(desk: preferences.front).navigationTitle(tr("Settings")) }
+            NavigationStack { EditorSettings(desk: preferences.front) }
                 .environmentObject(preferences)
                 .environment(\.locale, preferences.locale)
                 .preferredColorScheme(preferences.theme.scheme)
@@ -237,12 +233,8 @@ struct Workspace: View {
     @SceneStorage("workspace.sidebarHidden") private var sidebarHidden: Bool?
     @SceneStorage("workspace.inspector") private var inspector = false
     @State private var room = SideRoom()
-    #if os(macOS)
-    @SceneStorage("workspace.outlineWidth") private var outlineWidth = 250.0
-    #else
+    #if os(iOS)
     @StateObject private var store = Store()
-    /// The keyboard of the screen is there, and not only the bar that a real one leaves.
-    @State private var keyboard = false
     @Environment(\.horizontalSizeClass) private var size
     @Environment(\.verticalSizeClass) private var height
     #endif
@@ -264,17 +256,14 @@ struct Workspace: View {
     }
     // A compact window has no sidebar column to toggle.
     private var sidebar: Binding<NavigationSplitViewVisibility>? { compact ? nil : visibleSidebar }
-    // An iPad puts the sidebar over the text by itself where the window is upright, and here a narrow window of a Mac
-    // does the same. It closes again there, so the choice for a wide window stays.
+    // An iPad puts the sidebar over the text by itself where the window is upright. It closes again there, so the
+    // choice for a wide window stays.
     private var sidebarCovers: Bool {
         #if os(iOS)
-        room.isUpright || room.isSlim
+        room.isUpright
         #else
-        room.isSlim
+        false
         #endif
-    }
-    private var showsSidebar: Bool {
-        !compact && !desk.focusMode && (sidebarCovers ? desk.cover == .sidebar : sidebarHidden != true)
     }
     private var outlineCovers: Bool {
         room.outlineCovers(besideSidebar: !sidebarCovers && sidebarHidden != true)
@@ -282,12 +271,7 @@ struct Workspace: View {
     private var visibleSidebar: Binding<NavigationSplitViewVisibility> {
         Binding(get: {
             if desk.focusMode { return .detailOnly }
-            #if os(macOS)
-            // There it is no column of the window, but lies over the text.
-            if sidebarCovers { return .detailOnly }
-            #else
             if sidebarCovers { return desk.cover == .sidebar ? .all : .detailOnly }
-            #endif
             guard let sidebarHidden else { return .automatic }
             return sidebarHidden ? .detailOnly : .all
         }, set: { value in
@@ -315,11 +299,35 @@ struct Workspace: View {
             if compact {
                 NavigationStack { paper }
             } else {
-                #if os(macOS)
-                Exactly { columns }
-                #else
-                columns
-                #endif
+                NavigationSplitView(columnVisibility: visibleSidebar) {
+                    VStack(alignment: .leading) {
+                        Button { desk.present(.vault) } label: {
+                            HStack {
+                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.jade)
+                                Text(desk.core.name).font(.headline).lineLimit(1)
+                                Image(systemName: "chevron.down").font(.caption)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .padding()
+                        .modifier(FolderDrop(desk: desk, folder: ""))
+                        Library(desk: desk)
+                    }
+                    .modifier(EscapeToText(desk: desk))
+                    .modifier(Measured { if $0.width > 100, room.sidebar != $0.width { room.sidebar = $0.width } })
+                    .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: 265, max: room.widestSidebar)
+                } detail: {
+                    paper
+                        .overlay {
+                            if desk.cover == .outline { CoverPanel(desk: desk, width: 280) { Outline(desk: desk) } }
+                        }
+                        .inspector(isPresented: visibleInspector) {
+                            Outline(desk: desk)
+                                .modifier(EscapeToText(desk: desk))
+                                .modifier(Measured { if $0.width > 100, room.outline != $0.width { room.outline = $0.width } })
+                                .inspectorColumnWidth(min: 190, ideal: 250, max: 360)
+                        }
+                }
             }
         }
         .background {
@@ -348,8 +356,7 @@ struct Workspace: View {
                 #if os(iOS)
                 .environmentObject(store)
                 #else
-                .frame(minWidth: desk.panel == .app ? 760 : desk.panel == .graph ? 640 : 500,
-                       minHeight: desk.panel == .app || desk.panel == .graph ? 560 : 440)
+                .frame(minWidth: desk.panel == .app ? 760 : 500, minHeight: desk.panel == .app ? 560 : 440)
                 #endif
         }
         .onChange(of: phase) { _, mode in
@@ -397,69 +404,6 @@ struct Workspace: View {
         .task(id: syncs ? desk.syncID : nil) { if syncs { await desk.keepSyncing() } }
     }
 
-    private var columns: some View {
-        NavigationSplitView(columnVisibility: visibleSidebar) {
-            sidebarContent
-                .modifier(EscapeToText(desk: desk))
-                .modifier(Measured { if $0.width > 100, room.sidebar != $0.width { room.sidebar = $0.width } })
-                .navigationSplitViewColumnWidth(min: SideRoom.narrowestSidebar, ideal: SideRoom.usualSidebar, max: room.widestSidebar)
-                #if os(macOS)
-                .background { SidebarHold(widest: room.widestSidebar) }
-                // The header has the button for it, also while the sidebar is away.
-                .toolbar(removing: .sidebarToggle)
-                #endif
-        } detail: {
-            #if os(macOS)
-            Exactly {
-                HStack(spacing: 0) {
-                    paper
-                    if visibleInspector.wrappedValue {
-                        DragEdge(upright: true, size: CGFloat(outlineWidth), range: 190...room.widestOutline(besideSidebar: !sidebarCovers && sidebarHidden != true)) {
-                            outlineWidth = Double($0)
-                        }
-                        Outline(desk: desk)
-                            .modifier(EscapeToText(desk: desk))
-                            .modifier(Measured { if $0.width > 100, room.outline != $0.width { room.outline = $0.width } })
-                            .frame(width: CGFloat(outlineWidth))
-                    }
-                }
-            }
-            .overlay { covers }
-            .navigationTitle(desk.note.path.isEmpty ? "Sanukite" : desk.tabTitle(desk.note.path))
-            #else
-            paper
-                .overlay { covers }
-                .inspector(isPresented: visibleInspector) {
-                    Outline(desk: desk)
-                        .modifier(EscapeToText(desk: desk))
-                        .modifier(Measured { if $0.width > 100, room.outline != $0.width { room.outline = $0.width } })
-                        .inspectorColumnWidth(min: 190, ideal: 250, max: 360)
-                }
-            #endif
-        }
-    }
-    private var sidebarContent: some View {
-        VStack(alignment: .leading) {
-            Button { desk.present(.vault) } label: {
-                HStack {
-                    Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.jade)
-                    Text(desk.core.name).font(.headline).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption)
-                }
-            }
-            .buttonStyle(.plain)
-            .padding()
-            .modifier(FolderDrop(desk: desk, folder: ""))
-            Library(desk: desk)
-        }
-    }
-    @ViewBuilder private var covers: some View {
-        if desk.cover == .outline { CoverPanel(desk: desk, width: 280) { Outline(desk: desk) } }
-        #if os(macOS)
-        if desk.cover == .sidebar && sidebarCovers { CoverPanel(desk: desk, width: 280, edge: .leading) { sidebarContent } }
-        #endif
-    }
-
     private var syncs: Bool { phase == .active && desk.syncPhase == .active }
 
     /// Whether other programs are listened to. A Mac shows windows that are not in front.
@@ -471,57 +415,57 @@ struct Workspace: View {
         #endif
     }
 
-    /// The header has the button for the sidebar. That of an iPad has one itself, which leaves with it.
-    private var offersSidebar: Bool {
-        #if os(iOS)
-        !compact && !desk.focusMode && !showsSidebar
-        #else
-        true
-        #endif
-    }
-    #if os(iOS)
-    /// The bar of the system above the header is empty. A window of an iPad that does not fill the screen has its
-    /// own buttons there.
-    private var hidesBar: Bool {
-        if compact { return true }
-        guard let screen = (desk.sourceEditor as? Editor.Coordinator)?.view?.window?.screen.bounds else { return false }
-        return room.window.width >= screen.width && room.window.height >= screen.height
-    }
-    #endif
-
     private var paper: some View {
         VStack(spacing: 0) {
-            PaperHeader(desk: desk, compact: compact, offersSidebar: offersSidebar, low: low).environment(\.barHeight, low ? 34 : Look.bar)
+            PaperHeader(desk: desk, compact: compact, low: low).environment(\.barHeight, low ? 34 : Look.bar)
             Divider()
             if !low && !desk.focusMode && desk.visibleTabs.count > 1 {
                 NoteTabs(desk: desk)
                 Divider()
             }
-            PaperStage(desk: desk, assistant: desk.assistant, compact: compact, showsSidebar: showsSidebar)
+            PaperStage(desk: desk, assistant: desk.assistant, compact: compact)
             if desk.panel == nil && !desk.problem.isEmpty { Notice(desk: desk) }
-            foot
+            if !low {
+                Divider()
+                PaperBar(desk: desk, compact: compact, outline: turnOutline)
+            }
         }
-        // Also behind the keyboard and the search bar of the system above it.
-        .background { Color.page.ignoresSafeArea() }
         #if os(iOS)
-        .modifier(KeyboardWatch(open: $keyboard))
-        .toolbar(hidesBar ? .hidden : .automatic, for: .navigationBar)
-        #endif
-    }
-    /// The bar below the text. While somebody writes on the screen, an iPhone or iPad has the formats there, also in
-    /// a low window, which has no room for the other buttons. The search of the system takes the same place.
-    @ViewBuilder private var foot: some View {
-        #if os(iOS)
-        if keyboard && desk.editorFocused && desk.editable && desk.panel == nil && preferences.writing.showsTools && !desk.finding {
-            Divider()
-            WritingRow(desk: desk)
-        } else if !desk.finding && !low {
-            Divider()
-            PaperBar(desk: desk, compact: compact, outline: turnOutline)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if desk.panel == nil && desk.editable && desk.editorFocused {
+                    Button("[[") { desk.insertLink() }.accessibilityLabel(tr("Insert Link"))
+                    Spacer()
+                    Menu {
+                        FormatItems(desk: desk)
+                        Divider()
+                        Button(tr("Search Notes")) { desk.searchVault() }
+                    } label: {
+                        Image(systemName: "textformat")
+                    }.accessibilityLabel(tr("Formatting"))
+                    Spacer()
+                    Group {
+                        Button { desk.format("tasks") } label: { Image(systemName: "checklist") }
+                            .accessibilityLabel(tr("Insert Task"))
+                        Spacer()
+                        Menu { AttachItems(desk: desk) } label: { Image(systemName: "paperclip") }
+                            .accessibilityLabel(tr("Attach"))
+                        Spacer()
+                        Button { desk.format("outdent") } label: { Image(systemName: "decrease.indent") }
+                            .accessibilityLabel(tr("Outdent"))
+                        Spacer()
+                        Button { desk.format("indent") } label: { Image(systemName: "increase.indent") }
+                            .accessibilityLabel(tr("Indent"))
+                    }
+                    Spacer()
+                    Button { desk.editor?.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                        .accessibilityLabel(tr("Undo"))
+                    Spacer()
+                    Button { desk.editor?.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                        .accessibilityLabel(tr("Redo"))
+                }
+            }
         }
-        #else
-        Divider()
-        PaperBar(desk: desk, compact: compact, outline: turnOutline)
         #endif
     }
 }
@@ -534,23 +478,17 @@ struct Outline: View {
         GeometryReader { area in
             VStack(alignment: .leading, spacing: 0) {
                 HeadingList(desk: desk, part: desk.part, most: area.size.height / 2)
-                #if os(macOS)
                 Divider()
-                #endif
                 links
             }
         }
-        #if os(macOS)
-        .scrollContentBackground(.hidden)
-        .background(Color.panelGround)
-        #endif
     }
     private var links: some View {
         List {
             if !desk.choices.isEmpty {
                 Section(tr("Choose Link Destination")) {
                     ForEach(desk.choices, id: \.self) { path in
-                        Button { desk.chooseLink(path) } label: { EntryName(path) }.buttonStyle(.plain)
+                        Button { desk.chooseLink(path) } label: { EntryName(path) }
                     }
                 }
             }
@@ -559,21 +497,21 @@ struct Outline: View {
                     hint(tr("Links that you write in this note appear here."))
                 }
                 ForEach(Array(Set(desk.structure.links.map(\.target))).sorted(), id: \.self) { link in
-                    line(Markdown.shownTarget(link)) { desk.resolve(link) }
+                    Button(Markdown.shownTarget(link)) { desk.resolve(link) }
                 }
                 ForEach(Array(Set(desk.structure.web.map(\.address))).sorted(), id: \.self) { address in
-                    line(address) { desk.open(WebLink(address: address, start: 0, end: 0)) }
+                    Button(address) { desk.open(WebLink(address: address, start: 0, end: 0)) }
                 }
             }
             Section(tr("Backlinks ({0})", desk.incoming.notes)) {
                 if desk.incoming.notes == 0 { hint(tr("Notes that link to this one appear here.")) }
                 ForEach(desk.incoming.byNote) { note in
                     let entry = VaultEntry(path: note.path, kind: .note)
-                    line(entry.title) { desk.visit(note.path) }.help(entry.hint)
+                    Button(entry.title) { desk.visit(note.path) }.help(entry.hint)
                     ForEach(note.sentences, id: \.matchStart) { sentence in
                         Button { desk.visit(sentence.path, matching: sentence.hit) } label: {
                             FoundWords(lead: sentence.lead, name: sentence.name, tail: sentence.tail)
-                                .font(.callout).foregroundStyle(.muted).lineLimit(4).padding(.leading, 12)
+                                .font(.callout).lineLimit(4).padding(.leading, 12)
                                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -586,58 +524,53 @@ struct Outline: View {
             }
         }
     }
-    private func line(_ words: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            Text(verbatim: words).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
     private func hint(_ text: String) -> some View { Text(text).font(.callout).foregroundStyle(.muted) }
 }
 
-/// The heading of the part that is on the screen has the colour of what is active, and stays in sight here. The list
-/// looks like that of the links below it, and has a height of its own.
+/// The heading of the part that is on the screen has the colour of what is active, and stays in sight here.
 private struct HeadingList: View {
     @ObservedObject var desk: Desk
     @ObservedObject var part: PagePart
     /// The largest height. A short list takes only what it needs.
     let most: CGFloat
     #if os(macOS)
-    private let row: CGFloat = 28, title: CGFloat = 34
+    private let row: CGFloat = 28
     #else
     @ScaledMetric private var row: CGFloat = 44
-    @ScaledMetric private var title: CGFloat = 74
     #endif
 
     var body: some View {
         let headings = desk.structure.headings
-        ScrollViewReader { proxy in
-            List {
-                Section(tr("Outline")) {
-                    if headings.isEmpty {
-                        Text(tr("The headings of this note appear here.")).font(.callout).foregroundStyle(.muted)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(tr("Outline")).font(.headline).accessibilityAddTraits(.isHeader)
+                .padding(.horizontal).padding(.top, 10)
+            if headings.isEmpty {
+                Text(tr("The headings of this note appear here.")).font(.callout).foregroundStyle(.muted)
+                    .padding(.horizontal).padding(.bottom, 10)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(headings.indices, id: \.self) { index in line(headings[index], active: index == part.heading) }
+                        }
                     }
-                    ForEach(headings.indices, id: \.self) { index in line(headings[index], active: index == part.heading) }
+                    .frame(height: max(row, min(row * CGFloat(headings.count), most - row * 1.5)))
+                    .onChange(of: part.heading, initial: true) { _, index in
+                        if let index { proxy.scrollTo(index) }
+                    }
                 }
             }
-            .environment(\.defaultMinListRowHeight, row)
-            .contentMargins(.top, 0, for: .scrollContent)
-            .onChange(of: part.heading, initial: true) { _, index in
-                if let index { proxy.scrollTo(index) }
-            }
         }
-        .frame(height: min(most, title + row * max(1.5, CGFloat(headings.count))))
     }
     private func line(_ heading: Heading, active: Bool) -> some View {
         Button { desk.jump(heading.start) } label: {
             Text(verbatim: heading.shown).fontWeight(active ? .semibold : .regular)
                 .foregroundStyle(active ? Color.jade : Color.primary)
-                .lineLimit(2).padding(.leading, heading.indent)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .lineLimit(2).padding(.horizontal)
+                .frame(maxWidth: .infinity, minHeight: row, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(active ? Color.jade.opacity(0.12) : nil)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

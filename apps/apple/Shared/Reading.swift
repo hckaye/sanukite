@@ -73,22 +73,16 @@ enum CodeColors {
         "code-removed": pair(0xB3261E, 0xFF9D94),
     ]
     static let teal = pair(0x0B6B5E, 0x7ED9C8)
-    /// `strong` are the colours for somebody who asked the system for more contrast.
-    static func pair(_ light: Int, _ dark: Int, opacity: (light: CGFloat, dark: CGFloat) = (1, 1),
-                     strong: (light: Int, dark: Int)? = nil) -> NoteColor {
-        func color(dark isDark: Bool, clear: Bool) -> NoteColor {
-            let found: (light: Int, dark: Int) = clear ? (strong ?? (light: light, dark: dark)) : (light: light, dark: dark)
-            let value = isDark ? found.dark : found.light
+    static func pair(_ light: Int, _ dark: Int, opacity: (light: CGFloat, dark: CGFloat) = (1, 1)) -> NoteColor {
+        func color(dark isDark: Bool) -> NoteColor {
+            let value = isDark ? dark : light
             return NoteColor(red: CGFloat(value >> 16) / 255, green: CGFloat(value >> 8 & 255) / 255,
                              blue: CGFloat(value & 255) / 255, alpha: isDark ? opacity.dark : opacity.light)
         }
         #if os(iOS)
-        return UIColor { color(dark: $0.userInterfaceStyle == .dark, clear: $0.accessibilityContrast == .high) }
+        return UIColor { color(dark: $0.userInterfaceStyle == .dark) }
         #else
-        return NSColor(name: nil) { look in
-            color(dark: look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
-                  clear: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
-        }
+        return NSColor(name: nil) { color(dark: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua) }
         #endif
     }
 }
@@ -119,9 +113,7 @@ enum CodeColors {
             guard range.length >= 3 else { return }
             let box = NSRange(location: NSMaxRange(range) - 3, length: 3)
             let done = storage.mutableString.character(at: box.location + 1) != 32
-            // The letter keeps the room and tells a screen reader. Fonts have the two boxes in two sizes, so they are drawn.
-            storage.addAttributes([.glyph: done ? "☑" : "☐", .box: done, .foregroundColor: accent.withAlphaComponent(0)],
-                                  range: NSRange(location: box.location, length: 1))
+            storage.addAttribute(.glyph, value: done ? "☑" : "☐", range: NSRange(location: box.location, length: 1))
             storage.addAttributes([.font: NoteFont.systemFont(ofSize: 0.1), .foregroundColor: accent.withAlphaComponent(0)],
                                   range: NSRange(location: box.location + 1, length: 2))
         case "footnote":
@@ -131,12 +123,12 @@ enum CodeColors {
                 storage.addAttribute(.baselineOffset, value: font.pointSize * 0.3, range: range)
             }
         case "quote":
-            let lines = storage.mutableString.paragraphRange(for: range)
-            let around = (storage.attribute(.quoted, at: range.location, effectiveRange: nil) as? QuoteBars)?.count ?? 0
-            storage.addAttribute(.quoted, value: QuoteBars(around + 1), range: lines)
-            indent(lines) { $0.firstLineHeadIndent += CalloutMarks.inset; $0.headIndent += CalloutMarks.inset }
+            if storage.attribute(.callout, at: range.location, effectiveRange: nil) == nil {
+                storage.addAttribute(.foregroundColor, value: accent, range: range)
+            }
+            indent(storage.mutableString.paragraphRange(for: range)) { $0.firstLineHeadIndent += 16; $0.headIndent += 16 }
         case "block":
-            storage.addAttribute(.backgroundColor, value: embedded ? accent.withAlphaComponent(deepGround) : Look.codeBlock, range: range)
+            storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(embedded ? deepGround : ground), range: range)
             indent { $0.firstLineHeadIndent += padding; $0.headIndent += padding }
         case "continued":
             indent { $0.firstLineHeadIndent = $0.headIndent }
@@ -289,11 +281,6 @@ enum CodeColors {
             styles.append((style, place))
         }
         storage.enumerateAttribute(.backgroundColor, in: range) { value, place, _ in if value == nil { bare.append(place) } }
-        var bars: [(QuoteBars, NSRange)] = []
-        storage.enumerateAttribute(.quoted, in: range) { value, place, _ in
-            if let value = value as? QuoteBars { bars.append((QuoteBars(value.count, left: value.left + inset), place)) }
-        }
-        for (value, place) in bars { storage.addAttribute(.quoted, value: value, range: place) }
         for (style, place) in styles { storage.addAttribute(.paragraphStyle, value: style, range: place) }
         for place in bare { storage.addAttribute(.backgroundColor, value: accent.withAlphaComponent(ground), range: place) }
     }

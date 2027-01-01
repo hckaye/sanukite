@@ -286,6 +286,17 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
     /** Where the file of a note is that is no longer at its place, or null when no other one has its text. */
     internal fun moved(note: Note): String? =
         run("moved", "path" to note.path, "version" to note.version, "text" to note.text) as? String
+    /** The same for a note that may not have been open: its own path when it is there. [last] is what was read of it, if
+     *  anything was, and [guesses] are where it would be if it went along with other notes. */
+    internal fun whereabouts(path: String, last: Note?, guesses: List<String>): String? {
+        if (vault.resolve(path).exists()) return path
+        val kept = runCatching { obj("missingNote", "path" to path).note() }.getOrNull()
+        val known = listOfNotNull(last?.copy(path = path), kept).distinctBy { it.version }
+        val there = guesses.filter { vault.resolve(it).isFile }
+        fun version(file: String) = runCatching { obj("read", "path" to file).getString("version") }.getOrNull()
+        return there.firstOrNull { file -> version(file).let { now -> known.any { it.version == now } } }
+            ?: known.firstNotNullOfOrNull { runCatching { moved(it) }.getOrNull() } ?: there.firstOrNull()
+    }
     /** Writes a note again whose file is gone. The core has its last version, apart from a file that only other programs wrote. */
     internal fun bringBack(note: Note) {
         val kept = try { obj("missingNote", "path" to note.path).getString("version") } catch (_: Exception) { "" }

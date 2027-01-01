@@ -70,6 +70,18 @@ class LibraryTest {
         assertEquals(listOf("二.md"), of("二.md"))
     }
 
+    @Test fun aNoteShowsWhereTheOthersOfItsFolderWent() {
+        assertEquals(null, folderMove("A/朝.md", "A/夜.md"))
+        assertEquals("A" to "B", folderMove("A/朝.md", "B/朝.md"))
+        assertEquals("Only the folder that is another one", "x/A" to "x/B/C", folderMove("x/A/s/朝.md", "x/B/C/s/夜.md"))
+        assertEquals("" to "B", folderMove("朝.md", "B/朝.md"))
+        assertEquals("A" to "", folderMove("A/s/朝.md", "s/朝.md"))
+        assertEquals("B/s/夜.md", ("A" to "B").carry("A/s/夜.md"))
+        assertEquals(null, ("A" to "B").carry("A2/夜.md"))
+        assertEquals("夜.md", ("A" to "").carry("A/夜.md"))
+        assertEquals("B/夜.md", ("" to "B").carry("夜.md"))
+    }
+
     @Test fun aCopyLiesBesideTheNoteUnderAFreeName() {
         assertEquals("A/朝 copy.md", copyPath("A/朝.md", setOf("朝.md")))
         assertEquals("Plan copy 2.md", copyPath("Plan.md", setOf("plan copy.md", "plan copy 1.md", "plan copy 3.md")))

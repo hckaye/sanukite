@@ -1361,6 +1361,63 @@ class DeskTest {
         }
     }
 
+    @Test fun theTabsOfAFolderGoAlongAndAClosedOneComesBackWithItsFile() {
+        val (old, new) = UUID.randomUUID().let { "前-$it" to "後-$it" }
+        started { desk ->
+            val files = File(instrumentation.targetContext.filesDir, "vaults/" + onMain { desk.vaultName })
+            File(files, old).mkdirs()
+            val names = listOf("一", "二", "三")
+            for (name in names) {
+                File(files, "$old/$name.md").writeText("# $name\n")
+                onMain { desk.go("$old/$name.md") }
+                until(name) { onMain { !desk.busy && desk.note.path == "$old/$name.md" } }
+            }
+            try {
+                onMain { desk.pinTab("$old/一.md") }
+                assertTrue(File(files, old).renameTo(File(files, new)))
+                // Nobody can tell this one by its words.
+                File(files, "$new/二.md").writeText("# 別\n")
+                onMain { desk.sync(); desk.refreshLibrary() }
+                until("the folder") { onMain { names.all { "$new/$it.md" in desk.tabs } && desk.tabs.none { it.startsWith(old) } } }
+                assertEquals("$new/三.md", onMain { desk.note.path })
+                assertTrue(onMain { "$new/一.md" in desk.pinned })
+                assertEquals("", onMain { desk.problem })
+                val file = File(files, "$new/一.md")
+                val kept = file.readBytes()
+                assertTrue(file.delete())
+                onMain { desk.refreshLibrary() }
+                until("the lost tab") { onMain { "$new/一.md" !in desk.tabs } }
+                file.writeBytes(kept)
+                onMain { desk.reopenTab() }
+                until("the tab again") { onMain { !desk.busy && desk.note.path == "$new/一.md" } }
+                assertTrue(onMain { "$new/一.md" in desk.pinned })
+            } finally {
+                for (name in names) {
+                    onMain { desk.trash("$new/$name.md") }
+                    until("the deletion of $name") { onMain { !desk.busy } }
+                }
+                File(files, new).deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun aDraftOfTheEarlierNameGoesWithTheSave() {
+        withNote("一\n") { desk, editor, file ->
+            val path = onMain { desk.note.path }
+            val other = File(file.parentFile, "別名-" + file.name)
+            val db = Bridge(instrumentation.targetContext, onMain { desk.vaultName })
+            fun drafts() = db.list("drafts").objects().filter { file.name in it.getString("path") }
+            assertTrue(file.renameTo(other))
+            onMain { editor.append("二"); editor.snapshot() }
+            until("the text at the new place") { onMain { !desk.dirty && desk.note.path == other.name } && other.readText() == "一\n二" }
+            until("no draft") { drafts().isEmpty() }
+            assertEquals("", onMain { desk.problem })
+            assertTrue(other.renameTo(file))
+            onMain { desk.sync() }
+            until("the first name") { onMain { desk.note.path == path } }
+        }
+    }
+
     @Test fun whatWasTypedToMergeStaysAfterARestart() {
         val file = File(instrumentation.targetContext.noBackupFilesDir, "merges/試験-${UUID.randomUUID()}.json")
         val open = listOf("a" to "海.md", "b" to "山.md")

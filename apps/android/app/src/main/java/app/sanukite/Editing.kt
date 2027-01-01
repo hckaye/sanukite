@@ -268,7 +268,7 @@ class EditBuffer {
     fun captured(version: Long) = revision == version && !pending
 }
 
-/** The texts of open tabs with what the editor knows of them, above all their undo history. It stays in memory
+/** The texts of open tabs with what the editor or the core knows of them, above all their undo history. It stays in memory
  *  and forgets the tab that was shown longest ago when the texts have more than [limit] characters. */
 internal class TabTexts(private val limit: Int = 4_000_000) {
     private class Kept(val size: Int, val state: Any)
@@ -287,6 +287,7 @@ internal class TabTexts(private val limit: Int = 4_000_000) {
         }
     }
     fun take(path: String) = kept.remove(path)?.state
+    fun look(path: String) = kept[path]?.state
     fun move(from: String, to: String) {
         if (shown == from) shown = to
         kept.remove(from)?.let { kept[to] = it }

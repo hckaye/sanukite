@@ -530,6 +530,19 @@ class ReadingTest {
         assertEquals(spans, liveMarks(text, spans, emptyList(), emptyList()))
     }
 
+    @Test fun theNameOfACharacterIsReadAsTheCharacter() {
+        val text = "海&amp;山 **&#10;** &lt;"
+        val names = listOf(letterMark("&", 1, 6), letterMark("\n", text.indexOf("&#"), text.indexOf(";*") + 1),
+            letterMark("<", text.indexOf("&lt"), text.length))
+        assertEquals("No line ends inside a name", listOf("&", " ", "<"), names.map { lettersOf(it.kind) })
+        assertNull(lettersOf("hidden"))
+        val hidden = listOf(Span("hidden", 8, 10), Span("hidden", 15, 17))
+        val reading = readingMarks(text, listOf(Span("strong", 8, 17)), hidden, emptyList(), emptyList()) + names
+        val shown = excerpt(text, Structure(emptyList(), emptyList(), emptyList(), reading = reading.sortedBy { it.start }))
+        assertEquals("海&山   <", shown.text)
+        assertEquals(listOf(Span("strong", 4, 5)), shown.marks)
+    }
+
     @Test fun aCalloutFoldsUntilTheCaretReachesItOrSomeoneOpensIt() {
         val text = "前\n> [!tip]- 題\n> 一\n>\n> > [!note]+\n> > 二\n\n> [!tip]- 題\n> 三"
         fun body(part: String, closed: Boolean) = at(text, part).let { Triple(it.first, it.second, closed) }

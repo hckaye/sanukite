@@ -362,6 +362,9 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
             Formula(offsets[it.getInt("start")], offsets[it.getInt("end")], it.getBoolean("display"),
                 it.getBoolean("alone"), it.getInt("heading"), it.getString("tex"))
         }
+        val letters = parsed.getJSONArray("entities").objects().map {
+            letterMark(it.getString("text"), offsets[it.getInt("start")], offsets[it.getInt("end")])
+        }
         val comments = parsed.getJSONArray("comments").objects().map {
             Span("comment", offsets[it.getInt("start")], offsets[it.getInt("end")])
         }
@@ -376,8 +379,8 @@ class Bridge(context: Context, val name: String, create: Boolean = true) {
         val drawnTables = tables.outside(long, whole = true)
         val drawnMath = math.outside(long, whole = true)
         return Structure(spans.filter { inlineStyle(it.kind) }, links.map { it.target }.distinct(), headings, links,
-            readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments).outside(long), drawnTables, drawnMath, web,
-            liveMarks(text, spans, hidden, links + web, embeds).outside(long),
+            (readingMarks(text, spans, hidden, links + web, drawnTables, embeds, comments) + letters).outside(long), drawnTables, drawnMath, web,
+            (liveMarks(text, spans, hidden, links + web, embeds) + letters).outside(long),
             liveBlocks(text, drawnTables, drawnMath, links).outside(long), folds)
     }
 }

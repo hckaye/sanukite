@@ -92,6 +92,13 @@ private fun embedMarks(embeds: List<Embed>, links: List<NoteLink>): List<Span> {
     }.filter { it.start < it.end }
 }
 
+/** Before the letters in the kind of a mark for the name of a character, such as `&amp;`. */
+private const val LETTERS = "letters "
+/** What a page shows in the place of such a name. */
+internal fun letterMark(letters: String, start: Int, end: Int) =
+    Span(LETTERS + letters.map { if (it.isISOControl()) ' ' else it }.joinToString(""), start, end)
+internal fun lettersOf(kind: String) = if (kind.startsWith(LETTERS)) kind.substring(LETTERS.length) else null
+
 /** Everything the reading view paints outside of tables, with layout given for whole lines. It leaves out the
  *  [comments], and shows the name of [embeds] until something else takes their place. */
 fun readingMarks(text: String, all: List<Span>, left: List<Span>, links: List<NoteLink>, tables: List<NoteTable>,
@@ -233,6 +240,10 @@ internal open class GlyphSpan(private val glyph: String, private val keeps: Bool
             paint.inkAt(text, start, end))
 }
 
+/** Shows the character whose name stands in the text. */
+internal class LetterSpan(val letters: String) : GlyphSpan(letters) {
+    init { if (Build.VERSION.SDK_INT >= 30) contentDescription = letters }
+}
 /** Covers an address that holds a whole file, in every view. Android would measure all of its letters otherwise. */
 internal class AddressSpan : GlyphSpan(FILE_ADDRESS)
 /** The part of a text that goes into a view, with its addresses covered. Null where there are none. */
@@ -320,7 +331,7 @@ internal class Pen(private val accent: Int, private val muted: Int, private val 
         } else if (kind.startsWith("callout")) {
             val depth = kind.removePrefix("callout").substringBefore('-').toIntOrNull() ?: 0
             calloutColor(kind.substringAfter('-'), dark)?.let { listOf(CalloutSpan(it, dp(16) * depth, dp(3))) }
-        } else codeColor(kind, dark)?.let { listOf(ForegroundColorSpan(it)) }
+        } else lettersOf(kind)?.let { listOf(LetterSpan(it)) } ?: codeColor(kind, dark)?.let { listOf(ForegroundColorSpan(it)) }
     }
 }
 

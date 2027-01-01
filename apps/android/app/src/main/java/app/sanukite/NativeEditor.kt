@@ -632,11 +632,13 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     }
     /** The words of a part of the reading view, without the marks and lines that it leaves out. */
     private fun shownText(from: Int, to: Int): String {
-        val gaps = text.getSpans(from, to, HiddenSpan::class.java).toList<Any>() + text.getSpans(from, to, GoneSpan::class.java)
+        val gaps = text.getSpans(from, to, HiddenSpan::class.java).toList<Any>() + text.getSpans(from, to, GoneSpan::class.java) +
+            text.getSpans(from, to, LetterSpan::class.java)
         val shown = StringBuilder()
         var at = from
-        for ((start, end) in gaps.map { text.getSpanStart(it) to text.getSpanEnd(it) }.sortedBy { it.first }) {
+        for ((gap, start, end) in gaps.map { Triple(it, text.getSpanStart(it), text.getSpanEnd(it)) }.sortedBy { it.second }) {
             if (start > at) shown.append(text, at, minOf(start, to))
+            if (gap is LetterSpan && end > at) shown.append(gap.letters)
             at = maxOf(at, end)
         }
         if (at < to) shown.append(text, at, to)
@@ -1203,7 +1205,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         "hidden", "tail", "capital", "rule", "footnote" -> mark.end <= start || mark.start >= end
         "bullet", "checked", "unchecked" -> mark.start != marker
         "lead" -> mark.end != marker
-        else -> true
+        else -> lettersOf(mark.kind) == null || mark.end <= start || mark.start >= end
     }
     /** Live preview looks for blocks in the part that can be seen, a page above it and one below. */
     private fun misses(): Boolean {

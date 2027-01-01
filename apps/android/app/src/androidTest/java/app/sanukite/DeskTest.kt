@@ -866,6 +866,16 @@ class DeskTest {
                 assertFalse(onMain { desk.dirty })
             } finally { onMain { desk.mode = mode } }
         }
+        withNote("海&amp;山\n\n終わり\n") { desk, editor, _ ->
+            val mode = onMain { desk.mode }
+            fun letters() = onMain { editor.text.getSpans(1, 6, LetterSpan::class.java).map { it.letters } }
+            try {
+                onMain { desk.mode = Mode.LIVE; editor.setSelection(editor.length()) }
+                until("the character", 10) { letters() == listOf("&") }
+                onMain { editor.setSelection(0) }
+                until("its name", 10) { letters().isEmpty() }
+            } finally { onMain { desk.mode = mode } }
+        }
     }
 
     @Test fun livePreviewDrawsBlocksUntilTheCaretReachesThem() {
@@ -949,7 +959,7 @@ class DeskTest {
     }
 
     @Test fun theReadingViewCanBeCopiedAndMovesWithTheKeys() {
-        val text = "# 題\n\n**太字**の文。[[先]]\n\n" + (1..200).joinToString("\n\n") { "段落 $it" } + "\n"
+        val text = "# 題\n\n**太字**&amp;の文。[[先]]\n\n" + (1..200).joinToString("\n\n") { "段落 $it" } + "\n"
         withNote(text) { desk, editor, _ ->
             val mode = onMain { desk.mode }
             fun press(key: Int) = onMain { editor.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)) }
@@ -961,7 +971,7 @@ class DeskTest {
                     editor.setSelection(at, text.indexOf("文。") + 2)
                     assertTrue(editor.onTextContextMenuItem(android.R.id.copy))
                     val copied = editor.context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
-                    assertEquals("太字の文。", copied?.getItemAt(0)?.text.toString())
+                    assertEquals("太字&の文。", copied?.getItemAt(0)?.text.toString())
                 }
                 assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN))
                 until("the next page", 10) { onMain { editor.scrollY > 0 } }

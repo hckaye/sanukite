@@ -2550,7 +2550,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         leaveFolder()
         io { folders.detach(it.name) }
         external = false
-        folderAway = false
+        folderAway.forget()
         forgetAway()
         folderIssues = emptyList()
         connection = "On this device"
@@ -2586,13 +2586,15 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                     if (selected !== vault || !external) return@withLock
                     if (!again) problem = ""
                     connection = "Comparing files"
-                    folderIssues = withContext(Dispatchers.IO) {
-                        if (uri != null) folders.reconnect(selected.name, uri)
-                        folders.scan(selected, ::editing)
-                    }
-                    connection = if (folderIssues.isEmpty()) "Folder up to date" else "Needs attention"
-                    folderAway = false
-                    forgetAway()
+                    val (issues, fault) = folderAway.compared({
+                        withContext(Dispatchers.IO) {
+                            if (uri != null) folders.reconnect(selected.name, uri)
+                            folders.scan(selected, ::editing)
+                        }
+                    }, ::folderFault)
+                    folderIssues = issues
+                    connection = if (issues.isEmpty()) "Folder up to date" else "Needs attention"
+                    if (fault == null) forgetAway() else missFolder(fault)
                 }
             } catch (cancel: CancellationException) { connection = "Comparison stopped"; throw cancel }
             catch (e: Exception) {
@@ -2610,9 +2612,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     }
     /** The opened folder could not be reached. What is written meanwhile stays here, and all of it is compared once the
      *  folder is back, also after a restart. */
-    private var folderAway: Boolean
-        get() = prefs.getBoolean("$vaultName.folderAway", false)
-        set(value) { prefs.edit().apply { if (value) putBoolean("$vaultName.folderAway", true) else remove("$vaultName.folderAway") }.apply() }
+    private val folderAway = FolderAway({ prefs.getBoolean("$vaultName.folderAway", false) }) { away ->
+        prefs.edit().apply { if (away) putBoolean("$vaultName.folderAway", true) else remove("$vaultName.folderAway") }.apply()
+    }
     /** What was said about that since the vault was opened. */
     private var awayNotice: Notice? = null
     private suspend fun folderFault(): Exception? =
@@ -2620,7 +2622,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
     /** Says once which folder is missing, and every time when the person [asked]. */
     private fun missFolder(fault: Exception, asked: Boolean = false) {
         connection = "Reconnect folder"
-        folderAway = true
+        folderAway.note()
         if (awayNotice != null && !asked) return
         // Trying again does not bring a permission back.
         val refused = fault is SecurityException
@@ -2642,8 +2644,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         looking = task {
             try {
                 val found = io { folders.outside(it) }
-                if (folderAway) {
-                    folderAway = false
+                if (folderAway.noted) {
                     forgetAway()
                     scanFolder()
                     return@task

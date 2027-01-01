@@ -50,6 +50,7 @@ class ScreensTest {
 
     @Test fun tour() {
         assumeTrue(look.isNotEmpty())
+        instrumentation.setInTouchMode(true)
         val parts = look.split('-')
         if (look != "first-launch") {
             context.getSharedPreferences("desk", 0).edit()
@@ -89,11 +90,15 @@ class ScreensTest {
             onMain { desk.findOpen = false; desk.showNotes(false) }
             picture("notes")
             onMain { desk.search("海") }
+            until("what was found") { onMain { desk.found.first == "海" } }
             picture("search")
             onMain { desk.search("") }
             for (panel in listOf(Panel.TABS, Panel.BOOKMARKS, Panel.OUTLINE, Panel.TAGS, Panel.GRAPH, Panel.PROPERTIES,
                 Panel.COMMANDS, Panel.SETTINGS, Panel.VAULT, Panel.SYNC, Panel.MISSING)) {
+                onMain { desk.closePanel() }
+                Thread.sleep(600)
                 onMain { desk.panel = panel }
+                Thread.sleep(900)
                 picture(panel.name.lowercase().replace('_', '-'))
             }
             onMain { desk.closePanel() }
@@ -108,8 +113,12 @@ class ScreensTest {
             }
             Thread.sleep(1500)
             picture("typing")
-            instrumentation.sendStringSync("[[")
-            Thread.sleep(800)
+            scenario.onActivity { activity ->
+                val editor = (activity.window.decorView as android.view.ViewGroup).descendants
+                    .filterIsInstance<NativeEditor>().first()
+                editor.text?.insert(editor.selectionStart, "[[")
+            }
+            until("the names to choose from") { onMain { desk.matching.isNotEmpty() } }
             picture("link-suggestions")
         }
     }

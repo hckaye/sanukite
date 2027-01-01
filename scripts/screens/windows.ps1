@@ -38,7 +38,7 @@ function Save-Picture([string]$Name) {
     Assert-Running $Name
     Start-Sleep -Milliseconds 500
     $script:number++
-    $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $width = [Math]::Min(1240, $area.Width); $height = [Math]::Min(860, $area.Height)
     $image = [System.Drawing.Bitmap]::new($width, $height)
     $canvas = [System.Drawing.Graphics]::FromImage($image)
@@ -72,7 +72,8 @@ function Start-Client([string]$Look, [string]$Language, [int]$Theme) {
         $script:process.Refresh()
     }
     Start-Sleep -Seconds 4
-    Set-Size 1220 840
+    $room = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    Set-Size ([Math]::Min(1220, $room.Width)) ([Math]::Min(840, $room.Height))
 }
 function Set-Size([int]$Width, [int]$Height) {
     [Sanukite.Win]::MoveWindow($script:process.MainWindowHandle, 0, 0, $Width, $Height, $true) | Out-Null
@@ -117,8 +118,9 @@ function Show-Look([string]$look) {
     Send-Key '{ESC}'
     Send-Key '^{,}' 1500; Save-Picture 'settings'
     Send-Key '{ESC}'
-    foreach ($command in 'Graph view    Ctrl+G', 'Tags', 'Bookmarks', 'Properties', 'Sync and conflicts',
-        'Version history', 'Recover deleted notes', 'Review suggestions', 'JavaScript plugins', 'AI settings') {
+    [Sanukite.Win]::SetForegroundWindow($script:process.MainWindowHandle) | Out-Null
+    foreach ($command in 'Graph    Ctrl+G', 'Tags', 'Bookmarks', 'Properties', 'Sync and conflicts',
+        'Drafts and history', 'Restore deleted notes', 'Suggested changes', 'Plugins', 'AI settings') {
         Invoke-Named $command ((($command -split '  ')[0]).ToLowerInvariant().Replace(' ', '-'))
     }
     Send-Key '^n' 1200; Save-Picture 'new-note'

@@ -1071,7 +1071,8 @@ await cmp -s before-view.md editor/view.md
 await focused '^view\.md .*Sanukite'
 echo 'Closing with text that cannot be saved keeps it as a draft'
 sleep 1
-printf 'outside\n' >> editor/view.md
+# Every line is another one, so that the change is no other line's.
+sed -i 's/$/ outside/' editor/view.md
 cp editor/view.md outside-view.md
 xdotool type --delay 60 mine
 sleep 1

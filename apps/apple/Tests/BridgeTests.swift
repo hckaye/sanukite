@@ -1139,7 +1139,9 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual((desk.source as NSString).substring(with: desk.selection), "本文")
         XCTAssertFalse(desk.dirty)
         XCTAssertFalse(desk.takesKeyboard)
-        // And then took the note away, and brought another one.
+        // And then took the note away, and brought another one. What is typed on goes into none of them.
+        let editor = InsertRecorder()
+        desk.editor = editor
         try FileManager.default.removeItem(at: root.appendingPathComponent("昼.md"))
         try "本文".write(to: root.appendingPathComponent("外.md"), atomically: true, encoding: .utf8)
         desk.folderChanged(["昼.md", "外.md"])
@@ -1148,11 +1150,82 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(desk.tabs, ["朝.md", "夜.md"])
         XCTAssertEqual(desk.news?.text, tr("“{0}” was deleted.", "昼"))
         XCTAssertEqual(desk.problem, "")
+        XCTAssertEqual(editor.released, 1)
+        XCTAssertTrue(desk.leavesKeyboard)
         try await settle { desk.tree.contains("外.md") }
-        for name in ["朝.md", "夜.md"] { try FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
+        // The notice brings it back to its place, although only another program had written this text.
+        try XCTUnwrap(desk.news?.undo)()
+        try await waitForDesk(desk, inventory: true)
+        XCTAssertEqual(desk.note.path, "昼.md")
+        XCTAssertEqual(desk.note.text, "見出し\n一行目\n本文\n")
+        XCTAssertEqual((desk.source as NSString).substring(with: desk.selection), "本文")
+        XCTAssertEqual(desk.tabs, ["朝.md", "昼.md", "夜.md"])
+        XCTAssertFalse(desk.leavesKeyboard)
+        for name in ["朝.md", "昼.md", "夜.md"] { try FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
         desk.folderChanged(nil)
         try await settle { desk.note.version.isEmpty }
         XCTAssertTrue(desk.tabs.isEmpty)
+    }
+
+    @MainActor
+    func testANoteThatAnotherProgramMovedIsFollowed() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite), files = FileManager.default
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? files.removeItem(at: root)
+        }
+        let desk = Desk(defaults: defaults), editor = InsertRecorder()
+        desk.core = Core(root: root, external: false)
+        desk.ready = true
+        func settle(_ line: UInt = #line, _ done: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !done() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(done(), line: line)
+        }
+        func place(_ name: String) -> URL { root.appendingPathComponent(name) }
+        for name in ["夜.md", "朝.md"] {
+            try await desk.core.run("save", ["path": name, "text": name + "\n本文\n", "version": ""])
+            desk.go(name)
+            try await waitForDesk(desk)
+        }
+        desk.editor = editor
+        desk.selection = NSRange(location: 5, length: 2)
+        let page = desk.document
+        try files.createDirectory(at: place("旅"), withIntermediateDirectories: true)
+        try files.moveItem(at: place("朝.md"), to: place("旅/朝.md"))
+        desk.folderChanged(["朝.md", "旅/朝.md"])
+        try await settle { desk.note.path == "旅/朝.md" }
+        XCTAssertEqual(desk.news?.text, tr("“{0}” is now “{1}”.", "朝", "旅/朝"))
+        XCTAssertEqual(desk.tabs, ["夜.md", "旅/朝.md"])
+
+        // A file that is gone for a moment only changes nothing.
+        desk.news = nil
+        try files.moveItem(at: place("旅/朝.md"), to: place("外.txt"))
+        desk.folderChanged(["旅/朝.md"])
+        try await settle { desk.missed != nil }
+        try files.moveItem(at: place("外.txt"), to: place("旅/朝.md"))
+        try await settle { desk.missed == nil }
+        XCTAssertEqual(desk.note.path, "旅/朝.md")
+        XCTAssertNil(desk.news)
+
+        // What is typed meanwhile goes along.
+        try files.moveItem(at: place("旅/朝.md"), to: place("昼.md"))
+        desk.folderChanged(["旅/朝.md", "昼.md"])
+        try await settle { desk.missed != nil }
+        desk.changed()
+        desk.snapshot("朝.md\n本文\n続き\n", marked: false)
+        try await settle { desk.note.path == "昼.md" && !desk.dirty }
+        XCTAssertEqual(desk.news?.text, tr("“{0}” is now “{1}”.", "朝", "昼"))
+        XCTAssertEqual(try String(contentsOf: place("昼.md"), encoding: .utf8), "朝.md\n本文\n続き\n")
+        XCTAssertTrue(desk.core.lacks("旅/朝.md"))
+        let drafts = try await desk.core.get([Version].self, "drafts")
+        XCTAssertEqual(drafts.count, 0)
+        XCTAssertEqual(desk.document, page)
+        XCTAssertEqual(desk.selection, NSRange(location: 5, length: 2))
+        XCTAssertEqual(editor.released, 0)
+        XCTAssertEqual(desk.problem, "")
     }
 
     @MainActor
@@ -3885,6 +3958,8 @@ private final class InsertRecorder: EditorLink {
     func redo() {}
     private(set) var focused = 0
     func focus() { focused += 1 }
+    private(set) var released = 0
+    func letGo() { released += 1 }
     func find(replace: Bool) {}
     func findMatch(_ step: Int) {}
     func line(at offset: Int) -> CGRect? { CGRect(x: offset * 10, y: 0, width: 1, height: 20) }

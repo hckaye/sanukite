@@ -708,6 +708,10 @@ struct Editor: UIViewRepresentable {
             view.undoManager?.redo()
         }
         func focus() { view?.becomeFirstResponder() }
+        func letGo() {
+            typedOn = nil
+            view?.resignFirstResponder()
+        }
         func find(replace: Bool) {
             guard let view, view.markedTextRange == nil else { return }
             focus()

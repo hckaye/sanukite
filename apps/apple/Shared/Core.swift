@@ -658,7 +658,7 @@ struct Core {
         var error: NSError?
         var result: Result<Any, Error>?
         let coordinator = NSFileCoordinator()
-        if ["read", "readCurrent", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
+        if ["read", "readCurrent", "moved", "list", "folders", "search", "searchPage", "mentions", "linkedMentions", "noteEmbeds",
             "tags", "graph", "status",
             "index", "history", "backlinks", "aliases", "noteOptions",
             "resolve", "newLinkPath", "missingLinks", "checkName", "linkCandidates", "bookmarks", "setBookmark", "templateList", "templateText",

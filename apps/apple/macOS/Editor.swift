@@ -319,7 +319,8 @@ struct Editor: NSViewRepresentable {
             view.setSelectedRange(selected)
             if let stay { c.hold.stay(stay, reading: reading) }
             else { c.hold.land(desk, reading: reading, newText: newText) }
-            if desk.ready && !covered { c.claimKeyboard(asked: moved && desk.takesKeyboard) }
+            let away = desk.leavesKeyboard && desk.mode != .read
+            if desk.ready && !covered && !away { c.claimKeyboard(asked: moved && desk.takesKeyboard) }
         }
         c.keepPlace(besides: [desk.splitPreview, desk.focusMode])
         let editable = reading == nil && desk.editable
@@ -632,6 +633,9 @@ struct Editor: NSViewRepresentable {
         }
         func focus() {
             if let view { view.window?.makeFirstResponder(view) }
+        }
+        func letGo() {
+            if let view, view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) }
         }
         func activate(at index: Int, command: Bool) -> Bool {
             guard let view, !applying, !desk.busy, desk.panel == nil, document == desk.document,

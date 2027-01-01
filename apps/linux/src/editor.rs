@@ -481,7 +481,25 @@ impl Ui {
         }
     }
     pub async fn navigate(&self, path: &str, query: &str, heading: Option<&str>) -> Result<()> {
-        let page = self.read(path).await?;
+        let page = match self.read(path).await {
+            // A tab of an earlier day, whose note another program moved or deleted since.
+            Err(_)
+                if self.config.borrow().tabs.contains(&path.to_owned())
+                    && self.lacks(path).await =>
+            {
+                let Some(now) = self.whereabouts(path).await else {
+                    self.close_tab(path, true).await?;
+                    return Err(anyhow::anyhow!(tr!(
+                        "“{0}” was deleted.",
+                        explorer::note_title(path)
+                    )));
+                };
+                self.relocate(path, &now);
+                self.follow_neighbours(path, &now).await;
+                self.read(&now).await?
+            }
+            page => page?,
+        };
         let matched = self.search_match(query, &page);
         self.navigate_to(page, query, heading, matched).await
     }
@@ -1569,10 +1587,19 @@ impl Ui {
     }
     /// Where a note is now that is missing at its path, by the last text that is known of it.
     async fn whereabouts(&self, path: &str) -> Option<String> {
-        let last = self.call("missingNote", json!({"path":path})).await.ok()?;
-        let asked = json!({"path":path,"version":last["version"],"text":last["text"]});
-        let now = self.call("moved", asked).await.ok()?;
-        now.as_str().filter(|now| *now != path).map(str::to_owned)
+        let mut asked = vec![];
+        if let Ok(last) = self.call("missingNote", json!({"path":path})).await {
+            asked.push(json!({"path":path,"version":last["version"],"text":last["text"]}));
+        }
+        // The index knows what a note held that was never changed here.
+        asked.push(json!({"path":path,"version":""}));
+        for asked in asked {
+            let now = self.call("moved", asked).await.ok()?;
+            if let Some(now) = now.as_str().filter(|now| *now != path) {
+                return Some(now.to_owned());
+            }
+        }
+        None
     }
     /// The last open note is not there at the start: the same note under its new name, or else the
     /// one in the next tab, or a blank one.
@@ -1602,7 +1629,7 @@ impl Ui {
     /// A note went from one folder to another, as its folder got a new name. The tabs of the notes
     /// beside it go along when their files did.
     async fn follow_neighbours(&self, path: &str, to: &str) {
-        let Some((from, now)) = explorer::folders_of_move(path, to) else {
+        let Some((from, _)) = explorer::folders_of_move(path, to) else {
             return;
         };
         let tabs = self.config.borrow().tabs.clone();
@@ -1610,15 +1637,11 @@ impl Ui {
             let rest = tab
                 .strip_prefix(&from)
                 .filter(|rest| from.is_empty() || rest.starts_with('/'));
-            let Some(rest) = rest.map(|rest| rest.trim_start_matches('/')) else {
-                continue;
-            };
-            let next = if now.is_empty() {
-                rest.to_owned()
-            } else {
-                format!("{now}/{rest}")
-            };
-            if tab != to && self.lacks(&tab).await && !self.lacks(&next).await {
+            if rest.is_some()
+                && tab != to
+                && self.lacks(&tab).await
+                && let Some(next) = self.whereabouts(&tab).await
+            {
                 self.missed.borrow_mut().remove(&tab);
                 self.relocate(&tab, &next);
             }

@@ -3,6 +3,8 @@ use super::*;
 
 /// How far the pointer moves before a press on a tab becomes a drag.
 const DRAG: f64 = 8.0;
+/// How far the strip fades at an edge behind which there are more tabs.
+const FADE: f64 = 40.0;
 
 impl Ui {
     /// The tabs in their order, those with a fixed place first.
@@ -23,7 +25,10 @@ impl Ui {
                     && let Some(area) = tab.compute_bounds(tabs)
                 {
                     let (from, to) = (f64::from(area.x()), f64::from(area.x() + area.width()));
-                    strip.hadjustment().clamp_page(from, to);
+                    // The edges fade where there are more tabs, and this one is not below that.
+                    let bar = strip.hadjustment();
+                    let clear = ((bar.page_size() - (to - from)) / 2.).clamp(0., FADE);
+                    bar.clamp_page(from - clear, to + clear);
                 }
                 child = tab.next_sibling();
             }
@@ -208,6 +213,22 @@ impl Ui {
             ui.focus_document();
         });
         self.tabs.add_controller(drag);
+        // A wheel that only turns one way moves the tabs along.
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let bar = self.strip.hadjustment();
+        wheel.connect_scroll(move |wheel, _, turn| {
+            if turn == 0. || bar.upper() <= bar.page_size() {
+                return glib::Propagation::Proceed;
+            }
+            let step = match wheel.unit() {
+                gdk::ScrollUnit::Surface => 1.,
+                _ => 90.,
+            };
+            bar.set_value(bar.value() + turn * step);
+            glib::Propagation::Stop
+        });
+        self.strip.add_controller(wheel);
         // A window that gets narrower keeps the open tab in sight.
         let ui = self.clone();
         self.strip

@@ -204,7 +204,9 @@ impl Ui {
 
     /// The same for later or for another view. The start of a note stays its start.
     pub fn resting_place(&self) -> Option<Spot> {
-        let reading = self.mode.get() == Mode::Read;
+        self.place_of(self.mode.get() == Mode::Read)
+    }
+    pub fn place_of(&self, reading: bool) -> Option<Spot> {
         let (view, pane) = self.page_view(reading);
         let bar = pane.vadjustment();
         if view.is_mapped() && bar.value() <= bar.lower() {

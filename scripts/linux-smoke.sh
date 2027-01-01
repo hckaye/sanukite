@@ -758,6 +758,36 @@ sleep 1
 rm -r links/journey
 sleep 2
 
+echo 'Following the tabs of notes that were only read, while a note of another folder is open'
+mkdir links/shelf
+for name in lamp vase; do printf '# Look at the %s\n' "$name" > "links/shelf/$name.md"; done
+printf '# Sit on the porch\n' > links/porch.md
+sleep 3
+for name in lamp vase porch; do
+    xdotool key ctrl+o
+    sleep 1
+    xdotool type --delay 50 "$name"
+    sleep 1
+    xdotool key Return
+    await focused "$name.md"
+    sleep 1
+done
+mv links/shelf links/cupboard
+sleep 7
+xdotool key ctrl+shift+Tab
+await focused 'vase.md'
+sleep 1
+xdotool key ctrl+End
+xdotool type --delay 60 blue
+await grep -Fxq blue links/cupboard/vase.md
+test ! -e links/shelf
+for name in vase lamp porch; do
+    xdotool key ctrl+w
+    sleep 1
+done
+rm -r links/cupboard links/porch.md
+sleep 2
+
 echo 'Listing notes that another program adds, one of them in a new folder'
 for name in early middle; do printf '# Record\n' > "links/$name.md"; done
 mkdir links/later

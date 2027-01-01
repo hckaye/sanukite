@@ -6,6 +6,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
@@ -39,6 +42,7 @@ import android.widget.OverScroller
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.graphics.withTranslation
 import androidx.core.view.ViewCompat
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
@@ -83,6 +87,8 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var spelling = true
     private var paintedSize = 0
     private var paintedSpacing = 0
+    /** The height of the lines that the fences of code were made for. */
+    private var paintedLines = 0f
     internal var linkSpot by mutableStateOf<LinkSpot?>(null)
         private set
     /** What the reading view shows in the place of a link. [look] is what the drawing depends on. */
@@ -118,7 +124,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var drawsFormulas = false
     private val room get() = width - totalPaddingLeft - totalPaddingRight
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    private val searchHighlight = BackgroundColorSpan(0x70FFB52E)
+    private val searchHighlight = MarkSpan(0x70FFB52E, resources.displayMetrics.density, { layout })
     /** Where the Tab key is in the reading view. */
     private var stop: Span? = null
     private val stopMark = BackgroundColorSpan(0x7083A595)
@@ -185,9 +191,10 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     private var caught = false
     /** Since the last frame a person or a command moved the caret. */
     private var caretMoved = false
-    /** What live preview shows of the source: the lines of the selection, the marker that the caret touches, and the
-     *  blocks that begin at [open]. The callouts in [shut] are folded. */
-    private data class Revealed(val start: Int, val end: Int, val marker: Int, val open: Set<Int>, val shut: Set<Fold>)
+    /** What live preview shows of the source: the lines of the selection, the marker that the caret touches, the blocks that
+     *  begin at [open], and the fences of the blocks of [code]. The callouts in [shut] are folded. */
+    private data class Revealed(val start: Int, val end: Int, val marker: Int, val open: Set<Int>, val shut: Set<Fold>,
+                                val code: IntRange = IntRange.EMPTY)
     /** The callouts that are drawn folded, and what the person had chosen by then. */
     private var paintedShut = emptySet<Fold>()
     private var paintedTurned: Pair<Map<String, Boolean>, Boolean> = emptyMap<String, Boolean>() to false
@@ -710,14 +717,21 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     /** A file is dragged over the text. */
     private var carriesFile = false
     /** The system asks here for the place of the insertion mark, and again for the place where it lets go. */
-    override fun getOffsetForPosition(x: Float, y: Float): Int =
-        if (carriesFile) dropPlace(x, y) else super.getOffsetForPosition(x, y)
+    override fun getOffsetForPosition(x: Float, y: Float): Int = if (carriesFile) dropPlace(x, y) else placeAt(x, y)
+    /** Android looks for a line only inside of the padding. This page shows some there as well. */
+    private fun placeAt(x: Float, y: Float): Int {
+        val lines = layout
+        if (lines == null || y >= totalPaddingTop && y < height - totalPaddingBottom) return super.getOffsetForPosition(x, y)
+        val line = lines.getLineForVertical((y.toInt() - totalPaddingTop + scrollY).coerceIn(0, lines.height))
+        val across = (x - totalPaddingLeft).coerceIn(0f, (width - totalPaddingLeft - totalPaddingRight - 1).coerceAtLeast(0).toFloat())
+        return lines.getOffsetForHorizontal(line, across + scrollX)
+    }
     /** Where a link goes that is let go over the text. Below the last line that is the end of the note. */
     private fun dropPlace(x: Float, y: Float): Int {
         val lines = layout ?: return length()
         if (y - totalPaddingTop + scrollY >= lines.height) return length()
         blockUnder(x, y)?.let { return it.caret }
-        val at = super.getOffsetForPosition(x, y).coerceIn(0, length())
+        val at = placeAt(x, y).coerceIn(0, length())
         if (!desk.annotationsReady || bufferRevision != desk.revision) return at
         return besideLinks(at, desk.structure.targets + desk.structure.web)
     }
@@ -918,7 +932,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
                 isCursorVisible = !reads
             }
         }
-        if (changed || repaint && paintMode == Mode.LIVE) decorate(near)
+        if (changed || repaint && paintMode != Mode.RAW) decorate(near)
         if (changed) removeCallbacks(restyleAll)
         if (near) postDelayed(restyleAll, 400)
         if (changed || repaint) {
@@ -1088,6 +1102,37 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
     override fun bringPointIntoView(offset: Int): Boolean {
         val aim = held?.aim
         return caretMoved && (aim == null || aim == Aim.Caret) && super.bringPointIntoView(offset)
+    }
+    /** Android cuts the text where the padding begins. Here the padding is only the room at both ends of the note, and the
+     *  lines in between go on to the edges of the view. */
+    override fun onDraw(canvas: Canvas) {
+        layout?.let { lines ->
+            val (first, last) = lines.getLineForVertical(scrollY - totalPaddingTop) to lines.getLineForVertical(scrollY + height)
+            val blocks = text.getSpans(lines.getLineStart(first), lines.getLineEnd(last), BlockSpan::class.java)
+            if (blocks.isNotEmpty()) canvas.withTranslation(totalPaddingLeft.toFloat(), totalPaddingTop.toFloat()) {
+                blocks.forEach { it.draw(this, lines, text) }
+            }
+        }
+        super.onDraw(canvas)
+        if (scrollY > 0) drawEdge(canvas, scrollY, scrollY + totalPaddingTop)
+        drawEdge(canvas, scrollY + height - totalPaddingBottom, scrollY + height)
+    }
+    private val markedPath = Path()
+    private val markedInk = Paint()
+    private fun drawEdge(canvas: Canvas, from: Int, to: Int) {
+        val lines = layout ?: return
+        // Only the lines in this part are drawn.
+        if (from >= to || from - totalPaddingTop >= lines.height) return
+        val (first, last) = minOf(selectionStart, selectionEnd) to maxOf(selectionStart, selectionEnd)
+        val marked = isFocused && first in 0 until last
+        if (marked) {
+            markedInk.color = highlightColor
+            lines.getSelectionPath(first, last, markedPath)
+        }
+        canvas.withTranslation(totalPaddingLeft.toFloat(), totalPaddingTop.toFloat()) {
+            clipRect(0, from - totalPaddingTop, this@NativeEditor.width - totalPaddingLeft - totalPaddingRight, to - totalPaddingTop)
+            lines.draw(this, if (marked) markedPath else null, markedInk, 0)
+        }
     }
     override fun onPreDraw(): Boolean {
         val drawn = super.onPreDraw()
@@ -1425,12 +1470,15 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         val shut = shutNow(writes)
         if (!writes && touched.any { it.alone }) return Revealed(-1, -1, -1, emptySet(), shut)
         val end = text.indexOf('\n', to).let { if (it < 0) length() else it }
-        return Revealed(text.lastIndexOf('\n', from - 1) + 1, end, structure?.markerAt(selectionEnd) ?: -1,
-            if (writes) touched.map { it.start }.toSet() else emptySet(), shut)
+        val start = text.lastIndexOf('\n', from - 1) + 1
+        return Revealed(start, end, structure?.markerAt(selectionEnd) ?: -1,
+            if (writes) touched.map { it.start }.toSet() else emptySet(), shut,
+            if (writes) structure?.live?.codeAround(start, end) ?: start..end else start..end)
     }
     /** The rest of a line keeps its look while the caret is on it. A bullet or a box stays until the caret touches it. */
     private fun Revealed.hides(mark: Span) = when (mark.kind) {
-        "hidden", "tail", "capital", "rule", "footnote" -> mark.end <= start || mark.start >= end
+        "hidden", "tail", "capital", "rule", "footnote", "spent" -> mark.end <= start || mark.start >= end
+        "fence", "fence-end" -> mark.end <= code.first || mark.start >= code.last
         "bullet", "checked", "unchecked" -> mark.start != marker
         "lead" -> mark.end != marker
         else -> lettersOf(mark.kind) == null || mark.end <= start || mark.start >= end
@@ -1643,16 +1691,19 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         // and only touch spans installed here, never an IME, selection or accessibility span.
         val retained = mutableMapOf<Span, List<Any>>()
         val pen = Pen(accent, muted, codeFace, lightInk(currentTextColor), resources.displayMetrics.density,
-            paintMode == Mode.LIVE, { layout }) { room }
+            paintMode == Mode.LIVE, { layout }, lineSpacingMultiplier) { room }
         beginBatchEdit()
         for ((old, styles) in owned) {
             val actual = Span(old.kind, buffer.getSpanStart(styles.first()), buffer.getSpanEnd(styles.first()))
             if (part && actual.start < actual.end && (actual.end <= first || actual.start >= last))
                 retained.put(actual, styles)?.forEach { buffer.removeSpan(it) }
-            else if (paintedAccent == accent && paintedMuted == muted && (old.kind != "code" || paintedCode === codeFace) && wanted.remove(actual)) retained[actual] = styles
+            else if (paintedAccent == accent && paintedMuted == muted && (old.kind != "code" && old.kind != "mono" || paintedCode === codeFace) &&
+                (!old.kind.startsWith("fence") || paintedLines == lineSpacingMultiplier) && wanted.remove(actual)) retained[actual] = styles
             else styles.forEach { buffer.removeSpan(it) }
         }
-        for (span in wanted) {
+        // What moves the later rows of an item in has to be there when its margin breaks the lines anew.
+        val (hanging, others) = wanted.partition { it.kind == "hang" }
+        for (span in hanging + others) {
             val kind = span.kind
             val styles = pen.spans(kind) ?: continue
             // What is written at the end of a heading looks like it at once.
@@ -1669,6 +1720,7 @@ class NativeEditor(context: Context, private val desk: Desk, private val writer:
         paintedMuted = muted
         paintedMissing = desk.missing
         paintedCode = codeFace
+        paintedLines = lineSpacingMultiplier
     }
     /** Inserts a candidate only while the caret still follows the text it was ranked for. */
     fun complete(candidate: Candidate): Boolean {

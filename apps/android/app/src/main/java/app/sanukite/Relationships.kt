@@ -29,11 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -78,9 +82,12 @@ internal val LocalStepBack = compositionLocalOf<(() -> Unit)?> { null }
 @Composable
 internal fun PanelTitle(title: String, close: () -> Unit, back: (() -> Unit)? = LocalStepBack.current,
                         more: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    // The signs of the buttons, and not their round places, end where the lines below do.
+    Row(Modifier.reach(12.dp).fillMaxWidth().afterContent(), verticalAlignment = Alignment.CenterVertically) {
         if (back != null) Action(tr("Back"), Icons.AutoMirrored.Filled.ArrowBack, back)
-        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        Text(title, Modifier.weight(1f).padding(start = if (back == null) 12.dp else 4.dp).semantics { heading() },
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            style = if (largeText()) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
         more()
         Action(tr("Close"), Icons.Default.Close, close)
     }
@@ -89,8 +96,8 @@ internal fun PanelTitle(title: String, close: () -> Unit, back: (() -> Unit)? = 
 @Composable
 internal fun SearchBox(label: String, query: String, change: (String) -> Unit) {
     val focus = LocalFocusManager.current
-    OutlinedTextField(query, change, modifier = Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text(label) }, leadingIcon = { Icon(Icons.Default.Search, null) },
+    OutlinedTextField(query, change, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).field(), singleLine = true,
+        placeholder = { FieldName(label) }, leadingIcon = { Icon(Icons.Default.Search, label) }, shape = MaterialTheme.shapes.medium,
         trailingIcon = { if (query.isNotEmpty()) Action(tr("Clear search"), Icons.Default.Close) { change("") } },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }))
@@ -218,6 +225,20 @@ internal fun ColumnScope.Tags(d: Desk) {
     }
 }
 
+/** A window over the whole screen has its own bars. Their signs take the colour that can be read on the page. */
+@Composable
+private fun BarsOverPage() {
+    val view = LocalView.current
+    val light = MaterialTheme.colorScheme.surface.luminance() > .5f
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+}
+
 @Composable
 internal fun GraphPanel(d: Desk) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -227,13 +248,16 @@ internal fun GraphPanel(d: Desk) {
     var list by rememberSaveable { mutableStateOf(false) }
     val center = d.note.path.takeIf { local && d.note.version.isNotEmpty() }
     // The graph owns vertical pan gestures, which would otherwise dismiss a bottom sheet.
-    Dialog(onDismissRequest = d::leavePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = d::leavePanel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        BarsOverPage()
         Surface(Modifier.fillMaxSize()) {
             Box(Modifier.safeDrawingPadding()) {
-                Column(Modifier.imePadding().padding(horizontal = 16.dp)) {
+                ContentFirst(Panel.GRAPH, Modifier.imePadding().padding(horizontal = 20.dp)) {
                     PanelTitle(tr("Graph"), d::closePanel, if (d.trail.isEmpty()) null else d::leavePanel)
                     SearchBox(tr("Search notes"), query) { query = it }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val row = rememberScrollState()
+                    Row(Modifier.fades(row, MaterialTheme.colorScheme.surface, across = true).horizontalScroll(row),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Chip(!local, { local = false }, tr("All notes"))
                         if (d.note.version.isNotEmpty()) {
                             Chip(local, { local = true }, tr("Current note"))

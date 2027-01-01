@@ -1,5 +1,5 @@
 use super::*;
-use crate::markdown::{Document, metadata::Property, tag_prefix};
+use crate::markdown::{Document, begins_tag, metadata::Property, tag_prefix};
 
 pub(super) fn in_note<'a>(
     text: &'a str,
@@ -71,4 +71,44 @@ pub(super) fn list(db: &Connection, r: &Value) -> Result<Value> {
         Ok(json!({"tag":row.get::<_,String>(0)?, "count":row.get::<_,i64>(1)?}))
     })?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}
+
+/// The tags that the one in front of the caret can become. `line` is what stands before the caret
+/// in its line.
+pub(super) fn candidates(db: &Connection, r: &Value) -> Result<Value> {
+    let line = field(r, "line")?;
+    let limit = r["limit"].as_u64().unwrap_or(8).clamp(1, 50) as usize;
+    let none = || Ok(json!({"typed":"","tags":[]}));
+    let Some((before, typed)) = line.rsplit_once('#') else {
+        return none();
+    };
+    // `[words](#heading)` is a link.
+    if typed.is_empty()
+        || typed.len() > 1024
+        || !begins_tag(before)
+        || before.ends_with("](")
+        || tag_prefix(typed) != Some(typed.strip_suffix('/').unwrap_or(typed))
+    {
+        return none();
+    }
+    // A tag that is complete leaves Enter its own meaning. The note may be saved already with the
+    // letters that were typed so far, and they are no tag yet.
+    let name = key(typed);
+    let complete: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tags WHERE name=?1 AND path<>?2)",
+        params![name, r["path"].as_str().unwrap_or("")],
+        |row| row.get(0),
+    )?;
+    if complete {
+        return none();
+    }
+    let mut q = db.prepare_cached(
+        "SELECT min(label),count(*),substr(name,1,length(?1))=?1 AS first FROM tags
+        WHERE name<>?1 AND (first OR instr(name,'/'||?1)>0)
+        GROUP BY name ORDER BY first DESC,count(*) DESC,length(name),name LIMIT ?2",
+    )?;
+    let rows = q.query_map(params![name, limit], |row| {
+        Ok(json!({"tag":row.get::<_,String>(0)?, "count":row.get::<_,i64>(1)?}))
+    })?;
+    Ok(json!({"typed":typed,"tags":rows.collect::<rusqlite::Result<Vec<_>>>()?}))
 }

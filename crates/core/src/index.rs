@@ -514,25 +514,6 @@ impl Vault {
         }
         Ok(Value::Array(result))
     }
-    pub(crate) fn suggest_links(&self, result: &mut Value, preview: Value) -> Result<()> {
-        let mut proposals = vec![];
-        let mut skipped = vec![];
-        for entry in preview.as_array().context(t("Cannot check links."))? {
-            let path = field(entry, "path")?;
-            match self.propose(
-                path,
-                field(entry, "version")?,
-                field(entry, "after")?,
-                t("Update links"),
-            ) {
-                Ok(item) => proposals.push(item),
-                Err(_) => skipped.push(path),
-            }
-        }
-        result["proposals"] = Value::Array(proposals);
-        result["skipped"] = json!(skipped);
-        Ok(())
-    }
     // Candidates for the text typed after "[[". Every client inserts the same strings:
     // a note by its path, an alias as "path|alias" and a heading as "path#heading".
     fn link_candidates(&self, db: &Connection, r: &Value) -> Result<Value> {

@@ -32,7 +32,7 @@ impl Vault {
             return Ok(json!(folders));
         }
         let path = field(request, "path")?;
-        let _sync = if op == "moveFolder" {
+        let _sync = if matches!(op, "moveFolder" | "deleteFolder") {
             Some(self.sync_lock()?)
         } else {
             None
@@ -45,7 +45,13 @@ impl Vault {
             return Ok(Value::Null);
         }
         ensure!(source.is_dir(), t("Folder not found."));
+        if op == "folderContents" {
+            return self.folder_contents(path, &source);
+        }
         if op == "deleteFolder" {
+            if request["contents"] == true {
+                return self.remove_folder(path, &source);
+            }
             ensure!(
                 fs::read_dir(&source)?.next().is_none(),
                 t("The folder is not empty.")
@@ -53,10 +59,18 @@ impl Vault {
             fs::remove_dir(source)?;
             return Ok(Value::Null);
         }
-        self.move_folder(path, &source, field(request, "to")?)
+        let links = Relink::asked(request);
+        self.move_folder(path, &source, field(request, "to")?, links)
     }
 
-    fn move_folder(&self, path: &str, source: &Path, to: &str) -> Result<Value> {
+    /// The caller holds both locks.
+    pub(super) fn move_folder(
+        &self,
+        path: &str,
+        source: &Path,
+        to: &str,
+        links: Relink,
+    ) -> Result<Value> {
         let dest = self.walk_as(to, true, true)?;
         ensure!(
             !key(to).starts_with(&format!("{}/", key(path))),
@@ -67,19 +81,12 @@ impl Vault {
             dest.parent().is_some_and(Path::is_dir),
             t("The destination folder does not exist.")
         );
-        // A draft can have no corresponding file yet. Check both subtrees.
-        let mut blocked = self
-            .db
-            .prepare("SELECT path FROM drafts UNION SELECT path FROM conflicts")?;
-        let prefixes = [format!("{}/", key(path)), format!("{}/", key(to))];
-        for name in blocked.query_map([], |row| row.get::<_, String>(0))? {
-            let name = key(&name?);
-            ensure!(
-                !prefixes.iter().any(|p| name.starts_with(p)),
-                t("A draft or conflict prevents the move.")
-            );
-        }
+        ensure!(
+            !self.unfinished_below(&[path, to])?,
+            t("A draft or conflict prevents the move.")
+        );
         let mut mapping = HashMap::new();
+        let mut large = vec![];
         for entry in WalkDir::new(source).min_depth(1) {
             let entry = entry?;
             ensure!(
@@ -93,16 +100,19 @@ impl Vault {
             let old = self.relative_path(entry.path())?;
             if old.split('/').all(safe_component) {
                 let new = format!("{to}{}", &old[path.len()..]);
+                if allowed(&old) && entry.metadata()?.len() > MAX_FILE as u64 {
+                    large.push((old.clone(), new.clone()));
+                }
                 mapping.insert(old, new);
             }
         }
-        let preview = self.link_preview(&mapping, None)?;
+        let preview = links.preview(self.link_preview(&mapping, None)?);
         // Record both names and the version before the filesystem operation. The files hold
         // the content all the time, so no copy of it is needed. Recovery checks which names
         // exist after a crash without manufacturing new drafts.
         let tx = writing(&self.db)?;
         for (old, new) in &mapping {
-            if !allowed(old) {
+            if !allowed(old) || large.iter().any(|(name, _)| name == old) {
                 continue;
             }
             let bytes = self.bytes(old)?.context(t("Source file not found."))?;
@@ -122,11 +132,29 @@ impl Vault {
             File::open(parent)?.sync_all()?;
         }
         self.finish_moves()?;
+        for (old, new) in large {
+            self.large_moved(&old, &new)?;
+        }
         self.move_shortcuts(path, to)?;
         let _ = self.index_ops("index", &json!({}));
-        let mut result = json!({});
-        self.suggest_links(&mut result, preview)?;
+        let mut result = json!({"path":to});
+        self.relink(&mut result, preview, links.at_once)?;
         Ok(result)
+    }
+
+    /// Whether something below one of the folders waits for a decision. A draft can have no file yet.
+    pub(super) fn unfinished_below(&self, folders: &[&str]) -> Result<bool> {
+        let prefixes: Vec<_> = folders.iter().map(|f| format!("{}/", key(f))).collect();
+        let mut waiting = self
+            .db
+            .prepare("SELECT path FROM drafts UNION SELECT path FROM conflicts")?;
+        for name in waiting.query_map([], |row| row.get::<_, String>(0))? {
+            let name = key(&name?);
+            if prefixes.iter().any(|p| name.starts_with(p)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Take over what is known about the old names of moved files, one file at a time in
@@ -158,7 +186,7 @@ impl Vault {
         Ok(())
     }
     /// The versions of a note and the run of typing it is in go with it.
-    fn take_history(tx: &Transaction<'_>, old: &str, new: &str) -> Result<()> {
+    pub(super) fn take_history(tx: &Transaction<'_>, old: &str, new: &str) -> Result<()> {
         for table in ["history", "typing"] {
             tx.execute(
                 &format!("UPDATE OR REPLACE {table} SET path=?2 WHERE path=?1"),

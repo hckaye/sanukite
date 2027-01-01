@@ -259,6 +259,10 @@ impl Vault {
     }
     fn accept(&self, entry: &str, undo: bool) -> Result<Value> {
         let _guard = self.lock()?;
+        self.accept_locked(entry, undo)
+    }
+    /// The caller holds the edit lock.
+    pub(crate) fn accept_locked(&self, entry: &str, undo: bool) -> Result<Value> {
         let (path,source,version,before,after,applied)=self.db.query_row(
             "SELECT path,source,version,original,replacement,applied FROM proposals WHERE id=? AND (applied IS NOT NULL OR created>=unixepoch()-86400)",[entry],
             |row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,Option<String>>(5)?))

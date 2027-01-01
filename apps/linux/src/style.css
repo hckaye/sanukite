@@ -46,7 +46,8 @@ row:selected { background:@tint; color:@ink; box-shadow:inset 3px 0 @jade; }
 scrollbar { background:transparent; border:none; }
 scrollbar slider { background:alpha(currentColor,0.5); }
 textview, textview > text { background:@canvas; color:@ink; }
-textview.finding > text > selection { background:transparent; color:#1A1E21; }
+textview.finding > text > selection { background:transparent; color:@ink; }
+textview.finding.night > text > selection { color:@canvas; }
 textview > text > selection, entry > text > selection { background:alpha(@jade,0.28); color:inherit; }
 expander-widget > box > title { border-radius:6px; }
 expander-widget:focus-visible > box > title { outline:2px solid @jade; outline-offset:-1px; }

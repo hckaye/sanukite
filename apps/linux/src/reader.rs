@@ -95,8 +95,16 @@ pub fn draw(view: &gtk::TextView, snapshot: &gtk::Snapshot, areas: &[Area], dark
                 // It reaches over its lines where the page is empty beside it, and not over a block.
                 let mut above = from;
                 let free = |line: &gtk::TextIter| line.ends_line() && !line.is_end();
-                let head = if !above.backward_line() || free(&above) { 5 } else { 0 };
-                let foot = if !below.forward_line() || free(&below) { 5 } else { 0 };
+                let head = if !above.backward_line() || free(&above) {
+                    5
+                } else {
+                    0
+                };
+                let foot = if !below.forward_line() || free(&below) {
+                    5
+                } else {
+                    0
+                };
                 let left = (view.iter_location(&from).x() - 18) as f32;
                 let right = (view.width() - view.right_margin()) as f32;
                 let area = graphene::Rect::new(

@@ -710,8 +710,19 @@ sleep 1
 xdotool type --delay 60 row
 xdotool key ctrl+s
 await grep -Fxq '| row |  |' links/joined.md
-rm links/joined.md
+echo 'Following the open note to its new name, and leaving the next note alone once it is deleted'
+mv links/joined.md links/followed.md
+await focused 'followed.md'
+xdotool type --delay 60 more
+xdotool key ctrl+s
+await grep -Fxq '| rowmore |  |' links/followed.md
+test ! -e links/joined.md
+rm links/followed.md
+sleep 4
+if focused 'followed.md'; then exit 1; fi
+xdotool type --delay 60 nowhere
 sleep 2
+if grep -rq nowhere links/*.md; then exit 1; fi
 
 echo 'Listing notes that another program adds, one of them in a new folder'
 for name in early middle; do printf '# Record\n' > "links/$name.md"; done

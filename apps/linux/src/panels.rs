@@ -144,8 +144,14 @@ impl Ui {
         } else {
             0
         };
-        for button in &self.spare {
-            button.set_visible(width - beside >= TOOLS);
+        let roomy = width - beside >= TOOLS;
+        if self.spare[0].is_visible() != roomy {
+            for button in &self.spare {
+                button.set_visible(roomy);
+            }
+            // The names on the tabs are shorter then.
+            let ui = self.clone();
+            glib::idle_add_local_once(move || ui.update_tabs());
         }
         let now = self.panels.over.replace(next);
         for (index, panel) in self.sides().into_iter().enumerate() {

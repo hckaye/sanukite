@@ -124,6 +124,8 @@ pub(crate) struct Desktop {
     pub spare: [gtk::Button; 2],
     pub close: Cell<bool>,
     /// How many windows with a question were opened.
+    /// Counts the rows of the list that were to get the keyboard.
+    pub row_turn: Cell<u32>,
     pub asked: Cell<u32>,
     pub changed_entry: Cell<bool>,
     pub tips: RefCell<Vec<(gtk::Widget, &'static str)>>,
@@ -847,6 +849,7 @@ pub(crate) fn start(app: &gtk::Application) {
         mode_button: mode,
         spare: [forward.clone(), focus.clone()],
         close: Default::default(),
+        row_turn: Default::default(),
         asked: Default::default(),
         changed_entry: Default::default(),
         tips: Default::default(),

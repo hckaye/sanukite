@@ -111,9 +111,15 @@ impl Ui {
         self.show_selected();
         self.list.grab_focus();
         let (ui, path) = (self.clone(), path.to_owned());
+        // Another row can be asked for before this one is made.
+        let turn = self.row_turn.get() + 1;
+        self.row_turn.set(turn);
         // The rows of a list that has just changed are made again within some frames.
         let frames = Cell::new(4);
         self.list.add_tick_callback(move |list, _| {
+            if ui.row_turn.get() != turn {
+                return glib::ControlFlow::Break;
+            }
             let index = ui.paths.borrow().iter().position(|p| *p == path);
             let name = index.map(|index| format!("entry-{index}"));
             let rows = std::iter::successors(list.first_child(), |row| row.next_sibling());

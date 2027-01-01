@@ -186,11 +186,19 @@ impl Ui {
         for view in [self.edit.upcast_ref::<gtk::TextView>(), &self.reader] {
             if found.is_some_and(same) {
                 view.add_css_class("finding");
+                if self.palette.get().dark() {
+                    view.add_css_class("night");
+                } else {
+                    view.remove_css_class("night");
+                }
             } else {
                 view.remove_css_class("finding");
             }
         }
-        for buffer in [self.text().upcast::<gtk::TextBuffer>(), self.reader.buffer()] {
+        for buffer in [
+            self.text().upcast::<gtk::TextBuffer>(),
+            self.reader.buffer(),
+        ] {
             let Some(tag) = buffer.tag_table().lookup(MARKED) else {
                 continue;
             };

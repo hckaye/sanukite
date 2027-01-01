@@ -837,7 +837,11 @@ impl Ui {
             let title = caption(&label);
             title.set_max_width_chars(24);
             // More tabs than fit are scrolled, not squeezed to nothing.
-            let least = if path == page.path { 14 } else { 10 };
+            let least = match (self.spare[0].is_visible(), path == page.path) {
+                (true, true) => 14,
+                (true, false) => 10,
+                (false, _) => 6,
+            };
             if title.text().chars().count() > least {
                 title.set_width_chars(least as i32);
             } else {
@@ -1000,13 +1004,10 @@ impl Ui {
         }
         let ui = self.clone();
         self.external_check
-            .replace(Some(glib::timeout_add_local_once(
-                time,
-                move || {
-                    ui.external_check.take();
-                    ui.spawn(|ui| async move { ui.check_external().await })
-                },
-            )));
+            .replace(Some(glib::timeout_add_local_once(time, move || {
+                ui.external_check.take();
+                ui.spawn(|ui| async move { ui.check_external().await })
+            })));
     }
     pub async fn check_external(&self) -> Result<()> {
         let (path, version) = {
@@ -1749,7 +1750,8 @@ impl Ui {
             return Ok(());
         }
         let source = self.snapshot();
-        let mut request = json!({"query":value,"path":self.page.borrow().path,"limit":8,"table":table});
+        let mut request =
+            json!({"query":value,"path":self.page.borrow().path,"limit":8,"table":table});
         // Headings of the edited note come from unsaved text. A very long note uses its saved copy.
         if source.len() <= 600_000 {
             request["text"] = json!(source.as_str());

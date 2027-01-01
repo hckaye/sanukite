@@ -25,8 +25,6 @@ import android.text.style.StyleSpan
 import android.text.style.SuperscriptSpan
 import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
-import androidx.compose.runtime.*
-import kotlinx.coroutines.CancellationException
 import java.util.Locale
 import kotlin.math.ceil
 
@@ -389,24 +387,23 @@ private fun Paint.FontMetricsInt.hold(height: Int, spacing: Float) {
     bottom = 0
 }
 
-/** [width] is the one that the note asks for, in dp. */
-internal class NotePicture(val link: NoteLink, val bitmap: Bitmap, val width: Int? = null)
-
 /** The width at the end of `![[picture.png|200]]` or `![name|200x100](picture.png)`. The height follows from the picture. */
 internal fun pictureWidth(link: String): Int? =
     Regex("\\|\\s*(\\d{1,4})(?:x\\d{1,4})?\\s*(?:\\]\\]$|\\]\\()").find(link)?.groupValues?.get(1)?.toInt()?.takeIf { it > 0 }
 
-internal class PictureSpan(val picture: NotePicture, available: Int, density: Float, private val spacing: Float) : ReplacementSpan() {
+/** A picture of [across] × [down] pixels in the place of its [link], with the width in dp that the note [asked] for. One that
+ *  is far from the part that can be seen has no [bitmap]: it only keeps its place. */
+internal class PictureSpan(val link: NoteLink, across: Int, down: Int, asked: Int?, available: Int, density: Float,
+                           private val spacing: Float, var bitmap: Bitmap? = null) : ReplacementSpan() {
     private val width: Int
     private val height: Int
     init {
-        val bitmap = picture.bitmap
-        val room = available / bitmap.width.toFloat()
-        val scale = if (picture.width != null) minOf(picture.width * density / bitmap.width, room)
-            else minOf(density, room, 320 * density / bitmap.height)
-        width = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        height = (bitmap.height * scale).toInt().coerceAtLeast(1)
-        if (Build.VERSION.SDK_INT >= 30) contentDescription = picture.link.target
+        val room = available / across.toFloat()
+        val scale = if (asked != null) minOf(asked * density / across, room)
+            else minOf(density, room, 320 * density / down)
+        width = (across * scale).toInt().coerceAtLeast(1)
+        height = (down * scale).toInt().coerceAtLeast(1)
+        if (Build.VERSION.SDK_INT >= 30) contentDescription = link.target
     }
     override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
         fm?.hold(height, spacing)
@@ -415,8 +412,9 @@ internal class PictureSpan(val picture: NotePicture, available: Int, density: Fl
     override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int, x: Float,
                       top: Int, y: Int, bottom: Int, paint: Paint) {
         val area = RectF(x, top.toFloat(), x + width, (top + height).toFloat())
-        canvas.drawBitmap(picture.bitmap, Rect(0, 0, picture.bitmap.width, picture.bitmap.height), area,
-            Paint(Paint.FILTER_BITMAP_FLAG))
+        val picture = bitmap
+        if (picture == null) canvas.drawRect(area.left, area.top, area.right, area.bottom, Paint(paint).apply { alpha = 18 })
+        else canvas.drawBitmap(picture, Rect(0, 0, picture.width, picture.height), area, Paint(Paint.FILTER_BITMAP_FLAG))
     }
 }
 
@@ -591,32 +589,3 @@ internal fun tableLines(text: CharSequence, table: MarkRange): List<IntRange> {
     }
     return lines
 }
-
-/** What a reading view shows in the place of links, and the text that the links stand in. */
-internal class Drawn<T>(val revision: Long, val items: List<T>)
-
-/** Loads for every text that was read. Until then the result still belongs to the text before. */
-@Composable
-internal fun <T> drawnFor(d: Desk, vararg changes: Any?, load: suspend (String, Structure) -> List<T>): Drawn<T> {
-    // The live preview does not read the structure here, or every key would lay the window out again.
-    if (d.mode != Mode.READ && d.mode != Mode.SPLIT) return Drawn(d.revision, emptyList())
-    val parsed = d.structure
-    if (d.annotationsReady && parsed.targets.isEmpty()) return Drawn(d.revision, emptyList())
-    return key(d.vaultName, d.note.path) {
-        var drawn by remember { mutableStateOf(Drawn<T>(-1, emptyList())) }
-        LaunchedEffect(d.revision, d.annotationsReady, *changes) {
-            if (!d.annotationsReady) return@LaunchedEffect
-            val revision = d.revision
-            val items = try { load(d.source, parsed) }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { emptyList() }
-            drawn = Drawn(revision, items)
-        }
-        drawn
-    }
-}
-
-/** Pictures of the note in the Vault. A remote address is never loaded. */
-@Composable
-internal fun readingPictures(d: Desk): Drawn<NotePicture> =
-    drawnFor(d, d.syncRevision, d.scanningFolder) { text, parsed -> d.pictures(text, parsed) }

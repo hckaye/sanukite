@@ -1506,35 +1506,24 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    internal suspend fun noteEmbeds(path: String, text: String, parsed: Structure) =
-        io { it.noteEmbeds(path, text, parsed) }
-    /** The pictures of the last text that was read. Beside the source they are asked for after every pause. */
+    /** The pictures that were read already. They are looked up again more often than they change. */
     private var decoded = emptyMap<String, Bitmap>()
-    internal suspend fun pictures(text: String, parsed: Structure): List<NotePicture> {
-        val before = decoded
-        val now = mutableMapOf<String, Bitmap>()
-        val found = io { db ->
-            parsed.targets.filter { text.startsWith("!", it.start) && linkExtension(it.target) in PREVIEW_IMAGES }.take(8).mapNotNull { link ->
-                decode(db, link.target, before, now)?.let { NotePicture(link, it, pictureWidth(text.substring(link.start, link.end))) }
-            }
-        }
-        decoded = now
-        return found
-    }
     private fun decode(db: Bridge, target: String, before: Map<String, Bitmap>, now: MutableMap<String, Bitmap>): Bitmap? = runCatching {
         val item = db.attachment(target)
         val look = "${item.file.path} ${item.size} ${item.file.lastModified()}"
         (before[look] ?: preview(item, 1024))?.also { now[look] = it }
     }.getOrNull()
-    /** What live preview shows in the place of links, by their target, for the main thread. */
+    /** What a page shows in the place of links, by their target, for the main thread. */
     internal val livePictures = HashMap<String, Loaded<Bitmap>>()
+    /** The width and the height of every picture that was read, also of those that are not kept. */
+    internal val pictureSizes = HashMap<String, Pair<Int, Int>>()
     internal val liveNotes = HashMap<String, Loaded<NoteText>>()
     /** Counts the times that files of the vault may have changed. What was loaded before is looked up again. */
     internal var vaultAge by mutableIntStateOf(0)
         private set
     private var loadingBlocks = false
     private var blocksLoaded = {}
-    /** Loads what the live preview lacks, one request at a time. [loaded] looks at what is there by then and asks for
+    /** Loads what a page lacks, one request at a time. [loaded] looks at what is there by then and asks for
      *  what is still missing. */
     internal fun loadBlocks(wanted: Wanted, loaded: () -> Unit) {
         if (wanted.empty && !loadingBlocks) return
@@ -1553,7 +1542,9 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
                 val before = decoded
                 for (target in wanted.pictures) {
                     val now = mutableMapOf<String, Bitmap>()
-                    livePictures[target] = Loaded(io { db -> decode(db, target, before, now) }, age)
+                    val found = io { db -> decode(db, target, before, now) }
+                    livePictures[target] = Loaded(found, age)
+                    if (found == null) pictureSizes.remove(target) else pictureSizes[target] = found.width to found.height
                     decoded = decoded + now
                     blocksLoaded()
                 }
@@ -2717,6 +2708,7 @@ class Desk(private val app: Application) : AndroidViewModel(app) {
         folderIssues = emptyList()
         vault = next
         livePictures.clear()
+        pictureSizes.clear()
         vaultName = next.name
         backgroundSync = BackgroundSync.enabled(app, next.name)
         key = PairKey(app, next.name)

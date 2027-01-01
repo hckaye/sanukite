@@ -13,11 +13,6 @@ import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.ReplacementSpan
 import android.text.style.StyleSpan
-import androidx.compose.runtime.Composable
-
-@Composable
-internal fun readingEmbeds(d: Desk): Drawn<NoteEmbed> =
-    drawnFor(d, d.syncRevision, d.indexing, d.scanningFolder) { text, parsed -> d.noteEmbeds(d.note.path, text, parsed) }
 
 /** A text as another note shows it: without marks and properties, and with what the reading view paints at the places
  *  that are left. */

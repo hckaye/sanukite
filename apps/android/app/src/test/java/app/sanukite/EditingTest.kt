@@ -735,6 +735,22 @@ class ReadingTest {
     private fun drawn(text: String, tables: List<NoteTable> = emptyList(), math: List<Formula> = emptyList(), vararg links: Pair<String, String>) =
         liveBlocks(text, tables, math, links.map { (source, target) -> at(text, source).let { NoteLink(target, it.first, it.second) } })
 
+    @Test fun theReadingViewShowsEveryPictureAndNoteOutsideOfTables() {
+        val names = (1..70).map { if (it % 2 == 0) "図$it.png" else "旅$it" }
+        val cells = "| ![[表.png]] |\n|--|\n"
+        val text = cells + names.joinToString("\n") { if (it == "図2.png") "文 ![[$it|40]] と" else "![[$it]]" } + "\n[[図2.png]] ![[題.html]]"
+        fun link(source: String, target: String) = at(text, source).let { NoteLink(target, it.first, it.second) }
+        val links = listOf(link("![[表.png]]", "表.png")) +
+            names.map { link(if (it == "図2.png") "![[$it|40]]" else "![[$it]]", it) } +
+            link("[[図2.png]]", "図2.png") + link("![[題.html]]", "題.html")
+        val shown = readingBlocks(text, links, listOf(NoteTable(0, cells.length - 1, listOf("left"), emptyList())))
+        assertEquals("None of them stops after some", names, shown.map { (it.item as NoteLink).target })
+        assertEquals(names.map { !it.endsWith(".png") }, shown.map { it.note })
+        assertEquals(listOf(40), shown.mapNotNull { it.width })
+        // Beside words, only the link itself gives way.
+        assertEquals("![[図2.png|40]]", shown.first { !it.note }.let { text.substring(it.start, it.end) })
+    }
+
     @Test fun aBlockIsDrawnUntilTheSelectionReachesItsLines() {
         val text = "前\n![[浜.png]]\n文 ![[浜.png|40]] と \$x\$\n> ![[旅]]\n末"
         val formula = at(text, "\$x\$").let { Formula(it.first, it.second, false, false, 0, "x") }

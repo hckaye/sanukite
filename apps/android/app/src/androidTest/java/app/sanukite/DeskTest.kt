@@ -827,7 +827,7 @@ class DeskTest {
             // A phone has no room for both. The view itself works without it.
             scenario.onActivity { reader = NativeEditor(it, desk, editor) }
             fun mirrored() = onMain {
-                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+                reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE)
                 desk.annotationsReady && reader.text.toString() == editor.text.toString()
             }
             until("the reading view") { mirrored() }
@@ -950,7 +950,7 @@ class DeskTest {
                     View.MeasureSpec.makeMeasureSpec(editor.height, View.MeasureSpec.EXACTLY))
                 reader.layout(0, 0, editor.width, editor.height)
             }
-            fun update() = reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE, Drawn(-1, emptyList()), Drawn(-1, emptyList()))
+            fun update() = reader.update(-0x1000000, -0xffff01, Typeface.DEFAULT, Typeface.MONOSPACE)
             try {
                 until("the reading view") { onMain { update(); reader.text.toString() == text && reader.layout != null } }
                 onMain {
@@ -1120,6 +1120,42 @@ class DeskTest {
                 assertFalse(onMain { desk.dirty })
             } finally {
                 image.delete()
+                onMain { desk.mode = mode; desk.refreshLibrary() }
+            }
+        }
+    }
+
+    @Test fun theReadingViewLoadsPicturesAndNotesAsTheyComeNear() {
+        val id = UUID.randomUUID().toString()
+        val text = (1..30).joinToString("\n\n") { "$it\n\n![[図-$id-$it.png|200]]\n\n![[旅-$id-$it]]" } + "\n"
+        withNote(text) { desk, editor, file ->
+            val mode = onMain { desk.mode }
+            val files = (1..30).flatMap { listOf(File(file.parentFile, "図-$id-$it.png"), File(file.parentFile, "旅-$id-$it.md")) }
+            fun pictures() = editor.text.getSpans(0, editor.length(), PictureSpan::class.java).toList()
+            fun notes() = editor.text.getSpans(0, editor.length(), NoteEmbedSpan::class.java).toList()
+            try {
+                for (next in files) if (next.name.endsWith(".md")) next.writeText("# 題\n一\n二\n")
+                    else next.outputStream().use { Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+                onMain { desk.refreshLibrary(); editor.setSelection(0); desk.mode = Mode.READ }
+                until("the first ones") { onMain { pictures().isNotEmpty() && notes().isNotEmpty() } }
+                Thread.sleep(1000)
+                assertTrue("The others wait", onMain { pictures().size < 30 && notes().size < 30 })
+                until("the last ones") {
+                    onMain { editor.scrollTo(0, (editor.layout.height - editor.height / 2).coerceAtLeast(0)) }
+                    Thread.sleep(300)
+                    onMain { pictures().any { it.link.target.contains("$id-30") && it.bitmap != null } && notes().any { it.note.link.target.endsWith("$id-30") } }
+                }
+                // On the way there, each one came near.
+                until("all of them", 60) {
+                    onMain { editor.scrollTo(0, (editor.scrollY - editor.height / 2).coerceAtLeast(0)) }
+                    Thread.sleep(300)
+                    onMain { pictures().size == 30 && notes().size == 30 }
+                }
+                until("the memory of those far away", 10) { onMain { pictures().count { it.bitmap != null } < 30 } }
+                assertEquals(text, onMain { editor.text.toString() })
+                assertFalse(onMain { desk.dirty })
+            } finally {
+                files.forEach { it.delete() }
                 onMain { desk.mode = mode; desk.refreshLibrary() }
             }
         }

@@ -71,16 +71,27 @@ fun liveBlocks(text: String, tables: List<NoteTable>, math: List<Formula>, links
     return result
 }
 
+/** The links in whose place the reading view shows a picture or a note. The cells of [tables] have names instead. */
+internal fun readingBlocks(text: String, links: List<NoteLink>, tables: List<NoteTable>): List<LiveBlock> {
+    val covered = MarkIndex(tables)
+    return links.mapNotNull { link ->
+        val picture = linkExtension(link.target) in PREVIEW_IMAGES
+        if (!text.startsWith("!", link.start) || covered.at(link.start) != null || !picture && !embedsNote(text, link)) null
+        else LiveBlock(link, link.start, link.end, link.start, link.end, false, note = !picture,
+            width = if (picture) pictureWidth(text.substring(link.start, link.end)) else null)
+    }
+}
+
 /** The part of a note that another one shows. The [excerpt] follows from the text. */
 internal data class NoteText(val path: String, val text: String, val truncated: Boolean) {
     var excerpt: Excerpt? = null
 }
 
-/** What was read from the vault for the live preview, or null in [item] where the source has to stay. It is read
+/** What was read from the vault for a page, or null in [item] where the source has to stay. It is read
  *  again once the vault has another [age]. */
 internal class Loaded<T>(val item: T?, val age: Int)
 
-/** What the live preview needs for the part that can be seen and does not have yet. For drawings out of sight nothing
+/** What a page needs for the part that can be seen and does not have yet. For drawings out of sight nothing
  *  [loads]. */
 internal class Wanted(val loads: Boolean = true) {
     val formulas = LinkedHashSet<Pair<FormulaLook, Int>>()
@@ -91,5 +102,7 @@ internal class Wanted(val loads: Boolean = true) {
     val empty get() = formulas.isEmpty() && pictures.isEmpty() && notes.isEmpty()
 }
 
-/** Pictures need a lot of memory. The live preview keeps no more of them at a time. */
+/** Pictures need a lot of memory. Beside those near the part that can be seen, a page keeps no more of them at a time. */
 internal const val MOST_PICTURES = 24
+/** The reading view shows no more pictures near the part that can be seen, and has the names of the others. */
+internal const val NEAR_PICTURES = 60

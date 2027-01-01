@@ -409,8 +409,6 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
     val list = rememberLazyListState()
     val sidebarList = rememberLazyListState()
     val prefs = d.preferences
-    val embeds = readingEmbeds(d)
-    val pictures = readingPictures(d)
     PdfReady(d)
     Writing(editor)
     fun checked(run: () -> Unit) {
@@ -504,7 +502,7 @@ private fun Workspace(d: Desk, editor: NativeEditor, store: PlayStore) {
                     if (d.findOpen) FindBar(d, editor)
                     val column = if (prefs.limitWidth) Modifier.widthIn(max = 720.dp).fillMaxSize() else Modifier.fillMaxSize()
                     val show: (NativeEditor) -> Unit = {
-                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code, embeds, pictures,
+                        it.update(color.onSurface.toArgb(), color.primary.toArgb(), face, code,
                             color.onSurfaceVariant.toArgb())
                     }
                     Box(Modifier.weight(1f)) {

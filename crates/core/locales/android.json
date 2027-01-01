@@ -612,6 +612,7 @@
   "This can’t be undone. Local notes will remain. Cancel auto-renewal separately in the store.": "取り消せません。端末のノートは残ります。自動更新はストアで別途解約してください。",
   "This device": "この端末",
   "This file changed outside the app. Review both versions when you save.": "外部で変更されました。保存時に両方の内容を確認できます。",
+  "This file is not UTF-8 text.": "このファイルは UTF-8 の文章ではありません。",
   "This file type can’t be attached.": "この種類のファイルは添付できません。",
   "This file will also be deleted on synced devices.": "同期中のほかの端末からも削除されます。",
   "This file will be deleted.": "このファイルを削除します。",

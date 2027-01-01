@@ -60,15 +60,44 @@ internal fun sharedFileName(name: String?, extension: String, stamp: String): St
     return (if (base.isEmpty()) stamp else "$base $stamp") + "." + extension
 }
 
-/** Takes text, pictures and PDF files from the share sheet, then hands over to the editor in its own task. */
+/** Whether the words of a file become the note. Some apps do not know the type of Markdown. */
+internal fun holdsWords(name: String?, type: String?): Boolean {
+    val extension = name?.let(::linkExtension).orEmpty()
+    return mediaType(extension) == null && (type?.startsWith("text/") == true || extension in setOf("txt", "md", "markdown"))
+}
+
+/** The words of a file, as a note holds them. */
+internal fun sharedWords(bytes: ByteArray): String {
+    val text = try { bytes.decodeToString(throwOnInvalidSequence = true) }
+        catch (_: java.nio.charset.CharacterCodingException) { error(tr("This file is not UTF-8 text.")) }
+    return text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').trim('\n')
+}
+
+/** Takes text, pictures, PDF files and files with text from the share sheet, then hands over to the editor in its own task. */
 class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch {
             try {
-                val files = withContext(Dispatchers.IO) { streams().map(::copy) }
-                val text = sharedNote(intent.getStringExtra(Intent.EXTRA_SUBJECT),
-                    intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+                val files = mutableListOf<File>()
+                val words = mutableListOf<String>()
+                // Some apps give the name of the file as the subject. That is no title beside its words.
+                var subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                withContext(Dispatchers.IO) {
+                    for (uri in streams()) {
+                        val offer = offer(uri)
+                        try {
+                            if (!holdsWords(offer.name, offer.type)) { files += copy(offer); continue }
+                            words += sharedWords(read(offer))
+                        } catch (e: Exception) {
+                            val reason = e.forDisplay("Couldn’t read the file.")
+                            error(offer.name?.let { tr("{0}: {1}", it, reason) } ?: reason)
+                        }
+                        if (subject == offer.name || subject == offer.name?.substringBeforeLast('.')) subject = null
+                    }
+                }
+                val text = (listOf(sharedNote(subject, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())) + words)
+                    .filter { it.isNotBlank() }.joinToString("\n\n")
                 check(text.isNotEmpty() || files.isNotEmpty()) { tr("There is nothing to add.") }
                 Inbox.add(Inbox.Shared(text, files))
                 startActivity(Intent(this@ShareActivity, MainActivity::class.java)
@@ -90,8 +119,12 @@ class ShareActivity : ComponentActivity() {
         return found
     }
 
-    private fun copy(uri: Uri): File {
-        val offer = offer(uri)
+    private fun read(offer: Offer): ByteArray = java.io.ByteArrayOutputStream().also { to ->
+        // As large as a note can be.
+        checkNotNull(offer.open()).use { transferDigest(it, -1, to, MAX_FOLDER_FILE) }
+    }.toByteArray()
+
+    private fun copy(offer: Offer): File {
         val kind = checkNotNull(attachmentType(offer.name, offer.type)) { tr("This file type can’t be attached.") }
         val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HHmmss-SSS"))
         val folder = File(cacheDir, "shared/" + UUID.randomUUID()).apply { check(mkdirs()) }

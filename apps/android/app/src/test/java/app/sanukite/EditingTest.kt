@@ -871,6 +871,16 @@ class SharedNoteTest {
         assertEquals(40, besideLinks(35, links))
     }
 
+    @Test fun theWordsOfASharedFileBecomeTheNote() {
+        assertTrue(holdsWords("メモ.txt", "text/plain") && holdsWords(null, "text/markdown"))
+        assertTrue("A type that the other app does not know", holdsWords("メモ.MD", "application/octet-stream"))
+        assertFalse(holdsWords("写真.png", "text/plain") || holdsWords("資料.pdf", null) || holdsWords("箱.zip", "application/zip"))
+        assertEquals("一行目\n\n  二行目\n三行目", sharedWords("\uFEFF一行目\r\n\r\n  二行目\r三行目\r\n".toByteArray()))
+        assertEquals("", sharedWords(ByteArray(0)))
+        val refusal = runCatching { sharedWords("日本".toByteArray(charset("Shift_JIS"))) }.exceptionOrNull()
+        assertEquals("This file is not UTF-8 text.", refusal?.message)
+    }
+
     @Test fun aSharedFileGetsANameThatEverySystemCanStore() {
         val stamp = "2026-12-31 101112-013"
         assertEquals("写真 $stamp.jpg", sharedFileName("写真.jpg", "jpg", stamp))
@@ -884,6 +894,7 @@ class SharedNoteTest {
     @Test fun aPickedFileKeepsItsNameAndANumberedPictureGetsItsTime() {
         val stamp = "2026-12-31 101112"
         assertEquals("資料.pdf", attachmentName("資料.PDF", "pdf", stamp))
+        assertEquals("A link can hold it", "a-b-c-d-e-f.pdf", attachmentName("a#b^c[d]e|f.pdf", "pdf", stamp))
         assertEquals("2026.pdf", attachmentName("2026.pdf", "pdf", stamp))
         assertEquals("Picture $stamp.jpg", attachmentName("1000000033.jpg", "jpg", stamp))
         assertEquals("Picture $stamp.png", attachmentName(null, "png", stamp))

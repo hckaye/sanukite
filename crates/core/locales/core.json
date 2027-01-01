@@ -237,6 +237,7 @@
   "The file changed. Compare the two versions.": "ファイルが変更されました。差分を確認してください。",
   "The file changed. Review the changes again.": "ファイルが変更されました。差分を確認してください。",
   "The file is no longer in its folder.": "ファイルが元のフォルダーにありません。",
+  "The file was changed elsewhere, so it was not saved over.": "ファイルがほかで変更されたため、上書きしませんでした。",
   "The folder contains unsupported links.": "リンクを含むフォルダーは移動できません。",
   "The folder is not empty.": "フォルダーが空ではありません。",
   "The missing files changed. Review them again.": "見つからないファイルの件数が変わりました。もう一度確認してください。",

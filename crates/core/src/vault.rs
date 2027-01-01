@@ -598,7 +598,15 @@ impl Vault {
             if least == 0 || file.bytes < least || file.bytes > most {
                 continue;
             }
-            let same = self.bytes(&file.path)?.is_some_and(|b| hash(&b) == version);
+            // A note that was known under its path before is a copy.
+            let known: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM history WHERE path=?1)
+                 OR EXISTS(SELECT 1 FROM outbox WHERE path=?1)
+                 OR EXISTS(SELECT 1 FROM shadow WHERE path=?1)",
+                [&file.path],
+                |row| row.get(0),
+            )?;
+            let same = !known && self.bytes(&file.path)?.is_some_and(|b| hash(&b) == version);
             if same && found.replace(file.path).is_some() {
                 return Ok(Value::Null);
             }

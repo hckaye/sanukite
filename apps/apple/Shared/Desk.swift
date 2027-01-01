@@ -351,7 +351,7 @@ extension EditorLink {
     private var heardMore = false
     private var hearing: Task<Void, Never>?
     /// The open note whose file is gone, until it is known what became of it.
-    private(set) var missed: (path: String, look: UUID)?
+    private(set) var missed: (path: String, version: String, look: UUID)?
     /// What a save said that found no file. It is told once nobody knows where the note is.
     private var missTrouble: String?
     /// The note whose loss was told. A pause in the typing does not tell it again.
@@ -2898,8 +2898,8 @@ extension EditorLink {
     /// the page stays as it is until a second look.
     private func missNote(after pause: Duration) {
         let lost = note, current = core, look = UUID()
-        guard missed?.path != lost.path else { return }
-        missed = (lost.path, look)
+        guard missed?.path != lost.path || missed?.version != lost.version else { return }
+        missed = (lost.path, lost.version, look)
         Task {
             defer { if missed?.look == look { missed = nil } }
             @MainActor func isOpen() -> Bool {
@@ -2927,7 +2927,12 @@ extension EditorLink {
                         follow(to: found)
                         if !dirty { try await reloadCurrent() }
                     }
-                    else { await closeMissed(lost) }
+                    else if await !closeMissed(lost) {
+                        // Something else went on in this window just then.
+                        if missed == nil { missed = (lost.path, lost.version, look) }
+                        try await Task.sleep(for: .milliseconds(200))
+                        continue
+                    }
                     return
                 }
             } catch is CancellationError { } catch {
@@ -2946,7 +2951,8 @@ extension EditorLink {
         if dirty && saving { checkpoint(finished: false) }
     }
     /// Nobody knows where the open note is, so the one beside it takes its place. The keyboard does not go along.
-    private func closeMissed(_ lost: Note) async {
+    /// False where the window did something else meanwhile.
+    private func closeMissed(_ lost: Note) async -> Bool {
         guard !dirty else {
             if !saveFailed { status = "Modified elsewhere" }
             if let trouble = missTrouble {
@@ -2954,13 +2960,13 @@ extension EditorLink {
                 missTold = lost.path + "\n" + lost.version
                 problem = trouble
             }
-            return
+            return true
         }
         let rev = revision, vault = core.root, next = await nextTab(beside: lost.path), looks = await self.looks(ofAny: next)
-        guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return }
+        guard vault == core.root, note.path == lost.path, rev == revision, !dirty, !composing, !busy else { return false }
         if mode != .read { sourceEditor?.letGo() }
         // The keyboard can leave a last word behind.
-        guard rev == revision else { return }
+        guard rev == revision else { return false }
         let place = position, tab = tabs.firstIndex(of: lost.path), fixed = pinned.contains(lost.path)
         // Its tab can be opened again when another program brings the file back.
         tabPositions[lost.path] = place
@@ -2970,6 +2976,7 @@ extension EditorLink {
         offerUndo(tr("“{0}” was deleted.", VaultEntry(path: lost.path, kind: .note).title), leaving: true, untilSeen: true) {
             try await self.bringBack(lost, at: place, tab: tab, pinned: fixed)
         }
+        return true
     }
     /// The note of another tab comes in place of one that is gone. The keyboard does not go along.
     func showNeighbour(_ next: Note, looks: Markdown?) {

@@ -62,7 +62,7 @@ pub fn edit(action: &str, lines: &Lines, tab: usize) -> Option<Lines> {
         return next;
     }
     if matches!(action, "indent" | "outdent")
-        && !too_deep(above, &touched)
+        && (action == "outdent" || !too_deep(above, &touched))
         && let Some(next) = renumbered(action, above, &touched, below, tab)
     {
         return Some(next);
@@ -177,15 +177,16 @@ fn renumbered(action: &str, above: &str, lines: &Lines, below: &str, tab: usize)
             shifted(&next.after, split + next.selected.len()),
         )
     };
-    // The items after it on the level it leaves.
+    // The items after it on the level it leaves. Below an item that goes out they are its own now.
+    let gone = if action == "outdent" { old } else { 1 };
     let mut out = String::new();
     let mut expected = old + 1;
-    let mut open = action == "indent";
+    let mut open = true;
     for line in below.split_inclusive('\n') {
         match numbered(line) {
             Some((around, count, digits)) if open && around == lead && count == expected => {
                 out += &line[..digits.start];
-                out += &(count - 1).to_string();
+                out += &(count - gone).to_string();
                 out += &line[digits.end..];
                 expected += 1;
             }
@@ -1086,6 +1087,12 @@ mod tests {
                 "outdent",
                 "1. a\n    1. b\n    2. c‸\n2. d",
                 "1. a\n    1. b\n2. c‸\n3. d",
+            ),
+            ("outdent", "1. a\n    1. b‸\n2. c", "1. a\n2. b‸\n3. c"),
+            (
+                "outdent",
+                "1. a\n    1. b‸\n    2. c\n2. d",
+                "1. a\n2. b‸\n    1. c\n3. d",
             ),
             ("lineUp", "a\nb‸c", "b‸c\na"),
             ("lineDown", "a‸\nb\nc", "b\na‸\nc"),

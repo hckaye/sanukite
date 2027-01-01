@@ -8,7 +8,7 @@ namespace Sanukite.Desktop;
 public sealed partial class Workspace
 {
     // With the places that they had in the strip.
-    private readonly Stack<(string Path, int Index)> recentlyClosed = [];
+    private readonly Stack<(string Path, int Index, bool Pinned)> recentlyClosed = [];
     private const string TabFormat = "app.sanukite.tab";
     private (Vault Owner, string Path)? draggingTab;
     private string? ActiveTab => sheetVisible ? sheet?.Path : current?.Path;
@@ -145,7 +145,9 @@ public sealed partial class Workspace
             if (await vault.Lacks(tab.Path)) { away ??= tab.Path; continue; }
             Unclose(tab.Path);
             await OpenTab(tab.Path);
-            if (ActiveTab == tab.Path) ReorderTab(tab.Path, tab.Index);
+            if (ActiveTab != tab.Path) return;
+            if (tab.Pinned) PinTab(tab.Path);
+            ReorderTab(tab.Path, tab.Index);
             return;
         }
         if (away != null) Message(Tr("“{0}” was deleted.", NoteTitle(away)));
@@ -175,10 +177,10 @@ public sealed partial class Workspace
         int index = session.Tabs.IndexOf(path);
         if (index < 0) return;
         session.Tabs.RemoveAt(index);
-        session.Pinned.Remove(path);
+        bool pinned = session.Pinned.Remove(path);
         pasts.RemoveAll(past => past.Path == path);
         seen.RemoveAll(note => note.Path == path);
-        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push((path, index));
+        if (current is not { Version.Length: 0 } || current.Path != path) recentlyClosed.Push((path, index, pinned));
     }
 
     private void PinTab(string path)

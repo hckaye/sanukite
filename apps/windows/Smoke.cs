@@ -1,5 +1,6 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
@@ -52,6 +53,31 @@ public sealed partial class Workspace
                 prefs.Vaults[0].Active == "元のノート.md", "Late provider cannot replace local input");
             await Save();
             Check((await vault.Read(current!.Path)).Text == "端末に残すメモ", "Offline fallback saved");
+            Check(Notice.Message.Contains(slow), "The notice names the vault that did not answer");
+
+            // The folder of the last vault is gone at the start, and comes back.
+            string away = Path.Combine(folder, "away");
+            prefs.Select(away);
+            resume = new(prefs, away, new Vault(away).FirstNote(prefs.Vaults[0]));
+            await RestoreFirst(Vault.OfflineFolder);
+            Check(vault.IsOfflineFolder && Notice is { IsOpen: true, Severity: InfoBarSeverity.Warning, ActionButton: Button { Content: "再試行" }, Content: Button { Content: "保管庫を切り替え…" } } &&
+                Notice.Message == $"フォルダーが見つかりません：{away}\n中のノートは失われていません。開けるまでは「オフラインメモ」に書けます。",
+                "The start says which folder is missing and offers two ways on");
+            Insert("留守のメモ\n");
+            await Task.Yield();
+            await Save();
+            Check(current!.Path == "留守のメモ.md" && prefs.Vaults[0].Root == away && prefs.Vaults[^1].Root == vault.Root,
+                "The vault that is away is the one to open next time");
+            void Retry() => ((Microsoft.UI.Xaml.Automation.Provider.IInvokeProvider)
+                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer((Button)Notice.ActionButton)).Invoke();
+            Notice.Message = "";
+            Retry();
+            await Until(() => Task.FromResult(!navigating && Notice.IsOpen && Notice.Message.Contains(away)), "A vault that is still away is offered again");
+            Directory.CreateDirectory(away);
+            Retry();
+            await Until(() => Task.FromResult(!navigating && vault.Root == away), "The vault opens once its folder is back");
+            await Switch(fallback);
+            prefs.Vaults.RemoveAll(known => known.Root == away || known.Root == Vault.OfflineFolder);
             Notice.IsOpen = false;
             folder = Directory.CreateDirectory(Path.Combine(folder, "active")).FullName;
             var linked = prefs.Select(folder);

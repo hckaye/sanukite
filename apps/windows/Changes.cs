@@ -47,10 +47,20 @@ public sealed partial class Workspace
             if (current.Version != actual.Version)
                 return Tr("The note changed on disk. Reopen it.");
         }
+        // A source file that is not there has no version. Only a suggestion to make it begins without one.
+        if (actual.Version.Length == 0 && (undo || item.Version.Length > 0)) return Tr("“{0}” was deleted.", NoteTitle(item.Path));
         bool matches = undo
             ? actual.Text == item.After.Replace("\r\n", "\n").Replace('\r', '\n')
             : actual.Version == item.Version && actual.Text == item.Before;
         return matches ? null : Tr("The file changed. Review the new version.");
+    }
+
+    // Why a suggestion cannot be looked at or carried out. A note that is gone is no matter of its permissions.
+    private static async Task<string> Refusal(Vault owner, Proposal item, Exception error)
+    {
+        try { if (await owner.Lacks(item.Path)) return Tr("“{0}” was deleted.", NoteTitle(item.Path)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return error.Message;
     }
 
     private async Task<Outcome[]> ProcessChanges(Proposal[] selected, ReviewAction action)
@@ -85,7 +95,7 @@ public sealed partial class Workspace
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                results.Add(new(item, false, error.Message));
+                results.Add(new(item, false, await Refusal(owner, item, error)));
             }
         }
         if (action != ReviewAction.Reject && results.Any(r => r.Success))
@@ -113,10 +123,14 @@ public sealed partial class Workspace
     }
     private async Task<bool> Decide(Proposal[] items, bool undo, bool canSwitch)
     {
+        // What was approved one after another, what the last decision came to, and what comes after it.
+        List<Proposal> done = [];
+        string told = "";
+        Proposal? next = null;
         while (items.Length > 0)
         {
-            var decision = await ChooseChanges(items, undo, canSwitch);
-            if (decision == null) return false;
+            var decision = await ChooseChanges(items, undo, canSwitch, told, next);
+            if (decision == null) { OfferBack(done); return false; }
             if (decision.Action == ReviewAction.SwitchList) return true;
             if (decision.Action == ReviewAction.RestoreCopy)
             {
@@ -133,14 +147,18 @@ public sealed partial class Workspace
                 continue;
 
             var outcomes = await ProcessChanges(decision.Items, decision.Action);
-            if (outcomes is [{ Success: true } only])
+            // Those that were not chosen still wait.
+            var open = decision.Action == ReviewAction.Undo ? [] : Others(items, decision.Items);
+            bool worked = outcomes.All(r => r.Success), approved = decision.Action == ReviewAction.Approve;
+            if (worked && (open.Length > 0 || outcomes.Length == 1))
             {
-                if (decision.Action != ReviewAction.Approve) Message(only.Detail);
-                else OfferUndo(only.Detail, async () =>
-                {
-                    var back = (await ProcessChanges([only.Item], ReviewAction.Undo)).Single();
-                    Message(back.Detail, back.Success ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
-                });
+                if (approved) done.AddRange(outcomes.Select(r => r.Item));
+                told = outcomes is [var only] ? $"{PlainPath(only.Item.Path)}    {only.Detail}" : Tr("Completed: {0}   Pending: {1}", outcomes.Length, 0);
+                next = NextOf(items, decision.Items);
+                items = open;
+                if (open.Length > 0) continue;
+                if (done.Count > 0) OfferBack(done, approved && done.Count == 1 ? outcomes[0].Detail : null);
+                else Message(outcomes[0].Detail);
                 return false;
             }
             var successes = outcomes.Where(r => r.Success).Select(r => r.Item).ToArray();
@@ -149,16 +167,43 @@ public sealed partial class Workspace
             bool canUndo = decision.Action == ReviewAction.Approve && successes.Length > 0;
             var answer = await Ask(Tr("Completed: {0}   Pending: {1}", successes.Length, failures.Length),
                 new ScrollViewer { MaxHeight = 360, Content = Label(status) },
-                failures.Length > 0 ? Tr("Review pending changes") : "", canUndo ? Tr("Review undo") : "", Tr("Close"));
-            if (answer == ContentDialogResult.Primary) items = failures;
+                failures.Length + open.Length > 0 ? Tr("Review pending changes") : "", canUndo ? Tr("Review undo") : "", Tr("Close"));
+            (told, next) = ("", null);
+            if (answer == ContentDialogResult.Primary) items = [.. failures, .. open];
             else if (answer == ContentDialogResult.Secondary && canUndo)
             {
                 items = successes.Reverse().ToArray();
                 undo = true;
             }
-            else return false;
+            else { OfferBack(done); return false; }
         }
         return false;
+    }
+    private static Proposal[] Others(Proposal[] items, Proposal[] chosen)
+    {
+        var ids = chosen.Select(item => item.Id).ToHashSet();
+        return [.. items.Where(item => !ids.Contains(item.Id))];
+    }
+    // The suggestion after the last one that was decided, of the same source if there is one.
+    private static Proposal? NextOf(Proposal[] items, Proposal[] decided)
+    {
+        string last = decided[^1].Id, source = decided[^1].Source;
+        var same = items.Where(item => item.Source == source).ToArray();
+        int at = Array.FindIndex(same, item => item.Id == last);
+        return Others([.. same[(at + 1)..], .. same[..at].Reverse()], decided).FirstOrDefault();
+    }
+    private void OfferBack(List<Proposal> done, string? words = null)
+    {
+        if (done.Count == 0) return;
+        // The newest first, as a note can have got more than one of them.
+        Proposal[] items = [.. done.AsEnumerable().Reverse()];
+        OfferUndo(words ?? (items.Length == 1 ? Tr("Approved") : Tr("Approved: {0}", items.Length)), async () =>
+        {
+            var back = await ProcessChanges(items, ReviewAction.Undo);
+            if (back.FirstOrDefault(r => !r.Success) is { } failed)
+                Message($"{PlainPath(failed.Item.Path)}: {failed.Detail}", InfoBarSeverity.Error);
+            else Message(back[0].Detail);
+        });
     }
 
     // How many wait is told beside their button. Its last number stays when the vault does not answer.
@@ -178,10 +223,10 @@ public sealed partial class Workspace
     }
 
     // Show one comparison at a time even when a source proposes many notes.
-    private async Task<Decision?> ChooseChanges(Proposal[] items, bool undo, bool canSwitch)
+    private async Task<Decision?> ChooseChanges(Proposal[] items, bool undo, bool canSwitch, string told = "", Proposal? next = null)
     {
         var groups = items.GroupBy(item => item.Source).ToArray();
-        int initial = undo ? Math.Max(0, Array.FindIndex(groups, g => g.Any(p => approvals.Contains(p.Id)))) : 0;
+        int initial = Math.Max(0, Array.FindIndex(groups, g => g.Any(p => undo ? approvals.Contains(p.Id) : p.Id == next?.Id)));
         var sources = new ComboBox
         {
             ItemsSource = groups.Select(g => Tr("{0}  ·  {1}", SourceLabel(g.Key), g.Count())).ToArray(), SelectedIndex = initial,
@@ -218,10 +263,15 @@ public sealed partial class Workspace
         AutomationProperties.SetName(detail, Tr("Differences"));
         var status = Label("");
         status.FontSize = 12;
+        // What became of the suggestion before.
+        var result = Label(told);
+        result.Visibility = Visible(told.Length > 0);
         var owner = vault;
         var group = Array.Empty<Proposal>();
         var checks = Array.Empty<CheckBox>();
         int ticket = 0;
+        // The boxes are set by code and not by a person.
+        bool setting = false;
         Decision? decision = null;
         Proposal? focusedItem = null;
         string actual = "";
@@ -263,10 +313,11 @@ public sealed partial class Workspace
                 var reason = ChangedReason(item, saved, undo);
                 status.Text = PlainPath(item.Path) + "    " + (reason ?? (undo ? Tr("Matches approved version") : Tr("Matches proposed version")));
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                string reason = await Refusal(owner, item, ex);
                 if (stamp != ticket || closed || owner != vault) return;
-                actual = status.Text = PlainPath(item.Path) + "    " + ex.Message;
+                actual = status.Text = PlainPath(item.Path) + "    " + reason;
             }
             if (page.SelectedIndex == 2) ShowPage();
         }
@@ -277,7 +328,9 @@ public sealed partial class Workspace
             void Count()
             {
                 int n = checks.Count(c => c.IsChecked == true);
+                setting = true;
                 all.IsChecked = n == checks.Length ? true : n == 0 ? false : null;
+                setting = false;
                 string count = n > 0 ? Tr("{0}", n) : Tr("selected");
                 dialog.PrimaryButtonText = undo ? Tr("Undo ({0})", count) : Tr("Approve ({0})", count);
                 dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = n > 0;
@@ -298,18 +351,32 @@ public sealed partial class Workspace
                         IsChecked = group.Length == 1 || undo && approvals.Contains(item.Id),
                         HorizontalAlignment = HorizontalAlignment.Stretch
                     };
-                    check.Click += (_, _) => { rows.SelectedIndex = index; Count(); };
+                    // A screen reader turns a box without a click.
+                    void Turned(object sender, RoutedEventArgs e)
+                    {
+                        if (setting) return;
+                        rows.SelectedIndex = index;
+                        Count();
+                    }
+                    check.Checked += Turned;
+                    check.Unchecked += Turned;
                     checks[i] = check;
                     rows.Items.Add(check);
                 }
-                rows.SelectedIndex = 0;
+                rows.SelectedIndex = Math.Max(0, Array.FindIndex(group, item => item.Id == next?.Id));
                 Count();
             }
-            all.Click += (_, _) =>
+            void TurnAll(object sender, RoutedEventArgs e)
             {
-                foreach (var box in checks) box.IsChecked = all.IsChecked == true;
+                if (setting) return;
+                // While some are left it takes them too.
+                bool every = checks.Any(box => box.IsChecked != true);
+                setting = true;
+                foreach (var box in checks) box.IsChecked = every;
                 Count();
-            };
+            }
+            all.Checked += TurnAll;
+            all.Unchecked += TurnAll;
             page.SelectionChanged += (_, _) => ShowPage();
             rows.SelectionChanged += (_, _) => Guard(PreviewItem);
             sources.SelectionChanged += (_, _) => Populate();
@@ -324,8 +391,13 @@ public sealed partial class Workspace
                 decision = new(undo ? ReviewAction.Undo : ReviewAction.Approve, Selected());
             dialog.SecondaryButtonClick += (_, _) => decision = new(ReviewAction.Reject, Selected());
             Populate();
+            if (told.Length > 0) dialog.Opened += (_, _) =>
+            {
+                rows.ScrollIntoView(rows.SelectedItem);
+                Announce(result, told);
+            };
         }
-        var content = Column(header, all, rows, tools, status, detail);
+        var content = Column(result, header, all, rows, tools, status, detail);
         content.Spacing = 6;
         content.Width = Math.Clamp(Shell.ActualWidth - 115, 250, 460);
         await Ask(undo ? Tr("Undo from history") : Tr("Review changes"),
